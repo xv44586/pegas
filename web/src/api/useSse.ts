@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { SseMessageSchema, type SseMessage } from '@pegas/contracts';
+import { SseMessageSchema, type SseMessage, type TaskLivenessSnapshot } from '@pegas/contracts';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
-import { getApiBaseUrl, getApiToken, getDesktopBridge } from './client.js';
+import { getApiBaseUrl, getApiToken, getDesktopBridge, pegasApi } from './client.js';
 
 export interface LiveRunState {
   connected: boolean;
   toolsByTask: Record<string, ToolCallItem[]>;
   deltasByTask: Record<string, string>;
+  livenessByTask: Record<string, TaskLivenessSnapshot>;
   lastEventAt: string | null;
 }
 
@@ -14,6 +15,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
   const [connected, setConnected] = useState(false);
   const [toolsByTask, setToolsByTask] = useState<Record<string, ToolCallItem[]>>({});
   const [deltasByTask, setDeltasByTask] = useState<Record<string, string>>({});
+  const [livenessByTask, setLivenessByTask] = useState<Record<string, TaskLivenessSnapshot>>({});
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
   const onTaskUpdatedRef = useRef(onTaskUpdated);
   onTaskUpdatedRef.current = onTaskUpdated;
@@ -24,6 +26,20 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
     let controller: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const hydrateLiveness = () => {
+      pegasApi
+        .getOpsLiveness()
+        .then((res) => {
+          if (!active) return;
+          const next: Record<string, TaskLivenessSnapshot> = {};
+          for (const snap of res.snapshots ?? []) {
+            next[snap.taskId] = snap;
+          }
+          setLivenessByTask((prev) => ({ ...prev, ...next }));
+        })
+        .catch(() => undefined);
+    };
 
     const scheduleRefresh = () => {
       if (refreshTimer) return;
@@ -59,6 +75,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
         }
         attempt = 0;
         setConnected(true);
+        hydrateLiveness();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
@@ -78,7 +95,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
               if (!parsed.success) continue;
               handleMessage(parsed.data);
             } catch {
-              // Ignore malformed frames
+              // Ignore malformed SSE frame payloads.
             }
           }
         }
@@ -96,6 +113,10 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
 
     function handleMessage(msg: SseMessage) {
       setLastEventAt(new Date().toLocaleTimeString());
+      if (msg.type === 'run_liveness') {
+        setLivenessByTask((prev) => ({ ...prev, [msg.snapshot.taskId]: msg.snapshot }));
+        return;
+      }
       if (msg.type === 'task_updated' || msg.type === 'timeline_updated' || msg.type === 'approval_requested') {
         scheduleRefresh();
         return;
@@ -116,7 +137,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
               name: msg.toolName,
               args: msg.preview,
               status: 'running',
-              duration: 'running...',
+              duration: '进行中',
               progress: msg.progress,
               output: '',
             };
@@ -130,7 +151,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
               name: existing?.name ?? msg.toolName,
               args: existing?.args ?? msg.preview,
               status: failed ? 'failed' : 'done',
-              duration: failed ? 'failed' : 'done',
+              duration: failed ? '失败' : '完成',
               exitCode: msg.exitCode ?? 0,
               resultSummary: msg.resultSummary,
               structured: msg.structured,
@@ -161,5 +182,5 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
     };
   }, []);
 
-  return { connected, toolsByTask, deltasByTask, lastEventAt };
+  return { connected, toolsByTask, deltasByTask, livenessByTask, lastEventAt };
 }

@@ -1,10 +1,15 @@
 import type {
+  DecisionContext,
   MemoryItem,
   ObserveAuditLog,
   Project,
   RoleProfileSummaryV25,
   Run,
+  RunFeedback,
+  RunFeedbackReason,
+  RunFeedbackSummary,
   Task,
+  TaskLivenessSnapshot,
   TimelineEvent,
   WorkerSlotStatus,
 } from '@pegas/contracts';
@@ -87,6 +92,20 @@ export interface PendingApprovalItem {
   actionKind: string;
   summary: string;
   payloadPreview: string;
+  decisionContext?: DecisionContext;
+}
+
+export interface DailyBriefingPayload {
+  generatedAt: string;
+  yesterdaySpendUsd: number;
+  waitingCount: number;
+  runningCount: number;
+  byProject: Array<{ project: Project; running: Task[]; waiting: Task[]; completedRecent: Task[] }>;
+  feedbackSummary?: RunFeedbackSummary;
+  harnessFeedback?: {
+    markdown: string;
+    recentDown: RunFeedback[];
+  };
 }
 
 export interface UsageBreakdownRow {
@@ -212,12 +231,24 @@ export const pegasApi = {
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string) =>
     apiFetch<{ ok?: boolean }>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
-  listMemories: (projectId?: string) => apiFetch<{ items: MemoryItem[] }>(projectId ? `/v1/memories?projectId=${encodeURIComponent(projectId)}` : '/v1/memories'),
-  addMemory: (content: string, scope: 'user' | 'project' = 'user', projectId?: string) =>
-    apiFetch<{ item: MemoryItem }>('/v1/memories', { method: 'POST', body: JSON.stringify({ content, scope, projectId }) }),
+  listMemories: (opts?: string | { projectId?: string; status?: string }) => {
+    const params = new URLSearchParams();
+    if (typeof opts === 'string' && opts) params.set('projectId', opts);
+    else if (opts && typeof opts === 'object') {
+      if (opts.projectId) params.set('projectId', opts.projectId);
+      if (opts.status) params.set('status', opts.status);
+    }
+    const qs = params.toString();
+    return apiFetch<{ items: MemoryItem[] }>(qs ? `/v1/memories?${qs}` : '/v1/memories');
+  },
+  addMemory: (content: string, scope: 'user' | 'project' = 'user', projectId?: string, until?: string) =>
+    apiFetch<{ item: MemoryItem }>('/v1/memories', {
+      method: 'POST',
+      body: JSON.stringify({ content, scope, projectId, ...(until ? { until } : {}) }),
+    }),
   deleteMemory: (id: string) => apiFetch<{ ok: boolean }>(`/v1/memories/${id}`, { method: 'DELETE' }),
   getLiveReport: () => apiFetch<{ generatedAt: string; activeCount: number; pendingApprovalCount: number; activeTasks: Task[]; recentTasks: Task[]; pendingApprovals: PendingApprovalItem[] }>('/v1/report'),
-  getBriefing: () => apiFetch<{ briefing: { generatedAt: string; yesterdaySpendUsd: number; waitingCount: number; runningCount: number; byProject: Array<{ project: Project; running: Task[]; waiting: Task[]; completedRecent: Task[] }> } }>('/v1/briefing'),
+  getBriefing: () => apiFetch<{ briefing: DailyBriefingPayload }>('/v1/briefing'),
   getUsage: (days: number, dim: 'project' | 'model' | 'source' | 'executor') =>
     apiFetch<{ rows: UsageBreakdownRow[] }>(`/v1/usage?days=${days}&dim=${dim}`),
   search: (q: string) => apiFetch<{ hits: Array<{ kind: string; id: string; snippet: string }> }>(`/v1/search?q=${encodeURIComponent(q)}`),
@@ -238,4 +269,26 @@ export const pegasApi = {
     apiFetch<{ logs: ObserveAuditLog[] }>(sourceKind ? `/v1/ops/observe-logs?sourceKind=${encodeURIComponent(sourceKind)}` : '/v1/ops/observe-logs'),
   handbackTask: (id: string, message: string, reason: string) =>
     apiFetch<{ ok: boolean; result: unknown }>(`/v1/tasks/${encodeURIComponent(id)}/handback`, { method: 'POST', body: JSON.stringify({ message, reason }) }),
+  probeTask: (id: string) =>
+    apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
+  getOpsLiveness: () =>
+    apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
+  submitRunFeedback: (
+    runId: string,
+    input: { rating: 'up' | 'down'; reasons?: RunFeedbackReason[]; note?: string; taskId?: string | null; eventId?: string | null },
+  ) =>
+    apiFetch<{ ok: boolean; feedback: RunFeedback }>(`/v1/runs/${encodeURIComponent(runId)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  listOpsFeedback: (opts?: { rating?: 'up' | 'down'; taskId?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.rating) params.set('rating', opts.rating);
+    if (opts?.taskId) params.set('taskId', opts.taskId);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return apiFetch<{ items: RunFeedback[]; summary: RunFeedbackSummary }>(qs ? `/v1/ops/feedback?${qs}` : '/v1/ops/feedback');
+  },
+  listTaskFeedback: (taskId: string) =>
+    apiFetch<{ items: RunFeedback[] }>(`/v1/tasks/${encodeURIComponent(taskId)}/feedback`),
 };

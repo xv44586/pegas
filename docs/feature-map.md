@@ -71,7 +71,7 @@
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠与单卡快捷重跑 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」 | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
-| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Scaffold` | `docs/ui-ux-design.md` 与原创可交互原型 `docs/assets/ui-ux-v4-prototype.html` 已定稿（Tactile Studio 视觉体系、可折叠极简侧栏、顶部灵动胶囊、3 秒决策卡、单事完整档案、宏观事项全景图 + 微观单事因果图、Run & Plan Card、结构化 Tool Call 折叠器、5 类视觉证据与三档主题） | — | 按 `docs/ui-ux-design.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
+| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌（`web/src/index.css` + `useTheme.ts` 三档主题）、可折叠极简侧栏（`⌘\` 禅模式）、顶部灵动后台胶囊（`DynamicCapsule.tsx`）、3 秒决策卡（`DecisionCard.tsx` 原地弹簧态变）、单事完整档案 4 视角（`TaskArchiveModal.tsx`）、双层级因果图谱（`GlobalTaskMap.tsx` + `SingleTaskCausalMap.tsx`）、`RunPlanCard`、`ToolCallAccordion`、5 类视觉证据 + Lightbox（`VisualEvidence.tsx`）、`⌘K` 检索与 `⌘,` 双栏偏好设置全部落地并接入实时 API/SSE | `test/ui-tool-and-artifact-contracts.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 持续接入更多外部执行器产出的真实截图/录屏/文档 Diff 产物渲染 |
 
 ---
 
@@ -97,8 +97,8 @@
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
 | `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 污点追踪 + 持久化写防投毒 + 熔断） | `Usable` | `packages/contracts/src/security.ts` + `server/src/domain/taint-tracker.ts` + `server/src/domain/auto-guard.ts` + `builtin-guard-helper.ts` + `BuiltinAgentAdapter` 已落地确定性 `RunTaintTracker`（`outsideOnlyTargets`）、L1 污点升级、3 套隔离 Rubric 分类器构造与持久化状态写防投毒，拦截摘要直通审批卡与 `run_audit_entries` | `test/taint-and-auto-guard.test.ts`、`test/v23-always-on-and-security.test.ts` | 后续接入轻量 LLM 分类器默认实现与外部 CLI Hook 外围拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
-| `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Partial` | `packages/contracts/src/watchdog.ts`（含 `TaskLivenessSnapshotSchema`、`DecisionContextSchema`、SSE `run_liveness` 与扩展 `ArtifactKind`）、`server/src/domain/task-watchdog.ts`（零 LLM 60s 探针 + `silent`/`ambient_update`/`escalate_stalled` 防噪门控 + `Past Messages` 去重）、`RunManager`/`SingleProcessScheduler`/`server/src/index.ts` 接线与 `POST /v1/tasks/:id/probe`、`GET /v1/ops/liveness` 已落地 | `test/task-watchdog.test.ts`、`test/architecture-guard.test.ts` | 在 `UI-08` 落地前端三处实时状态入口（顶部灵动胶囊、对话流内联运行胶囊、单事完整档案实时监控区与立即巡检按钮） |
-| `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Partial` | SQLite Migration `007_run_feedback.sql`、`packages/contracts/src/feedback.ts`、`FeedbackRepository`、`/v1/runs/:id/feedback`、`/v1/ops/feedback`、`/v1/tasks/:id/feedback` 与 `BriefingService` 近 24h `Harness 评测复盘` 摘要已落地并接线至 `server/src/index.ts` | `test/run-feedback.test.ts`、`test/storage-and-migrations.test.ts` | 前端回复/交付卡内联 `👍 / 👎` 归因条与「简报」复盘面板随 `UI-08` Phase 3 落地 |
+| `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Usable` | 后端 `TaskWatchdog`（零 LLM 60s 探针 + `silent`/`ambient_update`/`escalate_stalled` 门控 + `POST /v1/tasks/:id/probe` + `GET /v1/ops/liveness` + SSE `run_liveness`）已与前端三处实时状态入口（顶部 `DynamicCapsule`、对话流 `RunPlanCard`/卡死恢复 `DecisionCard`、`TaskArchiveModal` 实时探针与「立即巡检」按钮）端到端打通 | `test/task-watchdog.test.ts`、`test/ui-tool-and-artifact-contracts.test.ts` | 后续补充多执行器原生子进程树探针细化 |
+| `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Usable` | SQLite Migration `007_run_feedback.sql`、`FeedbackRepository`、`/v1/runs/:id/feedback`、`/v1/ops/feedback`、`BriefingService` 复盘摘要已与前端内联 `RunFeedbackBar`（回复/交付卡/单事档案）及「简报」页 Harness `👎` 复盘面板端到端打通 | `test/run-feedback.test.ts`、`test/storage-and-migrations.test.ts` | 后续新增一键将近期 `👎` 样本交给 Pegas 自动生成 Harness 优化建议 |
 
 ---
 

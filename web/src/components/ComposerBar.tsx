@@ -1,4 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Plus, ArrowUp, SlidersHorizontal, X, Check, Paperclip } from 'lucide-react';
+import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type UploadedAttachment } from '../api/client.js';
 
 export interface LocalAttachmentItem {
@@ -9,8 +11,8 @@ export interface LocalAttachmentItem {
 export interface ComposerBarProps {
   draft: string;
   onDraftChange: (v: string) => void;
-  mode: 'auto' | 'chat' | 'task';
-  onModeChange: (m: 'auto' | 'chat' | 'task') => void;
+  projects: Project[];
+  tasks: Task[];
   defaultExecutor: string;
   executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
@@ -22,16 +24,22 @@ export interface ComposerBarProps {
 const ACCEPT_FILES = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.txt,.md,.json,.csv,.yaml,.yml,.ts,.tsx,.js,.jsx,.py,.go,.rs,.sql,.log';
 
 const POLICY_OPTIONS: Array<{ id: ApprovalPolicy; label: string; desc: string }> = [
-  { id: 'read_only', label: '只读探索', desc: '仅允许读取与搜索，修改类操作拦截' },
-  { id: 'ask', label: '常规审批', desc: '工作区常规编辑放行，高危/越界弹审批卡' },
-  { id: 'workspace_auto', label: '工作区自动', desc: '主工作区内全自动执行，免弹窗' },
+  { id: 'read_only', label: '只读探索', desc: '仅允许读取与检索，写入拦截' },
+  { id: 'ask', label: '常规审批', desc: '常规读写放行，高危与越界挂起确认' },
+  { id: 'workspace_auto', label: '工作区自动', desc: '工作区内自动执行（污点外发仍强审）' },
+];
+
+const SLASH_COMMANDS = [
+  { token: '/tasks', desc: '查看当前后台任务状态' },
+  { token: '/stop', desc: '中止当前活跃任务' },
+  { token: '/team', desc: '拉起临时 Agent Team 黑盒协同' },
 ];
 
 export const ComposerBar: React.FC<ComposerBarProps> = ({
   draft,
   onDraftChange,
-  mode,
-  onModeChange,
+  projects,
+  tasks,
   defaultExecutor,
   executors,
   approvalPolicy,
@@ -44,15 +52,51 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const [attachments, setAttachments] = useState<LocalAttachmentItem[]>([]);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'exec' | 'policy' | null>(null);
+  const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
   const [notice, setNotice] = useState('');
 
-  const sortedExecutors = [...executors].sort((a, b) => {
-    const rank = (x: ExecutorHealthItem) => (x.id === 'builtin' ? 2 : x.ok ? 0 : 1);
-    return rank(a) - rank(b);
-  });
+  const sortedExecutors = useMemo(
+    () =>
+      [...executors].sort((a, b) => {
+        const rank = (x: ExecutorHealthItem) => (x.id === 'builtin' ? 2 : x.ok ? 0 : 1);
+        return rank(a) - rank(b);
+      }),
+    [executors],
+  );
 
   const currentPolicy = POLICY_OPTIONS.find((p) => p.id === approvalPolicy) ?? POLICY_OPTIONS[1]!;
+
+  // Keyboard-triggered inline completions for @project, #task, /command
+  const completion = useMemo(() => {
+    const m = /(?:^|\s)([@#/])([^\s]*)$/.exec(draft);
+    if (!m) return null;
+    const trigger = m[1]!;
+    const q = (m[2] ?? '').toLowerCase();
+    if (trigger === '@') {
+      const items = projects
+        .filter((p) => p.name.toLowerCase().includes(q))
+        .slice(0, 5)
+        .map((p) => ({ value: `@${p.name}`, label: p.name, sub: p.workspacePaths[0]?.path ?? '项目' }));
+      return items.length > 0 ? { trigger, items } : null;
+    }
+    if (trigger === '#') {
+      const items = tasks
+        .filter((t) => t.title.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
+        .slice(0, 5)
+        .map((t) => ({ value: `#${t.id}`, label: t.title, sub: t.id }));
+      return items.length > 0 ? { trigger, items } : null;
+    }
+    const items = SLASH_COMMANDS
+      .filter((c) => c.token.slice(1).includes(q))
+      .map((c) => ({ value: c.token, label: c.token, sub: c.desc }));
+    return items.length > 0 ? { trigger, items } : null;
+  }, [draft, projects, tasks]);
+
+  const applyCompletion = (val: string) => {
+    const next = draft.replace(/([@#/][^\s]*)$/, `${val} `);
+    onDraftChange(next);
+    textareaRef.current?.focus();
+  };
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -82,6 +126,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
     const sentAtts = attachments.map((a) => a.attachment);
     onDraftChange('');
     setAttachments([]);
+    setOpenRuntimeMenu(false);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     onSubmit(text, sentAtts);
   };
@@ -95,28 +140,25 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData.items);
-    const imageFiles: File[] = [];
+    const files: File[] = [];
     for (const item of items) {
       if (item.kind === 'file') {
         const f = item.getAsFile();
-        if (f) imageFiles.push(f);
+        if (f) files.push(f);
       }
     }
-    if (imageFiles.length > 0) {
+    if (files.length > 0) {
       e.preventDefault();
-      void handleFiles(imageFiles);
+      void handleFiles(files);
     }
   };
 
-  const insertToken = (prefix: '@' | '#') => {
-    const next = `${draft}${draft.endsWith(' ') || !draft ? '' : ' '}${prefix}`;
-    onDraftChange(next);
-    textareaRef.current?.focus();
-  };
+  const canSend = !uploading && (Boolean(draft.trim()) || attachments.length > 0);
 
   return (
     <div
-      className="border-t border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-4 py-3"
+      className="px-4 sm:px-6 pb-4 pt-2 shrink-0"
+      style={{ background: 'var(--bg)' }}
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => {
@@ -125,32 +167,119 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         if (e.dataTransfer.files?.length) void handleFiles(e.dataTransfer.files);
       }}
     >
-      <div className="max-w-3xl mx-auto space-y-2">
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {attachments.map((item) => (
-              <div key={item.attachment.id} className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[11px]">
-                {item.previewUrl ? (
-                  <img src={item.previewUrl} alt={item.attachment.originalName} className="w-7 h-7 rounded-lg object-cover" />
-                ) : (
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 font-mono text-[10px]">
-                    {item.attachment.originalName.split('.').pop()?.toUpperCase() ?? 'FILE'}
-                  </span>
-                )}
-                <span className="max-w-[160px] truncate text-slate-700 dark:text-slate-200">{item.attachment.originalName}</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((prev) => prev.filter((x) => x.attachment.id !== item.attachment.id))}
-                  className="text-slate-400 hover:text-rose-500"
-                >
-                  ×
-                </button>
-              </div>
+      <div className="max-w-[740px] mx-auto relative">
+        {/* Inline @/#// completion popup */}
+        {completion && (
+          <div
+            className="absolute bottom-full left-0 mb-2 w-80 max-w-full rounded-[16px] p-1.5 z-30 space-y-0.5"
+            style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
+          >
+            {completion.items.map((it) => (
+              <button
+                key={it.value}
+                type="button"
+                onClick={() => applyCompletion(it.value)}
+                className="w-full px-3 py-2 rounded-[10px] hover-soft flex items-center justify-between gap-2 text-left tr-fast"
+              >
+                <span className="t-sm font-medium truncate" style={{ color: 'var(--ink)' }}>{it.label}</span>
+                <span className="t-sm truncate" style={{ color: 'var(--ink-3)' }}>{it.sub}</span>
+              </button>
             ))}
           </div>
         )}
 
-        <div className={`rounded-2xl border transition bg-slate-50/70 dark:bg-slate-950/70 ${dragOver ? 'border-indigo-500 ring-2 ring-indigo-500/20' : 'border-slate-200 dark:border-slate-800 focus-within:border-slate-400 dark:focus-within:border-slate-600'}`}>
+        {/* Merged Runtime Switcher Popover (Executor + Approval Policy) */}
+        {openRuntimeMenu && (
+          <div
+            className="absolute bottom-full left-10 mb-2 w-80 max-w-[calc(100vw-32px)] rounded-[18px] p-3 z-30 space-y-3"
+            style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
+          >
+            <div className="space-y-1">
+              <div className="px-2 t-sm font-medium" style={{ color: 'var(--ink-3)' }}>默认执行器</div>
+              <div className="grid grid-cols-2 gap-1">
+                {sortedExecutors.map((ex) => {
+                  const active = defaultExecutor === ex.id;
+                  return (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      onClick={() => void onQuickSetting({ defaultExecutor: ex.id }).then(() => flashNotice(`已切至 ${ex.id}`))}
+                      className="px-2.5 py-1.5 rounded-[10px] flex items-center justify-between gap-1.5 t-sm tr-fast"
+                      style={{
+                        background: active ? 'var(--brand-soft)' : 'var(--bg-soft)',
+                        color: active ? 'var(--brand)' : 'var(--ink)',
+                      }}
+                    >
+                      <span className="t-mono truncate flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: ex.ok ? 'var(--ok)' : 'var(--border-strong)' }} />
+                        {ex.id}
+                      </span>
+                      {active && <Check size={13} strokeWidth={2} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+              <div className="px-2 t-sm font-medium" style={{ color: 'var(--ink-3)' }}>权限策略档位</div>
+              {POLICY_OPTIONS.map((opt) => {
+                const active = approvalPolicy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setOpenRuntimeMenu(false);
+                      void onQuickSetting({ approvalPolicy: opt.id }).then(() => flashNotice(`权限档位：${opt.label}`));
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-[10px] text-left tr-fast hover-soft"
+                    style={active ? { background: 'var(--brand-soft)' } : undefined}
+                  >
+                    <div className="flex items-center justify-between t-sm font-medium" style={{ color: active ? 'var(--brand)' : 'var(--ink)' }}>
+                      <span>{opt.label}</span>
+                      {active && <Check size={13} strokeWidth={2} />}
+                    </div>
+                    <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{opt.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Floating Island Composer */}
+        <div
+          className="rounded-[22px] p-2.5 space-y-2 tr-fast"
+          style={{
+            background: 'var(--bg-surface)',
+            boxShadow: dragOver ? '0 0 0 2px var(--brand), var(--shadow-composer)' : 'var(--shadow-composer)',
+          }}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1.5 pt-0.5">
+              {attachments.map((item) => (
+                <div key={item.attachment.id} className="inline-flex items-center gap-2 pl-2 pr-2 py-1 rounded-full studio-well t-sm">
+                  {item.previewUrl ? (
+                    <img src={item.previewUrl} alt={item.attachment.originalName} className="w-5 h-5 rounded-full object-cover" />
+                  ) : (
+                    <Paperclip size={13} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
+                  )}
+                  <span className="max-w-[160px] truncate" style={{ color: 'var(--ink)' }}>{item.attachment.originalName}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除 ${item.attachment.originalName}`}
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.attachment.id !== item.attachment.id))}
+                    className="p-0.5 rounded-full hover-soft"
+                    style={{ color: 'var(--ink-3)' }}
+                  >
+                    <X size={13} strokeWidth={1.6} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -158,16 +287,18 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             onChange={(e) => {
               onDraftChange(e.target.value);
               e.target.style.height = 'auto';
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 168)}px`;
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={dragOver ? '松开鼠标即可上传附件（图片 / PDF / Office / 代码）...' : '输入问题或需求，支持粘贴截图 (Cmd+V) 或拖入文件 · Enter 发送 / Shift+Enter 换行'}
-            className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed focus:outline-none placeholder:text-slate-400"
+            placeholder={dragOver ? '松开即可上传附件（图片 / PDF / Office / 代码）...' : '随便说点什么，或者直接交给 Pegas 处理...'}
+            className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body focus:outline-none"
+            style={{ color: 'var(--ink)' }}
           />
 
-          <div className="px-2.5 pb-2 pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-1.5 relative">
+          {/* Strictly 3 Quiet Controls: (+) Attach, Merged Runtime Pill, Circular Send */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center gap-1.5 min-w-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -183,104 +314,38 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 type="button"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                title="上传图片、PDF、Office 文档 (docx/xlsx/pptx) 或代码文件"
-                className="px-2 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition"
+                aria-label="添加附件或粘贴截图"
+                title="上传图片、PDF、Office 或代码文件（也支持拖拽与 Cmd+V）"
+                className="w-8 h-8 rounded-full flex items-center justify-center hover-soft tr-fast tactile shrink-0"
+                style={{ color: 'var(--ink-2)' }}
               >
-                {uploading ? '上传中…' : '📎 附件'}
+                <Plus size={17} strokeWidth={1.7} />
               </button>
-              <button type="button" onClick={() => insertToken('@')} className="px-2 py-1 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800">@项目</button>
-              <button type="button" onClick={() => insertToken('#')} className="px-2 py-1 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800">#任务</button>
 
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpenMenu(openMenu === 'exec' ? null : 'exec')}
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-mono hover:border-indigo-400 transition"
-                >
-                  ⚙ {defaultExecutor} ▾
-                </button>
-                {openMenu === 'exec' && (
-                  <div className="absolute bottom-full left-0 mb-1.5 w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-1.5 z-30 space-y-0.5">
-                    <div className="px-2 py-1 text-[10px] text-slate-400">快捷切换默认执行器（全局生效）</div>
-                    {sortedExecutors.map((ex) => (
-                      <button
-                        key={ex.id}
-                        type="button"
-                        onClick={() => {
-                          setOpenMenu(null);
-                          void onQuickSetting({ defaultExecutor: ex.id }).then(() => flashNotice(`默认执行器已切换为 ${ex.id}`));
-                        }}
-                        className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${defaultExecutor === ex.id ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-medium' : ''}`}
-                      >
-                        <span className="font-mono flex items-center gap-1.5">
-                          <span className={`w-1.5 h-1.5 rounded-full ${ex.ok ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                          {ex.id}
-                          {ex.id === 'builtin' && <span className="text-[10px] font-sans text-slate-400">内置兜底</span>}
-                        </span>
-                        {defaultExecutor === ex.id && <span className="text-[10px]">✓</span>}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpenMenu(openMenu === 'policy' ? null : 'policy')}
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-400 transition"
-                >
-                  🛡 {currentPolicy.label} ▾
-                </button>
-                {openMenu === 'policy' && (
-                  <div className="absolute bottom-full left-0 mb-1.5 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg p-1.5 z-30 space-y-0.5">
-                    <div className="px-2 py-1 text-[10px] text-slate-400">权限审批策略（全局生效）</div>
-                    {POLICY_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setOpenMenu(null);
-                          void onQuickSetting({ approvalPolicy: opt.id }).then(() => flashNotice(`权限策略已切换为「${opt.label}」`));
-                        }}
-                        className={`w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 ${approvalPolicy === opt.id ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300' : ''}`}
-                      >
-                        <div className="flex items-center justify-between font-medium text-xs">
-                          <span>{opt.label}</span>
-                          {approvalPolicy === opt.id && <span className="text-[10px]">✓</span>}
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {notice && <span className="text-[11px] text-emerald-600 dark:text-emerald-400 ml-1">{notice}</span>}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
-                {([['auto', '自动'], ['chat', '问答'], ['task', '任务']] as const).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onModeChange(m)}
-                    className={`px-2 py-0.5 rounded-md transition ${mode === m ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm font-medium' : 'text-slate-500 hover:text-slate-700'}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
-                disabled={uploading || (!draft.trim() && attachments.length === 0)}
-                onClick={triggerSend}
-                className="px-3.5 py-1 rounded-xl bg-slate-900 dark:bg-indigo-500 text-white font-medium hover:opacity-90 disabled:opacity-40 transition"
+                onClick={() => setOpenRuntimeMenu((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full hover-soft t-sm tr-fast tactile truncate"
+                style={{ color: 'var(--ink-2)' }}
               >
-                {sending ? '处理中' : '发送'}
+                <SlidersHorizontal size={13} strokeWidth={1.6} />
+                <span className="t-mono">{defaultExecutor}</span>
+                <span>·</span>
+                <span>{currentPolicy.label}</span>
               </button>
+
+              {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>
+
+            <button
+              type="button"
+              disabled={!canSend}
+              onClick={triggerSend}
+              aria-label={sending ? '正在发送' : '发送消息'}
+              className="w-8 h-8 rounded-full btn-ink flex items-center justify-center disabled:opacity-35 shrink-0 tr-fast"
+            >
+              <ArrowUp size={16} strokeWidth={2} />
+            </button>
           </div>
         </div>
       </div>

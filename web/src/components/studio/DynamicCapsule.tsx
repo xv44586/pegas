@@ -1,0 +1,253 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw } from 'lucide-react';
+import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
+import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
+import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
+
+export interface DynamicCapsuleProps {
+  tasks: Task[];
+  approvals: PendingApprovalItem[];
+  livenessByTask: Record<string, TaskLivenessSnapshot>;
+  yesterdaySpendUsd: number | null;
+  connected: boolean;
+  onOpenTask: (task: Task) => void;
+  onRefresh: () => void;
+}
+
+export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
+  tasks,
+  approvals,
+  livenessByTask,
+  yesterdaySpendUsd,
+  connected,
+  onOpenTask,
+  onRefresh,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  const runningTasks = tasks.filter((t) => t.status === 'running' || t.status === 'queued');
+  const stalledCount = runningTasks.filter((t) => livenessByTask[t.id]?.health === 'stalled').length;
+  const needHumanCount = approvals.length + stalledCount;
+
+  useEffect(() => {
+    if (!open) return;
+    pegasApi.getWorkerSlots().then((r) => setSlots(r.slots)).catch(() => undefined);
+    const onDocClick = (ev: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const handleProbe = async (taskId: string) => {
+    setProbingId(taskId);
+    try {
+      await pegasApi.probeTask(taskId);
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const capsuleStyle: React.CSSProperties =
+    needHumanCount > 0
+      ? { background: 'var(--warn-soft)', color: 'var(--warn)', boxShadow: '0 0 0 1px var(--warn-border), 0 2px 8px rgba(0,0,0,0.05)' }
+      : { background: 'var(--bg-surface)', color: 'var(--ink-2)', boxShadow: 'var(--shadow-pill)' };
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full t-sm font-medium tr-fast tactile max-w-[320px]"
+        style={capsuleStyle}
+      >
+        {needHumanCount > 0 ? (
+          <>
+            <ShieldAlert size={14} strokeWidth={1.8} className="shrink-0" />
+            <span className="truncate t-num">
+              {needHumanCount} 项待你拍板{runningTasks.length > 0 ? ` · ${runningTasks.length} 进行中` : ''}
+            </span>
+          </>
+        ) : runningTasks.length > 0 ? (
+          <>
+            <Loader2 size={14} strokeWidth={1.8} className="spin-subtle shrink-0" style={{ color: 'var(--brand)' }} />
+            <span className="truncate t-num" style={{ color: 'var(--ink)' }}>
+              {runningTasks.length} 进行中 · 实时巡检
+            </span>
+          </>
+        ) : (
+          <>
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ background: connected ? 'var(--ok)' : 'var(--warn)' }}
+            />
+            <span className="truncate t-num">
+              {connected ? '一切就绪' : '重连中'}
+              {yesterdaySpendUsd !== null ? ` · 昨日 $${yesterdaySpendUsd.toFixed(2)}` : ''}
+            </span>
+          </>
+        )}
+        <ChevronDown size={14} strokeWidth={1.6} className="shrink-0 opacity-70" />
+      </button>
+
+      {open && (
+        <div
+          className="fixed sm:absolute left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-14 sm:top-full sm:mt-2 sm:w-[440px] max-h-[76vh] overflow-y-auto clean-scroll rounded-[20px] p-4 space-y-3.5 z-40"
+          style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Activity size={15} strokeWidth={1.7} style={{ color: 'var(--brand)' }} />
+              <span className="t-body font-semibold" style={{ color: 'var(--ink)' }}>后台实时生命体征</span>
+            </div>
+            <span className="t-sm t-num" style={{ color: 'var(--ink-3)' }}>
+              {connected ? 'SSE 在线' : '离线重连'}
+            </span>
+          </div>
+
+          {/* 3 + 1 Concurrency Worker Slot Bar */}
+          {slots && (
+            <div className="studio-well px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between t-sm">
+                <span style={{ color: 'var(--ink-2)' }}>并发 Worker 槽位（3 常规 + 1 人类优先）</span>
+                <span className="t-num font-medium" style={{ color: 'var(--ink)' }}>
+                  {slots.activeRegular}/{slots.maxRegularSlots} 常规 · {slots.activeHumanEmergency}/{slots.humanReservedSlots} 应急
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {Array.from({ length: slots.maxRegularSlots }).map((_, i) => (
+                  <div
+                    key={`reg-${i}`}
+                    className="h-1.5 rounded-full"
+                    style={{ background: i < slots.activeRegular ? 'var(--brand)' : 'var(--border-strong)' }}
+                  />
+                ))}
+                <div
+                  className="h-1.5 rounded-full"
+                  style={{ background: slots.activeHumanEmergency > 0 ? 'var(--warn)' : 'var(--ok-soft)', border: '1px solid var(--ok)' }}
+                  title="人类优先预留应急槽"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Pending Human Decisions */}
+          {approvals.length > 0 && (
+            <div className="space-y-2">
+              <div className="t-sm font-semibold" style={{ color: 'var(--warn)' }}>
+                待你拍板（{approvals.length}）
+              </div>
+              {approvals.map((a) => {
+                const linked = tasks.find((t) => t.id === a.taskId);
+                return (
+                  <div key={a.id} className="studio-well p-3 space-y-2">
+                    <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>
+                      {linked?.title ?? a.actionKind}
+                    </div>
+                    <div className="t-sm" style={{ color: 'var(--ink-2)' }}>
+                      {a.decisionContext?.decision || a.summary}
+                    </div>
+                    {a.decisionContext?.impact && (
+                      <div className="t-sm" style={{ color: 'var(--ink-3)' }}>影响：{a.decisionContext.impact}</div>
+                    )}
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh)}
+                        className="px-3.5 py-1 btn-ink t-sm font-medium"
+                      >
+                        批准执行
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void pegasApi.resolveApproval(a.id, 'rejected').then(onRefresh)}
+                        className="px-3.5 py-1 btn-sec t-sm font-medium"
+                        style={{ color: 'var(--danger)' }}
+                      >
+                        拒绝
+                      </button>
+                      {linked && (
+                        <button
+                          type="button"
+                          onClick={() => { setOpen(false); onOpenTask(linked); }}
+                          className="ml-auto t-sm hover:underline"
+                          style={{ color: 'var(--brand)' }}
+                        >
+                          档案
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Running Tasks Liveness List */}
+          <div className="space-y-2">
+            <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>
+              运行中事项（{runningTasks.length}）
+            </div>
+            {runningTasks.length === 0 ? (
+              <div className="studio-well px-3.5 py-3 flex items-center gap-2 t-sm" style={{ color: 'var(--ink-3)' }}>
+                <CheckCircle2 size={15} strokeWidth={1.6} style={{ color: 'var(--ok)' }} />
+                <span>当前无活跃后台运行，所有工作槽空闲。</span>
+              </div>
+            ) : (
+              runningTasks.map((t) => {
+                const snap = livenessByTask[t.id];
+                const hm = healthMeta(snap?.health);
+                return (
+                  <div key={t.id} className="studio-well p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => { setOpen(false); onOpenTask(t); }}
+                        className="t-sm font-semibold truncate hover:underline text-left"
+                        style={{ color: 'var(--ink)' }}
+                      >
+                        {t.title}
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="t-sm t-num font-medium" style={{ color: hm.color }}>{hm.label}</span>
+                        <button
+                          type="button"
+                          disabled={probingId === t.id}
+                          onClick={() => void handleProbe(t.id)}
+                          title="立即巡检"
+                          className="p-1 rounded-full hover-soft"
+                          style={{ color: 'var(--ink-3)' }}
+                        >
+                          <RefreshCw size={13} strokeWidth={1.6} className={probingId === t.id ? 'spin-subtle' : ''} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="t-sm truncate" style={{ color: 'var(--ink-2)' }}>
+                      {snap?.currentPhase || `执行器 ${t.executorId} 正在推进…`}
+                    </div>
+                    <div className="t-sm t-num" style={{ color: 'var(--ink-3)' }}>
+                      {snap ? `已运行 ${formatElapsed(snap.elapsedSec)} · ${snap.lastActivityAgoSec} 秒前有输出` : `执行器 ${t.executorId}`}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -3,9 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pegas v2 · Personal Agent</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var pref = localStorage.getItem('pegas_color_scheme');
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (pref === 'light' || pref === 'dark') {
+          if (meta) meta.setAttribute('content', pref);
+          document.documentElement.dataset.theme = pref;
+        } else {
+          if (meta) meta.setAttribute('content', 'light dark');
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          document.documentElement.dataset.theme = sysDark ? 'dark' : 'light';
+        }
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    </script>
+    <title>Pegas · 个人 AI 助理</title>
   </head>
-  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
