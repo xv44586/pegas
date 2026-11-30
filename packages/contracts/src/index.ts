@@ -9,4 +9,5 @@ export * from './security.js';
 export * from './desk.js';
 export * from './v25.js';
 export * from './watchdog.js';
+export * from './feedback.js';
 export const PEGAS_VERSION = '2.5.0';

@@ -32,6 +32,7 @@ import { DeskWatcher } from './domain/desk-watcher.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
 import { DeskRepository } from './storage/repositories/desk-repo.js';
+import { FeedbackRepository } from './storage/repositories/feedback-repo.js';
 import { MemoryRepository } from './storage/repositories/memory-repo.js';
 import { OpsRepository } from './storage/repositories/ops-repo.js';
 import { ProjectRepository } from './storage/repositories/project-repo.js';
@@ -46,6 +47,7 @@ async function main(): Promise<void> {
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
   const alwaysOn = new AlwaysOnRepository(tx);
+  const feedbackRepo = new FeedbackRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
   const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
   const startupSweep = memoryService.sweepExpiredAndRefresh();
@@ -54,7 +56,7 @@ async function main(): Promise<void> {
   }
   const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
   const settings = new SettingsService(ops);
-  const briefing = new BriefingService(projects, tasks, memories, ops);
+  const briefing = new BriefingService(projects, tasks, memories, ops, feedbackRepo);
   const searchAndUsage = new SearchAndUsageService(tx);
   const sse = new SseHub();
   const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
@@ -210,7 +212,7 @@ async function main(): Promise<void> {
   );
   deskWatcher.start();
 
-  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog });
+  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo });
   await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 

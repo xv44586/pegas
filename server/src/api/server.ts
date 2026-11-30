@@ -4,6 +4,8 @@ import type { DeskRunner } from '../domain/desk-runner.js';
 import type { DeskWatcher } from '../domain/desk-watcher.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { DeskRepository } from '../storage/repositories/desk-repo.js';
+import { FeedbackRepository } from '../storage/repositories/feedback-repo.js';
+import { tryHandleFeedbackRoutes } from './routes-feedback.js';
 import { tryHandleV23Routes } from './routes-v23.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -51,10 +53,12 @@ export interface ServerDeps {
   deskWatcher?: DeskWatcher;
   deskRunner?: DeskRunner;
   watchdog?: TaskWatchdog;
+  feedbackRepo?: FeedbackRepository;
 }
 
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
   let draining = false;
+  const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
 
   let sharedRouter: PureRouterService | null = null;
   let sharedRouterKey = '';
@@ -142,9 +146,8 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) {
-        return;
-      }
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleFeedbackRoutes(req, res, url, { feedbackRepo, readJson })) return;
 
       if (req.method === 'GET' && url.pathname === '/v1/settings/telegram') {
         if (!deps.settings) throw new HttpError(503, 'unavailable', 'Settings service unavailable.');
@@ -221,21 +224,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
           userPrompt: text,
           rawResponse: JSON.stringify({ mode: body.mode ?? 'auto', explicitProjectId: routedProjectId }),
           decision: shouldCreateTask
-            ? {
-                action: 'create_task',
-                projectId: routedProjectId,
-                title: routedTitle,
-                needsClarification: false,
-                clarificationQuestions: [],
-                clarifiedGoal: text,
-                workspaceHint: { kind: 'none' },
-                workerProfile: routedWorkerProfile,
-                executionMode: 'standard',
-                preferredCore: 'auto',
-                suggestedSkills: [],
-                upstreamTaskIds: [],
-                confidence: 1,
-              }
+            ? { action: 'create_task', projectId: routedProjectId, title: routedTitle, needsClarification: false, clarificationQuestions: [], clarifiedGoal: text, workspaceHint: { kind: 'none' }, workerProfile: routedWorkerProfile, executionMode: 'standard', preferredCore: 'auto', suggestedSkills: [], upstreamTaskIds: [], confidence: 1 }
             : { action: 'route_to_chat', confidence: 1 },
         };
 

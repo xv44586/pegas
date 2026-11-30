@@ -20,9 +20,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 006_memory_expiry.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 007_run_feedback.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(6);
+    expect(tx.currentSchemaVersion()).toBe(7);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -34,6 +34,34 @@ describe('Storage, Migrations & Transactions', () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_expires_active'")
       .get() as { name: string } | undefined;
     expect(idx?.name).toBe('idx_memories_expires_active');
+
+    // Verify 007_run_feedback.sql table, columns, and indexes
+    const fbCols = tx.db.prepare('PRAGMA table_info(run_feedback)').all() as Array<{ name: string }>;
+    const fbColNames = fbCols.map((c) => c.name);
+    expect(fbColNames).toEqual(
+      expect.arrayContaining([
+        'id',
+        'run_id',
+        'task_id',
+        'event_id',
+        'rating',
+        'reasons_json',
+        'note',
+        'executor_id',
+        'worker_profile',
+        'router_trace_json',
+        'context_snapshot_path',
+        'created_at',
+        'updated_at',
+      ]),
+    );
+    const fbIndexes = tx.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'run_feedback'")
+      .all() as Array<{ name: string }>;
+    const fbIndexNames = fbIndexes.map((i) => i.name);
+    expect(fbIndexNames).toContain('idx_run_feedback_rating_created');
+    expect(fbIndexNames).toContain('idx_run_feedback_task_id');
+    expect(fbIndexNames).toContain('idx_run_feedback_event_id');
 
     const now = new Date().toISOString();
     tx.run(() => {
@@ -52,7 +80,7 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(6);
+    expect(tx2.currentSchemaVersion()).toBe(7);
     tx2.close();
   });
 
