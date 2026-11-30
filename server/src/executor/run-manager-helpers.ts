@@ -1,0 +1,102 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Project, Task } from '@pegas/contracts';
+import type { SettingsService } from '../domain/settings-service.js';
+import type { AssembledContext, ExecutorLlmBinding } from './adapter.js';
+import type { WorktreeManager } from './worktree-manager.js';
+
+export function expandHome(raw: string): string {
+  const t = raw.trim();
+  return t.startsWith('~/') ? join(homedir(), t.slice(2)) : t;
+}
+
+export function resolveRunWorkDir(params: {
+  task: Task;
+  project: Project | null;
+  homeDir: string;
+  worktrees?: WorktreeManager;
+  runId: string;
+}): { workDir: string; branchName: string | null } {
+  const { task, project, homeDir, worktrees, runId } = params;
+  const rawWorkDir =
+    task.workspaceMode.kind === 'directory'
+      ? task.workspaceMode.targetPath
+      : (project?.workspacePaths.find((w) => w.isPrimary)?.path ?? homeDir);
+  let workDir = expandHome(rawWorkDir);
+  if (!existsSync(workDir)) workDir = homeDir;
+
+  let branchName: string | null = null;
+  if (
+    worktrees &&
+    task.workspaceMode.kind === 'git_worktree' &&
+    existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))
+  ) {
+    try {
+      const wt = worktrees.create({
+        repoPath: expandHome(task.workspaceMode.repoPath),
+        taskId: task.id,
+        runId,
+        baseBranch: task.workspaceMode.baseBranch,
+        bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
+      });
+      workDir = wt.worktreePath;
+      branchName = wt.branchName;
+    } catch {
+      // Fall back to direct directory if git worktree creation fails
+    }
+  }
+  return { workDir, branchName };
+}
+
+export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorLlmBinding | undefined {
+  if (!settings) return undefined;
+  const stored = settings.getStored();
+  const active =
+    stored.providers.find((p) => p.id === stored.activeChatProviderId && p.enabled) ??
+    stored.providers.find((p) => p.enabled) ??
+    stored.providers[0];
+  if (!active) return undefined;
+  return {
+    protocol: active.protocol,
+    providerName: active.name,
+    baseUrl: active.baseUrl,
+    apiKey: active.apiKey,
+    model: stored.chatModel || active.defaultModel,
+  };
+}
+
+export function buildFallbackAssembledContext(
+  effectiveTask: Task,
+  project: Project | null,
+  attachments?: AssembledContext['attachments'],
+): { context: AssembledContext; snapshotPath: string | null } {
+  return {
+    context: {
+      userPreferences: '',
+      projectSummary: project ? `${project.name}: ${project.description}` : null,
+      nativeInstructionHints: [],
+      secondaryReadOnlyPaths: [],
+      taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
+      attachments: attachments ?? [],
+      upstreamDeliveries: [],
+      tokenBreakdown: {
+        systemPrompt: 0,
+        manualAndPinned: 0,
+        toolsAndMcp: 0,
+        taskAndHistory: 120,
+        toolResults: 0,
+        userPreferences: 0,
+        projectSummary: 0,
+        taskBrief: 120,
+        upstreamDeliveries: 0,
+        total: 120,
+        windowSize: 128000,
+        compactAtTokens: 108800,
+        cacheHitRatio: 0,
+        source: 'estimated' as const,
+      },
+    },
+    snapshotPath: null,
+  };
+}

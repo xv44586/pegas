@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ArtifactKindSchema, SseMessageSchema, ToolCategorySchema } from '../packages/contracts/src/index.js';
 import { classifyTool } from '../web/src/components/tool-trace/tool-meta.js';
 
-describe('UI Tool Categories, Structured Tool Results & 7 ArtifactKind Contracts', () => {
+describe('UI Tool Categories, Structured Tool Results & 10 ArtifactKind Contracts', () => {
   it('classifies all 8 tool categories deterministically', () => {
     expect(classifyTool('read_file').cat).toBe('read');
     expect(classifyTool('grep').cat).toBe('read');
@@ -45,7 +45,18 @@ describe('UI Tool Categories, Structured Tool Results & 7 ArtifactKind Contracts
     }
   });
 
-  it('validates all 7 ArtifactKind variants', () => {
-    expect(ArtifactKindSchema.options).toEqual(['screenshot', 'diff', 'test_output', 'file', 'report', 'audio', 'image']);
+  it('validates all 10 ArtifactKind variants', () => {
+    expect(ArtifactKindSchema.options).toEqual([
+      'screenshot',
+      'diff',
+      'test_output',
+      'file',
+      'report',
+      'audio',
+      'image',
+      'diagram',
+      'video',
+      'doc_diff',
+    ]);
   });
 });

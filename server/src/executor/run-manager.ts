@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunPriority, Task, WorkerSlotStatus } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
@@ -11,22 +10,23 @@ import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { readProgressCheckpoint, writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { SettingsService } from '../domain/settings-service.js';
+import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import type { AssembledContext, ExecutorHandle, ExecutorLlmBinding } from './adapter.js';
+import type { AssembledContext, ExecutorHandle } from './adapter.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
+import {
+  buildFallbackAssembledContext,
+  resolveExecutorLlmBinding,
+  resolveRunWorkDir,
+} from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
 import type { WorktreeManager } from './worktree-manager.js';
-
-function expandHome(raw: string): string {
-  const t = raw.trim();
-  return t.startsWith('~/') ? join(homedir(), t.slice(2)) : t;
-}
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -50,6 +50,7 @@ export class RunManager {
     private readonly alwaysOn?: AlwaysOnRepository,
     private readonly profiles?: RoleProfileLoader,
     private readonly bridge?: LocalBridgeServer,
+    private readonly watchdog?: TaskWatchdog,
   ) {
     this.#slots = new WorkerSlotScheduler(config.maxConcurrentWorkers, 1);
   }
@@ -125,29 +126,13 @@ export class RunManager {
       }
 
       const project = task.projectId ? this.projects.getById(task.projectId) : null;
-      const rawWorkDir =
-        task.workspaceMode.kind === 'directory'
-          ? task.workspaceMode.targetPath
-          : (project?.workspacePaths.find((w) => w.isPrimary)?.path ?? this.config.homeDir);
-      let workDir = expandHome(rawWorkDir);
-      if (!existsSync(workDir)) workDir = this.config.homeDir;
-
-      let branchName: string | null = null;
-      if (this.worktrees && task.workspaceMode.kind === 'git_worktree' && existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))) {
-        try {
-          const wt = this.worktrees.create({
-            repoPath: expandHome(task.workspaceMode.repoPath),
-            taskId: task.id,
-            runId,
-            baseBranch: task.workspaceMode.baseBranch,
-            bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
-          });
-          workDir = wt.worktreePath;
-          branchName = wt.branchName;
-        } catch {
-          // Fall back to direct directory if git worktree creation fails
-        }
-      }
+      const { workDir, branchName } = resolveRunWorkDir({
+        task,
+        project,
+        homeDir: this.config.homeDir,
+        worktrees: this.worktrees,
+        runId,
+      });
 
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const mergedGoal = instruction
@@ -168,38 +153,11 @@ export class RunManager {
             pastMessages,
             progressMarkdown,
           })
-        : {
-            context: {
-              userPreferences: '',
-              projectSummary: project ? `${project.name}: ${project.description}` : null,
-              nativeInstructionHints: [],
-              secondaryReadOnlyPaths: [],
-              taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
-              attachments: attachments ?? [],
-              upstreamDeliveries: [],
-              tokenBreakdown: { systemPrompt: 0, manualAndPinned: 0, toolsAndMcp: 0, taskAndHistory: 120, toolResults: 0, userPreferences: 0, projectSummary: 0, taskBrief: 120, upstreamDeliveries: 0, total: 120, windowSize: 128000, compactAtTokens: 108800, cacheHitRatio: 0, source: 'estimated' as const },
-            },
-            snapshotPath: null,
-          };
+        : buildFallbackAssembledContext(effectiveTask, project, attachments);
 
       const executorStateDir = join(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
-      let llmBinding: ExecutorLlmBinding | undefined;
-      if (this.settings) {
-        const stored = this.settings.getStored();
-        const active = stored.providers.find((p) => p.id === stored.activeChatProviderId && p.enabled)
-          ?? stored.providers.find((p) => p.enabled)
-          ?? stored.providers[0];
-        if (active) {
-          llmBinding = {
-            protocol: active.protocol,
-            providerName: active.name,
-            baseUrl: active.baseUrl,
-            apiKey: active.apiKey,
-            model: stored.chatModel || active.defaultModel,
-          };
-        }
-      }
+      const llmBinding = resolveExecutorLlmBinding(this.settings);
 
       const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId, task.id) : this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
@@ -259,6 +217,14 @@ export class RunManager {
       });
 
       this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
+      this.watchdog?.recordRunStarted({
+        taskId: task.id,
+        runId,
+        taskTitle: task.title,
+        executorId: execId,
+        pgid: handle.pgid,
+        phase: `执行中 (${execId})`,
+      });
       void this.#consumeEvents(task, runId, handle, allocated.release);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -305,6 +271,7 @@ export class RunManager {
       this.#activeHandles.delete(taskId);
     }
     this.#slots.release(taskId, activeRunId);
+    this.watchdog?.recordRunEnded(taskId, activeRunId);
     this.tasks.updateTaskStatus(taskId, 'cancelled');
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }
@@ -337,11 +304,13 @@ export class RunManager {
     try {
       for await (const ev of handle.events()) {
         if (ev.type === 'text_delta') {
+          this.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });
         } else if (ev.type === 'tool_start') {
           runToolSteps += 1;
           callArgs.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
           openCalls.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
+          this.watchdog?.recordRunActivity(task.id, { runId, phase: `正在运行 ${ev.toolName}${ev.argsPreview ? `: ${ev.argsPreview.slice(0, 60)}` : ''}` });
           this.sse.broadcast(
             toRunToolSseMessage({ taskId: task.id, runId, callId: ev.callId, phase: 'start', toolName: ev.toolName, argsPreview: ev.argsPreview }),
           );
@@ -362,6 +331,11 @@ export class RunManager {
         } else if (ev.type === 'tool_end') {
           const started = callArgs.get(ev.callId);
           openCalls.delete(ev.callId);
+          this.watchdog?.recordRunActivity(task.id, {
+            runId,
+            phase: `完成 ${started?.toolName ?? 'tool'} (${ev.ok ? 'ok' : 'err'})`,
+            outputChunk: ev.outputPreview,
+          });
           if (completedSteps.length < 20) {
             completedSteps.push(`${started?.toolName ?? 'tool'} (${ev.ok ? 'ok' : 'err'}): ${(started?.argsPreview ?? '').slice(0, 80)}`);
           }
@@ -386,6 +360,7 @@ export class RunManager {
           });
         } else if (ev.type === 'approval_needed') {
           const nowIso = new Date().toISOString();
+          this.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
           this.ops.createApproval({
             id: ev.approvalId,
             taskId: task.id,
@@ -485,6 +460,7 @@ export class RunManager {
     } finally {
       if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
       if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);
+      this.watchdog?.recordRunEnded(task.id, runId);
       this.bridge?.revokeCapability(runId);
       this.sleepGuard?.release();
       releasePorts();

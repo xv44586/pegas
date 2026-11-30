@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DecisionContextSchema } from './watchdog.js';
 
 export const ExecutorIdSchema = z.string().min(1);
 export type ExecutorId = z.infer<typeof ExecutorIdSchema>;
@@ -147,6 +148,36 @@ export const ApprovalActionKindSchema = z.enum([
 ]);
 export type ApprovalActionKind = z.infer<typeof ApprovalActionKindSchema>;
 
+export const ApprovalStatusSchema = z.enum(['pending', 'approved', 'rejected', 'expired']);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const ApprovalRequestSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().min(1),
+  runId: z.string().min(1),
+  actionKind: ApprovalActionKindSchema,
+  summary: z.string(),
+  payloadPreview: z.string(),
+  status: ApprovalStatusSchema,
+  resolutionNote: z.string().nullable().default(null),
+  consumedByRunId: z.string().nullable().default(null),
+  resolvedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  decisionContext: DecisionContextSchema.optional(),
+});
+export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+
 export const ArtifactDirectionSchema = z.enum(['inbound', 'outbound']);
-export const ArtifactKindSchema = z.enum(['screenshot', 'diff', 'test_output', 'file', 'report', 'audio', 'image']);
+export const ArtifactKindSchema = z.enum([
+  'screenshot',
+  'diff',
+  'test_output',
+  'file',
+  'report',
+  'audio',
+  'image',
+  'diagram',
+  'video',
+  'doc_diff',
+]);
 export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;

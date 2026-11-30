@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ApprovalActionKind, AutomationDispatchMode, ObserveAuditLog } from '@pegas/contracts';
+import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
 export interface ApprovalRecord {
@@ -14,6 +14,7 @@ export interface ApprovalRecord {
   consumedByRunId: string | null;
   resolvedAt: string | null;
   createdAt: string;
+  decisionContext?: DecisionContext;
 }
 
 export interface UsageInsert {

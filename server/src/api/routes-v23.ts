@@ -11,6 +11,7 @@ import type { DeskWatcher } from '../domain/desk-watcher.js';
 import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { SettingsService } from '../domain/settings-service.js';
+import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
@@ -22,6 +23,7 @@ import type { ProjectRepository } from '../storage/repositories/project-repo.js'
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { handleMcpHubHttp, handleTeamBusHttp } from './mcp-http.js';
 import { tryHandleDeskRoutes } from './routes-desk.js';
+import { tryHandleWatchdogRoutes } from './routes-watchdog.js';
 import type { SseHub } from './sse-hub.js';
 
 export interface V23RouteDeps {
@@ -39,6 +41,7 @@ export interface V23RouteDeps {
   tasks?: TaskRepository;
   settings?: SettingsService;
   sse?: SseHub;
+  watchdog?: TaskWatchdog;
   readJson: (req: IncomingMessage, maxBytes?: number) => Promise<unknown>;
 }
 
@@ -233,6 +236,10 @@ export async function tryHandleV23Routes(
     const items = deps.alwaysOn.listPastMessageDigests(15, taskId);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ items }));
+    return true;
+  }
+
+  if (await tryHandleWatchdogRoutes(req, res, url, { watchdog: deps.watchdog, tasks: deps.tasks })) {
     return true;
   }
 

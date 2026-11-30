@@ -5,8 +5,8 @@ import type { DeskWatcher } from '../domain/desk-watcher.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { DeskRepository } from '../storage/repositories/desk-repo.js';
 import { tryHandleV23Routes } from './routes-v23.js';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { PEGAS_VERSION, ProjectSchema, type Task } from '@pegas/contracts';
 import type { PegasConfig } from '../config.js';
 import type { BriefingService } from '../domain/briefing-service.js';
@@ -17,6 +17,7 @@ import { saveUploadedAttachment, testTelegramConnection, type UploadedAttachment
 import type { MemoryService } from '../domain/memory-service.js';
 import type { SearchAndUsageService, UsageDimension } from '../domain/search-and-usage.js';
 import type { SettingsService } from '../domain/settings-service.js';
+import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { TransactionManager } from '../storage/db.js';
@@ -24,6 +25,7 @@ import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { isAuthorized, readJson } from './http-utils.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
 import type { SseHub } from './sse-hub.js';
 
@@ -48,34 +50,7 @@ export interface ServerDeps {
   deskRepo?: DeskRepository;
   deskWatcher?: DeskWatcher;
   deskRunner?: DeskRunner;
-}
-
-function isAuthorized(req: IncomingMessage, expectedToken: string): boolean {
-  const header = req.headers.authorization ?? '';
-  const match = /^Bearer\s+(\S+)$/i.exec(header);
-  if (!match?.[1]) return false;
-  const a = Buffer.from(match[1]);
-  const b = Buffer.from(expectedToken);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-async function readJson(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += (chunk as Buffer).length;
-    if (total > maxBytes) {
-      req.destroy();
-      throw new HttpError(413, 'payload_too_large', 'Request body exceeds 1MB limit.');
-    }
-    chunks.push(chunk as Buffer);
-  }
-  if (chunks.length === 0) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-  } catch {
-    throw new HttpError(400, 'invalid_json', 'Malformed JSON body.');
-  }
+  watchdog?: TaskWatchdog;
 }
 
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
@@ -167,7 +142,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, readJson })) {
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) {
         return;
       }
 

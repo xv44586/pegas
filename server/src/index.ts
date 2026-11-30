@@ -12,6 +12,7 @@ import { PrivacyMasker } from './domain/privacy-masker.js';
 import { RoleProfileLoader } from './domain/profile-loader.js';
 import { SearchAndUsageService } from './domain/search-and-usage.js';
 import { SettingsService } from './domain/settings-service.js';
+import { TaskWatchdog } from './domain/task-watchdog.js';
 import { BuiltinAgentAdapter } from './executor/adapters/builtin-agent-adapter.js';
 import { createClaudeCodeAdapter } from './executor/adapters/claude-code-adapter.js';
 import { createCodexAdapter } from './executor/adapters/codex-adapter.js';
@@ -112,6 +113,8 @@ async function main(): Promise<void> {
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
   await bridge.start();
 
+  const watchdog = new TaskWatchdog({ tasks, sse, masker, alwaysOn, ops });
+
   const runManager = new RunManager(
     config, projects, tasks, ops, executors, sse, contextAssembler, ports, worktrees, sleepGuard, settings,
     (kind, text) => {
@@ -120,8 +123,9 @@ async function main(): Promise<void> {
       if (kind === 'approval' && tgCfg.notifyApproval) void tgBot.sendText(text, { urgent: true }).catch(() => undefined);
       if (kind === 'delivery' && tgCfg.notifyDelivery) void tgBot.sendText(text).catch(() => undefined);
     },
-    alwaysOn, profiles, bridge,
+    alwaysOn, profiles, bridge, watchdog,
   );
+  watchdog.start();
   bridge.setHandlers({
     onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
@@ -206,11 +210,12 @@ async function main(): Promise<void> {
   );
   deskWatcher.start();
 
-  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });
+  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog });
   await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
   const shutdown = async () => {
+    watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();

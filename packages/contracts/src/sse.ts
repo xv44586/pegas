@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TaskLivenessSnapshotSchema } from './watchdog.js';
 
 export const ToolCategorySchema = z.enum([
   'read',
@@ -86,6 +87,10 @@ export const SseMessageSchema = z.discriminatedUnion('type', [
     progress: z.number().min(0).max(100).optional(),
     structured: ToolStructuredResultSchema.optional(),
     exitCode: z.number().int().nullable().optional(),
+  }),
+  z.object({
+    type: z.literal('run_liveness'),
+    snapshot: TaskLivenessSnapshotSchema,
   }),
 ]);
 export type SseMessage = z.infer<typeof SseMessageSchema>;
