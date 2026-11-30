@@ -11,10 +11,20 @@ export const GuardedActionCategorySchema = z.enum([
   'git_merge',
   'external_network_write',
   'external_mcp_write',
+  'persistent_state_write',
   'cross_workspace_access',
   'install_capability',
   'system_change',
 ]);
+
+export const LastingWriteKindSchema = z.enum(['memory', 'schedule', 'desk', 'profile']);
+
+export const ActionTaintContextSchema = z.object({
+  observedExternalContent: z.boolean().default(false),
+  outsideOnlyTargets: z.array(z.string()).default([]),
+  lastingWriteKind: LastingWriteKindSchema.optional(),
+  ownerIntentDigest: z.string().optional(),
+});
 
 export const PermissionPolicyConfigSchema = z.object({
   mode: z.enum(['read_only', 'ask', 'workspace_auto']).default('ask'),
@@ -49,6 +59,8 @@ export const CredentialProxyRouteSchema = z.object({
 
 export type ActionPolicy = z.infer<typeof ActionPolicySchema>;
 export type GuardedActionCategory = z.infer<typeof GuardedActionCategorySchema>;
+export type LastingWriteKind = z.infer<typeof LastingWriteKindSchema>;
+export type ActionTaintContext = z.infer<typeof ActionTaintContextSchema>;
 export type PermissionPolicyConfig = z.infer<typeof PermissionPolicyConfigSchema>;
 export type ClassifierVerdict = z.infer<typeof ClassifierVerdictSchema>;
 export type CredentialProxyRoute = z.infer<typeof CredentialProxyRouteSchema>;

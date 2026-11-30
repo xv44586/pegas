@@ -396,6 +396,7 @@ export class RunManager {
             status: 'pending',
             createdAt: nowIso,
           });
+          this.ops.appendAudit({ taskId: task.id, runId, entryType: 'approval_requested', summary: ev.summary.slice(0, 300), detail: { approvalId: ev.approvalId, actionKind: ev.actionKind, circuitTripped: Boolean(ev.circuitTripped) } });
           this.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
           this.tasks.updateTaskStatus(task.id, 'waiting_approval');
           writeProgressCheckpoint(this.config.artifactsDir, {
