@@ -673,13 +673,13 @@
           status: 'running', // running | stalled | needs_approval | needs_answer | review_ready | done
           stepText: '正在扫描 docs/ 与 packages/contracts 交叉引用 (14/22)...',
           branch: 'worktree/arch-index',
-          liveness: { health: 'healthy', elapsedSec: 104, lastActivityAgoSec: 6, lastChecked: '12 秒前', pgidAlive: true, tail: '[pi] parsed docs/ARCHITECTURE.md (378 lines)\n[pi] analyzing packages/contracts/src/domain.ts...\n[watchdog] 进程存活 · 输出正常 · Router 判定 silent（静默刷新状态）' },
+          liveness: { health: 'healthy', elapsedSec: 104, lastActivityAgoSec: 6, lastChecked: '12 秒前', pgidAlive: true, tail: '[pi] parsed docs/architecture.md (378 lines)\n[pi] analyzing packages/contracts/src/domain.ts...\n[watchdog] 进程存活 · 输出正常 · Router 判定 silent（静默刷新状态）' },
           history: [
             { at: '11:04', actor: '你', kind: 'origin', text: '把仓库里的设计文档和 contracts 依赖关系顺手扫一遍，整理一份图谱。' },
             { at: '11:04', actor: 'Router', kind: 'system', text: '自动归属项目 pegas，分配执行器 pi（使用常规槽位 1/3）。' },
             { at: '11:05', actor: 'Watchdog', kind: 'watchdog', text: '第 1 次定期巡检：进程存活，过去 60s 产生 14 次文件读取 · Router 判定 silent 不打扰对话流。' },
           ],
-          sources: ['docs/ARCHITECTURE.md', 'packages/contracts/src/domain.ts', '~/.pegas/memory/pinned.md', 'docs/UI-UX-DESIGN.md'],
+          sources: ['docs/architecture.md', 'packages/contracts/src/domain.ts', '~/.pegas/memory/pinned.md', 'docs/ui-ux-design.md'],
           plan: [
             { id: 'l1', label: '检索项目记忆与架构入口文档', status: 'done', duration: '0.8s', detail: 'search_memory("architecture") · 命中 3 条常驻约束' },
             { id: 'l2', label: '交叉索引 contracts 契约依赖', status: 'running', duration: '进行中', detail: 'read_file("packages/contracts/src/domain.ts") · 14/22' },

@@ -94,12 +94,12 @@ pnpm upgrade          # 执行安全升级（drain + 构建 + SQLite 备份 + �
 
 - [AGENTS.md](./AGENTS.md) — 开发流程规范、Worktree 隔离与交付门禁
 - [LESSONS.md](./LESSONS.md) — 工程踩坑记录与守卫规则
-- [docs/FEATUREMAP.md](./docs/FEATUREMAP.md) — 功能全景与实现状态（唯一真相）
+- [docs/feature-map.md](./docs/feature-map.md) — 功能全景与实现状态（唯一真相）
 - [docs/engineering-todo.md](./docs/engineering-todo.md) — 候选工程规则与待建门禁
-- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Pegas v2 总体架构设计
-- [docs/ROUTER-MEMORY-DESIGN.md](./docs/ROUTER-MEMORY-DESIGN.md) — 路由器与记忆系统设计
-- [docs/ALWAYS-ON-PRIMITIVES.md](./docs/ALWAYS-ON-PRIMITIVES.md) — Always-On 原语与 Park-and-Resume 设计
-- [docs/DESK-MECHANISM-DESIGN.md](./docs/DESK-MECHANISM-DESIGN.md) — 书桌（Desk）机制设计
-- [docs/WORKER-PROFILE-MCP.md](./docs/WORKER-PROFILE-MCP.md) — 文件化 Role Profile 与 MCP Hub 设计
-- [docs/UI-UX-DESIGN.md](./docs/UI-UX-DESIGN.md) — Web UI/UX 交互规范
-- [docs/DESKTOP-CLIENT-GUIDE.md](./docs/DESKTOP-CLIENT-GUIDE.md) — 桌面客户端架构选型与落地指南
+- [docs/architecture.md](./docs/architecture.md) — Pegas v2 总体架构设计
+- [docs/router-memory-design.md](./docs/router-memory-design.md) — 路由器与记忆系统设计
+- [docs/always-on-primitives.md](./docs/always-on-primitives.md) — Always-On 原语与 Park-and-Resume 设计
+- [docs/desk-mechanism-design.md](./docs/desk-mechanism-design.md) — 书桌（Desk）机制设计
+- [docs/worker-profile-mcp.md](./docs/worker-profile-mcp.md) — 文件化 Role Profile 与 MCP Hub 设计
+- [docs/ui-ux-design.md](./docs/ui-ux-design.md) — Web UI/UX 交互规范
+- [docs/desktop-client-guide.md](./docs/desktop-client-guide.md) — 桌面客户端架构选型与落地指南

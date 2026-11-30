@@ -1,7 +1,7 @@
 # Pegas v2 Feature Map（功能全景与实现状态）
 
 > 更新日期：2026-11-30  
-> 唯一主文档入口：`docs/ARCHITECTURE.md`（v2.5 融合定稿版）、`docs/ROUTER-MEMORY-DESIGN.md`、`docs/DESK-MECHANISM-DESIGN.md`、`docs/UI-UX-DESIGN.md`  
+> 唯一主文档入口：`docs/architecture.md`（v2.5 融合定稿版）、`docs/router-memory-design.md`、`docs/desk-mechanism-design.md`、`docs/ui-ux-design.md`  
 > 状态定义（按 `AGENTS.md` 第 5.3 节如实标记，存在关键缺口或缺少必要交互入口时不得标为 `Usable`）：
 > - `Scaffold`：仅有设计、契约、目录或表结构骨架，尚未形成主链路闭环
 > - `Partial`：核心后端或局部能力已实现，但存在明显未接线项、缺少关键 UI/配置入口或待重构
@@ -60,7 +60,7 @@
 
 ---
 
-## 5. Web UI/UX 与交互体验（详见 `docs/UI-UX-DESIGN.md`）
+## 5. Web UI/UX 与交互体验（详见 `docs/ui-ux-design.md`）
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
@@ -71,7 +71,7 @@
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠与单卡快捷重跑 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」 | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
-| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Scaffold` | `docs/UI-UX-DESIGN.md` 与原创可交互原型 `docs/assets/ui-ux-v4-prototype.html` 已定稿（Tactile Studio 视觉体系、可折叠极简侧栏、顶部灵动胶囊、3 秒决策卡、单事完整档案、宏观事项全景图 + 微观单事因果图、Run & Plan Card、结构化 Tool Call 折叠器、5 类视觉证据与三档主题） | — | 按 `docs/UI-UX-DESIGN.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
+| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Scaffold` | `docs/ui-ux-design.md` 与原创可交互原型 `docs/assets/ui-ux-v4-prototype.html` 已定稿（Tactile Studio 视觉体系、可折叠极简侧栏、顶部灵动胶囊、3 秒决策卡、单事完整档案、宏观事项全景图 + 微观单事因果图、Run & Plan Card、结构化 Tool Call 折叠器、5 类视觉证据与三档主题） | — | 按 `docs/ui-ux-design.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
 
 ---
 
@@ -82,7 +82,7 @@
 | `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Partial` | 后端 `TelegramBotChannel` 已实现，但目前仅支持 `.env` 配置，无设置页 UI | `test/m2-telegram-and-ops.test.ts` | 设置页新增「Telegram 接入」卡片与热启停 |
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `briefing-service.ts` + `scheduler.ts` 已落地 | `test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
-| `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、同级单容器 `../pegas-workspace/`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与文档单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 后续补齐 `pnpm smoke` 与 CI 工作流（见 `docs/engineering-todo.md`） |
+| `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 后续补齐 `pnpm smoke` 与 CI 工作流（见 `docs/engineering-todo.md`） |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Scaffold` | 已完成架构增补与任务单 `docs/tasks/eng-06-ratchets-governance.md`（待建 `scripts/checks/ratchets.mjs` 与首批基线） | — | 按任务单实现纯 Node 棘轮引擎、首批规则并接入 `test/architecture-guard.test.ts` |
 
 ---
@@ -97,8 +97,8 @@
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
 | `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 熔断） | `Usable` | `BuiltinAgentAdapter` 完整处理 `allow`/`deny`/`block_retry`/`park_for_approval` 并落库 `auto_guard_circuit` | `test/v23-always-on-and-security.test.ts` | 演进确定性污点追踪（`outsideOnlyTargets`）与持久化写防投毒 Rubric（见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）；后续扩展外部 CLI Hook 拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
-| `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 5 节已定稿（`TaskLivenessSnapshot`、60s 轻量探针、Router `silent`/`ambient_update`/`escalate_stalled` 门控与三处前端实时状态入口） | — | 在 `packages/contracts` 与 `server/src/` 实现 `TaskWatchdog`、SSE `run_liveness` 与单测，并接线前端实时状态视图 |
-| `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 4.3 节已定稿（单点击赞/踩、1 行失败归因标签、关联 `runId`/`routerTrace`/`contextSnapshotPath` 与简报复盘出口） | — | 在 SQLite 新增 `run_feedback` 表与 `/v1/runs/:id/feedback`、`/v1/ops/feedback` 接口，并在前端回复/交付卡接入内联反馈条 |
+| `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Scaffold` | `docs/ui-ux-design.md` 第 5 节已定稿（`TaskLivenessSnapshot`、60s 轻量探针、Router `silent`/`ambient_update`/`escalate_stalled` 门控与三处前端实时状态入口） | — | 在 `packages/contracts` 与 `server/src/` 实现 `TaskWatchdog`、SSE `run_liveness` 与单测，并接线前端实时状态视图 |
+| `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Scaffold` | `docs/ui-ux-design.md` 第 4.3 节已定稿（单点击赞/踩、1 行失败归因标签、关联 `runId`/`routerTrace`/`contextSnapshotPath` 与简报复盘出口） | — | 在 SQLite 新增 `run_feedback` 表与 `/v1/runs/:id/feedback`、`/v1/ops/feedback` 接口，并在前端回复/交付卡接入内联反馈条 |
 
 ---
 

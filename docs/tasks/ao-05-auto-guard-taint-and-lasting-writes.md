@@ -2,7 +2,7 @@
 
 - **Feature ID**: `AO-05`（演进升级，复用既有四层 `AutoGuardPipeline` ID）
 - **规划实施分支**: `feat/ao-05-auto-guard-taint-and-lasting-writes`
-- **规划隔离 Worktree**: `../pegas-workspace/worktrees/ao-05-auto-guard-taint-and-lasting-writes`
+- **规划隔离 Worktree**: `../worktrees/ao-05-auto-guard-taint-and-lasting-writes`
 - **基线 Commit**: `b79e2b0`
 - **变更分级**: `High-Risk`（涉及权限策略、Prompt Injection 防线与审批挂起主链路）
 - **创建日期**: `2026-11-30`
@@ -44,7 +44,7 @@
 
 ## 非目标
 
-- 不引入通用 HTTPS MITM 代理或流量抓包解密（遵守 `docs/ARCHITECTURE.md §1.3`）。
+- 不引入通用 HTTPS MITM 代理或流量抓包解密（遵守 `docs/architecture.md §1.3`）。
 - 不为已自带 Auto Mode 的外部 CLI 执行器（如 `claude_code`）叠加双层内部工具拦截；外部 CLI 仍由 Pegas 守住 MCP Hub、Credential Proxy、主进程 Git 与宿主机沙箱外围边界。
 - 不实现支付卡/结账页 DOM 拦截或消费金额上限。
 - 不新增 SQLite 数据库表或 Migration。

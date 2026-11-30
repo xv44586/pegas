@@ -54,7 +54,7 @@ export class ContextAssembler {
 
       for (const ws of params.project.workspacePaths) {
         if (!ws.isPrimary) secondaryReadOnlyPaths.push(ws.path);
-        for (const hint of ['README.md', 'AGENTS.md', 'docs/ARCHITECTURE.md']) {
+        for (const hint of ['README.md', 'AGENTS.md', 'docs/architecture.md']) {
           const full = join(ws.path, hint);
           if (existsSync(full)) nativeInstructionHints.push(full);
         }

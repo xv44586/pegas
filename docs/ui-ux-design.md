@@ -1,7 +1,7 @@
 # Pegas 产品交互与 UI/UX 架构规范（Task-First 心流版）
 
 > 状态：Approved Design Spec（2026-11-30 定稿，取代旧版 v2.3 讨论稿）  
-> 对齐主架构：`docs/ARCHITECTURE.md`（v2.5）与 `packages/contracts/src/domain.ts`  
+> 对齐主架构：`docs/architecture.md`（v2.5）与 `packages/contracts/src/domain.ts`  
 > 可交互视觉与动效基准原型：`docs/assets/ui-ux-v4-prototype.html`（100% Pegas 原创实现，可直接用静态 HTTP 或浏览器打开体验全部交互细节）  
 > 核心原则：**以 `Task` 为唯一一等公民 · 零归类心智负担 · 3 秒决策上下文 · 视觉优先于文字 · 双层级因果图谱 · Watchdog 实时可观测 · Run 级 Harness 评测闭环**
 
@@ -221,4 +221,4 @@ flowchart LR
 | **Studio Light Tokens** | `--bg: #F4F4F5`、`--bg-surface: #FFFFFF`、`--bg-soft: #F1F1F3`、`--ink: #18181B`、`--ink-2: #52525B`、`--ink-3: #71717A`、`--brand: #1E6AF1`、`--ok: #12A150`、`--warn: #C27803`、`--danger: #E5484D` |
 | **Studio Dark Tokens** | `--bg: #1A1A1A`、`--bg-surface: #292929`、`--bg-soft: #1F1F1F`、`--ink: #F4F4F5`、`--ink-2: #B4B4BC`、`--ink-3: #85858E`、`--brand: #4C8DFF` |
 | **契约与测试兼容红线** | 1. 保留 `web/src/components/tool-trace/tool-meta.ts` 中的 `classifyTool` 导出（`test/ui-tool-and-artifact-contracts.test.ts` 直接导入）<br>2. `web/src/` 严禁引用已废弃 `.costUsd`，必须用 `.estimatedCostUsd`（`lesson-guard` 强校验）<br>3. `packages/contracts/src/` 与 `server/src/` 单文件严禁超过 500 行（`architecture-guard` 强校验）<br>4. 严禁修改 `web/tsconfig.json` 的 `moduleResolution: "Bundler"` 与 `vite/client` 类型（`LESSON-06`） |
-| **工程纪律（`AGENTS.md`）** | 必须在 `../pegas-workspace/worktrees/<feature-id>-<slug>` 独立 worktree 开发；非桌面端任务禁止在 worktree 安装 `desktop/` 依赖；每个阶段完成前必须通过 `pnpm check` 并更新 `docs/FEATUREMAP.md` |
+| **工程纪律（`AGENTS.md`）** | 必须在 `../worktrees/<feature-id>-<slug>` 独立 worktree 开发；非桌面端任务禁止在 worktree 安装 `desktop/` 依赖；每个阶段完成前必须通过 `pnpm check` 并更新 `docs/feature-map.md` |

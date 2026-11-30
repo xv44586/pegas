@@ -372,7 +372,7 @@ pegas-v2/
 
 # **10\. 书桌（Desk）机制与 P2 单进程 Electron 桌面端**
 
-完整设计详见 `docs/DESK-MECHANISM-DESIGN.md` 与 `docs/DESKTOP-CLIENT-GUIDE.md`，与 v2.5 调度与风控体系融合规范如下：
+完整设计详见 `docs/desk-mechanism-design.md` 与 `docs/desktop-client-guide.md`，与 v2.5 调度与风控体系融合规范如下：
 
 * **目录即规则队列（`DESK.md` 只读）**：SQLite `desks` 表将本地目录与静态 Role Profile 绑定；`DeskWatcher` 仅扫描根目录与一级子目录，跳过隐藏目录、`_out/`、`node_modules` 与符号链接；无变化且非 `in_progress`/`interrupted` 时 **0 Token 硬短路**。
 * **`dispatch_mode` 三档试跑融合（v2.5）**：书桌与定时规则统一支持 `off` / `observe` / `auto`；新建规则默认 `observe`（扫描命中后仅写 `observe_audit_logs` `"would accept"` 审计记录、不拉起 Worker），确认准确率后一键切换为 `auto` 执行。

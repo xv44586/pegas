@@ -73,14 +73,33 @@ describe('LESSONS.md Automated Lint & Regression Guardrails', () => {
     expect(clean).toContain('结论：已检查完成');
   });
 
-  it('enforces canonical repository governance & design docs without root duplicates or in-repo research dumps', () => {
+  it('enforces canonical repository governance & design docs in lowercase kebab-case without duplicates or in-repo research dumps', () => {
     expect(existsSync('AGENTS.md')).toBe(true);
     expect(existsSync('LESSONS.md')).toBe(true);
-    expect(existsSync('docs/ARCHITECTURE.md')).toBe(true);
-    expect(existsSync('docs/ROUTER-MEMORY-DESIGN.md')).toBe(true);
-    expect(existsSync('docs/FEATUREMAP.md')).toBe(true);
-    expect(existsSync('docs/UI-UX-DESIGN.md')).toBe(true);
-    expect(existsSync('docs/engineering-todo.md')).toBe(true);
+
+    const docFiles = readdirSync('docs');
+    const taskFiles = readdirSync('docs/tasks');
+    for (const required of [
+      'always-on-primitives.md',
+      'architecture.md',
+      'desk-mechanism-design.md',
+      'desktop-client-guide.md',
+      'engineering-todo.md',
+      'feature-map.md',
+      'router-memory-design.md',
+      'ui-ux-design.md',
+      'worker-profile-mcp.md',
+    ]) {
+      expect(docFiles, `Missing canonical doc docs/${required}`).toContain(required);
+    }
+
+    // All markdown files under docs/ and docs/tasks/ must use lowercase kebab-case
+    for (const name of docFiles.filter((f) => f.endsWith('.md'))) {
+      expect(/^[a-z0-9-]+\.md$/.test(name), `docs/${name} must use lowercase kebab-case naming`).toBe(true);
+    }
+    for (const name of taskFiles.filter((f) => f.endsWith('.md'))) {
+      expect(/^[a-z0-9-]+\.md$/.test(name), `docs/tasks/${name} must use lowercase kebab-case naming`).toBe(true);
+    }
 
     // Prevent duplicated root master docs from drifting away from docs/
     for (const duplicate of [
@@ -92,9 +111,8 @@ describe('LESSONS.md Automated Lint & Regression Guardrails', () => {
       expect(existsSync(duplicate), `Duplicate root doc ${duplicate} must not exist; keep single source in docs/`).toBe(false);
     }
 
-    // Research dumps belong in ../pegas-workspace/research/<topic>/, not docs/
-    const docFiles = readdirSync('docs');
+    // Research dumps belong in ../research/<topic>/, not docs/
     const strayResearch = docFiles.filter((name) => /research/i.test(name));
-    expect(strayResearch, `Research files must be kept in ../pegas-workspace/research/, found: ${strayResearch.join(', ')}`).toEqual([]);
+    expect(strayResearch, `Research files must be kept in ../research/, found: ${strayResearch.join(', ')}`).toEqual([]);
   });
 });

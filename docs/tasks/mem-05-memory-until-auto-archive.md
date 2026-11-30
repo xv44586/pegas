@@ -1,8 +1,8 @@
 # Task Brief: `MEM-05` 时效记忆（`until` / `expires_at`）与过期自动归档
 
-- **Feature ID**: `MEM-05`（新增能力，登记于 `docs/FEATUREMAP.md` 第 3 节）
+- **Feature ID**: `MEM-05`（新增能力，登记于 `docs/feature-map.md` 第 3 节）
 - **规划实施分支**: `feat/mem-05-memory-until-auto-archive`
-- **规划隔离 Worktree**: `../pegas-workspace/worktrees/mem-05-memory-until-auto-archive`
+- **规划隔离 Worktree**: `../worktrees/mem-05-memory-until-auto-archive`
 - **基线 Commit**: `b79e2b0`
 - **变更分级**: `High-Risk`（涉及 SQLite Migration `006_memory_expiry.sql`、FTS5 索引同步与 `pinned.md` 原子重渲染）
 - **创建日期**: `2026-11-30`
@@ -44,7 +44,7 @@
 
 - 不支持需要 LLM 周期性判断的自然语言事件型过期条件（如「等某项目上线后再过期」——避免后台静默消耗 Token）。
 - 不自动物理删除已过期记忆原文（统一保留 `status = 'archived'` 供审计与查阅）。
-- 不引入向量数据库或后台全自动记忆蒸馏（遵守 `docs/ARCHITECTURE.md §1.3`）。
+- 不引入向量数据库或后台全自动记忆蒸馏（遵守 `docs/architecture.md §1.3`）。
 - 不在本 Feature 内大改 Web 设置页记忆编辑器的完整 UI 布局（先保证 API 与底层契约透出，前端展示增量迭代）。
 
 ## 数据、权限与架构边界

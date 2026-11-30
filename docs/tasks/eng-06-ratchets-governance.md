@@ -1,8 +1,8 @@
 # Task Brief: `ENG-06` 工程棘轮门禁（Ratchets）基线系统
 
-- **Feature ID**: `ENG-06`（新增工程门禁能力，登记于 `docs/FEATUREMAP.md` 第 6 节与 `docs/engineering-todo.md`）
+- **Feature ID**: `ENG-06`（新增工程门禁能力，登记于 `docs/feature-map.md` 第 6 节与 `docs/engineering-todo.md`）
 - **规划实施分支**: `feat/eng-06-ratchets-governance`
-- **规划隔离 Worktree**: `../pegas-workspace/worktrees/eng-06-ratchets-governance`
+- **规划隔离 Worktree**: `../worktrees/eng-06-ratchets-governance`
 - **基线 Commit**: `b79e2b0`
 - **变更分级**: `Standard`
 - **创建日期**: `2026-11-30`
@@ -27,7 +27,7 @@
    - `no-explicit-any.mjs`：覆盖 `packages/contracts/src`、`server/src`、`web/src`，拦截新增 `: any` / `as any` / `<any>`（`message` 引导改用 Zod 契约或 `unknown` + 窄化）；
    - `no-ts-suppress.mjs`：覆盖 `packages/contracts/src`、`server/src`、`web/src`，拦截新增 `@ts-ignore` / `@ts-nocheck` / `@ts-expect-error`；
    - `no-silent-catch.mjs`：覆盖 `server/src`，拦截新增空吞错 `.catch(() => {})` / `catch {}`（未显式说明忽略原因）；
-   - `web-file-lines.mjs`：覆盖 `web/src/**/*.{ts,tsx}`，按 `docs/ARCHITECTURE.md §8` 将 400 行前端单文件软上限纳入棘轮（历史超长页面冻结只降不升，新页面/组件强制 ≤ 400 行）；
+   - `web-file-lines.mjs`：覆盖 `web/src/**/*.{ts,tsx}`，按 `docs/architecture.md §8` 将 400 行前端单文件软上限纳入棘轮（历史超长页面冻结只降不升，新页面/组件强制 ≤ 400 行）；
    - 为上述有历史存量的规则通过 `--freeze` 生成真实、经核验的 `.baseline.json`（零存量规则不生成空基线文件）。
 3. **主门禁与脚本接线**：
    - 在 `test/architecture-guard.test.ts` 新增测试用例调用 `runRatchetsCheck()`，确保每次 `pnpm check` 自动执行全量棘轮校验；
