@@ -15,8 +15,8 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配 | `test/router-stage0.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
-| `RT-02` | Stage 1 Pure Router（多轮历史 + 项目归属 + 置信度门控） | `Usable` | `server/src/domain/router-service.ts` 已接入最新 12 条时间线与项目继承 | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 持续优化短追问自动继承上下文 |
-| `RT-03` | Router Prompt 透明透视（查看 System/User Prompt 与 JSON 决策） | `Usable` | 落库 `metadata.routerTrace`，对话页可折叠展开查看 | `test/api-server-and-sse.test.ts` | 视觉升级为更轻量的结构化徽章与抽屉视图 |
+| `RT-02` | Stage 1 Pure Router（多轮历史 + 近期任务续跑 + 置信度门控） | `Usable` | `server/src/domain/router-service.ts` + `server/src/api/routes-messages.ts` 注入项目路径、活跃与近期任务交付摘要，支持 `continue_task` 续跑/重开/路径更新与 `upstreamDeliveries` 继承 | `test/router-followup-and-trace.test.ts`、`test/lesson-guard.test.ts` | 持续优化跨项目隐式指代消歧 |
+| `RT-03` | Router Prompt 透明透视（完整 System/User Prompt、原始响应、解析异常与覆写诊断） | `Usable` | 落库完整 `metadata.routerTrace`（含 `finalAction`/`overriddenBy`/`parseError`/`model`/`latencyMs`），对话页 `RouterTracePanel` 展开可查看并一键复制完整日志 | `test/router-followup-and-trace.test.ts`、`test/api-server-and-sse.test.ts` | — |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
 | `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
 | `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Partial` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端完整附件/拖拽/`Cmd+V` 体验待补齐 | `test/audit-regressions.test.ts` | 完善输入框附件按钮/拖拽/粘贴全链路验证 |

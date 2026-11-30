@@ -80,3 +80,7 @@
 - **问题 1（Router 误判进 Chat）**：用户发送「pegas-v2的用量统计里，项目维度里我想增加项目名称…」并附带截图时，因未输入 `@` 前缀且 `actionableRe` 缺少「增加/合并/优化/展示」等需求动词，被误判进入只读 `chat`。
 - **问题 2（失败任务最后工具卡 `执行中` 且无法展开日志）**：第 30 个工具触发单 Run 步数上限后，`RunManager` 直接 `cancel + finishRun('failed') + return`，未给在途工具补发 `phase='end'` 失败 SSE 事件，前端 `RunToolTrace` 因此长期显示 `执行中` 且点击无输出。
 - **防护**：`runStage0Router()` 新增 `matchMentionedProject()` 隐式项目匹配，强化 `STATIC_ROUTER_PROMPT` 与 `actionableRe`；`RunManager` 维护 `openCalls` 并在预算熔断/失败/异常时统一补发 `exitCode=1` 的 `run_tool(end)` 事件，同时 `RunToolTrace` 根据 `runStatus` 兜底渲染中止态并展示失败日志；默认 `maxRunToolSteps` 提升至 60。
+
+## LESSON-14: Router Prompt 枚举与 Zod Schema 漂移 + 仅注入 `activeTasks` 导致任务追问断链（Seen: 2026-11-30）
+- **现象**：`STATIC_ROUTER_PROMPT` 写了 Schema 中不存在的 `reopen_delivery` / `spawn_followup` 枚举值，且 `/v1/messages` 仅向 Router 传入 `listActiveTasks()`（不含刚完成的任务）、`continue_task` 仅调 `steer()` 不重开、`mode=task` 强行新建孤立 Task，导致用户补充仓库路径等跟进信息时先被误判为 `route_to_chat`、点击「转为后台任务」又新建无上下文的新 Task。
+- **防护**：`test/lesson-guard.test.ts` 永久校验 `STATIC_ROUTER_PROMPT` 中所有 `subAction` 与 `RouterDecisionSchema` 100% 一致；Router 注入 `Active & Recent Tasks`（含最近交付摘要与项目路径），`routes-messages.ts` 完整支持 `continue_task` 重开与目录更新、`RunManager` 注入上轮交付到 `upstreamDeliveries`，前端 `RouterTracePanel` 展示完整 System/User Prompt、Raw Response、解析错误与覆写原因。

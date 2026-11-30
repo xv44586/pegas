@@ -70,6 +70,7 @@ export function buildFallbackAssembledContext(
   effectiveTask: Task,
   project: Project | null,
   attachments?: AssembledContext['attachments'],
+  upstreamDeliveries?: AssembledContext['upstreamDeliveries'],
 ): { context: AssembledContext; snapshotPath: string | null } {
   return {
     context: {
@@ -79,7 +80,7 @@ export function buildFallbackAssembledContext(
       secondaryReadOnlyPaths: [],
       taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
       attachments: attachments ?? [],
-      upstreamDeliveries: [],
+      upstreamDeliveries: upstreamDeliveries ?? [],
       tokenBreakdown: {
         systemPrompt: 0,
         manualAndPinned: 0,

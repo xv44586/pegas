@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RouterDecisionSchema } from '../packages/contracts/src/index.js';
+import { STATIC_ROUTER_PROMPT } from '../server/src/domain/router-service.js';
 import { sanitizeDeliverySummary } from '../server/src/executor/adapters/builtin-agent-adapter.js';
 
 function walk(dir: string): string[] {
@@ -45,6 +46,23 @@ describe('LESSONS.md Automated Lint & Regression Guardrails', () => {
       expect(parsed.data.workspaceHint.kind).toBe('none');
       expect(parsed.data.workerProfile).toBe('general');
       expect(parsed.data.executionMode).toBe('standard');
+    }
+  });
+
+  it('LESSON-14: every continue_task subAction documented in STATIC_ROUTER_PROMPT is accepted by RouterDecisionSchema', () => {
+    const m = /"subAction":"([^"]+)"/.exec(STATIC_ROUTER_PROMPT);
+    expect(m?.[1]).toBeTruthy();
+    const promptSubActions = m![1]!.split('|');
+    expect(promptSubActions.length).toBeGreaterThanOrEqual(4);
+    for (const subAction of promptSubActions) {
+      const parsed = RouterDecisionSchema.safeParse({
+        action: 'continue_task',
+        taskId: 'task-1',
+        subAction,
+        instruction: '继续执行',
+        confidence: 0.9,
+      });
+      expect(parsed.success, `STATIC_ROUTER_PROMPT subAction "${subAction}" rejected by RouterDecisionSchema`).toBe(true);
     }
   });
 

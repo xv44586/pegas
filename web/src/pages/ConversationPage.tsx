@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, ArrowRight, RotateCcw, Sparkles, AlertTriangle } from 'lucide-react';
+import { ArrowRight, RotateCcw, Sparkles, AlertTriangle } from 'lucide-react';
 import type { DecisionContext, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   pegasApi,
@@ -11,6 +11,7 @@ import {
 import { ComposerBar } from '../components/ComposerBar.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
+import { RouterTracePanel, type RouterTraceData } from '../components/studio/RouterTracePanel.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
 import { RunPlanCard } from '../components/studio/RunPlanCard.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
@@ -38,14 +39,6 @@ interface OptimisticMsg {
   attachments: UploadedAttachment[];
   status: 'sending' | 'error';
   error?: string;
-}
-
-interface RouterTraceData {
-  stage: number | string;
-  systemPrompt: string;
-  userPrompt: string;
-  rawResponse: string;
-  decision?: { action?: string; confidence?: number };
 }
 
 type FeedItem =
@@ -87,7 +80,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const [draft, setDraftState] = useState(loadDraft);
   const [optimistic, setOptimistic] = useState<OptimisticMsg[]>([]);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const setDraft = (v: string) => {
@@ -198,6 +190,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             const ev = item.ev;
             const meta = (ev.metadata ?? {}) as {
               routerTrace?: RouterTraceData;
+              routedTo?: string;
               sourceUserText?: string;
               attachments?: UploadedAttachment[];
               decisionContext?: DecisionContext;
@@ -219,25 +212,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       </div>
                     )}
                   </div>
-                  {meta.routerTrace && (
-                    <div className="max-w-[88%] w-full flex flex-col items-end">
-                      <button
-                        type="button"
-                        onClick={() => setOpenTraceIds((p) => ({ ...p, [ev.id]: !p[ev.id] }))}
-                        className="inline-flex items-center gap-1 t-sm hover:underline"
-                        style={{ color: 'var(--ink-3)' }}
-                      >
-                        {openTraceIds[ev.id] ? <ChevronDown size={13} strokeWidth={1.6} /> : <ChevronRight size={13} strokeWidth={1.6} />}
-                        <span>Router 透视 · {meta.routerTrace.decision?.action ?? 'auto'}</span>
-                      </button>
-                      {openTraceIds[ev.id] && (
-                        <div className="w-full mt-1.5 p-3.5 rounded-[14px] t-mono t-sm space-y-2" style={{ background: 'var(--code-bg)', color: 'var(--code-fg)' }}>
-                          <div className="opacity-70">Stage {String(meta.routerTrace.stage)} · Raw Decision</div>
-                          <pre className="whitespace-pre-wrap break-words m-0 max-h-40 overflow-y-auto">{meta.routerTrace.rawResponse}</pre>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {meta.routerTrace && <RouterTracePanel trace={meta.routerTrace} routedTo={meta.routedTo} />}
                 </div>
               );
             }

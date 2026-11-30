@@ -81,6 +81,20 @@ export class TaskRepository {
     this.tx.db.prepare('UPDATE tasks SET executor_id = ?, updated_at = ? WHERE id = ?').run(executorId, new Date().toISOString(), taskId);
   }
 
+  updateTaskWorkspace(taskId: string, patch: { projectId?: string | null; workspaceMode?: Task['workspaceMode'] }): void {
+    const now = new Date().toISOString();
+    this.tx.run(() => {
+      if (patch.projectId !== undefined) {
+        this.tx.db.prepare('UPDATE tasks SET project_id = ?, updated_at = ? WHERE id = ?').run(patch.projectId, now, taskId);
+      }
+      if (patch.workspaceMode !== undefined) {
+        this.tx.db
+          .prepare('UPDATE tasks SET workspace_mode_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(patch.workspaceMode), now, taskId);
+      }
+    });
+  }
+
   markTaskMerged(taskId: string): void {
     const now = new Date().toISOString();
     this.tx.db.prepare('UPDATE tasks SET merged_at = ?, updated_at = ? WHERE id = ?').run(now, now, taskId);

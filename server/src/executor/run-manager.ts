@@ -142,6 +142,30 @@ export class RunManager {
       const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
       const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
       const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
+      const upstreamDeliveries: AssembledContext['upstreamDeliveries'] = [];
+      for (const upId of task.upstreamTaskIds ?? []) {
+        const upTask = this.tasks.getTask(upId);
+        const upRun = this.tasks.listRunsByTask(upId).find((r) => Boolean(r.summary));
+        if (upTask && upRun?.summary) {
+          upstreamDeliveries.push({
+            taskId: upId,
+            title: upTask.title,
+            summary: upRun.summary.slice(0, 1200),
+            artifactPaths: this.tasks.listArtifactsByTask(upId).map((a) => a.filePath),
+          });
+        }
+      }
+      if (task.reopenedCount > 0) {
+        const prevRun = this.tasks.listRunsByTask(task.id).find((r) => r.id !== runId && (r.summary || r.errorMessage));
+        if (prevRun) {
+          upstreamDeliveries.push({
+            taskId: task.id,
+            title: `上轮执行结果 (${prevRun.id})`,
+            summary: (prevRun.summary ?? prevRun.errorMessage ?? '').slice(0, 1200),
+            artifactPaths: this.tasks.listArtifactsByTask(task.id).map((a) => a.filePath),
+          });
+        }
+      }
 
       const assembled = this.contextAssembler
         ? this.contextAssembler.assembleAndFreeze({
@@ -149,11 +173,12 @@ export class RunManager {
             runId,
             project,
             attachments,
+            upstreamDeliveries,
             profile: loadedProfile,
             pastMessages,
             progressMarkdown,
           })
-        : buildFallbackAssembledContext(effectiveTask, project, attachments);
+        : buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
 
       const executorStateDir = join(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
