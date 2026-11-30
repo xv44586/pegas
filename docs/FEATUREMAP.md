@@ -18,7 +18,7 @@
 | `RT-02` | Stage 1 Pure Router（多轮历史 + 项目归属 + 置信度门控） | `Usable` | `server/src/domain/router-service.ts` 已接入最新 12 条时间线与项目继承 | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 持续优化短追问自动继承上下文 |
 | `RT-03` | Router Prompt 透明透视（查看 System/User Prompt 与 JSON 决策） | `Usable` | 落库 `metadata.routerTrace`，对话页可折叠展开查看 | `test/api-server-and-sse.test.ts` | 视觉升级为更轻量的结构化徽章与抽屉视图 |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
-| `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 支持手动「开启新话题」分割线，避免超长闲聊漂移 |
+| `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
 | `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Partial` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端完整附件/拖拽/`Cmd+V` 体验待补齐 | `test/audit-regressions.test.ts` | 完善输入框附件按钮/拖拽/粘贴全链路验证 |
 
 ---
@@ -70,6 +70,7 @@
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠与单卡快捷重跑 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」 | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
+| `UI-08` | Task-First 心流交互体系、单事完整档案与 5 类视觉化证据 | `Scaffold` | `docs/UI-UX-DESIGN.md` 已定稿（可折叠极简侧栏、顶部灵动胶囊、3 秒决策上下文、单事完整历程、5 类视觉证据与三档主题），交互原型已评审对齐 | — | 按 `docs/UI-UX-DESIGN.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
 
 ---
 
@@ -94,6 +95,7 @@
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
 | `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 熔断） | `Usable` | `BuiltinAgentAdapter` 完整处理 `allow`/`deny`/`block_retry`/`park_for_approval` 并落库 `auto_guard_circuit` | `test/v23-always-on-and-security.test.ts` | 为外部 CLI 增加统一 Hook 拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
+| `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 5 节已定稿（`TaskLivenessSnapshot`、60s 轻量探针、Router `silent`/`ambient_update`/`escalate_stalled` 门控与三处前端实时状态入口） | — | 在 `packages/contracts` 与 `server/src/` 实现 `TaskWatchdog`、SSE `run_liveness` 与单测，并接线前端实时状态视图 |
 
 ---
 
