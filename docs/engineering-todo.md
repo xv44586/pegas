@@ -12,3 +12,4 @@
 | `ENG-03` | 静态 Lint / 未使用代码检测（ESLint/Biome + Knip） | 未建设 | 引入并纳入 `pnpm check` 后，同步约束禁止通过宽泛例外或关闭规则绕过检查 |
 | `ENG-04` | 不可变 Candidate + 独立 Supervisor 自修改切换器 | 仅有 `scripts/pegas-upgrade.mjs` | 将自修改流程升级为不可变 Candidate 构建、独立 Supervisor 健康观察与自动回滚 |
 | `ENG-05` | `LESSONS.md` `Seen` 日期追踪模板 | 待补全 | 后续新增或复发 Lesson 时统一记录 `Seen: YYYY-MM-DD`，支持 3 次独立日期晋升判定 |
+| `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | 已立项待实现 | 见 `docs/tasks/eng-06-ratchets-governance.md`；落地纯 Node 棘轮引擎与首批规则并接入 `test/architecture-guard.test.ts` 后转为 `Usable` |

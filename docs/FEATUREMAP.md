@@ -45,6 +45,7 @@
 | `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）与安全扫描 | `Usable` | 已入库并接入主链路 | `test/memory-and-fts.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
+| `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Scaffold` | 已完成架构增补与任务单 `docs/tasks/mem-05-memory-until-auto-archive.md`（待建 `006_memory_expiry.sql` 与调度器接线） | — | 按任务单在独立 worktree 实现迁移、仓储/服务自动归档与真实 SQLite 回归测试 |
 
 ---
 
@@ -82,6 +83,7 @@
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `briefing-service.ts` + `scheduler.ts` 已落地 | `test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、同级单容器 `../pegas-workspace/`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与文档单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 后续补齐 `pnpm smoke` 与 CI 工作流（见 `docs/engineering-todo.md`） |
+| `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Scaffold` | 已完成架构增补与任务单 `docs/tasks/eng-06-ratchets-governance.md`（待建 `scripts/checks/ratchets.mjs` 与首批基线） | — | 按任务单实现纯 Node 棘轮引擎、首批规则并接入 `test/architecture-guard.test.ts` |
 
 ---
 
@@ -93,7 +95,7 @@
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
-| `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 熔断） | `Usable` | `BuiltinAgentAdapter` 完整处理 `allow`/`deny`/`block_retry`/`park_for_approval` 并落库 `auto_guard_circuit` | `test/v23-always-on-and-security.test.ts` | 为外部 CLI 增加统一 Hook 拦截代理 |
+| `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 熔断） | `Usable` | `BuiltinAgentAdapter` 完整处理 `allow`/`deny`/`block_retry`/`park_for_approval` 并落库 `auto_guard_circuit` | `test/v23-always-on-and-security.test.ts` | 演进确定性污点追踪（`outsideOnlyTargets`）与持久化写防投毒 Rubric（见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）；后续扩展外部 CLI Hook 拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
 | `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 5 节已定稿（`TaskLivenessSnapshot`、60s 轻量探针、Router `silent`/`ambient_update`/`escalate_stalled` 门控与三处前端实时状态入口） | — | 在 `packages/contracts` 与 `server/src/` 实现 `TaskWatchdog`、SSE `run_liveness` 与单测，并接线前端实时状态视图 |
 | `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 4.3 节已定稿（单点击赞/踩、1 行失败归因标签、关联 `runId`/`routerTrace`/`contextSnapshotPath` 与简报复盘出口） | — | 在 SQLite 新增 `run_feedback` 表与 `/v1/runs/:id/feedback`、`/v1/ops/feedback` 接口，并在前端回复/交付卡接入内联反馈条 |
