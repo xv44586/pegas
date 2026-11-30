@@ -297,6 +297,59 @@ describe('RT-02 / RT-03 Router Follow-up Continuity, JSON Normalization & Full T
       expect(capturedRequests[0]!.context.taskBrief).toContain('给 pegas 输入框加上附件下拉菜单');
       expect(capturedRequests[0]!.context.taskBrief).toContain(movedRepoDir);
       expect(capturedRequests[0]!.context.upstreamDeliveries.some((u) => u.summary.includes('移动后的路径'))).toBe(true);
+
+      // Turn 3: After a DONE_WITH_CONCERNS delivery describing a follow-up gap, user says "那你帮我把这个需求加一下"
+      const deliv3Text = 'DONE_WITH_CONCERNS: 附件菜单已完成。连接器部分目前只能展示状态，Pegas 现有后端尚无浏览 Gmail、飞书连接器内容接口，这一部分仍需要后续打通。';
+      tasks.insertRun({
+        id: 'run-turn2-done',
+        taskId: 'task-turn1',
+        executorId: 'mock',
+        executionMode: 'standard',
+        status: 'succeeded',
+        pgid: null,
+        leaseExpiresAt: null,
+        branchName: null,
+        worktreePath: movedRepoDir,
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: null,
+        summary: deliv3Text,
+        errorMessage: null,
+        startedAt: new Date(Date.now() + 1000).toISOString(),
+        finishedAt: new Date(Date.now() + 2000).toISOString(),
+        createdAt: new Date(Date.now() + 1000).toISOString(),
+      });
+      tasks.updateTaskStatus('task-turn1', 'completed');
+      tasks.insertTimelineEvent({
+        id: 'ev-deliv3',
+        taskId: 'task-turn1',
+        runId: 'run-turn2-done',
+        sourceChannel: 'web',
+        externalMessageId: null,
+        kind: 'delivery_card',
+        content: deliv3Text,
+        steerConsumedByRunId: null,
+        metadata: {},
+        createdAt: new Date(Date.now() + 2000).toISOString(),
+      });
+
+      const res3 = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: '那你帮我把这个需求加一下', mode: 'auto' }),
+      });
+      expect(res3.status).toBe(201);
+      const data3 = (await res3.json()) as { route: string; continued?: boolean; task: Task; routerTrace: { finalAction?: string } };
+      expect(data3.route).toBe('task');
+      expect(data3.continued).toBe(true);
+      expect(data3.task.projectId).toBe('pegas-v2');
+      expect(data3.task.upstreamTaskIds).toContain('task-turn1');
+      expect(data3.task.clarifiedGoal).toContain('给 pegas 输入框加上附件下拉菜单');
+      expect(data3.task.clarifiedGoal).toContain('那你帮我把这个需求加一下');
+
+      await new Promise((r) => setTimeout(r, 40));
+      const req3 = capturedRequests[capturedRequests.length - 1]!;
+      expect(req3.context.upstreamDeliveries.some((u) => u.summary.includes('浏览 Gmail、飞书连接器内容接口'))).toBe(true);
     } finally {
       server.close();
       tx.close();

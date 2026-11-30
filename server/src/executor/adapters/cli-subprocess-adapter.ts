@@ -2,8 +2,24 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle, ExecutorLlmBinding } from '../adapter.js';
+import type { AssembledContext, ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle, ExecutorLlmBinding } from '../adapter.js';
 import { classifyToolCategory, parseToolResult } from '../tool-result-parser.js';
+
+export function buildCliTaskPrompt(context: AssembledContext): string {
+  const sections: string[] = [context.taskBrief];
+  if (context.upstreamDeliveries.length > 0) {
+    const lines = context.upstreamDeliveries.map((u) => {
+      const files = u.artifactPaths.length > 0 ? `\n  产物: ${u.artifactPaths.join(', ')}` : '';
+      return `- [${u.title}] (${u.taskId}):\n  ${u.summary}${files}`;
+    });
+    sections.push(`## 上游 / 前序任务交付上下文\n${lines.join('\n')}`);
+  }
+  const missingAtts = context.attachments.filter((a) => !context.taskBrief.includes(a.path));
+  if (missingAtts.length > 0) {
+    sections.push(`## 附件\n${missingAtts.map((a) => `- ${a.originalName}: ${a.path}`).join('\n')}`);
+  }
+  return sections.join('\n\n');
+}
 
 export interface CliAdapterProfile {
   id: string;

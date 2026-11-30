@@ -1,55 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Project, Task, TimelineEvent } from '@pegas/contracts';
+import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { runStage0Router } from '../domain/router.js';
 import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
-import { expandHome } from '../executor/run-manager-helpers.js';
+import {
+  ACTIONABLE_RE,
+  enrichReferentialGoal,
+  extractExistingDirFromText,
+  findProjectByPath,
+  findRecentDeliveryTask,
+  findRecentUnmergedDeliveryTask,
+  FOLLOWUP_HINT_RE,
+  needsConversationContext,
+  REFERENTIAL_FOLLOWUP_RE,
+} from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
-
-const ACTIONABLE_RE = /(帮我|我想|我要|需要|增加|新增|添加|加上|修改|修复|重构|优化|改进|改成|改为|调整|合并|统计|实现|支持|展示|显示|升级|编写|写一个|创建|删除|运行|执行|测试|抓取|搜索|下载|查看文件|读取|目录|代码|报错|bug|定时|提醒|记住|保存记忆|排查|分析项目|git|shell|终端|脚本)/i;
-const FOLLOWUP_HINT_RE = /(移动了|位置|路径|在\s*(?:\/|~\/)|继续|接着|再试|重跑|它现在|他现在|这个目录|那个目录|已经复制|已复制|改好了|我改了)/i;
-const PATH_EXTRACT_RE = /((?:~\/|\/)[A-Za-z0-9._\-\/]+)/g;
-
-function extractExistingDirFromText(text: string): string | null {
-  for (const m of text.matchAll(PATH_EXTRACT_RE)) {
-    const raw = m[1]?.replace(/[。，,;；)）\]】]+$/, '');
-    if (!raw || raw.length < 3) continue;
-    const expanded = expandHome(raw);
-    try {
-      if (existsSync(expanded) && statSync(expanded).isDirectory()) {
-        return raw;
-      }
-    } catch {
-      // Ignore unreadable candidate path
-    }
-  }
-  return null;
-}
-
-function findProjectByPath(dirPath: string, projects: Project[]): Project | null {
-  const target = expandHome(dirPath).replace(/\/+$/, '');
-  for (const p of projects) {
-    for (const ws of p.workspacePaths) {
-      if (expandHome(ws.path).replace(/\/+$/, '') === target) {
-        return p;
-      }
-    }
-  }
-  return null;
-}
-
-function findRecentUnmergedDeliveryTask(priorEvents: TimelineEvent[], candidateTasks: Task[], nowMs: number): Task | null {
-  const recent = [...priorEvents].reverse().find((e) => e.kind === 'delivery_card' && e.taskId);
-  if (!recent?.taskId) return null;
-  const ageMs = nowMs - Date.parse(recent.createdAt);
-  if (!Number.isFinite(ageMs) || ageMs > 20 * 60_000) return null;
-  const task = candidateTasks.find((t) => t.id === recent.taskId);
-  if (!task || task.mergedAt) return null;
-  return task;
-}
 
 export async function handlePostMessage(
   req: IncomingMessage,
@@ -82,11 +49,11 @@ export async function handlePostMessage(
   for (const t of candidateTasks) {
     const deliv = [...priorEvents].reverse().find((e) => e.taskId === t.id && e.kind === 'delivery_card');
     if (deliv) {
-      taskSummaries[t.id] = deliv.content.slice(0, 220);
+      taskSummaries[t.id] = deliv.content.slice(0, 600);
     } else {
       const lastRun = deps.tasks.listRunsByTask(t.id)[0];
       if (lastRun?.summary || lastRun?.errorMessage) {
-        taskSummaries[t.id] = (lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 220);
+        taskSummaries[t.id] = (lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 600);
       }
     }
   }
@@ -98,7 +65,7 @@ export async function handlePostMessage(
       : e.kind === 'delivery_card'
         ? `[任务交付${e.taskId ? ` task=${e.taskId}` : ''}]`
         : '[助手]';
-    return `${role} ${e.content.slice(0, 240)}`;
+    return `${role} ${e.content.slice(0, 500)}`;
   });
 
   const executeContinue = async (
@@ -206,6 +173,7 @@ export async function handlePostMessage(
   let routedProjectId: string | null = stage0.matchedProjectId ?? null;
   let routedTitle = text.slice(0, 60);
   let routedGoal = text;
+  let routedUpstreamTaskIds: string[] = [];
   let routedWorkerProfile: string = stage0.decision?.action === 'create_task' ? stage0.decision.workerProfile : 'general';
   let routedExecutionMode: Task['executionMode'] = stage0.decision?.action === 'create_task' ? stage0.decision.executionMode : 'standard';
   const suppliedDirAtCreate = extractExistingDirFromText(rawText);
@@ -251,10 +219,18 @@ export async function handlePostMessage(
           routedProjectId = dec.projectId && activeProjects.some((p) => p.id === dec.projectId) ? dec.projectId : (routedProjectId ?? null);
           routedTitle = dec.title || routedTitle;
           if (dec.clarifiedGoal) routedGoal = dec.clarifiedGoal;
+          if (Array.isArray(dec.upstreamTaskIds) && dec.upstreamTaskIds.length > 0) {
+            routedUpstreamTaskIds = dec.upstreamTaskIds.filter((id) => candidateTasks.some((t) => t.id === id));
+          }
           if (dec.workerProfile) routedWorkerProfile = dec.workerProfile;
           if (dec.executionMode) routedExecutionMode = dec.executionMode;
         } else {
           const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
+          if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
+            routerTrace = { ...routerTrace, overriddenBy: 'heuristic_referential_followup', finalAction: 'continue_task' };
+            await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
+            return;
+          }
           if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
             routerTrace = {
               ...routerTrace,
@@ -276,12 +252,24 @@ export async function handlePostMessage(
           }
         }
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
         const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
+        if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
+          routerTrace = {
+            ...routerTrace,
+            stage: 'heuristic',
+            parseError: errMsg,
+            overriddenBy: 'router_error_referential_followup',
+            finalAction: 'continue_task',
+          };
+          await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
+          return;
+        }
         if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
           routerTrace = {
             ...routerTrace,
             stage: 'heuristic',
-            parseError: err instanceof Error ? err.message : String(err),
+            parseError: errMsg,
             overriddenBy: 'router_error_followup_reopen',
             finalAction: 'continue_task',
           };
@@ -293,7 +281,7 @@ export async function handlePostMessage(
           routerTrace = {
             ...routerTrace,
             stage: 'heuristic',
-            parseError: err instanceof Error ? err.message : String(err),
+            parseError: errMsg,
             overriddenBy: body.mode === 'task' ? 'manual_force_task' : 'heuristic_actionable',
             finalAction: 'create_task',
           };
@@ -301,6 +289,11 @@ export async function handlePostMessage(
       }
     } else {
       const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
+      if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
+        routerTrace = { ...routerTrace, stage: 'heuristic', overriddenBy: 'heuristic_referential_followup', finalAction: 'continue_task' };
+        await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
+        return;
+      }
       if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
         routerTrace = {
           ...routerTrace,
@@ -356,6 +349,14 @@ export async function handlePostMessage(
         if (byHist) routedProjectId = byHist.id;
       }
     }
+    if (routedUpstreamTaskIds.length === 0 && needsConversationContext(rawText)) {
+      const recentDelivery = findRecentDeliveryTask(priorEvents, candidateTasks, nowMs);
+      if (recentDelivery) {
+        routedUpstreamTaskIds = [recentDelivery.id];
+        if (!routedProjectId && recentDelivery.projectId) routedProjectId = recentDelivery.projectId;
+      }
+    }
+    const enrichedGoal = enrichReferentialGoal(rawText, routedGoal, priorEvents);
     const workspaceMode: Task['workspaceMode'] =
       suppliedDirAtCreate && !routedProjectId ? { kind: 'directory', targetPath: suppliedDirAtCreate } : { kind: 'none' };
     const task: Task = {
@@ -363,7 +364,7 @@ export async function handlePostMessage(
       projectId: routedProjectId,
       title: routedTitle,
       intent: text,
-      clarifiedGoal: routedGoal,
+      clarifiedGoal: enrichedGoal,
       workspaceMode,
       workerProfile: routedWorkerProfile,
       executionMode: routedExecutionMode,
@@ -371,7 +372,7 @@ export async function handlePostMessage(
       status: 'running',
       mergedAt: null,
       reopenedCount: 0,
-      upstreamTaskIds: [],
+      upstreamTaskIds: routedUpstreamTaskIds,
       activeRunId: runId,
       createdAt: now,
       updatedAt: now,

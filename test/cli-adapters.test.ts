@@ -9,7 +9,7 @@ import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../server/src/executor/adapter.js';
-import { buildEnrichedPath, CliSubprocessAdapter } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { buildCliTaskPrompt, buildEnrichedPath, CliSubprocessAdapter } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
 import { buildDshLlmPatchYaml, createDshAdapter, detectDshSandboxBlock, parseDshJsonLine, postProcessDshEvent } from '../server/src/executor/adapters/dsh-adapter.js';
 import { buildPiModelsJson, createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -224,6 +224,28 @@ describe('CLI adapters (standard protocol routing + ~/.pegas/executors isolation
         expect(autoArgs).toContain(worktreesDir);
         expect(autoArgs).toContain('--approval-policy');
         expect(autoArgs).toContain('never');
+
+        // 5. Upstream deliveries are injected into dsh & pi CLI prompts (never dropped)
+        expect(buildCliTaskPrompt(req.context)).toBe(req.context.taskBrief);
+        const withUpstream = {
+          ...req,
+          context: {
+            ...req.context,
+            taskBrief: '那你帮我把这个需求加一下',
+            upstreamDeliveries: [{
+              taskId: 'task-prev',
+              title: '实现附件菜单',
+              summary: '后端尚无浏览 Gmail、飞书连接器内容接口，需要后续打通。',
+              artifactPaths: [],
+            }],
+          },
+        };
+        const dshUpArgs = dsh.getProfile().buildArgs(withUpstream);
+        const dshPrompt = dshUpArgs[dshUpArgs.length - 1]!;
+        expect(dshPrompt).toContain('上游 / 前序任务交付上下文');
+        expect(dshPrompt).toContain('浏览 Gmail、飞书连接器内容接口');
+        const piUpArgs = createPiAdapter().getProfile().buildArgs(withUpstream);
+        expect(piUpArgs[piUpArgs.length - 1]).toContain('浏览 Gmail、飞书连接器内容接口');
       }
     } finally {
       rmSync(wsRoot, { recursive: true, force: true });

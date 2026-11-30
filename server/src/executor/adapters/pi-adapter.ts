@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
-import { applyIsolatedLlmEnv, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
+import { applyIsolatedLlmEnv, buildCliTaskPrompt, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
 import { resolveStandardProviderSpec } from './dsh-adapter.js';
 
 export function buildPiModelsJson(binding: ExecutorLlmBinding): Record<string, unknown> {
@@ -138,7 +138,7 @@ export function createPiAdapter(binary = 'pi'): CliSubprocessAdapter {
       if (req.resumeSessionRef) {
         args.push('--session-id', req.resumeSessionRef);
       }
-      args.push('--', req.context.taskBrief);
+      args.push('--', buildCliTaskPrompt(req.context));
       return args;
     },
     envAdjust: (env, req) => {

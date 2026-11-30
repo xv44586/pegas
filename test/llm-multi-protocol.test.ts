@@ -97,4 +97,45 @@ describe('Magpie-Style Multi-Protocol LLM Client & Provider Pool', () => {
       server.close();
     }
   });
+
+  it('retries completeJson without response_format/temperature when provider rejects strict JSON mode with HTTP 400', async () => {
+    const receivedBodies: Array<Record<string, unknown>> = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as Record<string, unknown>;
+        receivedBodies.push(parsed);
+        if (parsed.response_format || parsed.temperature !== undefined) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'response_format is not supported for this model' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ message: { content: '{"action":"route_to_chat","confidence":0.9}' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const client = new UniversalLlmClient({
+        protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'k',
+        provider: 'StrictGateway',
+        model: 'strict-model',
+      });
+      const result = await client.completeJson([{ role: 'user', content: 'hi' }]);
+      expect(receivedBodies).toHaveLength(2);
+      expect(receivedBodies[0]?.response_format).toEqual({ type: 'json_object' });
+      expect(receivedBodies[1]?.response_format).toBeUndefined();
+      expect(receivedBodies[1]?.temperature).toBeUndefined();
+      expect(result.content).toContain('"route_to_chat"');
+    } finally {
+      server.close();
+    }
+  });
 });

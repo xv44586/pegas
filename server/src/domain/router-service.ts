@@ -14,8 +14,8 @@ export const STATIC_ROUTER_PROMPT = [
   '   - subAction="steer_running" if the task is currently running;',
   '   - subAction="answer_clarification" if the task is clarifying;',
   '   - subAction="reopen_unmerged" if the task is completed (unmerged), failed, or cancelled and needs to continue/retry with the new info;',
-  '   - subAction="follow_up_completed" or "spawn_followup_task" ONLY if the previous task already succeeded and was merged, and this starts a new downstream step.',
-  '   NEVER route a task follow-up or path correction to route_to_chat, and NEVER create an unrelated orphan create_task without the original task!',
+  '   - subAction="spawn_followup_task" if the user asks to implement a remaining gap / next-step requirement mentioned in a recent delivery (e.g. "把这个需求加一下", "把这部分补上/打通"), or starts a new downstream step after a completed/merged task.',
+  '   NEVER route a task follow-up or path correction to route_to_chat, and NEVER create an unrelated orphan create_task without linking upstreamTaskIds and writing a complete self-contained clarifiedGoal!',
   '2. NEW ACTIONABLE REQUEST -> choose create_task:',
   '   If the user starts a brand-new requirement, feature, UI/data change, bugfix, file/code inspection, or attaches files ([附件]) to inspect/modify, choose create_task with matched projectId (if any) and appropriate workerProfile (e.g. "coding").',
   '3. PURE CHAT -> choose route_to_chat ONLY for standalone conceptual Q&A, casual chat, or explanations with NO requested action and NO reference to an unfinished/recent task.',
@@ -199,12 +199,12 @@ export class PureRouterService {
       .slice(0, 12)
       .map((t) => {
         const mergedNote = t.mergedAt ? 'merged' : 'unmerged';
-        const lastNote = summaries[t.id] ? ` | lastDelivery: ${summaries[t.id]!.slice(0, 180)}` : '';
+        const lastNote = summaries[t.id] ? ` | lastDelivery: ${summaries[t.id]!.slice(0, 500)}` : '';
         return `- ${t.id} [${t.status}/${mergedNote}] (project=${t.projectId ?? 'none'}): ${t.title}${lastNote}`;
       })
       .join('\n');
 
-    const recentSlot = recentMessages.slice(-12).map((m) => `- ${m.slice(0, 300)}`).join('\n');
+    const recentSlot = recentMessages.slice(-12).map((m) => `- ${m.slice(0, 500)}`).join('\n');
     const forceHint = options?.forceTask
       ? '\n[OVERRIDE]: User explicitly requested task execution (do NOT return route_to_chat). Choose continue_task if this message continues or supplements a recent task; otherwise choose create_task.'
       : '';

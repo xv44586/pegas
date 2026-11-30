@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { ExecutionRequest, ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
-import { applyIsolatedLlmEnv, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
+import { applyIsolatedLlmEnv, buildCliTaskPrompt, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
 
 interface StandardProviderSpec {
   providerKey: 'openai' | 'anthropic' | 'google';
@@ -281,20 +281,21 @@ export function createDshAdapter(binary = 'dsh'): CliSubprocessAdapter {
         if (siblingWt) addDirs.add(siblingWt);
       }
 
+      const promptText = buildCliTaskPrompt(req.context);
       if (ap === 'read_only') {
-        args.push('--permission-mode', 'read-only', '--approval-policy', 'ask', req.context.taskBrief);
+        args.push('--permission-mode', 'read-only', '--approval-policy', 'ask', promptText);
       } else if (ap === 'workspace_auto') {
         if (addDirs.size > 0) {
           args.push('--permission-mode', 'workspace-write');
           for (const d of addDirs) args.push('--add-dir', d);
         }
-        args.push('--approval-policy', 'never', req.context.taskBrief);
+        args.push('--approval-policy', 'never', promptText);
       } else {
         if (addDirs.size > 0) {
           args.push('--permission-mode', 'workspace-write');
           for (const d of addDirs) args.push('--add-dir', d);
         }
-        args.push('--approval-policy', 'ask', req.context.taskBrief);
+        args.push('--approval-policy', 'ask', promptText);
       }
       return args;
     },

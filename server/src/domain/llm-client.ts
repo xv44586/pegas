@@ -148,9 +148,9 @@ export class UniversalLlmClient implements LlmClient {
     return { models: Array.from(new Set(models)).slice(0, 200), resolvedUrl: endpoint };
   }
 
-  async #call(messages: ChatCompletionMessage[], jsonMode: boolean): Promise<LlmCompletionResult> {
+  async #call(messages: ChatCompletionMessage[], jsonMode: boolean, allowPlainRetry = true): Promise<LlmCompletionResult> {
     const endpoint = resolveProviderEndpoint(this.cfg.protocol, this.cfg.baseUrl, this.cfg.model);
-    const payload = this.#buildPayload(messages, jsonMode);
+    const payload = this.#buildPayload(messages, jsonMode, !allowPlainRetry);
     const res = await fetch(endpoint, {
       method: 'POST',
       redirect: 'follow',
@@ -159,6 +159,10 @@ export class UniversalLlmClient implements LlmClient {
       signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 30_000),
     });
     if (!res.ok) {
+      if (jsonMode && allowPlainRetry && (res.status === 400 || res.status === 422)) {
+        // Many OpenAI-compatible gateways/reasoning models reject response_format or temperature=0; retry once in plain prompt mode.
+        return this.#call(messages, false, false);
+      }
       const errText = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status} at ${endpoint}${errText ? `: ${errText.slice(0, 240)}` : ''}`);
     }
@@ -166,7 +170,7 @@ export class UniversalLlmClient implements LlmClient {
     return { ...this.#parseResponse(raw, jsonMode), resolvedUrl: endpoint };
   }
 
-  #buildPayload(messages: ChatCompletionMessage[], jsonMode: boolean): Record<string, unknown> {
+  #buildPayload(messages: ChatCompletionMessage[], jsonMode: boolean, minimalCompatibility = false): Record<string, unknown> {
     const sysText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
     const nonSys = messages.filter((m) => m.role !== 'system');
 
@@ -194,6 +198,9 @@ export class UniversalLlmClient implements LlmClient {
         ...(sysText ? { instructions: sysText } : {}),
         input: nonSys.map((m) => ({ role: m.role, content: m.content })),
       };
+    }
+    if (minimalCompatibility) {
+      return { model: this.cfg.model, messages };
     }
     return {
       model: this.cfg.model,
