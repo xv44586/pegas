@@ -2,7 +2,8 @@
 
 > 状态：Approved Design Spec（2026-11-30 定稿，取代旧版 v2.3 讨论稿）  
 > 对齐主架构：`docs/ARCHITECTURE.md`（v2.5）与 `packages/contracts/src/domain.ts`  
-> 核心原则：**以 `Task` 为唯一一等公民 · 零归类心智负担 · 3 秒决策上下文 · 视觉优先于文字 · Watchdog 实时可观测**
+> 可交互视觉与动效基准原型：`docs/assets/ui-ux-v4-prototype.html`（100% Pegas 原创实现，可直接用静态 HTTP 或浏览器打开体验全部交互细节）  
+> 核心原则：**以 `Task` 为唯一一等公民 · 零归类心智负担 · 3 秒决策上下文 · 视觉优先于文字 · 双层级因果图谱 · Watchdog 实时可观测 · Run 级 Harness 评测闭环**
 
 ---
 
@@ -78,13 +79,16 @@ Pegas 不是「多聊天室套壳」，也不是「按仓库建目录树的代�
      - 最初的原始请求与输入附件；
      - 历次澄清提问与你的回答；
      - 历次权限审批卡片、批准/拒绝结果与附注理由；
-     - **Watchdog 定期巡检记录与实时流式输出尾部**；
+     - **结构化工具调用折叠器（Tool Call Accordion）**、**Watchdog 定期巡检记录与实时流式输出尾部**；
      - 你中途发送的纠偏插话（`steer`）；
-     - 历次交付总结与退回返工记录。
+     - 历次交付总结、退回返工记录与内联 `👍 / 👎` 评测。
    - 底部常驻单事专属输入框：任务运行中直接发即为 `steer` 实时纠偏；交付未合并时发即为带要求返工（`reopen`）；已合并归档后发则自动派生继承上下文的新 `Task`（写入 `upstreamTaskIds`）。
-3. **视角二 · 产物与变更（全宽评审）**：
+3. **视角二 · 单事图谱（Single-Task Causal Map）**：
+   - 围绕这一件 `Task` 内部的因果脉络呈现三列交互拓扑：**`输入与记忆`（原始委托 / 自动注入 `pinned.md` / 冻结 Context 快照）→ `执行与决策`（`Run #1` ↓ `Watchdog 60s 巡检`或`人工审批/澄清门控` ↓ `当前步骤/续跑`）→ `产物与闭环`（工作区 Diff / 视觉证据或结构化工具报告 / 最终验收与反馈）**。
+   - 点击任意节点自动以电光蓝高亮该节点的**完整上下游因果链路**；底部检查器呈现节点摘要并提供 **`直达对应详情`** 按钮一键跳转至 `完整历程`、`产物与变更` 或 `技术审计`。
+4. **视角三 · 产物与变更（全宽评审）**：
    - 汇总该 `Task` 产出过的全部视觉证据与文件产物（UI 对比图、流程图、录屏、文档修订、完整红绿代码 Diff、测试报告），支持无损放大与一键验收合并。
-4. **视角三 · 技术审计**：
+5. **视角四 · 技术审计**：
    - 展示该 `Task` 下的多轮 `Run` 列表、折叠式工具调用明细与冻结的 **5 段 Context 分布快照**（System / Memory / Tools / History / Tool Results）。
 
 ---
@@ -179,18 +183,42 @@ flowchart LR
    - Meta / Control：`13px`（400–500，计数/耗时/金额强制 `font-variant-numeric: tabular-nums`；命令与路径使用等宽字体）
 4. **物理弹簧微交互与原地态变（Motion Craft）**：
    - 工程落地引入 `motion/react`（轻量且与 React 19 + Tailwind v4 原生契合），核心交互采用清脆弹簧曲线 `{ type: "spring", stiffness: 420, damping: 34 }`（标签指示条平滑滑动、决策批准后卡片**原地平滑变形为已确认态**、`👍/👎` 归因条自然展开），配合 `lucide-react`（`strokeWidth={1.6}`）线性图标。
-   - 禁止 `transition-all` 与空闲常驻脉冲动画；完整遵守 `useReducedMotion()` 与 `@media (prefers-reduced-motion: reduce)`。
+   - 禁止 `transition-all` 与空闲常驻脉冲动画；完整遵守 `useReducedMotion()` 与 `@media (prefers-reduced-motion: reduce)`；UI 控件与图谱节点中**禁用原始 Emoji**，统一使用线性 SVG 图标。
+
+### 6.5 核心原创交互组件规格（Signature Interactive Components）
+
+以下 4 组组件均由 Pegas 原创设计与实现（交互原型见 `docs/assets/ui-ux-v4-prototype.html`，不依赖任何闭源或商用 UI 库）：
+
+1. **双层级因果图谱（Dual-Level Causal Maps）**：
+   - **宏观 · 事项全景图（Global Task Map）**：位于「任务」页顶部 `事项图谱 | 列表视图` 分段器中。采用三列拓扑（`来源与项目` → `Task 事项节点` → `执行器与交付结果`），跨列以平滑三次贝塞尔曲线连接，运行态连线附带流动脉冲光点；点击任意节点双向高亮关联路径，底部停靠检查器支持一键打开「单事完整档案」。
+   - **微观 · 单事因果图（Single-Task Map）**：位于每个 `Task`「单事完整档案」的 `单事图谱` 标签中。三列固定结构（`输入与记忆` → `执行与决策` → `产物与闭环`）；跨列用贝塞尔曲线，中列纵向步骤（`Run #1` ↓ `Watchdog 巡检 / 人工门控` ↓ `续跑或当前步`）必须用**垂直向下带箭头的直线连接**（禁止对角线穿卡），点击节点高亮全量上下游因果链并通过 `直达对应详情` 一键跳往对应 Tab。
+2. **可折叠 `Run & Plan Card`（运行态计划卡）**：
+   - 默认在主对话流中以雕塑感白卡呈现：头部含任务标题、步骤计步器（`tabular-nums`）、`3×3` 像素点阵微加载器与折叠开关；中部提供可点击展开的 `读取 N 份上下文 ⌄` 条目列表与**浮起式白色当前步骤焦点卡**（显示当前动作与 Watchdog 巡检健康度）；折叠后收拢为单行运行胶囊，避免长任务霸屏。
+3. **结构化 `Tool Call Accordion`（工具调用折叠器）**：
+   - 收口在「单事完整档案」的 `完整历程` 与 `技术审计` 中，不在主对话流灌水。每条记录以 `studio-well` 紧凑折叠行展示工具类型徽标、调用摘要与耗时（`tabular-nums`）；展开后分区呈现格式化 `Input` 参数与 `Output` 返回结果；运行中工具调用呈现交错呼吸骨架条。
+4. **3 秒决策卡与原地态变（Decision Card + In-Place Morph）**：
+   - 白色雕塑卡（`20px` 圆角）+ 右上角风险护盾胶囊（低风险中性/绿，不可逆高危朱红）+ 内嵌 `#F1F1F3` `<dl>` 信息槽（`背景 / 动作·决策·交付 / 影响`）+ 最多 1 组视觉证据缩略预览 + 底部 `rounded-full` 微斜面主/次操作按钮；用户点击批准/选择方案后，卡片**原地变形为静默已确认态**，保持对话流上下文连续不跳动。
 
 ---
 
-## 7. 分阶段工程落地路线
+## 7. 分阶段工程落地路线与交接清单
 
 1. **Phase 1（后端 Watchdog + Run 反馈表 + 契约补齐）**：
    - 在 `packages/contracts` 增补 `TaskLivenessSnapshotSchema`、SSE `run_liveness` 事件、决策上下文结构化字段（`context / decision / impact / riskLevel`）、`RunFeedbackSchema`（`up / down` + 归因标签 + 备注）与扩展视觉产物类型（`diagram / video / doc_diff`）。
    - 在 `server/src/` 实现 `TaskWatchdog` 定期巡检器 + Router 汇报门控 + 手动探针接口（`POST /v1/tasks/:id/probe`）+ `run_feedback` 持久化与复盘查询接口（`POST /v1/runs/:id/feedback`、`GET /v1/ops/feedback`）与全量单测。
 2. **Phase 2（Tactile Studio 主壳、单事完整档案与实时状态 UI）**：
    - 在 `web/` 引入 `motion` 并按 Tactile Studio 令牌重构 `index.css` 与 `App.tsx`（可折叠极简左侧栏 + `⌘\` 禅模式 + 顶部 `rounded-full` 灵动胶囊 + 实时状态浮层 + `⌘K` + `⌘,` 双栏偏好设置与三档外观切换）。
-   - 重构 `ConversationPage.tsx`、`ComposerBar.tsx` 与新增 `TaskArchiveModal.tsx`（单事完整历程 + 实时流式输出 + Watchdog 巡检记录 + 技术审计）。
-3. **Phase 3（3 秒决策卡、5 类视觉证据、Run `👍/👎` 复盘闭环与实机验收）**：
+   - 重构 `ConversationPage.tsx`、`ComposerBar.tsx`、`RunPlanCard` 与新增 `TaskArchiveModal.tsx`（`完整历程` + `单事图谱` + `产物与变更` + `技术审计` + `ToolCallAccordion` + Watchdog 实时流）。
+3. **Phase 3（3 秒决策卡、5 类视觉证据、全局事项图谱、Run `👍/👎` 复盘闭环与实机验收）**：
    - 落地 `DecisionCard`（20px 雕塑感白卡 + 12px 内嵌信息槽 + 原地确认变形）、5 类视觉证据组件与内联 `👍/👎` 归因反馈条。
-   - 重构 `TasksPage`、`DeskPage`、`BriefingPage`（含 Harness `👎` 复盘日志区）、`KnowledgePage`，完成桌面端与移动端实机截图验收与 `pnpm check` 全绿合入。
+   - 重构 `TasksPage`（含宏观 `事项全景图 | 列表视图` 切换）、`DeskPage`、`BriefingPage`（含 Harness `👎` 复盘日志区）、`KnowledgePage`，完成桌面端（`1440×900`）与移动端（`390×844`）实机截图验收与 `pnpm check` 全绿合入。
+
+### 7.1 开发交接硬约束与 Design Tokens 速查
+
+| 约束 / Token 类别 | 强制要求 |
+| :--- | :--- |
+| **视觉基准原型** | 直接对照 `docs/assets/ui-ux-v4-prototype.html` 内的 CSS 变量、布局间距、图谱曲线算法与状态流转 |
+| **Studio Light Tokens** | `--bg: #F4F4F5`、`--bg-surface: #FFFFFF`、`--bg-soft: #F1F1F3`、`--ink: #18181B`、`--ink-2: #52525B`、`--ink-3: #71717A`、`--brand: #1E6AF1`、`--ok: #12A150`、`--warn: #C27803`、`--danger: #E5484D` |
+| **Studio Dark Tokens** | `--bg: #1A1A1A`、`--bg-surface: #292929`、`--bg-soft: #1F1F1F`、`--ink: #F4F4F5`、`--ink-2: #B4B4BC`、`--ink-3: #85858E`、`--brand: #4C8DFF` |
+| **契约与测试兼容红线** | 1. 保留 `web/src/components/tool-trace/tool-meta.ts` 中的 `classifyTool` 导出（`test/ui-tool-and-artifact-contracts.test.ts` 直接导入）<br>2. `web/src/` 严禁引用已废弃 `.costUsd`，必须用 `.estimatedCostUsd`（`lesson-guard` 强校验）<br>3. `packages/contracts/src/` 与 `server/src/` 单文件严禁超过 500 行（`architecture-guard` 强校验）<br>4. 严禁修改 `web/tsconfig.json` 的 `moduleResolution: "Bundler"` 与 `vite/client` 类型（`LESSON-06`） |
+| **工程纪律（`AGENTS.md`）** | 必须在 `../pegas-workspace/worktrees/<feature-id>-<slug>` 独立 worktree 开发；非桌面端任务禁止在 worktree 安装 `desktop/` 依赖；每个阶段完成前必须通过 `pnpm check` 并更新 `docs/FEATUREMAP.md` |

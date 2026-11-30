@@ -1,0 +1,2953 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pegas · Zero-Friction Flow Prototype</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* Tactile Studio Design Tokens (Cool Zinc Light Default / Refined Dark) */
+    #app[data-theme="light"] {
+      --bg: #F4F4F5;
+      --bg-surface: #FFFFFF;
+      --bg-rail: #FAFAFA;
+      --bg-soft: #F1F1F3;
+      --bg-hover: #EAEAEC;
+      --bg-user: #FFFFFF;
+      --border-user: rgba(0, 0, 0, 0.08);
+      --border: #E4E4E7;
+      --border-strong: #D4D4D8;
+      --ink: #18181B;
+      --ink-2: #535358;
+      --ink-3: #67676C;
+      --brand: #1E6AF1;
+      --brand-soft: #EEF5FF;
+      --brand-fg: #FFFFFF;
+      --ok: #12A150;
+      --ok-soft: #EDFDF3;
+      --warn: #C27803;
+      --warn-soft: #FEF7EA;
+      --warn-border: #F6DFAF;
+      --danger: #E5484D;
+      --danger-border: #FAC7C9;
+      --diff-add-bg: #ECFDF3;
+      --diff-add-fg: #0D7A3C;
+      --diff-del-bg: #FEF2F2;
+      --diff-del-fg: #C6282E;
+      --code-bg: #18181B;
+      --code-fg: #EDEDED;
+      --grad-ink: linear-gradient(180deg, #45454B 0%, #2B2B30 100%);
+      --grad-brand: linear-gradient(180deg, #327BF7 0%, #1E6AF1 100%);
+      --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.085), 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.04);
+      --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.14);
+      --shadow-btn-secondary: inset 0 1px 0 #FFFFFF, 0 0 0 1px rgba(0, 0, 0, 0.09), 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-pill: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.05);
+      --shadow-composer: 0 0 0 1px rgba(0, 0, 0, 0.09), 0 4px 20px rgba(0, 0, 0, 0.05);
+      --shadow-sheet: 0 0 0 1px rgba(0, 0, 0, 0.09), 0 24px 64px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.06);
+      color-scheme: light;
+    }
+
+    #app[data-theme="dark"] {
+      --bg: #1A1A1A;
+      --bg-surface: #292929;
+      --bg-rail: #1F1F1F;
+      --bg-soft: #222225;
+      --bg-hover: #333333;
+      --bg-user: #2B2B30;
+      --border-user: rgba(255, 255, 255, 0.11);
+      --border: #36363A;
+      --border-strong: #46464C;
+      --ink: #EDEDED;
+      --ink-2: #AAAAAF;
+      --ink-3: #8E8E94;
+      --brand: #4C8DFF;
+      --brand-soft: rgba(76, 141, 255, 0.16);
+      --brand-fg: #FFFFFF;
+      --ok: #34D399;
+      --ok-soft: rgba(18, 161, 80, 0.16);
+      --warn: #FBBF24;
+      --warn-soft: rgba(194, 120, 3, 0.16);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --danger: #FB7185;
+      --danger-border: rgba(229, 72, 77, 0.36);
+      --diff-add-bg: rgba(18, 161, 80, 0.16);
+      --diff-add-fg: #86EFAC;
+      --diff-del-bg: rgba(229, 72, 77, 0.16);
+      --diff-del-fg: #FCA5A5;
+      --code-bg: #121214;
+      --code-fg: #EDEDED;
+      --grad-ink: linear-gradient(180deg, #FFFFFF 0%, #E4E4E7 100%);
+      --grad-brand: linear-gradient(180deg, #5A96FF 0%, #216EF4 100%);
+      --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 4px 16px rgba(0, 0, 0, 0.28);
+      --shadow-btn-primary: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-btn-secondary: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      --shadow-pill: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.32);
+      --shadow-composer: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 8px 28px rgba(0, 0, 0, 0.34);
+      --shadow-sheet: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 28px 72px rgba(0, 0, 0, 0.62);
+      color-scheme: dark;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #app {
+      height: 100vh;
+      width: 100%;
+      display: flex;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 14.5px;
+      line-height: 1.68;
+      overflow: hidden;
+    }
+
+    /* Strict 3-size typographic scale (zero < 13px) */
+    .t-heading { font-size: 18px; line-height: 1.35; font-weight: 600; letter-spacing: -0.02em; }
+    .t-body { font-size: 14.5px; line-height: 1.68; }
+    .t-sm { font-size: 13px; line-height: 1.45; }
+    .t-mono { font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace; }
+    .t-num { font-variant-numeric: tabular-nums; }
+
+    .tr-fast { transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .tr-rail { transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+    /* Tactile Studio Cards & Recessed Wells */
+    .studio-card {
+      background: var(--bg-surface);
+      border-radius: 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .studio-well {
+      background: var(--bg-soft);
+      border-radius: 12px;
+    }
+
+    /* Micro-Bevel Tactile Pill Buttons (active:scale-[0.97]) */
+    .hover-soft:hover { background-color: var(--bg-hover); }
+    .tactile:active { transform: scale(0.97); }
+    .btn-brand {
+      background: var(--grad-brand);
+      color: var(--brand-fg);
+      box-shadow: var(--shadow-btn-primary);
+      border-radius: 9999px;
+    }
+    .btn-brand:hover { filter: brightness(1.04); }
+    .btn-brand:active { transform: scale(0.97); }
+    .btn-ink {
+      background: var(--grad-ink);
+      color: var(--bg-surface);
+      box-shadow: var(--shadow-btn-primary);
+      border-radius: 9999px;
+    }
+    #app[data-theme="dark"] .btn-ink { color: #18181B; }
+    .btn-ink:hover { filter: brightness(1.06); }
+    .btn-ink:active { transform: scale(0.97); }
+    .btn-sec {
+      background: var(--bg-surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-btn-secondary);
+      border-radius: 9999px;
+    }
+    .btn-sec:hover { background: var(--bg-soft); }
+    .btn-sec:active { transform: scale(0.97); }
+
+    @keyframes spin-subtle { to { transform: rotate(360deg); } }
+    .spin-subtle { animation: spin-subtle 1.4s linear infinite; }
+
+    /* Tactile 3x3 Dot-Matrix Micro-Loader (Pegas Original) */
+    @keyframes dot-pulse {
+      0%, 100% { opacity: 0.22; transform: scale(0.82); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+    .dot-matrix {
+      display: grid;
+      grid-template-columns: repeat(3, 3.5px);
+      gap: 2px;
+      width: 14.5px;
+      height: 14.5px;
+      align-items: center;
+      justify-items: center;
+      flex-shrink: 0;
+    }
+    .dot-matrix span {
+      width: 3.5px;
+      height: 3.5px;
+      border-radius: 999px;
+      background: var(--brand);
+      animation: dot-pulse 1.2s ease-in-out infinite;
+    }
+    .dot-matrix span:nth-child(2), .dot-matrix span:nth-child(4) { animation-delay: 0.15s; }
+    .dot-matrix span:nth-child(3), .dot-matrix span:nth-child(5), .dot-matrix span:nth-child(7) { animation-delay: 0.3s; }
+    .dot-matrix span:nth-child(6), .dot-matrix span:nth-child(8) { animation-delay: 0.45s; }
+    .dot-matrix span:nth-child(9) { animation-delay: 0.6s; }
+
+    /* Running Tool Skeleton Shimmer */
+    @keyframes skel-shimmer {
+      0% { opacity: 0.4; }
+      50% { opacity: 0.85; }
+      100% { opacity: 0.4; }
+    }
+    .skel-bar {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--border-strong);
+      animation: skel-shimmer 1.4s ease-in-out infinite;
+    }
+
+    /* Task Map Travelling Flow Dot */
+    @keyframes dash-flow {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+    .edge-flow {
+      stroke-dasharray: 4 14;
+      animation: dash-flow 1.4s linear infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spin-subtle, .dot-matrix span, .skel-bar, .edge-flow { animation: none !important; }
+      .tr-fast, .tr-rail { transition: none !important; }
+    }
+
+    .clean-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .clean-scroll::-webkit-scrollbar-track { background: transparent; }
+    .clean-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+    /* Collapsible Minimalist Left Rail (204px -> 0px Zen Mode via Cmd+\) */
+    #left-rail { width: 204px; flex-shrink: 0; }
+    #left-rail.collapsed { width: 0; border-right-width: 0; overflow: hidden; }
+    @media (max-width: 767px) {
+      #left-rail { position: fixed; inset: 0 auto 0 0; z-index: 40; width: 236px; box-shadow: var(--shadow-sheet); }
+      #left-rail.collapsed { transform: translateX(-100%); width: 236px; }
+    }
+
+    .msg-row .msg-hover { opacity: 0; }
+    .msg-row:hover .msg-hover, .msg-row:focus-within .msg-hover { opacity: 1; }
+    @media (max-width: 767px) { .msg-row .msg-hover { opacity: 1; } }
+  </style>
+</head>
+<body>
+  <div id="app" data-theme="light">
+    <div id="rail-backdrop" class="hidden fixed inset-0 z-30 bg-black/25 md:hidden" onclick="toggleRail(false)"></div>
+
+    <!-- ===================================================================
+         COLLAPSIBLE MINIMALIST LEFT RAIL (Zero Project Tree, Zero Card Clutter)
+         4 Core Views (对话 / 任务 / 书桌 / 简报) + Bottom Knowledge & Prefs
+    ==================================================================== -->
+    <aside id="left-rail" class="border-r flex flex-col tr-rail select-none" style="background: var(--bg-rail); border-color: var(--border);">
+      <div class="w-[204px] h-full flex flex-col">
+        <!-- Brand Header + Collapse Toggle -->
+        <div class="h-14 px-3.5 flex items-center justify-between shrink-0">
+          <button type="button" onclick="switchView('chat')" class="flex items-center gap-2 px-1.5 py-1 rounded-lg hover-soft tr-fast">
+            <span class="w-6 h-6 rounded-lg flex items-center justify-center shrink-0" style="background: var(--brand); color: #FFFFFF;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </span>
+            <span class="font-semibold text-[15px] tracking-tight" style="color: var(--ink);">Pegas</span>
+          </button>
+          <button type="button" onclick="toggleRail()" title="收起侧栏进入禅模式 (⌘\)" class="p-1.5 rounded-lg hover-soft tr-fast" style="color: var(--ink-3);">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+        </div>
+
+        <!-- 4 Calm Core Tabs -->
+        <nav class="flex-1 overflow-y-auto clean-scroll px-2.5 pt-1 space-y-0.5" aria-label="主导航">
+          <button type="button" data-nav="chat" onclick="switchView('chat')" class="nav-item w-full flex items-center justify-between px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft">
+            <span class="flex items-center gap-2.5">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>对话</span>
+            </span>
+          </button>
+
+          <button type="button" data-nav="tasks" onclick="switchView('tasks')" class="nav-item w-full flex items-center justify-between px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft">
+            <span class="flex items-center gap-2.5">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span>任务</span>
+            </span>
+            <span id="nav-tasks-badge" class="t-sm t-num font-semibold" style="color: var(--warn);">2</span>
+          </button>
+
+          <button type="button" data-nav="desk" onclick="switchView('desk')" class="nav-item w-full flex items-center justify-between px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft">
+            <span class="flex items-center gap-2.5">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span>书桌</span>
+            </span>
+            <span class="t-sm t-num" style="color: var(--ink-3);">3</span>
+          </button>
+
+          <button type="button" data-nav="briefing" onclick="switchView('briefing')" class="nav-item w-full flex items-center justify-between px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft">
+            <span class="flex items-center gap-2.5">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+              <span>简报</span>
+            </span>
+          </button>
+        </nav>
+
+        <!-- Bottom Pinned: Knowledge (Memory & Projects) + Preferences -->
+        <div class="px-2.5 py-2.5 border-t space-y-0.5 shrink-0" style="border-color: var(--border);">
+          <button type="button" data-nav="knowledge" onclick="switchView('knowledge')" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>记忆与项目</span>
+          </button>
+
+          <div class="flex items-center justify-between gap-1 pt-0.5">
+            <button type="button" onclick="openPrefs('appearance')" class="flex-1 flex items-center justify-between px-3 py-2 rounded-xl t-sm font-medium tr-fast hover-soft" style="color: var(--ink-2);">
+              <span class="flex items-center gap-2.5">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>设置</span>
+              </span>
+              <span class="t-sm" style="color: var(--ink-3);">⌘,</span>
+            </button>
+            <button type="button" id="rail-theme-btn" onclick="cycleTheme()" title="切换浅色 / 暗色 / 跟随系统" class="p-2 rounded-xl hover-soft tr-fast shrink-0" style="color: var(--ink-2);"></button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ===================================================================
+         MAIN STAGE WRAPPER
+    ==================================================================== -->
+    <div class="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      <!-- Borderless Whisper-Thin Top Bar -->
+      <header class="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 relative z-20" style="background: var(--bg);">
+        <!-- Left: Expand Rail Button (shown when collapsed) + View Title / New Topic -->
+        <div class="flex items-center gap-2 shrink-0 min-w-0">
+          <button type="button" id="top-expand-rail-btn" onclick="toggleRail()" title="展开侧栏 (⌘\)" class="hidden p-1.5 rounded-lg hover-soft tr-fast shrink-0" style="color: var(--ink-2);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+          <span id="top-view-title" class="t-sm font-semibold truncate" style="color: var(--ink);">对话</span>
+        </div>
+
+        <!-- Center: DYNAMIC AMBIENT CAPSULE (Persistent Peripheral Awareness Across All Views) -->
+        <div class="relative flex justify-center min-w-0">
+          <button type="button" id="dynamic-capsule-btn" onclick="toggleCapsulePopover()" class="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border tr-fast t-sm whitespace-nowrap max-w-full" style="background: var(--bg); border-color: var(--border-strong); box-shadow: var(--shadow-pill);"></button>
+          <div id="capsule-popover" class="hidden absolute top-full mt-2.5 left-1/2 -translate-x-1/2 w-[360px] sm:w-[440px] max-w-[calc(100vw-24px)] rounded-2xl border p-3.5 z-40 space-y-3" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);"></div>
+        </div>
+
+        <!-- Right: Cmd+K Search -->
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="openCmdPalette()" title="全局检索历史、任务与记忆 (⌘K)" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border hover-soft tr-fast t-sm whitespace-nowrap" style="border-color: var(--border); color: var(--ink-2);">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span class="hidden sm:inline">检索</span>
+            <span style="color: var(--ink-3);">⌘K</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- =================================================================
+           VIEW 1: CHAT (KEPT ALIVE — ZERO PROJECT PICKING, PURE FLOW)
+      ================================================================== -->
+      <section id="view-chat" class="flex-1 flex flex-col min-h-0">
+        <div id="chat-scroll" class="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 pt-3 pb-10">
+          <div id="chat-stream" class="max-w-[740px] mx-auto space-y-6"></div>
+        </div>
+
+        <!-- Clean Floating Composer -->
+        <div class="px-4 sm:px-6 pb-5 pt-2 shrink-0" style="background: var(--bg);">
+          <div class="max-w-[740px] mx-auto relative">
+            <div id="attach-row" class="hidden flex flex-wrap gap-2 mb-2"></div>
+
+            <!-- Subtle Runtime Popover -->
+            <div id="runtime-menu" class="hidden absolute bottom-full left-0 mb-2.5 w-72 rounded-2xl border p-2.5 z-30 space-y-2.5" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);">
+              <div class="space-y-1">
+                <div class="px-2 t-sm font-medium" style="color: var(--ink-3);">执行器</div>
+                <div id="runtime-exec-list" class="space-y-0.5"></div>
+              </div>
+              <div class="border-t pt-2 space-y-1" style="border-color: var(--border);">
+                <div class="px-2 t-sm font-medium" style="color: var(--ink-3);">安全审批</div>
+                <div id="runtime-policy-list" class="space-y-0.5"></div>
+              </div>
+            </div>
+
+            <div class="studio-card tr-fast" style="box-shadow: var(--shadow-composer);">
+              <textarea
+                id="main-input"
+                rows="1"
+                placeholder="随便说点什么，或者直接交给 Pegas 处理..."
+                class="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 t-body focus:outline-none placeholder:text-[color:var(--ink-3)]"
+                style="color: var(--ink); min-height: 48px; max-height: 168px;"
+              ></textarea>
+              <div class="px-3 pb-2.5 pt-0.5 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1">
+                  <button type="button" onclick="attachDemoFile()" title="上传图片、PDF 或文件（支持 Cmd+V 贴图）" class="p-1.5 rounded-full hover-soft tactile tr-fast shrink-0" style="color: var(--ink-2);">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                  </button>
+                  <button type="button" id="runtime-pill-btn" onclick="toggleRuntimeMenu()" class="px-2.5 py-1 rounded-full hover-soft tactile tr-fast t-sm whitespace-nowrap" style="color: var(--ink-3);">
+                    pi · 常规审批
+                  </button>
+                </div>
+                <button type="button" onclick="sendMainMessage()" title="发送 (Enter)" class="w-8 h-8 rounded-full btn-ink flex items-center justify-center tr-fast shrink-0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           VIEW 2: TASKS OVERVIEW (ALL BACKGROUND JOBS & VISUAL DECISIONS)
+      ================================================================== -->
+      <section id="view-tasks" class="hidden flex-1 overflow-y-auto clean-scroll px-5 sm:px-8 py-6">
+        <div class="max-w-[920px] mx-auto space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <h1 class="t-heading" style="color: var(--ink);">后台任务</h1>
+              <div class="inline-flex rounded-full p-0.5" style="background: var(--bg-soft); box-shadow: var(--shadow-btn-secondary);">
+                <button type="button" data-tv="map" onclick="setTasksViewMode('map')" class="tv-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">事项图谱</button>
+                <button type="button" data-tv="list" onclick="setTasksViewMode('list')" class="tv-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">列表视图</button>
+              </div>
+            </div>
+            <div id="tasks-filter-bar" class="inline-flex rounded-full p-0.5" style="background: var(--bg-soft);">
+              <button type="button" data-tf="all" onclick="setTaskFilter('all')" class="tf-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">全部</button>
+              <button type="button" data-tf="decide" onclick="setTaskFilter('decide')" class="tf-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">待拍板</button>
+              <button type="button" data-tf="review" onclick="setTaskFilter('review')" class="tf-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">待验收</button>
+              <button type="button" data-tf="done" onclick="setTaskFilter('done')" class="tf-btn px-3 py-1 rounded-full t-sm whitespace-nowrap tr-fast">已完成</button>
+            </div>
+          </div>
+
+          <!-- Pegas Original Task Map (3-Column Topological Lineage Graph) -->
+          <div id="tasks-map-container" class="hidden"></div>
+
+          <!-- List View -->
+          <div id="tasks-view-list" class="space-y-3 max-w-[780px]"></div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           VIEW 3: DESK (AUTOMATION WATCHERS WITH OFF / OBSERVE / AUTO)
+      ================================================================== -->
+      <section id="view-desk" class="hidden flex-1 overflow-y-auto clean-scroll px-5 sm:px-8 py-6">
+        <div class="max-w-[780px] mx-auto space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 class="t-heading" style="color: var(--ink);">书桌与自动化</h1>
+              <p class="t-sm mt-1" style="color: var(--ink-2);">目录内放只读 DESK.md 自动巡检；新规则默认「试跑」模式观察，无变化零 Token 跳过。</p>
+            </div>
+            <button type="button" onclick="toggleNewDeskForm()" class="px-3.5 py-1.5 rounded-xl btn-brand t-sm font-medium whitespace-nowrap">新建书桌</button>
+          </div>
+          <form id="new-desk-form" onsubmit="createNewDesk(event)" class="hidden rounded-2xl border p-4 grid grid-cols-1 sm:grid-cols-2 gap-3" style="border-color: var(--border); background: var(--bg-soft);">
+            <input id="nd-name" required placeholder="书桌名称（如：合同条款核对）" class="px-3 py-2 rounded-xl border t-sm focus:outline-none" style="background: var(--bg); border-color: var(--border); color: var(--ink);" />
+            <input id="nd-path" required placeholder="目录绝对路径（如：/Users/ming/Desk/docs）" class="px-3 py-2 rounded-xl border t-sm t-mono focus:outline-none" style="background: var(--bg); border-color: var(--border); color: var(--ink);" />
+            <div class="sm:col-span-2 flex justify-end gap-2">
+              <button type="button" onclick="toggleNewDeskForm()" class="px-3 py-1.5 rounded-lg t-sm" style="color: var(--ink-2);">取消</button>
+              <button type="submit" class="px-3.5 py-1.5 rounded-xl btn-ink t-sm font-medium">以试跑模式创建</button>
+            </div>
+          </form>
+          <div id="desk-view-list" class="space-y-3"></div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           VIEW 4: DAILY BRIEFING (CALM MORNING OVERVIEW)
+      ================================================================== -->
+      <section id="view-briefing" class="hidden flex-1 overflow-y-auto clean-scroll px-5 sm:px-8 py-6">
+        <div class="max-w-[780px] mx-auto space-y-6">
+          <div class="flex items-baseline justify-between gap-2">
+            <h1 class="t-heading" style="color: var(--ink);">每日简报</h1>
+            <span class="t-sm t-num" style="color: var(--ink-3);">近 24 小时聚合 · 今晨 09:00</span>
+          </div>
+
+          <div class="grid grid-cols-3 border-y py-4 gap-4" style="border-color: var(--border);">
+            <div>
+              <div class="t-sm" style="color: var(--ink-3);">昨日完成</div>
+              <div class="text-[22px] font-semibold t-num mt-0.5" style="color: var(--ink);">4 项</div>
+            </div>
+            <div class="border-l pl-4" style="border-color: var(--border);">
+              <div class="t-sm" style="color: var(--ink-3);">待你拍板 / 验收</div>
+              <div id="brief-pending-num" class="text-[22px] font-semibold t-num mt-0.5" style="color: var(--warn);">4 项</div>
+            </div>
+            <div class="border-l pl-4" style="border-color: var(--border);">
+              <div class="t-sm" style="color: var(--ink-3);">近 24 小时花费</div>
+              <div class="text-[22px] font-semibold t-num mt-0.5" style="color: var(--ink);">$0.42</div>
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <div class="rounded-2xl border p-4 space-y-2.5" style="border-color: var(--border);">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold t-body" style="color: var(--ink);">pegas</span>
+                <span class="t-sm" style="color: var(--ink-3);">自动归属 · 2 待拍板 · 2 待验收</span>
+              </div>
+              <div class="divide-y" style="border-color: var(--border);">
+                <button type="button" onclick="openTaskSheet('tk-ui', 'diff')" class="w-full py-2.5 flex items-center justify-between text-left hover-soft px-2 -mx-2 rounded-lg tr-fast t-sm">
+                  <span style="color: var(--ink);">桌面端设置页视觉精简与动效验证（含对比图与录屏）</span>
+                  <span class="shrink-0 ml-2 font-medium" style="color: var(--ok);">待验收</span>
+                </button>
+                <button type="button" onclick="openTaskSheet('tk-tests', 'diff')" class="w-full py-2.5 flex items-center justify-between text-left hover-soft px-2 -mx-2 rounded-lg tr-fast t-sm">
+                  <span style="color: var(--ink);">补齐工具结果 8 类结构化单测（20/20 绿）</span>
+                  <span class="shrink-0 ml-2 font-medium" style="color: var(--ok);">待验收</span>
+                </button>
+                <button type="button" onclick="openTaskSheet('tk-ws', 'plan')" class="w-full py-2.5 flex items-center justify-between text-left hover-soft px-2 -mx-2 rounded-lg tr-fast t-sm">
+                  <span style="color: var(--ink);">修复休眠唤醒后 WebSocket 并发重连</span>
+                  <span class="shrink-0 ml-2 font-medium" style="color: var(--warn);">待确认</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="studio-card p-4 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold t-body" style="color: var(--ink);">论文速读书桌</span>
+                <span class="t-sm" style="color: var(--ok);">静默完成</span>
+              </div>
+              <p class="t-sm" style="color: var(--ink-2);">已整理 3 篇新 PDF 要点至 `_out/digest.md`，其余 2 个目录无变化零 Token 跳过。</p>
+            </div>
+
+            <!-- Harness Feedback & Eval Review Section -->
+            <div class="studio-card p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="font-semibold t-body" style="color: var(--ink);">Harness 复盘日志（Run 👍 / 👎 样本）</div>
+                  <div class="t-sm" style="color: var(--ink-3);">每次点踩与归因自动绑定 Run 与冻结 Context，方便定期分析并优化 Router / Profile。</div>
+                </div>
+                <span id="brief-fb-summary" class="t-sm t-num" style="color: var(--ink-2);"></span>
+              </div>
+              <div id="brief-fb-list" class="space-y-2"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           VIEW 5: KNOWLEDGE BASE (MEMORY & BACKGROUND PROJECTS — ZERO FILING FRICTION)
+      ================================================================== -->
+      <section id="view-knowledge" class="hidden flex-1 overflow-y-auto clean-scroll px-5 sm:px-8 py-6">
+        <div class="max-w-[780px] mx-auto space-y-6">
+          <div>
+            <h1 class="t-heading" style="color: var(--ink);">记忆与项目</h1>
+            <p class="t-sm mt-1" style="color: var(--ink-2);">平时对话无需手动选项目——这里登记的工作区与常驻记忆会由后台自动匹配生效。</p>
+          </div>
+
+          <div class="space-y-3">
+            <h2 class="t-sm font-semibold" style="color: var(--ink-2);">常驻记忆（pinned.md）</h2>
+            <form onsubmit="addMemory(event)" class="flex gap-2">
+              <input id="kb-mem-input" placeholder="添加一条个人偏好或工作约定..." class="flex-1 px-3.5 py-2 rounded-xl border t-body focus:outline-none" style="background: var(--bg); border-color: var(--border-strong); color: var(--ink);" />
+              <button type="submit" class="px-4 py-2 rounded-xl btn-ink t-sm font-medium whitespace-nowrap">添加</button>
+            </form>
+            <div id="kb-mem-list" class="rounded-2xl border divide-y overflow-hidden" style="border-color: var(--border);"></div>
+          </div>
+
+          <div class="space-y-3">
+            <h2 class="t-sm font-semibold" style="color: var(--ink-2);">已登记工作区（供后台自动关联）</h2>
+            <div id="kb-proj-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===================================================================
+         SPACIOUS TASK FOCUS SHEET (PROGRESS | DIFF | CONTEXT)
+    ==================================================================== -->
+    <div id="task-sheet-overlay" class="hidden fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-3 sm:p-6" onclick="if(event.target===this) closeTaskSheet()">
+      <div class="w-full max-w-[880px] h-[640px] max-h-[88vh] rounded-2xl border overflow-hidden flex flex-col" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);">
+        <div id="task-sheet-header" class="h-14 px-5 border-b flex items-center justify-between gap-3 shrink-0" style="border-color: var(--border);"></div>
+        <div id="task-sheet-body" class="flex-1 overflow-y-auto clean-scroll p-5 space-y-5"></div>
+        <form onsubmit="submitTaskSteer(event)" class="px-4 py-3 border-t flex items-center gap-2 shrink-0" style="border-color: var(--border); background: var(--bg-soft);">
+          <input id="task-steer-input" placeholder="针对这项后台任务单独补充要求或纠偏..." class="flex-1 bg-transparent px-2 py-1.5 t-body focus:outline-none placeholder:text-[color:var(--ink-3)]" style="color: var(--ink);" />
+          <button type="submit" class="px-3.5 py-1.5 rounded-xl btn-ink t-sm font-medium whitespace-nowrap">发送</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         MACOS PREFERENCES SHEET (⌘,)
+    ==================================================================== -->
+    <div id="prefs-overlay" class="hidden fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-3 sm:p-6" onclick="if(event.target===this) closePrefs()">
+      <div class="w-full max-w-[740px] h-[520px] max-h-[86vh] rounded-2xl border overflow-hidden flex flex-col sm:flex-row" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);">
+        <div class="w-full sm:w-[190px] border-b sm:border-b-0 sm:border-r p-3 flex sm:flex-col gap-1 overflow-x-auto shrink-0" style="background: var(--bg-rail); border-color: var(--border);">
+          <div class="hidden sm:block px-2.5 pt-1 pb-2 t-sm font-semibold" style="color: var(--ink-3);">偏好设置</div>
+          <button type="button" data-ptab="appearance" onclick="setPrefsTab('appearance')" class="ptab-btn px-2.5 py-2 rounded-lg text-left t-sm font-medium whitespace-nowrap tr-fast">外观与主题</button>
+          <button type="button" data-ptab="models" onclick="setPrefsTab('models')" class="ptab-btn px-2.5 py-2 rounded-lg text-left t-sm font-medium whitespace-nowrap tr-fast">模型与执行器</button>
+          <button type="button" data-ptab="channels" onclick="setPrefsTab('channels')" class="ptab-btn px-2.5 py-2 rounded-lg text-left t-sm font-medium whitespace-nowrap tr-fast">通道与安全</button>
+          <button type="button" data-ptab="usage" onclick="setPrefsTab('usage')" class="ptab-btn px-2.5 py-2 rounded-lg text-left t-sm font-medium whitespace-nowrap tr-fast">用量账本</button>
+        </div>
+        <div class="flex-1 flex flex-col min-w-0 min-h-0">
+          <div class="h-12 px-5 border-b flex items-center justify-between shrink-0" style="border-color: var(--border);">
+            <span id="prefs-title" class="font-semibold t-body" style="color: var(--ink);">外观与主题</span>
+            <button type="button" onclick="closePrefs()" class="p-1.5 rounded-lg hover-soft tr-fast" style="color: var(--ink-2);">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+          <div id="prefs-content" class="flex-1 overflow-y-auto clean-scroll p-5 space-y-5"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================================================================
+         COMMAND PALETTE (⌘K)
+    ==================================================================== -->
+    <div id="cmd-overlay" class="hidden fixed inset-0 z-50 bg-black/25 flex items-start justify-center pt-[14vh] px-4" onclick="if(event.target===this) closeCmdPalette()">
+      <div class="w-full max-w-[540px] rounded-2xl border overflow-hidden" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);">
+        <div class="px-4 py-3 border-b flex items-center gap-3" style="border-color: var(--border);">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ink-3);"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="cmd-input" placeholder="搜索对话、任务、记忆，切换页面或外观..." class="flex-1 bg-transparent t-body focus:outline-none placeholder:text-[color:var(--ink-3)]" style="color: var(--ink);" />
+          <span class="t-sm" style="color: var(--ink-3);">Esc</span>
+        </div>
+        <div id="cmd-results" class="max-h-[340px] overflow-y-auto clean-scroll p-2 space-y-0.5"></div>
+      </div>
+    </div>
+
+    <!-- VISUAL EVIDENCE LIGHTBOX -->
+    <div id="lightbox-overlay" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 sm:p-8" onclick="if(event.target===this) closeLightbox()">
+      <div class="w-full max-w-[820px] rounded-2xl border overflow-hidden flex flex-col" style="background: var(--bg); border-color: var(--border); box-shadow: var(--shadow-sheet);">
+        <div class="px-5 py-3 border-b flex items-center justify-between gap-3" style="border-color: var(--border);">
+          <div class="min-w-0">
+            <div id="lb-title" class="t-body font-semibold truncate" style="color: var(--ink);">视觉预览</div>
+            <div id="lb-sub" class="t-sm truncate" style="color: var(--ink-3);"></div>
+          </div>
+          <button type="button" onclick="closeLightbox()" class="p-1.5 rounded-lg hover-soft tr-fast shrink-0" style="color: var(--ink-2);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+        <div id="lb-body" class="p-5 overflow-y-auto clean-scroll max-h-[76vh]"></div>
+      </div>
+    </div>
+
+    <!-- Subtle Toast -->
+    <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl t-sm font-medium" style="background: var(--ink); color: var(--bg); box-shadow: var(--shadow-sheet);"></div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // STATE
+    // =========================================================================
+    const state = {
+      themePref: 'light', // Default: 常驻浅色, supports 'light' | 'dark' | 'system'
+      railOpen: window.innerWidth >= 768,
+      view: 'chat', // 'chat' | 'tasks' | 'desk' | 'briefing' | 'knowledge'
+      tasksViewMode: 'map', // 'map' | 'list'
+      selectedMapNodeId: 'tk-live',
+      taskFilter: 'all',
+      defaultExecutor: 'pi',
+      approvalPolicy: 'ask',
+      capsuleOpen: false,
+      runtimeMenuOpen: false,
+      sheetTaskId: null,
+      sheetTab: 'plan',
+      sheetMapNodeId: null,
+      prefsTab: 'appearance',
+      attachments: [],
+      expandedSteps: {},
+      runCardCollapsed: {},
+      sourcesExpanded: {},
+      toolCallOpen: { 'tc-2': true },
+      feedbackByTarget: {
+        'tk-tests': { rating: 'up', tags: [], note: '', at: '10:41', title: '补齐工具结果 8 类结构化单测', taskId: 'tk-tests' },
+      },
+      feedbackDraftOpen: {},
+
+      executors: [
+        { id: 'pi', ok: true, desc: '本地 CLI · 已隔离' },
+        { id: 'dsh', ok: true, desc: '本地 CLI · 已隔离' },
+        { id: 'builtin', ok: true, desc: '内置兜底执行器' },
+      ],
+
+      projects: [
+        { id: 'pegas', name: 'pegas', path: '/Users/ming/Project/pegas', desc: '个人主力本地 Agent 引擎与工作台' },
+        { id: 'smart-toy', name: 'smart-toy-server', path: '/Users/ming/Project/smart-toy-server', desc: '语音硬件实时网关与低延迟管道' },
+      ],
+
+      memories: [
+        { id: 'm1', text: '汇报结果优先给出一句话结论与可视化证据，长日志默认折叠。' },
+        { id: 'm2', text: '前端改动须确保 20 组 Vitest 回归通过，不破坏 @pegas/contracts 导出。' },
+        { id: 'm3', text: 'smart-toy-server 心跳超时不得超过 15 秒。' },
+      ],
+
+      automations: [
+        { id: 'a1', name: '论文速读书桌', path: '/Users/ming/Desk/papers', trigger: '文件变动 4s 防抖', mode: 'auto', note: '10:15 已静默提炼 3 篇新 PDF 要点至 _out/digest.md' },
+        { id: 'a2', name: '发版文档核对', path: '/Users/ming/Project/pegas/docs', trigger: '每 31 分钟轮询', mode: 'observe', note: '观察试跑：命中 1 处版本变更（未自动建任务）' },
+        { id: 'a3', name: '每日早间简报', path: '全量进展聚合 → 对话与 Telegram', trigger: '每日 09:00', mode: 'auto', note: '今晨 09:00 已生成 · 昨日完成 4 项 · $0.42' },
+      ],
+
+      tasks: [
+        {
+          id: 'tk-live',
+          title: '索引项目架构文档并生成依赖图谱',
+          autoProject: 'pegas',
+          executor: 'pi',
+          status: 'running', // running | stalled | needs_approval | needs_answer | review_ready | done
+          stepText: '正在扫描 docs/ 与 packages/contracts 交叉引用 (14/22)...',
+          branch: 'worktree/arch-index',
+          liveness: { health: 'healthy', elapsedSec: 104, lastActivityAgoSec: 6, lastChecked: '12 秒前', pgidAlive: true, tail: '[pi] parsed docs/ARCHITECTURE.md (378 lines)\n[pi] analyzing packages/contracts/src/domain.ts...\n[watchdog] 进程存活 · 输出正常 · Router 判定 silent（静默刷新状态）' },
+          history: [
+            { at: '11:04', actor: '你', kind: 'origin', text: '把仓库里的设计文档和 contracts 依赖关系顺手扫一遍，整理一份图谱。' },
+            { at: '11:04', actor: 'Router', kind: 'system', text: '自动归属项目 pegas，分配执行器 pi（使用常规槽位 1/3）。' },
+            { at: '11:05', actor: 'Watchdog', kind: 'watchdog', text: '第 1 次定期巡检：进程存活，过去 60s 产生 14 次文件读取 · Router 判定 silent 不打扰对话流。' },
+          ],
+          sources: ['docs/ARCHITECTURE.md', 'packages/contracts/src/domain.ts', '~/.pegas/memory/pinned.md', 'docs/UI-UX-DESIGN.md'],
+          plan: [
+            { id: 'l1', label: '检索项目记忆与架构入口文档', status: 'done', duration: '0.8s', detail: 'search_memory("architecture") · 命中 3 条常驻约束' },
+            { id: 'l2', label: '交叉索引 contracts 契约依赖', status: 'running', duration: '进行中', detail: 'read_file("packages/contracts/src/domain.ts") · 14/22' },
+            { id: 'l3', label: '绘制依赖关系图谱并落盘产物', status: 'pending', duration: '预计 25s', detail: '将输出 SVG 图谱与摘要卡片供直接审阅' },
+          ],
+          toolCalls: [
+            {
+              id: 'tc-1',
+              fn: 'memory.search',
+              title: '检索项目架构常驻记忆',
+              summary: '命中 3 条 · 14ms',
+              status: 'done',
+              duration: '14ms',
+              inputJson: '{\n  "query": "pegas architecture contracts",\n  "scope": "project:pegas"\n}',
+              outputText: '#M01 契约单一真相源位于 packages/contracts\n#M02 Task 为唯一一等公民\n#M03 单文件软上限 500 行',
+            },
+            {
+              id: 'tc-2',
+              fn: 'fs.scan_contracts',
+              title: '解析 packages/contracts 依赖图',
+              summary: '扫描 14 / 22 文件 · 运行中',
+              status: 'running',
+              duration: '1.8s',
+              inputJson: '{\n  "dir": "packages/contracts/src",\n  "includeRefs": true\n}',
+              outputText: null,
+            },
+          ],
+          approval: null,
+          clarification: null,
+          stalledBrief: null,
+          visual: null,
+          reviewBrief: null,
+          diffs: [],
+          context: { total: 13400, window: 128000, parts: [
+            { name: 'System & Role Profile', tok: 1420, color: '#1A6BFF' },
+            { name: 'Auto-Matched Memory', tok: 1680, color: '#0D9488' },
+            { name: 'Tools & MCP Schema', tok: 2800, color: '#B45309' },
+            { name: 'Conversation Context', tok: 3500, color: '#64748B' },
+            { name: 'Tool Call Results', tok: 4000, color: '#0F172A' },
+          ]},
+        },
+        {
+          id: 'tk-ws',
+          title: '修复休眠唤醒后 WebSocket 并发重连',
+          autoProject: 'pegas',
+          executor: 'pi',
+          status: 'needs_answer',
+          stepText: '已定位根因，需确认重连最大退避间隔',
+          branch: 'worktree/fix-ws-reconnect',
+          liveness: { health: 'paused', elapsedSec: 52, lastActivityAgoSec: 180, lastChecked: '1 分钟前', pgidAlive: false, tail: '[park] 已保存 progress.md 断点并释放并发槽位，等待你确认退避上限。' },
+          history: [
+            { at: '10:56', actor: '你', kind: 'origin', text: '帮我查一下电脑休眠唤醒后 WebSocket 偶发并发重连的问题修一下。' },
+            { at: '10:57', actor: 'pi', kind: 'agent', text: '已定位到 power-resume 未清理旧 reconnectTimer，完成互斥补丁。' },
+            { at: '10:57', actor: 'Pegas', kind: 'decision', text: '挂起并发起澄清：休眠唤醒后断线重连最大等待间隔设为多少秒？' },
+          ],
+          plan: [
+            { id: 's1', label: '自动关联 pegas 项目并检索心跳约定', status: 'done', detail: '命中记忆：重连前须先清理旧 timer。' },
+            { id: 's2', label: '修补 useSse.ts 竞态与互斥定时器', status: 'done', detail: '已增加 reconnectTimer 互斥清理。' },
+            { id: 's3', label: '等待确认退避上限后运行重连回归测试', status: 'paused', detail: '确认参数后将自动完成 8 项回归用例。' },
+          ],
+          approval: null,
+          clarification: {
+            context: '源于你 10:56「修复休眠唤醒并发重连」· 已修补 timer 竞态，正准备写入退避参数。',
+            decision: '休眠唤醒后，断线重连的最大等待间隔设为多少秒？',
+            impact: '仅影响本地客户端断网重试节奏，无数据风险，后续随时可改。',
+            options: [
+              { label: '30 秒（推荐）', recommended: true },
+              { label: '15 秒 · 恢复更快', recommended: false },
+              { label: '60 秒 · 更省电', recommended: false },
+            ],
+          },
+          stalledBrief: null,
+          visual: { kind: 'flow_diagram' },
+          reviewBrief: null,
+          diffs: [
+            {
+              file: 'web/src/api/useSse.ts',
+              add: 8,
+              del: 1,
+              lines: [
+                '  let reconnectTimer: number | null = null;',
+                '- const scheduleReconnect = () => setTimeout(connect, 1500);',
+                '+ const scheduleReconnect = (attempt = 1) => {',
+                '+   if (reconnectTimer) clearTimeout(reconnectTimer);',
+                '+   const delay = Math.min(30_000, 1000 * Math.pow(2, attempt));',
+                '+   reconnectTimer = window.setTimeout(connect, delay);',
+                '+ };',
+              ],
+            },
+          ],
+          context: { total: 16200, window: 128000, parts: [
+            { name: 'System & Role Profile', tok: 1420, color: '#1A6BFF' },
+            { name: 'Auto-Matched Memory', tok: 1850, color: '#0D9488' },
+            { name: 'Tools & MCP Schema', tok: 2900, color: '#B45309' },
+            { name: 'Conversation Context', tok: 4830, color: '#64748B' },
+            { name: 'Tool Call Results', tok: 5200, color: '#0F172A' },
+          ]},
+        },
+        {
+          id: 'tk-build',
+          title: '清理旧构建缓存并验证全量打包',
+          autoProject: 'pegas',
+          executor: 'dsh',
+          status: 'needs_approval',
+          stepText: '等待你授权删除旧 dist 目录',
+          branch: 'worktree/clean-build',
+          liveness: { health: 'paused', elapsedSec: 18, lastActivityAgoSec: 210, lastChecked: '1 分钟前', pgidAlive: false, tail: '[AutoGuard L2] 已拦截 rm -rf dist 并安全释放槽位，等待人工授权。' },
+          history: [
+            { at: '10:56', actor: '你', kind: 'origin', text: '顺便把旧 dist 清理掉重新打一次包。' },
+            { at: '10:56', actor: 'AutoGuard', kind: 'decision', text: '检测到删除目录命令，已 Park-and-Resume 挂起等待授权。' },
+          ],
+          plan: [
+            { id: 'b1', label: '检查工作区构建依赖', status: 'done', detail: 'contracts / server / web 依赖图完整。' },
+            { id: 'b2', label: '清理旧 dist 目录并运行 pnpm build', status: 'paused', detail: '已安全挂起，等待你批准删除目录。' },
+          ],
+          approval: {
+            context: '源于你 10:56「清理旧 dist 重打包」· 工作区依赖检查已通过。',
+            decision: '允许删除 web/dist 与 server/dist 目录，随即执行 pnpm build。',
+            impact: '仅清理可自动重建的编译产物，不碰源码与数据库 · 可逆 / 低风险',
+            command: 'rm -rf /Users/ming/Project/pegas/web/dist /Users/ming/Project/pegas/server/dist && pnpm build',
+          },
+          clarification: null,
+          stalledBrief: null,
+          visual: null,
+          reviewBrief: null,
+          diffs: [],
+          context: { total: 8900, window: 128000, parts: [
+            { name: 'System & Role Profile', tok: 1420, color: '#1A6BFF' },
+            { name: 'Auto-Matched Memory', tok: 1480, color: '#0D9488' },
+            { name: 'Tools & MCP Schema', tok: 2400, color: '#B45309' },
+            { name: 'Conversation Context', tok: 2600, color: '#64748B' },
+            { name: 'Tool Call Results', tok: 1000, color: '#0F172A' },
+          ]},
+        },
+        {
+          id: 'tk-tests',
+          title: '补齐工具结果 8 类结构化单测',
+          autoProject: 'pegas',
+          executor: 'pi',
+          status: 'review_ready',
+          stepText: '20/20 回归通过 · 待你验收合并',
+          branch: 'worktree/tool-tests',
+          liveness: { health: 'done', elapsedSec: 4, lastActivityAgoSec: 0, lastChecked: '已结束', pgidAlive: false, tail: 'Test Files  20 passed (20)\nDuration  4.21s' },
+          history: [
+            { at: '10:36', actor: '你', kind: 'origin', text: '把工具结果那 8 类结构化单测顺手核对补齐一下，跑完给我看效果。' },
+            { at: '10:40', actor: 'pi', kind: 'agent', text: '补齐 7 类 ArtifactKind 与 structured.kind 断言，20 组 Vitest 套件全部通过。' },
+          ],
+          plan: [
+            { id: 'p1', label: '对齐 8 类 ToolResultBody 与 7 类 ArtifactKind', status: 'done', detail: '与 packages/contracts 完全一致。' },
+            { id: 'p2', label: '运行 20 组 Vitest 测试套件', status: 'done', detail: '20/20 passed，总耗时 4.2s。' },
+          ],
+          approval: null,
+          clarification: null,
+          stalledBrief: null,
+          visual: { kind: 'code_diff' },
+          reviewBrief: {
+            context: '源于你 10:36「补齐 8 类结构化单测」· 20 组 Vitest 套件已全绿（4.2s）。',
+            decision: '确认将隔离分支上的测试补丁合并回当前工作区。',
+            impact: '仅改动 1 个测试文件（+14 / -2），不改变业务运行时代码 · 随时可回滚',
+          },
+          diffs: [
+            {
+              file: 'test/ui-tool-and-artifact-contracts.test.ts',
+              add: 14,
+              del: 2,
+              lines: [
+                '  expect(ToolCategorySchema.options).toHaveLength(8);',
+                '- expect(parsed.type).toBe("run_tool");',
+                '+ expect(ArtifactKindSchema.options).toHaveLength(7);',
+                '+ expect(parsed.structured?.kind).toBe(structured.kind);',
+              ],
+            },
+          ],
+          context: { total: 14200, window: 128000, parts: [
+            { name: 'System & Role Profile', tok: 1420, color: '#1A6BFF' },
+            { name: 'Auto-Matched Memory', tok: 1700, color: '#0D9488' },
+            { name: 'Tools & MCP Schema', tok: 2900, color: '#B45309' },
+            { name: 'Conversation Context', tok: 4180, color: '#64748B' },
+            { name: 'Tool Call Results', tok: 4000, color: '#0F172A' },
+          ]},
+        },
+        {
+          id: 'tk-ui',
+          title: '桌面端设置页视觉精简与动效验证',
+          autoProject: 'pegas',
+          executor: 'pi',
+          status: 'review_ready',
+          stepText: '已生成改前/改后 UI 对比图与 14 秒交互录屏',
+          branch: 'worktree/ui-prefs-polish',
+          liveness: { health: 'done', elapsedSec: 38, lastActivityAgoSec: 0, lastChecked: '已结束', pgidAlive: false, tail: 'Playwright check passed: 1440x900 & 390x844, 0 console errors.' },
+          history: [
+            { at: '10:36', actor: '你', kind: 'origin', text: '再把设置页改简洁，跑完给我看效果。' },
+            { at: '10:42', actor: 'pi', kind: 'agent', text: '完成双栏偏好弹窗重构并产出对比截图与 14 秒交互录屏。' },
+          ],
+          plan: [
+            { id: 'u1', label: '重构设置页为双栏原生偏好弹窗', status: 'done', detail: '移除 6 张堆叠卡片，收敛为 4 个清晰分类。' },
+            { id: 'u2', label: 'Playwright 截取改前/改后对比图与切换录屏', status: 'done', detail: '1440x900 与 390x844 均无溢出，0 console error。' },
+          ],
+          approval: null,
+          clarification: null,
+          stalledBrief: null,
+          visual: { kind: 'ui_and_video' },
+          reviewBrief: {
+            context: '源于你早间「把设置页收进简洁弹层」· 已完成改版并通过桌面/移动端视觉巡检。',
+            decision: '确认新版 UI 截图与交互录屏效果，验收后合并至主分支。',
+            impact: '仅调整前端设置弹窗样式与布局，不影响配置读写接口 · 可随时回滚',
+          },
+          diffs: [
+            {
+              file: 'web/src/components/PreferencesModal.tsx',
+              add: 64,
+              del: 112,
+              lines: [
+                '- <div className="space-y-4 max-w-4xl"> {/* 6 stacked settings cards */}',
+                '+ <div className="flex h-[540px] rounded-2xl border overflow-hidden">',
+                '+   <PreferencesSidebar tabs={TABS} active={tab} onSelect={setTab} />',
+                '+   <PreferencesPanel tab={tab} />',
+                '+ </div>',
+              ],
+            },
+          ],
+          context: { total: 12900, window: 128000, parts: [
+            { name: 'System & Role Profile', tok: 1420, color: '#1A6BFF' },
+            { name: 'Auto-Matched Memory', tok: 1650, color: '#0D9488' },
+            { name: 'Tools & MCP Schema', tok: 2800, color: '#B45309' },
+            { name: 'Conversation Context', tok: 3530, color: '#64748B' },
+            { name: 'Tool Call Results', tok: 3500, color: '#0F172A' },
+          ]},
+        },
+      ],
+
+      stream: [
+        { kind: 'divider', label: '今天上午' },
+        { kind: 'user', time: '10:36', text: '把工具结果那 8 类结构化单测顺手核对补齐一下，再把设置页改简洁，跑完给我看效果。' },
+        {
+          kind: 'agent',
+          time: '10:42',
+          text: '两项都已经做完并跑通验证，下面直接附上了关键代码 Diff、改前/改后界面对比图和交互录屏，扫一眼就能验收：',
+          taskIds: ['tk-tests', 'tk-ui'],
+        },
+        { kind: 'user', time: '10:48', text: '对了，帮我把发版说明里这段改自然一点：「本次升级把语音管道的静音检测改了，延迟少了一点，大概降了 38ms，跑起来还行，后面再看看客户端。」' },
+        {
+          kind: 'agent',
+          time: '10:48',
+          text: '已经按更精炼、有数据支撑的口吻修订好了（可直接切换「修订高亮 / 纯净成稿」）：',
+          docRedline: {
+            id: 'rl-1',
+            title: '发版说明 · 段落修订对比',
+            segments: [
+              { type: 'same', text: '本次升级' },
+              { type: 'del', text: '把语音管道的静音检测改了，延迟少了一点，大概降了 38ms，跑起来还行' },
+              { type: 'add', text: '优化了语音管道的静音尾帧阈值，端到端首字延迟稳定降低 38ms（实测 50 组样本零截断）' },
+              { type: 'same', text: '，' },
+              { type: 'del', text: '后面再看看客户端' },
+              { type: 'add', text: '下周将聚焦桌面端交互体验收尾' },
+              { type: 'same', text: '。' },
+            ],
+            clean: '本次升级优化了语音管道的静音尾帧阈值，端到端首字延迟稳定降低 38ms（实测 50 组样本零截断），下周将聚焦桌面端交互体验收尾。',
+          },
+        },
+        { kind: 'user', time: '10:56', text: '挺自然的。另外帮我查一下电脑休眠唤醒后 WebSocket 偶发并发重连的问题修一下，顺便把旧 dist 清理掉重新打一次包。' },
+        {
+          kind: 'agent',
+          time: '10:56',
+          text: '交给我，已自动关联到 `pegas` 并行推进。下面两处需要你花 3 秒拍板（附上逻辑流程图帮你一眼定位决策点）：',
+          taskIds: ['tk-ws', 'tk-build'],
+        },
+        { kind: 'user', time: '11:02', text: '问个不相关的，SQLite WAL 模式下直接用 cp 备份安全吗？' },
+        {
+          kind: 'agent',
+          time: '11:02',
+          text: '不安全。WAL 模式下最新写入可能还在 `-wal` 文件里，直接 `cp` 容易拿到不一致快照。\n\n更稳的做法是用 `VACUUM INTO "backup.db"`（Pegas 自己的升级脚本里用的就是这个），能在不锁读的情况下原子落盘一份完整副本。',
+        },
+        { kind: 'user', time: '11:04', text: '把仓库里的设计文档和 contracts 依赖关系顺手扫一遍，整理一份图谱。' },
+        {
+          kind: 'agent',
+          time: '11:04',
+          text: '已放到后台运行，Watchdog 会定期巡检它的进度与存活状态（你也可以随时点胶囊查看实时心跳或打开完整档案）：',
+          taskId: 'tk-live',
+        },
+      ],
+    };
+
+    // =========================================================================
+    // THEME ENGINE (Default Light + Light / Dark / System)
+    // =========================================================================
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+    function applyTheme() {
+      const eff = state.themePref === 'system' ? (darkMq.matches ? 'dark' : 'light') : state.themePref;
+      document.getElementById('app').setAttribute('data-theme', eff);
+      const btn = document.getElementById('rail-theme-btn');
+      if (state.themePref === 'light') {
+        btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>';
+        btn.title = '当前：常驻浅色（点击切换）';
+      } else if (state.themePref === 'dark') {
+        btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+        btn.title = '当前：常驻暗色（点击切换）';
+      } else {
+        btn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
+        btn.title = '当前：跟随系统（点击切换）';
+      }
+      if (!document.getElementById('prefs-overlay').classList.contains('hidden')) renderPrefs();
+    }
+    function setTheme(pref) {
+      state.themePref = pref;
+      applyTheme();
+      flashToast(`外观已切换为「${pref === 'light' ? '常驻浅色' : pref === 'dark' ? '常驻暗色' : '跟随系统'}」`);
+    }
+    function cycleTheme() {
+      const seq = ['light', 'dark', 'system'];
+      setTheme(seq[(seq.indexOf(state.themePref) + 1) % seq.length]);
+    }
+    darkMq.addEventListener('change', () => { if (state.themePref === 'system') applyTheme(); });
+
+    // =========================================================================
+    // NAVIGATION & COLLAPSIBLE RAIL (Cmd+\ Zen Mode)
+    // =========================================================================
+    const VIEW_TITLES = { chat: '对话', tasks: '后台任务', desk: '书桌与自动化', briefing: '每日简报', knowledge: '记忆与项目' };
+
+    function switchView(name) {
+      state.view = name;
+      Object.keys(VIEW_TITLES).forEach((k) => {
+        document.getElementById(`view-${k}`).classList.toggle('hidden', k !== name);
+      });
+      document.getElementById('top-view-title').textContent = VIEW_TITLES[name];
+
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        const active = btn.dataset.nav === name;
+        btn.style.background = active ? 'var(--bg-hover)' : 'transparent';
+        btn.style.color = active ? 'var(--ink)' : 'var(--ink-2)';
+      });
+
+      if (window.innerWidth < 768 && state.railOpen) toggleRail(false);
+      if (name === 'tasks') renderTasksView();
+      if (name === 'desk') renderDeskView();
+      if (name === 'knowledge') renderKnowledgeView();
+    }
+
+    function toggleRail(force) {
+      state.railOpen = typeof force === 'boolean' ? force : !state.railOpen;
+      document.getElementById('left-rail').classList.toggle('collapsed', !state.railOpen);
+      document.getElementById('top-expand-rail-btn').classList.toggle('hidden', state.railOpen);
+      if (window.innerWidth < 768) {
+        document.getElementById('rail-backdrop').classList.toggle('hidden', !state.railOpen);
+      } else {
+        document.getElementById('rail-backdrop').classList.add('hidden');
+      }
+    }
+
+    // =========================================================================
+    // HELPERS & SHARED VISUAL EVIDENCE RENDERERS
+    // =========================================================================
+    function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function renderMd(text) {
+      const inline = (s) => esc(s)
+        .replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded-md t-mono t-sm" style="background: var(--bg-soft); color: var(--ink);">$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold" style="color: var(--ink);">$1</strong>');
+      return text.split('\n').map((line) => {
+        const t = line.trim();
+        if (!t) return '<div class="h-2"></div>';
+        return `<p>${inline(line)}</p>`;
+      }).join('');
+    }
+    function nowTime() {
+      const d = new Date();
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    let toastTimer = null;
+    function flashToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    }
+
+    function dotMatrixHtml() {
+      return '<span class="dot-matrix" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></span>';
+    }
+
+    function renderToolCallAccordion(task) {
+      const calls = task.toolCalls || task.plan.map((p, i) => ({
+        id: `${task.id}-tc-${i}`,
+        fn: `${task.executor}.step_${i + 1}`,
+        title: p.label,
+        summary: p.status === 'done' ? `已完成 · ${p.duration || '1.1s'}` : p.status === 'running' ? '执行中...' : '等待中',
+        status: p.status === 'done' ? 'done' : p.status === 'running' ? 'running' : 'done',
+        duration: p.duration || '0.9s',
+        inputJson: `{\n  "taskId": "${task.id}",\n  "step": "${p.label}"\n}`,
+        outputText: p.status === 'running' ? null : p.detail,
+      }));
+
+      return `
+        <div class="space-y-2">
+          ${calls.map((tc) => {
+            const open = !!state.toolCallOpen[tc.id];
+            const isRun = tc.status === 'running';
+            return `
+              <div class="rounded-[16px] overflow-hidden tr-fast" style="background: var(--bg-surface); box-shadow: var(--shadow-btn-secondary);">
+                <button type="button" onclick="state.toolCallOpen['${tc.id}']=!state.toolCallOpen['${tc.id}']; renderTaskSheet()" aria-expanded="${open}" class="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left hover-soft tr-fast">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-8 h-8 rounded-[10px] studio-well flex items-center justify-center shrink-0" style="color: ${isRun ? 'var(--brand)' : 'var(--ink-2)'};">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    </span>
+                    <div class="min-w-0">
+                      <div class="t-sm font-semibold truncate" style="color: var(--ink);">${esc(tc.title)}</div>
+                      <div class="t-sm truncate" style="color: var(--ink-3);">${esc(tc.summary)}</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full t-sm font-medium whitespace-nowrap" style="background: ${isRun ? 'var(--brand-soft)' : 'var(--ok-soft)'}; color: ${isRun ? 'var(--brand)' : 'var(--ok)'};">
+                      ${isRun ? dotMatrixHtml() : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'}
+                      <span>${isRun ? '运行中' : '成功'}</span>
+                    </span>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ink-3); transform: rotate(${open ? '180deg' : '0deg'});" class="tr-fast"><path d="m6 9 6 6 6-6"/></svg>
+                  </div>
+                </button>
+                ${open ? `
+                  <div class="px-3.5 pb-3.5 pt-1 space-y-2.5">
+                    <div class="studio-well p-3 space-y-1.5">
+                      <div class="flex items-center justify-between t-sm">
+                        <span class="font-medium" style="color: var(--ink-2);">Input</span>
+                        <span class="t-mono" style="color: var(--ink-3);">${esc(tc.fn)}</span>
+                      </div>
+                      <pre class="t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="color: var(--ink);">${esc(tc.inputJson)}</pre>
+                    </div>
+                    <div class="studio-well p-3 space-y-2">
+                      <div class="flex items-center justify-between t-sm">
+                        <span class="font-medium" style="color: var(--ink-2);">Output</span>
+                        <span class="t-num" style="color: var(--ink-3);">${isRun ? '等待返回...' : tc.duration}</span>
+                      </div>
+                      ${isRun ? `
+                        <div class="space-y-2 py-1">
+                          <div class="skel-bar" style="width: 82%;"></div>
+                          <div class="skel-bar" style="width: 64%; animation-delay: 0.18s;"></div>
+                          <div class="skel-bar" style="width: 48%; animation-delay: 0.36s;"></div>
+                        </div>
+                      ` : `<pre class="t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="color: var(--ink-2);">${esc(tc.outputText)}</pre>`}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function formatElapsed(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+
+    function taskDot(status) {
+      if (status === 'running') {
+        return `<svg class="spin-subtle shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--brand)" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+      }
+      if (status === 'stalled') {
+        return `<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--danger);"></span>`;
+      }
+      if (status === 'needs_approval' || status === 'needs_answer') {
+        return `<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warn);"></span>`;
+      }
+      if (status === 'review_ready') {
+        return `<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--ok);"></span>`;
+      }
+      return `<svg class="shrink-0" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    }
+
+    function taskStatusText(status) {
+      return { running: '进行中', stalled: '疑似卡住', needs_approval: '待授权', needs_answer: '待确认', review_ready: '待验收', done: '已完成' }[status] || status;
+    }
+
+    function renderDecisionRows(context, decisionLabel, decisionText, impactText, impactTone = 'neutral') {
+      const impactColor = impactTone === 'danger' ? 'var(--danger)' : impactTone === 'ok' ? 'var(--ok)' : 'var(--ink-2)';
+      return `
+        <dl class="studio-well px-3.5 py-3 grid grid-cols-[44px_1fr] gap-x-3 gap-y-1.5 t-sm">
+          <dt class="shrink-0" style="color: var(--ink-3);">背景</dt>
+          <dd style="color: var(--ink-2);">${esc(context)}</dd>
+          <dt class="shrink-0" style="color: var(--ink-3);">${decisionLabel}</dt>
+          <dd class="font-medium" style="color: var(--ink);">${esc(decisionText)}</dd>
+          <dt class="shrink-0" style="color: var(--ink-3);">影响</dt>
+          <dd style="color: ${impactColor};">${esc(impactText)}</dd>
+        </dl>
+      `;
+    }
+
+    const HARNESS_FAIL_TAGS = ['路由错了', '上下文缺了', '工具用错了', '未按要求改', '过度改动'];
+
+    function renderFeedbackBar(targetId, labelTitle, linkedTaskId = null) {
+      const fb = state.feedbackByTarget[targetId];
+      const draftOpen = !!state.feedbackDraftOpen[targetId];
+      const isUp = fb?.rating === 'up';
+      const isDown = fb?.rating === 'down';
+      const safeTitle = esc(labelTitle).replace(/'/g, '');
+      const taskArg = linkedTaskId ? `'${linkedTaskId}'` : 'null';
+
+      return `
+        <div class="space-y-2 pt-0.5">
+          <div class="flex flex-wrap items-center gap-1.5 t-sm">
+            <button type="button" onclick="rateRun('${targetId}', 'up', '${safeTitle}', ${taskArg})" title="做得对 · 记录正向样本" class="inline-flex items-center gap-1 px-2 py-1 rounded-full tactile tr-fast hover-soft" style="color: ${isUp ? 'var(--ok)' : 'var(--ink-3)'}; background: ${isUp ? 'var(--ok-soft)' : 'transparent'};">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="${isUp ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+              ${isUp ? '<span>已赞</span>' : ''}
+            </button>
+            <button type="button" onclick="rateRun('${targetId}', 'down', '${safeTitle}', ${taskArg})" title="没做对 · 记录到 Harness 复盘日志" class="inline-flex items-center gap-1 px-2 py-1 rounded-full tactile tr-fast hover-soft" style="color: ${isDown ? 'var(--danger)' : 'var(--ink-3)'}; background: ${isDown ? 'var(--diff-del-bg)' : 'transparent'};">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="${isDown ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>
+              ${isDown ? `<span>已记入复盘${fb.tags?.length ? ` · ${fb.tags.join(' / ')}` : ''}</span>` : ''}
+            </button>
+            ${isDown && !draftOpen ? `<button type="button" onclick="state.feedbackDraftOpen['${targetId}']=true; refreshAllViews()" class="hover:underline" style="color: var(--ink-3);">补充原因</button>` : ''}
+          </div>
+
+          ${draftOpen ? `
+            <div class="studio-well p-3 space-y-2.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="t-sm mr-1" style="color: var(--ink-3);">没做对的原因：</span>
+                ${HARNESS_FAIL_TAGS.map((tag) => {
+                  const sel = fb?.tags?.includes(tag);
+                  return `<button type="button" onclick="toggleFeedbackTag('${targetId}', '${tag}')" class="px-2.5 py-0.5 rounded-full tactile tr-fast t-sm whitespace-nowrap" style="background: ${sel ? 'var(--ink)' : 'var(--bg-surface)'}; color: ${sel ? 'var(--bg-surface)' : 'var(--ink-2)'}; box-shadow: ${sel ? 'none' : 'var(--shadow-btn-secondary)'};">${tag}</button>`;
+                }).join('')}
+              </div>
+              <form onsubmit="saveFeedbackNote(event, '${targetId}')" class="flex items-center gap-2">
+                <input id="fb-note-${targetId}" value="${esc(fb?.note || '')}" placeholder="可选：补一句具体问题，方便后续优化 Harness..." class="flex-1 px-3 py-1.5 rounded-full t-sm focus:outline-none" style="background: var(--bg-surface); color: var(--ink); box-shadow: var(--shadow-btn-secondary);" />
+                <button type="submit" class="px-3.5 py-1.5 btn-ink t-sm font-medium whitespace-nowrap">保存</button>
+              </form>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function rateRun(targetId, rating, title, taskId) {
+      const existing = state.feedbackByTarget[targetId];
+      if (existing && existing.rating === rating && rating === 'up') {
+        delete state.feedbackByTarget[targetId];
+        refreshAllViews();
+        return;
+      }
+      state.feedbackByTarget[targetId] = {
+        rating,
+        tags: existing?.tags || [],
+        note: existing?.note || '',
+        at: nowTime(),
+        title,
+        taskId,
+      };
+      if (rating === 'down') {
+        state.feedbackDraftOpen[targetId] = true;
+        flashToast('已标记 👎，可选一个归因标签存入复盘日志');
+      } else {
+        state.feedbackDraftOpen[targetId] = false;
+        flashToast('已记录 👍 正向样本');
+      }
+      refreshAllViews();
+      if (state.sheetTaskId) renderTaskSheet();
+    }
+
+    function toggleFeedbackTag(targetId, tag) {
+      const fb = state.feedbackByTarget[targetId];
+      if (!fb) return;
+      fb.tags = fb.tags.includes(tag) ? fb.tags.filter((x) => x !== tag) : [...fb.tags, tag];
+      refreshAllViews();
+      if (state.sheetTaskId) renderTaskSheet();
+    }
+
+    function saveFeedbackNote(e, targetId) {
+      e.preventDefault();
+      const input = document.getElementById(`fb-note-${targetId}`);
+      const fb = state.feedbackByTarget[targetId];
+      if (fb && input) fb.note = input.value.trim();
+      state.feedbackDraftOpen[targetId] = false;
+      flashToast('已保存到 Harness 复盘日志（简报页可随时查看）');
+      refreshAllViews();
+      if (state.sheetTaskId) renderTaskSheet();
+    }
+
+    function renderBriefingFeedback() {
+      const listEl = document.getElementById('brief-fb-list');
+      const sumEl = document.getElementById('brief-fb-summary');
+      if (!listEl || !sumEl) return;
+      const entries = Object.entries(state.feedbackByTarget);
+      const ups = entries.filter(([, v]) => v.rating === 'up').length;
+      const downs = entries.filter(([, v]) => v.rating === 'down').length;
+      sumEl.textContent = `👍 ${ups} · 👎 ${downs}`;
+
+      if (entries.length === 0) {
+        listEl.innerHTML = `<div class="t-sm py-3 text-center" style="color: var(--ink-3);">暂无评测记录，在任意交付或回复下方点 👍 / 👎 即可沉淀样本。</div>`;
+        return;
+      }
+      listEl.innerHTML = entries.map(([id, fb]) => `
+        <div class="studio-well px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 t-sm">
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-semibold" style="color: ${fb.rating === 'up' ? 'var(--ok)' : 'var(--danger)'};">${fb.rating === 'up' ? '👍 做对了' : '👎 待优化'}</span>
+              <span class="font-medium truncate" style="color: var(--ink);">${esc(fb.title)}</span>
+              ${fb.tags.map((tg) => `<span class="px-2 py-0.5 rounded-full t-sm" style="background: var(--bg-surface); color: var(--ink-2);">${esc(tg)}</span>`).join('')}
+            </div>
+            ${fb.note ? `<div style="color: var(--ink-2);">备注：${esc(fb.note)}</div>` : ''}
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <span class="t-num" style="color: var(--ink-3);">${fb.at}</span>
+            ${fb.taskId ? `<button type="button" onclick="openTaskSheet('${fb.taskId}', 'context')" class="font-medium hover:underline" style="color: var(--brand);">查 Context 快照</button>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function buildFlowSvg(isPending = true) {
+      const step3Stroke = isPending ? 'var(--warn)' : 'var(--ok)';
+      const step3Fill = isPending ? 'var(--warn-soft)' : 'var(--ok-soft)';
+      const step3Label = isPending ? '退避上限 ? 秒' : '退避上限 30s';
+      return `
+        <svg viewBox="0 0 640 96" class="w-full h-auto block" role="img" aria-label="休眠重连修复流程图">
+          <defs>
+            <marker id="arr-flow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="var(--ink-3)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+          </defs>
+          <rect x="8" y="22" width="112" height="52" rx="10" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1.2"/>
+          <text x="64" y="45" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">休眠唤醒</text>
+          <text x="64" y="63" text-anchor="middle" font-size="12" fill="var(--ink-3)">power-resume</text>
+          <line x1="122" y1="48" x2="154" y2="48" stroke="var(--ink-3)" stroke-width="1.4" marker-end="url(#arr-flow)"/>
+          <rect x="158" y="22" width="150" height="52" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.4"/>
+          <text x="233" y="45" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ok)">清理旧 Timer</text>
+          <text x="233" y="63" text-anchor="middle" font-size="12" fill="var(--ink-2)">已修补 · 消除并发</text>
+          <line x1="310" y1="48" x2="342" y2="48" stroke="var(--ink-3)" stroke-width="1.4" marker-end="url(#arr-flow)"/>
+          <rect x="346" y="22" width="144" height="52" rx="10" fill="${step3Fill}" stroke="${step3Stroke}" stroke-width="1.6" stroke-dasharray="${isPending ? '4 3' : 'none'}"/>
+          <text x="418" y="45" text-anchor="middle" font-size="13" font-weight="600" fill="${step3Stroke}">${step3Label}</text>
+          <text x="418" y="63" text-anchor="middle" font-size="12" fill="var(--ink-2)">${isPending ? '等你确认此参数' : '已生效 · 测试绿'}</text>
+          <line x1="492" y1="48" x2="524" y2="48" stroke="var(--ink-3)" stroke-width="1.4" marker-end="url(#arr-flow)"/>
+          <rect x="528" y="22" width="104" height="52" rx="10" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1.2"/>
+          <text x="580" y="45" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">恢复 SSE</text>
+          <text x="580" y="63" text-anchor="middle" font-size="12" fill="var(--ink-3)">单通道稳定</text>
+        </svg>
+      `;
+    }
+
+    function buildUiCompareSvg() {
+      return `
+        <svg viewBox="0 0 360 156" class="w-full h-auto block" role="img" aria-label="设置页改前改后界面对比">
+          <rect x="4" y="22" width="166" height="128" rx="10" fill="var(--bg-soft)" stroke="var(--border-strong)" stroke-width="1"/>
+          <text x="12" y="14" font-size="12" font-weight="600" fill="var(--ink-3)">改前 · 6 卡片长滚</text>
+          <rect x="14" y="32" width="146" height="22" rx="5" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1"/>
+          <rect x="14" y="60" width="146" height="22" rx="5" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1"/>
+          <rect x="14" y="88" width="146" height="22" rx="5" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1"/>
+          <rect x="14" y="116" width="146" height="22" rx="5" fill="var(--bg)" stroke="var(--border-strong)" stroke-width="1"/>
+          <line x1="22" y1="43" x2="96" y2="43" stroke="var(--ink-3)" stroke-width="2" opacity="0.5"/>
+          <line x1="22" y1="71" x2="112" y2="71" stroke="var(--ink-3)" stroke-width="2" opacity="0.5"/>
+          <line x1="22" y1="99" x2="88" y2="99" stroke="var(--ink-3)" stroke-width="2" opacity="0.5"/>
+          <line x1="22" y1="127" x2="104" y2="127" stroke="var(--ink-3)" stroke-width="2" opacity="0.5"/>
+          <rect x="190" y="22" width="166" height="128" rx="10" fill="var(--bg)" stroke="var(--brand)" stroke-width="1.4"/>
+          <text x="198" y="14" font-size="12" font-weight="600" fill="var(--ok)">改后 · 双栏原生偏好窗</text>
+          <rect x="191" y="23" width="46" height="126" rx="9" fill="var(--bg-soft)"/>
+          <rect x="197" y="36" width="34" height="10" rx="4" fill="var(--brand-soft)"/>
+          <rect x="197" y="52" width="28" height="8" rx="3" fill="var(--border-strong)"/>
+          <rect x="197" y="66" width="30" height="8" rx="3" fill="var(--border-strong)"/>
+          <rect x="246" y="36" width="30" height="26" rx="5" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="1"/>
+          <rect x="282" y="36" width="30" height="26" rx="5" fill="var(--bg-soft)" stroke="var(--border-strong)" stroke-width="1"/>
+          <rect x="318" y="36" width="30" height="26" rx="5" fill="var(--bg-soft)" stroke="var(--border-strong)" stroke-width="1"/>
+          <line x1="246" y1="80" x2="338" y2="80" stroke="var(--border)" stroke-width="1"/>
+          <rect x="246" y="92" width="96" height="10" rx="4" fill="var(--bg-soft)"/>
+          <rect x="246" y="110" width="72" height="10" rx="4" fill="var(--bg-soft)"/>
+        </svg>
+      `;
+    }
+
+    function renderVisualEvidence(t) {
+      if (!t.visual) return '';
+      if (t.visual.kind === 'flow_diagram') {
+        const isPending = t.status === 'needs_answer';
+        return `
+          <div class="rounded-xl border p-3 space-y-1.5" style="background: var(--bg); border-color: var(--border);">
+            <div class="flex items-center justify-between t-sm">
+              <span style="color: var(--ink-3);">逻辑流程图 · 虚线框为本次决策点</span>
+              <button type="button" onclick="openLightbox('flow', '${t.id}')" class="hover:underline" style="color: var(--brand);">放大查看</button>
+            </div>
+            <div class="overflow-x-auto">${buildFlowSvg(isPending)}</div>
+          </div>
+        `;
+      }
+      if (t.visual.kind === 'code_diff' && t.diffs.length > 0) {
+        const d = t.diffs[0];
+        return `
+          <div class="rounded-xl border overflow-hidden" style="background: var(--bg); border-color: var(--border);">
+            <div class="px-3 py-1.5 border-b flex items-center justify-between gap-2 t-sm" style="background: var(--bg-soft); border-color: var(--border);">
+              <span class="t-mono truncate" style="color: var(--ink-2);">${d.file}</span>
+              <span class="t-mono t-num shrink-0"><span style="color: var(--diff-add-fg);">+${d.add}</span> <span style="color: var(--diff-del-fg);">-${d.del}</span></span>
+            </div>
+            <div class="py-1.5 t-mono t-sm overflow-x-auto">
+              ${d.lines.map((ln) => {
+                const bg = ln.startsWith('+') ? 'var(--diff-add-bg)' : ln.startsWith('-') ? 'var(--diff-del-bg)' : 'transparent';
+                const fg = ln.startsWith('+') ? 'var(--diff-add-fg)' : ln.startsWith('-') ? 'var(--diff-del-fg)' : 'var(--ink-2)';
+                return `<div class="px-3 py-0.5 whitespace-pre" style="background: ${bg}; color: ${fg};">${esc(ln)}</div>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+      if (t.visual.kind === 'ui_and_video') {
+        return `
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+            <button type="button" onclick="openLightbox('ui', '${t.id}')" class="sm:col-span-3 rounded-xl border p-3 text-left hover-soft tr-fast space-y-1.5" style="background: var(--bg); border-color: var(--border);">
+              <div class="flex items-center justify-between t-sm">
+                <span class="font-medium" style="color: var(--ink);">UI 截图对比</span>
+                <span style="color: var(--brand);">点击放大</span>
+              </div>
+              ${buildUiCompareSvg()}
+            </button>
+            <button type="button" onclick="openLightbox('video', '${t.id}')" class="sm:col-span-2 rounded-xl border p-3 text-left tr-fast flex flex-col justify-between gap-2" style="background: var(--code-bg); border-color: var(--border); color: var(--code-fg);">
+              <div class="flex items-center justify-between t-sm">
+                <span style="color: #E2E8F0;">交互录屏</span>
+                <span class="t-mono t-num" style="color: #94A3B8;">00:14</span>
+              </div>
+              <div class="flex-1 flex flex-col items-center justify-center py-4 gap-2">
+                <span class="w-10 h-10 rounded-full flex items-center justify-center" style="background: rgba(255,255,255,0.14); color: #FFFFFF;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                </span>
+                <span class="t-sm" style="color: #CBD5E1;">预览主题切换与动效</span>
+              </div>
+              <div class="h-1 w-full rounded-full overflow-hidden" style="background: rgba(255,255,255,0.14);">
+                <div class="h-full w-1/3 rounded-full" style="background: var(--brand);"></div>
+              </div>
+            </button>
+          </div>
+        `;
+      }
+      return '';
+    }
+
+    function renderDocRedline(rl) {
+      const showClean = !!state.expandedSteps['rl-clean-' + rl.id];
+      return `
+        <div class="w-full max-w-[92%] sm:max-w-[86%] studio-card overflow-hidden">
+          <div class="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 t-sm" style="background: var(--bg-surface); border-color: var(--border);">
+            <span class="font-medium" style="color: var(--ink-2);">${rl.title}</span>
+            <div class="flex items-center gap-2">
+              <div class="inline-flex rounded-full p-0.5" style="background: var(--bg-soft);">
+                <button type="button" onclick="state.expandedSteps['rl-clean-${rl.id}']=false; renderStream()" class="px-2.5 py-0.5 rounded-full t-sm whitespace-nowrap tr-fast" style="${!showClean ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">修订高亮</button>
+                <button type="button" onclick="state.expandedSteps['rl-clean-${rl.id}']=true; renderStream()" class="px-2.5 py-0.5 rounded-full t-sm whitespace-nowrap tr-fast" style="${showClean ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">纯净成稿</button>
+              </div>
+              <button type="button" onclick="flashToast('已复制修订后的成稿')" class="hover:underline whitespace-nowrap" style="color: var(--brand);">复制</button>
+            </div>
+          </div>
+          <div class="p-4 t-body leading-relaxed" style="color: var(--ink);">
+            ${showClean ? esc(rl.clean) : rl.segments.map((seg) => {
+              if (seg.type === 'del') return `<del class="px-1 rounded mx-0.5" style="background: var(--diff-del-bg); color: var(--diff-del-fg);">${esc(seg.text)}</del>`;
+              if (seg.type === 'add') return `<ins class="no-underline px-1 rounded mx-0.5 font-medium" style="background: var(--diff-add-bg); color: var(--diff-add-fg);">${esc(seg.text)}</ins>`;
+              return esc(seg.text);
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TOP-CENTER DYNAMIC AMBIENT CAPSULE & SIDEBAR BADGES
+    // =========================================================================
+    function renderDynamicCapsule() {
+      const interventions = state.tasks.filter((t) => t.status === 'needs_approval' || t.status === 'needs_answer' || t.status === 'stalled');
+      const running = state.tasks.filter((t) => t.status === 'running');
+      const reviews = state.tasks.filter((t) => t.status === 'review_ready');
+      const btn = document.getElementById('dynamic-capsule-btn');
+
+      const navBadge = document.getElementById('nav-tasks-badge');
+      const attentionTotal = interventions.length + reviews.length;
+      navBadge.textContent = attentionTotal > 0 ? String(attentionTotal) : '';
+      navBadge.style.color = interventions.length > 0 ? 'var(--warn)' : 'var(--ok)';
+
+      const briefNum = document.getElementById('brief-pending-num');
+      if (briefNum) briefNum.textContent = `${attentionTotal} 项`;
+
+      if (interventions.length > 0) {
+        const hasStalled = interventions.some((t) => t.status === 'stalled');
+        btn.style.background = hasStalled ? 'var(--diff-del-bg)' : 'var(--warn-soft)';
+        btn.style.borderColor = hasStalled ? 'var(--danger-border)' : 'var(--warn-border)';
+        const tint = hasStalled ? 'var(--danger)' : 'var(--warn)';
+        btn.innerHTML = `
+          <span class="w-2 h-2 rounded-full shrink-0" style="background: ${tint};"></span>
+          <span class="font-medium" style="color: ${tint};">${interventions.length} 项待你拍板</span>
+          ${running.length > 0 ? `<span class="hidden sm:inline" style="color: var(--ink-3);">· ${running.length} 进行中</span>` : ''}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: ${tint};"><path d="m6 9 6 6 6-6"/></svg>
+        `;
+      } else if (running.length > 0 || reviews.length > 0) {
+        btn.style.background = 'var(--bg)';
+        btn.style.borderColor = 'var(--border-strong)';
+        const parts = [];
+        if (running.length > 0) parts.push(`${running.length} 进行中`);
+        if (reviews.length > 0) parts.push(`${reviews.length} 待验收`);
+        btn.innerHTML = `
+          ${running.length > 0 ? taskDot('running') : `<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--ok);"></span>`}
+          <span class="font-medium" style="color: var(--ink);">${parts.join(' · ')}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ink-3);"><path d="m6 9 6 6 6-6"/></svg>
+        `;
+      } else {
+        btn.style.background = 'var(--bg-soft)';
+        btn.style.borderColor = 'var(--border)';
+        btn.innerHTML = `
+          <span class="w-2 h-2 rounded-full shrink-0" style="background: var(--ok);"></span>
+          <span style="color: var(--ink-3);">一切就绪 · Watchdog 正常</span>
+        `;
+      }
+      if (state.capsuleOpen) renderCapsulePopover();
+    }
+
+    function toggleCapsulePopover(force) {
+      state.capsuleOpen = typeof force === 'boolean' ? force : !state.capsuleOpen;
+      document.getElementById('capsule-popover').classList.toggle('hidden', !state.capsuleOpen);
+      if (state.capsuleOpen) renderCapsulePopover();
+    }
+
+    function renderCapsulePopover() {
+      const pop = document.getElementById('capsule-popover');
+      const interventions = state.tasks.filter((t) => t.status === 'needs_approval' || t.status === 'needs_answer' || t.status === 'stalled');
+      const running = state.tasks.filter((t) => t.status === 'running');
+      const others = state.tasks.filter((t) => t.status !== 'needs_approval' && t.status !== 'needs_answer' && t.status !== 'stalled');
+
+      pop.innerHTML = `
+        <!-- Real-time Watchdog & 3+1 Slot Status Strip -->
+        <div class="px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 t-sm" style="background: var(--bg-soft);">
+          <span class="flex items-center gap-2" style="color: var(--ink-2);">
+            <span class="w-2 h-2 rounded-full shrink-0" style="background: var(--ok);"></span>
+            <span class="t-num">槽位 ${running.length}/3 (+1 人类应急空闲)</span>
+          </span>
+          <button type="button" onclick="simulateWatchdogStall()" class="hover:underline whitespace-nowrap" style="color: var(--brand);">模拟 Watchdog 巡检告警</button>
+        </div>
+
+        ${interventions.length > 0 ? `
+          <div class="space-y-2.5 max-h-[48vh] overflow-y-auto clean-scroll pr-0.5">
+            <div class="t-sm font-semibold" style="color: var(--warn);">需要你快速拍板 · ${interventions.length}</div>
+            ${interventions.map((t) => {
+              if (t.status === 'stalled' && t.stalledBrief) {
+                return `
+                  <div class="rounded-xl border p-3.5 space-y-2.5" style="background: var(--diff-del-bg); border-color: var(--danger-border);">
+                    <div class="flex items-center justify-between gap-2 t-sm">
+                      <span class="font-semibold truncate" style="color: var(--danger);">Watchdog 告警 · ${t.title}</span>
+                      <span class="shrink-0" style="color: var(--ink-3);">${t.executor}</span>
+                    </div>
+                    ${renderDecisionRows(t.stalledBrief.context, '现状', t.stalledBrief.decision, t.stalledBrief.impact, 'danger')}
+                    <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button type="button" onclick="recoverStalled('${t.id}', 'wait')" class="px-2.5 py-1 rounded-lg border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--border-strong); color: var(--ink);">继续等 5 分钟</button>
+                      <button type="button" onclick="recoverStalled('${t.id}', 'retry')" class="px-2.5 py-1 rounded-lg btn-ink t-sm font-medium whitespace-nowrap">中止并重跑</button>
+                      <button type="button" onclick="recoverStalled('${t.id}', 'builtin')" class="px-2.5 py-1 rounded-lg border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--border-strong); color: var(--brand);">改用 builtin 兜底</button>
+                    </div>
+                  </div>
+                `;
+              }
+              if (t.status === 'needs_approval' && t.approval) {
+                const cmdOpen = !!state.expandedSteps['cmd-pop-' + t.id];
+                return `
+                  <div class="rounded-xl border p-3.5 space-y-2.5" style="background: var(--warn-soft); border-color: var(--warn-border);">
+                    <div class="flex items-center justify-between gap-2 t-sm">
+                      <span class="font-semibold truncate" style="color: var(--ink);">待授权 · ${t.title}</span>
+                      <span class="shrink-0" style="color: var(--ink-3);">${t.autoProject || ''} · ${t.executor}</span>
+                    </div>
+                    ${renderDecisionRows(t.approval.context, '动作', t.approval.decision, t.approval.impact, 'ok')}
+                    <div>
+                      <button type="button" onclick="state.expandedSteps['cmd-pop-${t.id}']=!state.expandedSteps['cmd-pop-${t.id}']; renderCapsulePopover()" class="t-sm hover:underline" style="color: var(--ink-2);">${cmdOpen ? '收起原始命令' : '查看原始命令'}</button>
+                      ${cmdOpen ? `<pre class="mt-1.5 px-2.5 py-2 rounded-lg t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="background: var(--code-bg); color: var(--code-fg);">${esc(t.approval.command)}</pre>` : ''}
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2">
+                        <button type="button" onclick="resolveApproval('${t.id}', true)" class="px-3 py-1 rounded-lg btn-ink t-sm font-medium whitespace-nowrap">批准执行</button>
+                        <button type="button" onclick="resolveApproval('${t.id}', false)" class="px-3 py-1 rounded-lg border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--danger-border); color: var(--danger);">拒绝</button>
+                      </div>
+                      <button type="button" onclick="toggleCapsulePopover(false); openTaskSheet('${t.id}')" class="t-sm hover:underline" style="color: var(--ink-2);">完整档案</button>
+                    </div>
+                  </div>
+                `;
+              }
+              if (t.status === 'needs_answer' && t.clarification) {
+                return `
+                  <div class="rounded-xl border p-3.5 space-y-2.5" style="background: var(--warn-soft); border-color: var(--warn-border);">
+                    <div class="flex items-center justify-between gap-2 t-sm">
+                      <span class="font-semibold truncate" style="color: var(--ink);">待确认 · ${t.title}</span>
+                      <span class="shrink-0" style="color: var(--ink-3);">${t.autoProject || ''} · ${t.executor}</span>
+                    </div>
+                    ${renderDecisionRows(t.clarification.context, '决策', t.clarification.decision, t.clarification.impact, 'neutral')}
+                    <div class="flex flex-wrap gap-1.5 pt-0.5">
+                      ${t.clarification.options.map((opt) => `
+                        <button type="button" onclick="answerClarification('${t.id}', '${esc(opt.label)}')" class="px-2.5 py-1 rounded-lg border t-sm font-medium whitespace-nowrap tr-fast ${opt.recommended ? 'btn-ink' : 'hover-soft'}" style="${opt.recommended ? 'border-color: transparent;' : 'background: var(--bg); border-color: var(--border-strong); color: var(--ink);'}">${esc(opt.label)}</button>
+                      `).join('')}
+                    </div>
+                  </div>
+                `;
+              }
+              return '';
+            }).join('')}
+          </div>
+        ` : ''}
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between t-sm">
+            <span class="font-semibold" style="color: var(--ink-2);">实时运行与待验收</span>
+            <button type="button" onclick="toggleCapsulePopover(false); switchView('tasks')" class="hover:underline" style="color: var(--brand);">打开任务库</button>
+          </div>
+          <div class="divide-y rounded-xl border overflow-hidden" style="border-color: var(--border);">
+            ${others.map((t) => `
+              <button type="button" onclick="toggleCapsulePopover(false); openTaskSheet('${t.id}', '${t.status === 'review_ready' ? 'diff' : 'plan'}')" class="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-left hover-soft tr-fast">
+                <div class="min-w-0 flex items-center gap-2.5">
+                  ${taskDot(t.status)}
+                  <div class="min-w-0">
+                    <div class="t-sm font-medium truncate" style="color: var(--ink);">${t.title}</div>
+                    <div class="t-sm truncate" style="color: var(--ink-3);">${t.status === 'running' && t.liveness ? `已运行 ${formatElapsed(t.liveness.elapsedSec)} · ${t.liveness.lastActivityAgoSec}秒前活跃 · Watchdog 正常` : t.stepText}</div>
+                  </div>
+                </div>
+                <span class="t-sm shrink-0" style="color: ${t.status === 'review_ready' ? 'var(--ok)' : 'var(--ink-3)'};">${taskStatusText(t.status)}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // TASK CARD (USED IN BOTH CHAT STREAM & TASKS PAGE)
+    // =========================================================================
+    function renderTaskCard(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return '';
+
+      if (t.status === 'needs_approval' && t.approval) {
+        const cmdOpen = !!state.expandedSteps['cmd-inline-' + t.id];
+        return `
+          <div class="studio-card p-5 space-y-3.5 tr-fast">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl studio-well flex items-center justify-center shrink-0" style="color: var(--warn);">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </span>
+                <div class="min-w-0">
+                  <div class="t-sm" style="color: var(--ink-3);">${t.autoProject ? `${t.autoProject} · ` : ''}${t.executor} · 待授权</div>
+                  <div class="t-body font-semibold truncate" style="color: var(--ink);">${t.title}</div>
+                </div>
+              </div>
+              <span class="inline-flex items-center px-2.5 py-1 rounded-full t-sm font-medium shrink-0" style="background: var(--ok-soft); color: var(--ok);">可逆 · 低风险</span>
+            </div>
+            ${renderDecisionRows(t.approval.context, '动作', t.approval.decision, t.approval.impact, 'ok')}
+            <div>
+              <button type="button" onclick="state.expandedSteps['cmd-inline-${t.id}']=!state.expandedSteps['cmd-inline-${t.id}']; refreshAllViews()" class="t-sm hover:underline" style="color: var(--ink-2);">${cmdOpen ? '收起原始命令' : '查看原始命令'}</button>
+              ${cmdOpen ? `<pre class="mt-2 px-3 py-2 rounded-xl t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="background: var(--code-bg); color: var(--code-fg);">${esc(t.approval.command)}</pre>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="resolveApproval('${t.id}', true)" class="px-3.5 py-1.5 rounded-xl btn-ink t-sm font-medium whitespace-nowrap">批准执行</button>
+                <button type="button" onclick="resolveApproval('${t.id}', true)" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast">本任务同类放行</button>
+                <button type="button" onclick="resolveApproval('${t.id}', false)" class="px-3 py-1.5 rounded-xl border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--danger-border); color: var(--danger);">拒绝</button>
+              </div>
+              <button type="button" onclick="openTaskSheet('${t.id}')" class="t-sm hover:underline shrink-0" style="color: var(--ink-3);">完整档案</button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (t.status === 'needs_answer' && t.clarification) {
+        return `
+          <div class="studio-card p-5 space-y-3.5 tr-fast">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl studio-well flex items-center justify-center shrink-0" style="color: var(--warn);">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+                </span>
+                <div class="min-w-0">
+                  <div class="t-sm" style="color: var(--ink-3);">${t.autoProject ? `${t.autoProject} · ` : ''}${t.executor} · 待确认</div>
+                  <div class="t-body font-semibold truncate" style="color: var(--ink);">${t.title}</div>
+                </div>
+              </div>
+              <span class="inline-flex items-center px-2.5 py-1 rounded-full t-sm font-medium shrink-0" style="background: var(--warn-soft); color: var(--warn);">需确认参数</span>
+            </div>
+            ${renderDecisionRows(t.clarification.context, '决策', t.clarification.decision, t.clarification.impact, 'neutral')}
+            ${renderVisualEvidence(t)}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                ${t.clarification.options.map((opt) => `
+                  <button type="button" onclick="answerClarification('${t.id}', '${esc(opt.label)}')" class="px-4 py-1.5 t-sm font-medium whitespace-nowrap tr-fast ${opt.recommended ? 'btn-ink' : 'btn-sec'}">${esc(opt.label)}</button>
+                `).join('')}
+              </div>
+              <button type="button" onclick="openTaskSheet('${t.id}')" class="t-sm hover:underline shrink-0" style="color: var(--ink-3);">完整档案</button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (t.status === 'review_ready' && t.reviewBrief) {
+        return `
+          <div class="studio-card p-5 space-y-3.5 tr-fast">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl studio-well flex items-center justify-center shrink-0" style="color: var(--ok);">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+                <div class="min-w-0">
+                  <div class="t-sm" style="color: var(--ink-3);">${t.autoProject ? `${t.autoProject} · ` : ''}${t.executor} · Run 已交付</div>
+                  <div class="t-body font-semibold truncate" style="color: var(--ink);">${t.title}</div>
+                </div>
+              </div>
+              <span class="inline-flex items-center px-2.5 py-1 rounded-full t-sm font-medium shrink-0" style="background: var(--ok-soft); color: var(--ok);">待验收</span>
+            </div>
+            ${renderDecisionRows(t.reviewBrief.context, '交付', t.reviewBrief.decision, t.reviewBrief.impact, 'ok')}
+            ${renderVisualEvidence(t)}
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="mergeTask('${t.id}')" class="px-4 py-1.5 btn-ink t-sm font-medium whitespace-nowrap tr-fast">验收并合并</button>
+                <button type="button" onclick="openTaskSheet('${t.id}', 'diff')" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast">看完整 Diff</button>
+              </div>
+              ${renderFeedbackBar(t.id, t.title, t.id)}
+            </div>
+          </div>
+        `;
+      }
+
+      if (t.status === 'stalled' && t.stalledBrief) {
+        return `
+          <div class="studio-card p-5 space-y-3.5 tr-fast" style="box-shadow: 0 0 0 1px var(--danger-border), 0 6px 18px rgba(229, 72, 77, 0.08);">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style="background: var(--diff-del-bg); color: var(--danger);">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                </span>
+                <div class="min-w-0">
+                  <div class="t-sm" style="color: var(--danger);">Watchdog 巡检告警 · ${t.executor}</div>
+                  <div class="t-body font-semibold truncate" style="color: var(--ink);">${t.title}</div>
+                </div>
+              </div>
+              <span class="inline-flex items-center px-2.5 py-1 rounded-full t-sm font-medium shrink-0" style="background: var(--diff-del-bg); color: var(--danger);">静默超时</span>
+            </div>
+            ${renderDecisionRows(t.stalledBrief.context, '现状', t.stalledBrief.decision, t.stalledBrief.impact, 'danger')}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="recoverStalled('${t.id}', 'wait')" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast">继续等 5 分钟</button>
+                <button type="button" onclick="recoverStalled('${t.id}', 'retry')" class="px-4 py-1.5 btn-ink t-sm font-medium whitespace-nowrap tr-fast">中止并重跑</button>
+                <button type="button" onclick="recoverStalled('${t.id}', 'builtin')" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast" style="color: var(--brand);">改用 builtin 兜底</button>
+              </div>
+              <button type="button" onclick="openTaskSheet('${t.id}')" class="t-sm hover:underline shrink-0" style="color: var(--ink-3);">完整档案</button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (t.status === 'running') {
+        const collapsed = !!state.runCardCollapsed[t.id];
+        const srcOpen = !!state.sourcesExpanded[t.id];
+        const totalSteps = t.plan.length;
+        const doneSteps = t.plan.filter((p) => p.status === 'done').length;
+        const activeIdx = Math.max(0, t.plan.findIndex((p) => p.status === 'running'));
+        const pct = Math.min(96, Math.round(((doneSteps + 0.5) / Math.max(1, totalSteps)) * 100));
+        const sources = t.sources || ['~/.pegas/memory/pinned.md', `${t.autoProject || 'workspace'} 上下文`];
+
+        return `
+          <div class="studio-card p-5 space-y-3.5 tr-fast">
+            <!-- Header -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="w-8 h-8 rounded-xl studio-well flex items-center justify-center shrink-0">
+                  ${dotMatrixHtml()}
+                </span>
+                <div class="min-w-0">
+                  <div class="t-sm" style="color: var(--ink-3);">${t.autoProject ? `${t.autoProject} · ` : ''}${t.executor} · Run #1</div>
+                  <div class="t-body font-semibold truncate" style="color: var(--ink);">${t.title}</div>
+                </div>
+              </div>
+              <button type="button" onclick="state.runCardCollapsed['${t.id}']=!state.runCardCollapsed['${t.id}']; refreshAllViews()" title="${collapsed ? '展开步骤计划' : '收起为紧凑摘要'}" class="p-1.5 rounded-full hover-soft tactile tr-fast shrink-0" style="color: var(--ink-3);">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="transform: rotate(${collapsed ? '0deg' : '180deg'});" class="tr-fast"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+
+            <!-- Status Pill + Progress Bar + Watchdog Liveness -->
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full t-sm font-medium shrink-0" style="background: var(--brand-soft); color: var(--brand);">
+                <span class="w-1.5 h-1.5 rounded-full" style="background: var(--brand);"></span>
+                运行中
+              </span>
+              <div class="flex-1 min-w-[90px] h-1.5 rounded-full overflow-hidden" style="background: var(--bg-soft);">
+                <div class="h-full rounded-full tr-fast" style="width: ${pct}%; background: var(--ink);"></div>
+              </div>
+              <span class="t-sm t-num shrink-0" style="color: var(--ink-3);">
+                步骤 ${Math.min(activeIdx + 1, totalSteps)} / ${totalSteps}${t.liveness ? ` · ${formatElapsed(t.liveness.elapsedSec)} · 巡检正常` : ''}
+              </span>
+            </div>
+
+            ${!collapsed ? `
+              <!-- Recessed Plan & Step Well -->
+              <div class="studio-well p-3.5 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 t-sm">
+                  <span class="font-medium" style="color: var(--ink-2);">计划 · ${totalSteps} 步</span>
+                  <button type="button" onclick="state.sourcesExpanded['${t.id}']=!state.sourcesExpanded['${t.id}']; refreshAllViews()" class="inline-flex items-center gap-1 hover:underline" style="color: var(--ink-2);">
+                    <span>读取 ${sources.length} 份上下文</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform: rotate(${srcOpen ? '180deg' : '0deg'});" class="tr-fast"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                </div>
+
+                ${srcOpen ? `
+                  <div class="flex flex-wrap gap-1.5 pb-1">
+                    ${sources.map((s) => `<span class="px-2.5 py-0.5 rounded-full t-sm t-mono" style="background: var(--bg-surface); color: var(--ink-2); box-shadow: var(--shadow-btn-secondary);">${esc(s)}</span>`).join('')}
+                  </div>
+                ` : ''}
+
+                <!-- Step Timeline with Elevated Active Step Card -->
+                <div class="space-y-1.5">
+                  ${t.plan.map((step, idx) => {
+                    const isActive = step.status === 'running';
+                    const isDone = step.status === 'done';
+                    return `
+                      <div class="${isActive ? 'rounded-[14px] px-3.5 py-2.5' : 'px-2.5 py-1.5'} flex items-start justify-between gap-3 tr-fast" style="${isActive ? 'background: var(--bg-surface); box-shadow: var(--shadow-btn-secondary);' : ''}">
+                        <div class="flex items-start gap-2.5 min-w-0">
+                          <span class="mt-0.5 shrink-0 flex items-center justify-center w-5 h-5 rounded-full t-sm font-medium" style="${isDone ? 'background: var(--ok-soft); color: var(--ok);' : isActive ? 'background: var(--brand-soft); color: var(--brand);' : 'border: 1.5px solid var(--border-strong); color: var(--ink-3);'}">
+                            ${isDone ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : (idx + 1)}
+                          </span>
+                          <div class="min-w-0">
+                            <div class="t-sm ${isActive ? 'font-semibold' : 'font-medium'}" style="color: ${isDone ? 'var(--ink-2)' : 'var(--ink)'};">${esc(step.label)}</div>
+                            ${isActive ? `<div class="t-sm t-mono truncate mt-0.5" style="color: var(--ink-3);">${esc(step.detail)}</div>` : ''}
+                          </div>
+                        </div>
+                        <span class="t-sm t-num shrink-0" style="color: ${isActive ? 'var(--brand)' : 'var(--ink-3)'};">${step.duration || (isDone ? '完成' : '')}</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- Footer -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <span class="t-sm t-num" style="color: var(--ink-3);">${t.liveness ? `最近输出于 ${t.liveness.lastActivityAgoSec} 秒前` : '后台执行中'}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="advanceRunningStep('${t.id}')" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast">演示推进下一步</button>
+                <button type="button" onclick="openTaskSheet('${t.id}')" class="px-3.5 py-1.5 btn-ink t-sm font-medium whitespace-nowrap tr-fast">完整档案</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="studio-card px-4 py-3.5 space-y-2 tr-fast">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <button type="button" onclick="openTaskSheet('${t.id}')" class="flex items-center gap-2.5 min-w-0 flex-1 text-left">
+              ${taskDot(t.status)}
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="t-sm font-semibold truncate" style="color: var(--ink);">${t.title}</span>
+                  ${t.autoProject ? `<span class="t-sm" style="color: var(--ink-3);">${t.autoProject}</span>` : ''}
+                </div>
+                <div class="t-sm truncate" style="color: var(--ink-2);">${t.stepText}</div>
+              </div>
+            </button>
+            <button type="button" onclick="openTaskSheet('${t.id}')" class="px-3 py-1 btn-sec t-sm font-medium whitespace-nowrap shrink-0 tr-fast">完整档案</button>
+          </div>
+          ${t.status === 'done' ? `<div class="border-t pt-2" style="border-color: var(--border);">${renderFeedbackBar(t.id, t.title, t.id)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // RENDER ALL VIEWS
+    // =========================================================================
+    function refreshAllViews() {
+      renderStream();
+      renderBriefingFeedback();
+      if (state.view === 'tasks') renderTasksView();
+      if (state.view === 'desk') renderDeskView();
+      if (state.view === 'knowledge') renderKnowledgeView();
+    }
+
+    function renderStream() {
+      const container = document.getElementById('chat-stream');
+      container.innerHTML = state.stream.map((item, idx) => {
+        if (item.kind === 'divider') {
+          return `
+            <div class="flex items-center gap-3 py-2 select-none">
+              <div class="flex-1 h-px" style="background: var(--border);"></div>
+              <span class="t-sm" style="color: var(--ink-3);">${item.label}</span>
+              <div class="flex-1 h-px" style="background: var(--border);"></div>
+            </div>
+          `;
+        }
+        if (item.kind === 'user') {
+          return `
+            <div class="msg-row flex flex-col items-end gap-1">
+              <div class="max-w-[80%] sm:max-w-[72%] rounded-[20px] rounded-br-md px-4 py-2.5 t-body" style="background: var(--bg-user); box-shadow: var(--shadow-btn-secondary); color: var(--ink);">
+                <div class="whitespace-pre-wrap">${esc(item.text)}</div>
+                ${item.attachments && item.attachments.length ? `
+                  <div class="flex flex-wrap gap-1.5 mt-2">
+                    ${item.attachments.map((f) => `<span class="px-2 py-0.5 rounded-full t-sm t-mono studio-well" style="color: var(--ink-2);">${esc(f)}</span>`).join('')}
+                  </div>
+                ` : ''}
+              </div>
+              <div class="msg-hover tr-fast t-sm px-1 t-num" style="color: var(--ink-3);">${item.time}</div>
+            </div>
+          `;
+        }
+        const linkedIds = item.taskIds || (item.taskId ? [item.taskId] : []);
+        const msgFbId = `msg-${idx}`;
+        const hasMsgFb = !!state.feedbackByTarget[msgFbId] || !!state.feedbackDraftOpen[msgFbId];
+        return `
+          <div class="msg-row flex flex-col items-start gap-2.5">
+            <div class="max-w-[92%] sm:max-w-[86%] t-body space-y-1.5" style="color: var(--ink);">${renderMd(item.text)}</div>
+            ${item.docRedline ? renderDocRedline(item.docRedline) : ''}
+            ${linkedIds.length ? `<div class="w-full max-w-[92%] sm:max-w-[86%] space-y-3">${linkedIds.map((id) => renderTaskCard(id)).join('')}</div>` : ''}
+            ${linkedIds.length === 0 ? `
+              <div class="${hasMsgFb ? '' : 'msg-hover'} tr-fast flex flex-wrap items-center gap-3 t-sm" style="color: var(--ink-3);">
+                <span class="t-num">${item.time}</span>
+                ${renderFeedbackBar(msgFbId, item.text.slice(0, 22), null)}
+                <button type="button" onclick="turnMessageIntoTask('${esc(item.text.slice(0, 20))}')" class="hover:underline" style="color: var(--ink-3);">转为后台任务</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+      renderDynamicCapsule();
+    }
+
+    function setTasksViewMode(mode) {
+      state.tasksViewMode = mode;
+      renderTasksView();
+    }
+
+    function selectMapNode(id) {
+      state.selectedMapNodeId = id;
+      renderTaskMap();
+    }
+
+    function advanceRunningStep(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t || t.status !== 'running') return;
+      const curIdx = t.plan.findIndex((p) => p.status === 'running');
+      if (curIdx >= 0) {
+        t.plan[curIdx].status = 'done';
+        t.plan[curIdx].duration = '1.9s';
+        if (t.toolCalls && t.toolCalls[1]) {
+          t.toolCalls[1].status = 'done';
+          t.toolCalls[1].summary = '22 / 22 文件解析完毕 · 1.9s';
+          t.toolCalls[1].outputText = '共解析 11 个 Schema 模块，零循环依赖，已生成图谱节点。';
+        }
+        if (curIdx + 1 < t.plan.length) {
+          t.plan[curIdx + 1].status = 'running';
+          t.plan[curIdx + 1].duration = '进行中';
+          t.stepText = `正在执行：${t.plan[curIdx + 1].label}...`;
+          t.liveness.lastActivityAgoSec = 1;
+          flashToast(`已推进至第 ${curIdx + 2} 步：${t.plan[curIdx + 1].label}`);
+        } else {
+          t.status = 'review_ready';
+          t.stepText = '架构依赖图谱已生成 · 待验收';
+          t.visual = { kind: 'flow_diagram' };
+          t.reviewBrief = {
+            context: '源于 11:04「整理设计文档与 contracts 依赖图谱」· 3 个步骤全部执行完成。',
+            decision: '确认生成的架构依赖图谱与摘要，验收后归档至 docs/。',
+            impact: '只读分析产出 1 份图谱文档，不改动业务代码 · 可随时重新生成',
+          };
+          t.diffs = [{ file: 'docs/architecture-deps.md', add: 42, del: 0, lines: ['+ ## Contracts -> Server -> Web 依赖图谱', '+ - @pegas/contracts 被 server 与 web 单向引用', '+ - 0 处循环依赖，全部通过 architecture-guard'] }];
+          flashToast('全部步骤已完成，已进入待验收');
+        }
+      }
+      refreshAllViews();
+      if (state.sheetTaskId === taskId) renderTaskSheet();
+    }
+
+    function renderTaskMap() {
+      const container = document.getElementById('tasks-map-container');
+      if (!container) return;
+
+      const tkLive = state.tasks.find((t) => t.id === 'tk-live');
+      const tkWs = state.tasks.find((t) => t.id === 'tk-ws');
+      const tkBuild = state.tasks.find((t) => t.id === 'tk-build');
+      const tkTests = state.tasks.find((t) => t.id === 'tk-tests');
+
+      const nodes = [
+        // Col 0: Sources (x=16, w=206)
+        { id: 'src-chat', col: 0, row: 0, title: '主对话流', sub: '零归类入口', kind: '触发源', status: 'active', desc: '你的随口提问与委托由 Pure Router 实时分流至后台事项。' },
+        { id: 'src-desk', col: 0, row: 1, title: '论文速读书桌', sub: 'fs_watch · 4s', kind: '触发源', status: 'idle', desc: '监听 /Users/ming/Desk/papers，有新 PDF 时自动整理至 _out/。' },
+        { id: 'src-wd', col: 0, row: 2, title: 'Task Watchdog', sub: '60s 心跳巡检', kind: '系统守卫', status: 'active', desc: '每 60 秒无感探针检测活跃进程，沉默超阈时上报 Router 决定是否告警。' },
+
+        // Col 1: First-Class Tasks (x=312, w=248)
+        { id: 'tk-live', col: 1, row: 0, title: '索引架构文档生成图谱', sub: tkLive ? `${tkLive.executor} · ${taskStatusText(tkLive.status)}` : '', kind: '一等公民 Task', status: tkLive?.status || 'running', taskId: 'tk-live', desc: tkLive?.stepText || '' },
+        { id: 'tk-ws', col: 1, row: 1, title: '修复休眠唤醒并发重连', sub: tkWs ? `${tkWs.executor} · ${taskStatusText(tkWs.status)}` : '', kind: '一等公民 Task', status: tkWs?.status || 'needs_answer', taskId: 'tk-ws', desc: tkWs?.stepText || '' },
+        { id: 'tk-build', col: 1, row: 2, title: '清理构建缓存并全量打包', sub: tkBuild ? `${tkBuild.executor} · ${taskStatusText(tkBuild.status)}` : '', kind: '一等公民 Task', status: tkBuild?.status || 'needs_approval', taskId: 'tk-build', desc: tkBuild?.stepText || '' },
+        { id: 'tk-tests', col: 1, row: 3, title: '补齐 8 类结构化单测', sub: tkTests ? `${tkTests.executor} · ${taskStatusText(tkTests.status)}` : '', kind: '一等公民 Task', status: tkTests?.status || 'review_ready', taskId: 'tk-tests', desc: tkTests?.stepText || '' },
+
+        // Col 2: Executors & Tools (x=650, w=210)
+        { id: 'wk-pi', col: 2, row: 0, title: 'pi 执行器', sub: '独立 worktree', kind: '执行器', status: tkLive?.status === 'running' ? 'running' : 'idle', desc: '私有态隔离于 ~/.pegas/executors/pi，支持多步骤自主编码与读取。' },
+        { id: 'wk-dsh', col: 2, row: 1, title: 'dsh 执行器', sub: '受 AutoGuard 门控', kind: '执行器', status: 'idle', desc: '私有态隔离于 ~/.pegas/executors/dsh，删除目录等高危动作自动挂起授权。' },
+        { id: 'wk-mem', col: 2, row: 2, title: 'pegas 记忆与契约', sub: 'pinned.md + FTS5', kind: '知识上下文', status: 'active', desc: '自动按相关性注入项目约束、历史记忆与 5 段冻结上下文。' },
+        { id: 'wk-test', col: 2, row: 3, title: 'Vitest / Playwright', sub: '回归与视觉验证', kind: '验证工具', status: 'idle', desc: '产出 20/20 测试结果、改前改后 UI 截图与交互录屏证据。' },
+      ];
+
+      const edges = [
+        { from: 'src-chat', to: 'tk-live', active: tkLive?.status === 'running', label: '自动派发' },
+        { from: 'src-chat', to: 'tk-ws', active: false, label: '自动派发' },
+        { from: 'src-chat', to: 'tk-build', active: false, label: '自动派发' },
+        { from: 'src-chat', to: 'tk-tests', active: false, label: '自动派发' },
+        { from: 'src-wd', to: 'tk-live', active: tkLive?.status === 'running', label: '60s 巡检' },
+        { from: 'src-wd', to: 'tk-ws', active: false, label: '断点监控' },
+        { from: 'tk-live', to: 'wk-pi', active: tkLive?.status === 'running', label: '读取 22 文件' },
+        { from: 'tk-live', to: 'wk-mem', active: tkLive?.status === 'running', label: '命中 3 条记忆' },
+        { from: 'tk-ws', to: 'wk-pi', active: false, label: '修补 useSse.ts' },
+        { from: 'tk-ws', to: 'wk-mem', active: false, label: '读取心跳约定' },
+        { from: 'tk-build', to: 'wk-dsh', active: false, label: '待授权 rm/build' },
+        { from: 'tk-tests', to: 'wk-pi', active: false, label: '补齐契约断言' },
+        { from: 'tk-tests', to: 'wk-test', active: false, label: '20/20 全绿' },
+      ];
+
+      // Compute node centers in fixed SVG coordinate space (876 x 344)
+      const colX = [16, 312, 650];
+      const colW = [206, 248, 210];
+      const rowH = 74;
+      const nodePos = {};
+      nodes.forEach((n) => {
+        const yOff = n.col === 0 ? 44 : 20;
+        const x = colX[n.col];
+        const y = yOff + n.row * rowH;
+        nodePos[n.id] = { x, y, w: colW[n.col], h: 58, cx: x + colW[n.col] / 2, cy: y + 29 };
+      });
+
+      const selId = state.selectedMapNodeId || 'tk-live';
+      const selNode = nodes.find((n) => n.id === selId) || nodes[3];
+
+      // Full-lineage BFS (both upstream & downstream from selected node!)
+      const litNodes = new Set([selId]);
+      const litEdges = new Set();
+      let changed = true;
+      // Walk upstream
+      const upSet = new Set([selId]);
+      while (changed) {
+        changed = false;
+        edges.forEach((e, idx) => {
+          if (upSet.has(e.to) && !upSet.has(e.from)) { upSet.add(e.from); litNodes.add(e.from); changed = true; }
+          if (upSet.has(e.to)) litEdges.add(idx);
+        });
+      }
+      // Walk downstream
+      const downSet = new Set([selId]);
+      changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((e, idx) => {
+          if (downSet.has(e.from) && !downSet.has(e.to)) { downSet.add(e.to); litNodes.add(e.to); changed = true; }
+          if (downSet.has(e.from)) litEdges.add(idx);
+        });
+      }
+
+      const incoming = edges.filter((e) => e.to === selId).map((e) => ({ dir: '来自', peer: nodes.find((n) => n.id === e.from), label: e.label }));
+      const outgoing = edges.filter((e) => e.from === selId).map((e) => ({ dir: '调用', peer: nodes.find((n) => n.id === e.to), label: e.label }));
+      const runningCount = state.tasks.filter((t) => t.status === 'running').length;
+
+      container.innerHTML = `
+        <div class="studio-card p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="t-body font-semibold" style="color: var(--ink);">事项全景图（Task Map）</div>
+              <div class="t-sm" style="color: var(--ink-3);">点击任意节点高亮完整上下游链路 · 3 触发源 · 4 活跃事项 · 4 执行与工具节点</div>
+            </div>
+            <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full studio-well t-sm t-num" style="color: var(--ink-2);">
+              ${runningCount > 0 ? dotMatrixHtml() : '<span class="w-2 h-2 rounded-full" style="background: var(--ok);"></span>'}
+              <span>${runningCount} 条活跃链路运行中</span>
+            </span>
+          </div>
+
+          <!-- Topological 3-Column Graph -->
+          <div class="studio-well p-4 overflow-x-auto">
+            <div class="min-w-[840px]">
+              <div class="grid grid-cols-[206px_90px_248px_90px_210px] pb-2 px-4 t-sm font-medium" style="color: var(--ink-3);">
+                <span>触发源 · 3</span><span></span>
+                <span>一等公民 Task · 4</span><span></span>
+                <span>执行器与上下文 · 4</span>
+              </div>
+              <div class="relative w-[876px] h-[332px]">
+                <!-- SVG Bezier Curves -->
+                <svg viewBox="0 0 876 332" class="absolute inset-0 w-full h-full pointer-events-none">
+                  ${edges.map((e, idx) => {
+                    const a = nodePos[e.from];
+                    const b = nodePos[e.to];
+                    const x1 = a.x + a.w;
+                    const y1 = a.cy;
+                    const x2 = b.x;
+                    const y2 = b.cy;
+                    const dx = (x2 - x1) * 0.52;
+                    const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                    const isLit = litEdges.has(idx);
+                    return `
+                      <path d="${d}" fill="none" stroke="${isLit ? 'var(--brand)' : 'var(--border-strong)'}" stroke-width="${isLit ? 2 : 1.2}" opacity="${isLit ? 0.9 : 0.45}"/>
+                      ${isLit && e.active ? `<path d="${d}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" class="edge-flow"/>` : ''}
+                    `;
+                  }).join('')}
+                </svg>
+
+                <!-- Interactive Node Tiles -->
+                ${nodes.map((n) => {
+                  const p = nodePos[n.id];
+                  const isSel = n.id === selId;
+                  const isLit = litNodes.has(n.id);
+                  const isWarn = n.status === 'needs_approval' || n.status === 'needs_answer' || n.status === 'stalled';
+                  const isRun = n.status === 'running';
+                  return `
+                    <button
+                      type="button"
+                      onclick="selectMapNode('${n.id}')"
+                      class="absolute rounded-[14px] px-3 py-2 flex items-center justify-between gap-2 text-left tr-fast tactile"
+                      style="left: ${p.x}px; top: ${p.y}px; width: ${p.w}px; height: ${p.h}px; background: var(--bg-surface); opacity: ${isLit ? 1 : 0.55}; box-shadow: ${isSel ? '0 0 0 2px var(--brand), 0 6px 18px rgba(30, 106, 241, 0.16)' : 'var(--shadow-btn-secondary)'};"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="t-sm font-semibold truncate" style="color: var(--ink);">${esc(n.title)}</div>
+                        <div class="t-sm truncate" style="color: ${isWarn ? 'var(--warn)' : 'var(--ink-3)'};">${esc(n.sub)}</div>
+                      </div>
+                      <span class="shrink-0 flex items-center">
+                        ${isRun ? dotMatrixHtml() : isWarn ? `<span class="w-2 h-2 rounded-full" style="background: var(--warn);"></span>` : n.status === 'review_ready' ? `<span class="w-2 h-2 rounded-full" style="background: var(--ok);"></span>` : ''}
+                      </span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- Docked Node Detail Panel -->
+          <aside aria-live="polite" class="studio-well p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="min-w-0 space-y-1.5 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="t-sm font-medium px-2.5 py-0.5 rounded-full" style="background: var(--bg-surface); color: var(--ink-2);">${selNode.kind}</span>
+                <span class="t-body font-semibold" style="color: var(--ink);">${esc(selNode.title)}</span>
+              </div>
+              <div class="t-sm" style="color: var(--ink-2);">${esc(selNode.desc)}</div>
+              <div class="flex flex-wrap items-center gap-2 pt-0.5 t-sm">
+                ${[...incoming, ...outgoing].map((c) => `
+                  <button type="button" onclick="selectMapNode('${c.peer.id}')" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover-soft tr-fast" style="background: var(--bg-surface); color: var(--ink-2); box-shadow: var(--shadow-btn-secondary);">
+                    <span style="color: var(--ink-3);">${c.dir}</span>
+                    <span class="font-medium" style="color: var(--ink);">${esc(c.peer.title)}</span>
+                    <span style="color: var(--brand);">· ${esc(c.label)}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            ${selNode.taskId ? `
+              <button type="button" onclick="openTaskSheet('${selNode.taskId}')" class="px-4 py-2 btn-ink t-sm font-medium whitespace-nowrap shrink-0 tr-fast">打开完整档案</button>
+            ` : ''}
+          </aside>
+        </div>
+      `;
+    }
+
+    function setTaskFilter(f) { state.taskFilter = f; renderTasksView(); }
+    function renderTasksView() {
+      document.querySelectorAll('.tv-btn').forEach((btn) => {
+        const active = btn.dataset.tv === state.tasksViewMode;
+        btn.style.background = active ? 'var(--bg-surface)' : 'transparent';
+        btn.style.color = active ? 'var(--ink)' : 'var(--ink-2)';
+        btn.style.fontWeight = active ? '500' : '400';
+        btn.style.boxShadow = active ? 'var(--shadow-btn-secondary)' : 'none';
+      });
+
+      const isMap = state.tasksViewMode === 'map';
+      document.getElementById('tasks-map-container').classList.toggle('hidden', !isMap);
+      document.getElementById('tasks-view-list').classList.toggle('hidden', isMap);
+      document.getElementById('tasks-filter-bar').classList.toggle('hidden', isMap);
+
+      if (isMap) {
+        renderTaskMap();
+        return;
+      }
+
+      document.querySelectorAll('.tf-btn').forEach((btn) => {
+        const active = btn.dataset.tf === state.taskFilter;
+        btn.style.background = active ? 'var(--bg-surface)' : 'transparent';
+        btn.style.color = active ? 'var(--ink)' : 'var(--ink-2)';
+        btn.style.fontWeight = active ? '500' : '400';
+      });
+      const list = state.tasks.filter((t) => {
+        if (state.taskFilter === 'decide') return t.status === 'needs_approval' || t.status === 'needs_answer' || t.status === 'stalled';
+        if (state.taskFilter === 'review') return t.status === 'review_ready';
+        if (state.taskFilter === 'done') return t.status === 'done';
+        return true;
+      });
+      document.getElementById('tasks-view-list').innerHTML = list.length
+        ? list.map((t) => renderTaskCard(t.id)).join('')
+        : `<div class="py-12 text-center t-sm" style="color: var(--ink-3);">当前筛选下暂无任务</div>`;
+    }
+
+    function toggleNewDeskForm() { document.getElementById('new-desk-form').classList.toggle('hidden'); }
+    function createNewDesk(e) {
+      e.preventDefault();
+      const name = document.getElementById('nd-name').value.trim();
+      const path = document.getElementById('nd-path').value.trim();
+      if (!name || !path) return;
+      state.automations.unshift({ id: 'a-' + Date.now(), name, path, trigger: '文件变动 4s 防抖', mode: 'observe', note: '已以观察试跑模式创建，放置 DESK.md 即生效' });
+      e.target.reset();
+      toggleNewDeskForm();
+      renderDeskView();
+      flashToast(`已创建书桌「${name}」（试跑模式）`);
+    }
+    function renderDeskView() {
+      document.getElementById('desk-view-list').innerHTML = state.automations.map((a) => `
+        <div class="rounded-2xl border p-4 space-y-3" style="border-color: var(--border); background: var(--bg);">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 space-y-0.5">
+              <div class="t-body font-semibold" style="color: var(--ink);">${a.name}</div>
+              <div class="t-sm t-mono truncate" style="color: var(--ink-3);">${a.path} · ${a.trigger}</div>
+            </div>
+            <div class="inline-flex rounded-lg p-0.5 shrink-0" style="background: var(--bg-soft);">
+              ${[['off', '关闭'], ['observe', '试跑'], ['auto', '自动']].map(([m, lbl]) => `
+                <button type="button" onclick="setAutoMode('${a.id}','${m}')" class="px-2.5 py-1 rounded-md t-sm whitespace-nowrap tr-fast" style="${a.mode === m ? 'background: var(--bg); color: var(--ink); font-weight: 500;' : 'color: var(--ink-2);'}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="t-sm pt-2 border-t flex flex-wrap items-center justify-between gap-2" style="border-color: var(--border); color: var(--ink-2);">
+            <span class="truncate">${a.note}</span>
+            <div class="flex items-center gap-3 shrink-0">
+              <button type="button" onclick="scanDeskNow('${a.id}')" class="hover:underline" style="color: var(--ink-2);">立即巡检</button>
+              <button type="button" onclick="promoteAuto('${a.id}')" class="font-medium hover:underline" style="color: var(--brand);">带入对话</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+    function setAutoMode(id, m) {
+      const a = state.automations.find((x) => x.id === id);
+      if (a) { a.mode = m; renderDeskView(); flashToast(`「${a.name}」已切换为${m === 'off' ? '关闭' : m === 'observe' ? '观察试跑' : '自动执行'}`); }
+    }
+    function scanDeskNow(id) {
+      const a = state.automations.find((x) => x.id === id);
+      if (a) { a.note = `刚刚巡检（${nowTime()}）· 目录指纹无变化，0 Token 跳过`; renderDeskView(); flashToast('无变化，0 Token 跳过'); }
+    }
+    function promoteAuto(id) {
+      const a = state.automations.find((x) => x.id === id);
+      if (!a) return;
+      switchView('chat');
+      state.stream.push({ kind: 'agent', time: nowTime(), text: `已把 **${a.name}** 的最新结果带入对话：${a.note}。你想怎么接着处理？` });
+      renderStream();
+      scrollChatBottom();
+    }
+
+    function renderKnowledgeView() {
+      document.getElementById('kb-mem-list').innerHTML = state.memories.map((m) => `
+        <div class="px-4 py-3 flex items-center justify-between gap-3 t-body" style="color: var(--ink);">
+          <span>${esc(m.text)}</span>
+          <button type="button" onclick="deleteMemory('${m.id}')" class="t-sm shrink-0 hover:underline" style="color: var(--ink-3);">移除</button>
+        </div>
+      `).join('');
+      document.getElementById('kb-proj-list').innerHTML = state.projects.map((p) => `
+        <div class="rounded-2xl border p-4 space-y-1" style="border-color: var(--border);">
+          <div class="font-semibold t-body" style="color: var(--ink);">${p.name}</div>
+          <div class="t-sm" style="color: var(--ink-2);">${p.desc}</div>
+          <div class="t-sm t-mono truncate" style="color: var(--ink-3);">${p.path}</div>
+        </div>
+      `).join('');
+    }
+    function addMemory(e) {
+      e.preventDefault();
+      const input = document.getElementById('kb-mem-input');
+      const v = input.value.trim();
+      if (!v) return;
+      state.memories.unshift({ id: 'm-' + Date.now(), text: v });
+      input.value = '';
+      renderKnowledgeView();
+      flashToast('已原子同步至 pinned.md');
+    }
+    function deleteMemory(id) {
+      state.memories = state.memories.filter((m) => m.id !== id);
+      renderKnowledgeView();
+    }
+
+    // =========================================================================
+    // ACTIONS: SEND, DECIDE, MERGE, LIGHTBOX, TASK SHEET, PREFS, CMD+K
+    // =========================================================================
+    function insertTopicDivider() {
+      state.stream.push({ kind: 'divider', label: `新话题 · ${nowTime()}` });
+      renderStream();
+      scrollChatBottom();
+      flashToast('已开启新话题');
+    }
+    function scrollChatBottom() {
+      const sc = document.getElementById('chat-scroll');
+      requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+    }
+
+    function sendMainMessage() {
+      const input = document.getElementById('main-input');
+      const text = input.value.trim();
+      if (!text && !state.attachments.length) return;
+      const atts = [...state.attachments];
+      input.value = '';
+      input.style.height = 'auto';
+      state.attachments = [];
+      renderAttachments();
+
+      state.stream.push({ kind: 'user', time: nowTime(), text: text || `已附带 ${atts.length} 个文件`, attachments: atts });
+      renderStream();
+      scrollChatBottom();
+
+      const isWork = /修|改|重构|写|查|跑|测|整理|清理|打包|deploy|fix|build/i.test(text);
+      setTimeout(() => {
+        if (isWork) {
+          const tid = 'tk-' + Date.now().toString(36);
+          const inferred = /toy|语音|音频|vad/i.test(text) ? 'smart-toy-server' : /pegas|前端|打包|重连|代码|测试/i.test(text) ? 'pegas' : null;
+          state.tasks.unshift({
+            id: tid, title: text.slice(0, 24), autoProject: inferred, executor: state.defaultExecutor, status: 'running',
+            stepText: `执行器 ${state.defaultExecutor} 已接手处理...`, branch: 'worktree/' + tid,
+            plan: [
+              { id: tid + '-1', label: inferred ? `自动匹配 ${inferred} 上下文` : '解析任务目标', status: 'done', detail: '已由 Pure Router 自动路由，无需手动选择项目。' },
+              { id: tid + '-2', label: '后台执行中', status: 'running', detail: `正在使用 ${state.defaultExecutor} 执行...` },
+            ],
+            approval: null, clarification: null, visual: null, reviewBrief: null, diffs: [],
+            context: { total: 9600, window: 128000, parts: [{ name: 'Auto-Assembled Context', tok: 9600, color: '#1A6BFF' }] },
+          });
+          state.stream.push({
+            kind: 'agent', time: nowTime(),
+            text: inferred ? `好的，已自动归入 \`${inferred}\` 在后台推进，你可以随时继续聊别的：` : '收到，已经放到后台处理，你可以继续说其他事：',
+            taskId: tid,
+          });
+        } else {
+          state.stream.push({ kind: 'agent', time: nowTime(), text: '明白，想到什么直接说就行。需要动手干活的事我自动丢进后台处理，按 `⌘\\` 可以随时收起或展开左侧极简栏。' });
+        }
+        refreshAllViews();
+        scrollChatBottom();
+      }, 260);
+    }
+
+    function turnMessageIntoTask(snippet) {
+      const tid = 'tk-' + Date.now().toString(36);
+      state.tasks.unshift({
+        id: tid, title: '后台跟进：' + snippet, autoProject: null, executor: state.defaultExecutor, status: 'running',
+        stepText: '已转为后台任务执行中...', branch: 'worktree/' + tid,
+        plan: [{ id: tid + '-1', label: '已从对话转为后台执行', status: 'running', detail: '执行器处理中...' }],
+        approval: null, clarification: null, visual: null, reviewBrief: null, diffs: [],
+        context: { total: 7200, window: 128000, parts: [{ name: 'Context', tok: 7200, color: '#1A6BFF' }] },
+      });
+      state.stream.push({ kind: 'agent', time: nowTime(), text: '已为你转为后台任务处理：', taskId: tid });
+      refreshAllViews();
+      scrollChatBottom();
+    }
+
+    function answerClarification(taskId, optionLabel) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      t.clarification = null;
+      t.status = 'review_ready';
+      t.stepText = `已按「${optionLabel}」完成 8/8 重连回归 · 待验收`;
+      t.plan[2].status = 'done';
+      t.plan[2].detail = `已按「${optionLabel}」收敛退避参数，8/8 重连回归用例通过。`;
+      t.reviewBrief = {
+        context: `已采纳你选择的「${optionLabel}」并跑通全部 8 项休眠重连测试。`,
+        decision: '确认将 web/src/api/useSse.ts 的补丁合并回工作区。',
+        impact: '仅改动 1 个连接层文件（+8 / -1），不涉及数据结构变更 · 随时可回滚',
+      };
+      flashToast(`已确认「${optionLabel}」，任务已完成`);
+      refreshAllViews();
+      if (state.sheetTaskId === taskId) renderTaskSheet();
+    }
+
+    function resolveApproval(taskId, approved) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      t.approval = null;
+      if (approved) {
+        t.status = 'review_ready';
+        t.stepText = '构建零告警完成 · 待你最终确认';
+        t.plan[1].status = 'done';
+        t.plan[1].detail = 'contracts / server / web 三包均构建通过。';
+        t.reviewBrief = {
+          context: '已清理旧构建缓存并完成全量 pnpm build，三包均零告警。',
+          decision: '确认本次全量构建验收归档。',
+          impact: '仅更新本地编译产物（dist），无源码改动 · 可随时重新构建',
+        };
+        t.diffs = [{ file: 'build-result.log', add: 3, del: 0, lines: ['+ @pegas/contracts built (0.8s)', '+ @pegas/server built (1.4s)', '+ @pegas/web built (2.9s)'] }];
+        flashToast('已批准，后台构建已顺利完成');
+      } else {
+        t.status = 'done';
+        t.stepText = '已按你的决定取消删除操作';
+        flashToast('已拒绝该敏感操作');
+      }
+      refreshAllViews();
+      if (state.sheetTaskId === taskId) renderTaskSheet();
+    }
+
+    function mergeTask(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      t.status = 'done';
+      t.stepText = '已验收并合并到主分支';
+      flashToast(`已合并「${t.title}」`);
+      closeTaskSheet();
+      refreshAllViews();
+    }
+
+    function renderRuntimeMenu() {
+      const policyMap = { read_only: '只读探索', ask: '常规审批', workspace_auto: '工作区自动' };
+      document.getElementById('runtime-pill-btn').textContent = `${state.defaultExecutor} · ${policyMap[state.approvalPolicy]}`;
+      document.getElementById('runtime-exec-list').innerHTML = state.executors.map((ex) => {
+        const active = state.defaultExecutor === ex.id;
+        return `<button type="button" onclick="state.defaultExecutor='${ex.id}'; toggleRuntimeMenu(false); renderRuntimeMenu(); flashToast('默认执行器已切为 ${ex.id}')" class="w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between text-left hover-soft tr-fast t-sm" style="background: ${active ? 'var(--bg-soft)' : 'transparent'};"><span class="t-mono font-medium" style="color: var(--ink);">${ex.id}</span><span style="color: ${active ? 'var(--brand)' : 'var(--ink-3)'};">${active ? '当前' : ex.desc}</span></button>`;
+      }).join('');
+      document.getElementById('runtime-policy-list').innerHTML = [['read_only', '只读探索', '只看不改'], ['ask', '常规审批', '高危与删除弹授权'], ['workspace_auto', '工作区自动', '工作区内自动放行']].map(([id, label, desc]) => {
+        const active = state.approvalPolicy === id;
+        return `<button type="button" onclick="state.approvalPolicy='${id}'; toggleRuntimeMenu(false); renderRuntimeMenu(); flashToast('审批策略已设为「${label}」')" class="w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between text-left hover-soft tr-fast t-sm" style="background: ${active ? 'var(--bg-soft)' : 'transparent'};"><span class="font-medium" style="color: var(--ink);">${label}</span><span style="color: ${active ? 'var(--brand)' : 'var(--ink-3)'};">${active ? '当前' : desc}</span></button>`;
+      }).join('');
+    }
+    function toggleRuntimeMenu(force) {
+      state.runtimeMenuOpen = typeof force === 'boolean' ? force : !state.runtimeMenuOpen;
+      document.getElementById('runtime-menu').classList.toggle('hidden', !state.runtimeMenuOpen);
+    }
+    function attachDemoFile() {
+      const list = ['error-screenshot.png', 'api-spec.pdf', 'gateway.log'];
+      state.attachments.push(list[state.attachments.length % list.length]);
+      renderAttachments();
+    }
+    function renderAttachments() {
+      const row = document.getElementById('attach-row');
+      if (!state.attachments.length) { row.classList.add('hidden'); row.innerHTML = ''; return; }
+      row.classList.remove('hidden');
+      row.innerHTML = state.attachments.map((f, i) => `<span class="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border t-sm t-mono" style="background: var(--bg-soft); border-color: var(--border); color: var(--ink);">${esc(f)}<button type="button" onclick="state.attachments.splice(${i},1); renderAttachments();" style="color: var(--ink-3);">×</button></span>`).join('');
+    }
+
+    function openLightbox(kind, taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      const ov = document.getElementById('lightbox-overlay');
+      const title = document.getElementById('lb-title');
+      const sub = document.getElementById('lb-sub');
+      const body = document.getElementById('lb-body');
+      ov.classList.remove('hidden');
+      if (kind === 'flow') {
+        title.textContent = '休眠唤醒重连 · 逻辑流程图';
+        sub.textContent = '绿色为已修补节点，琥珀虚线框为等待你确认的参数节点';
+        body.innerHTML = `<div class="p-4 rounded-xl border" style="background: var(--bg-soft); border-color: var(--border);">${buildFlowSvg(t?.status === 'needs_answer')}</div>`;
+      } else if (kind === 'ui') {
+        title.textContent = '设置页 UI 改版 · 改前 / 改后对比';
+        sub.textContent = '1440×900 桌面视口实拍 · 0 控制台报错 · 0 水平溢出';
+        body.innerHTML = `<div class="p-4 rounded-xl border" style="background: var(--bg-soft); border-color: var(--border);">${buildUiCompareSvg()}</div>`;
+      } else {
+        title.textContent = '交互录屏回放 · 偏好设置与主题切换（00:14）';
+        sub.textContent = '由 Playwright 自动录制，展示浅色 / 暗色 / 跟随系统切换与键盘 Esc 返回';
+        body.innerHTML = `
+          <div class="rounded-xl p-6 space-y-4 text-center" style="background: var(--code-bg); color: var(--code-fg);">
+            <div class="max-w-[520px] mx-auto rounded-xl border p-4 space-y-3 text-left" style="background: var(--bg); border-color: var(--border); color: var(--ink);">
+              <div class="flex items-center justify-between t-sm"><span class="font-semibold">正在回放关键帧 · 00:05 / 00:14</span><span class="t-mono" style="color: var(--ok);">60 fps · 0 jank</span></div>
+              ${buildUiCompareSvg()}
+            </div>
+            <div class="max-w-[520px] mx-auto flex items-center gap-3 t-sm">
+              <button type="button" onclick="flashToast('接入生产环境后此处将直接播放任务录制的 MP4 / WebM 视频')" class="px-3 py-1 rounded-lg btn-brand whitespace-nowrap">重新播放</button>
+              <div class="flex-1 h-1.5 rounded-full overflow-hidden" style="background: rgba(255,255,255,0.18);"><div class="h-full w-2/5 rounded-full" style="background: var(--brand);"></div></div>
+              <span class="t-mono t-num" style="color: #94A3B8;">00:05 / 00:14</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+    function closeLightbox() { document.getElementById('lightbox-overlay').classList.add('hidden'); }
+
+    function selectSheetMapNode(id) {
+      state.sheetMapNodeId = id;
+      renderTaskSheet();
+    }
+
+    function renderSingleTaskMap(t) {
+      // Build dynamic 3-column causal map specifically for THIS single Task
+      const hasClar = !!t.clarification;
+      const hasAppr = !!t.approval;
+      const hasStalled = !!t.stalledBrief;
+      const isRun = t.status === 'running';
+      const hasDiffs = t.diffs && t.diffs.length > 0;
+
+      const nodes = [
+        // Col 0: Inputs & Grounding
+        { id: 'in-intent', col: 0, row: 0, title: '原始委托意图', sub: t.history?.[0]?.at ? `源于 ${t.history[0].at} 对话` : '对话派发', kind: '用户输入', status: 'done', desc: t.history?.[0]?.text || t.title },
+        { id: 'in-mem', col: 0, row: 1, title: `${t.autoProject || '全局'} 常驻记忆`, sub: 'pinned.md 自动注入', kind: '背景记忆', status: 'done', desc: 'Pure Router 自动关联工作区目录与项目约定，无需手动挑选。' },
+        { id: 'in-ctx', col: 0, row: 2, title: '冻结 Context 快照', sub: `${(t.context?.total || 9600).toLocaleString()} tokens`, kind: '上下文', status: 'done', desc: '包含 System Profile、记忆、工具 Schema 与历史对话五段冻结快照。', jumpTab: 'context' },
+
+        // Col 1: Execution Runs, Watchdog & Human Gates
+        { id: 'ex-run1', col: 1, row: 0, title: `Run #1 · ${t.executor}`, sub: t.plan?.[0]?.label?.slice(0, 14) || '初始分析执行', kind: '执行轮次', status: t.plan?.[0]?.status === 'running' ? 'running' : 'done', desc: t.plan?.[0]?.detail || '在独立隔离 worktree 中完成首轮分析与代码定位。' },
+        {
+          id: 'ex-gate',
+          col: 1,
+          row: 1,
+          title: hasAppr ? 'AutoGuard 授权门控' : hasClar ? '人类澄清决策点' : hasStalled ? 'Watchdog 超时告警' : isRun ? 'Watchdog 60s 巡检' : '回归验证与交付',
+          sub: hasAppr ? '已挂起释放槽位' : hasClar ? '等待确认退避参数' : hasStalled ? '静默超 5 分钟' : isRun ? '进程存活 · 巡检正常' : '自动校验通过',
+          kind: hasAppr || hasClar || hasStalled ? '人类介入点' : '系统守卫',
+          status: hasAppr ? 'needs_approval' : hasClar ? 'needs_answer' : hasStalled ? 'stalled' : isRun ? 'running' : 'done',
+          desc: hasAppr ? t.approval.decision : hasClar ? t.clarification.decision : hasStalled ? t.stalledBrief.decision : (t.liveness?.tail || t.stepText),
+        },
+        {
+          id: 'ex-run2',
+          col: 1,
+          row: 2,
+          title: hasAppr || hasClar ? 'Run #2 · 断点续跑' : (t.plan?.[1]?.label?.slice(0, 14) || '最终收口整理'),
+          sub: hasAppr || hasClar ? 'Park-and-Resume 就绪' : (t.plan?.[1]?.status === 'running' ? '正在执行中' : '已完成'),
+          kind: '执行轮次',
+          status: hasAppr || hasClar ? 'pending' : (t.plan?.[1]?.status === 'running' ? 'running' : 'done'),
+          desc: hasAppr || hasClar ? '你拍板后将自动读取 progress.md 断点，拉起新 Run 续跑完成剩余步骤。' : (t.plan?.[1]?.detail || t.stepText),
+        },
+
+        // Col 2: Artifacts, Diffs & Eval
+        {
+          id: 'out-diff',
+          col: 2,
+          row: 0,
+          title: hasDiffs ? t.diffs[0].file.split('/').pop() : '工作区变更 Diff',
+          sub: hasDiffs ? `+${t.diffs[0].add} / -${t.diffs[0].del} 行变动` : '等待执行产出',
+          kind: '代码变更',
+          status: hasDiffs ? 'review_ready' : 'pending',
+          desc: hasDiffs ? `隔离分支 ${t.branch} 上的核心代码改动，点击可直达全宽红绿 Diff 审查。` : '本任务完成写入后将自动生成可回滚 Diff。',
+          jumpTab: hasDiffs ? 'diff' : null,
+        },
+        {
+          id: 'out-vis',
+          col: 2,
+          row: 1,
+          title: t.visual?.kind === 'ui_and_video' ? 'UI 对比图与 14s 录屏' : t.visual?.kind === 'flow_diagram' ? '逻辑修复流程图' : '结构化工具与测试报告',
+          sub: t.visual ? '可视化证据已生成' : `${(t.toolCalls?.length || t.plan.length)} 次工具调用记录`,
+          kind: '视觉证据',
+          status: t.visual || t.status === 'review_ready' || t.status === 'done' ? 'done' : 'running',
+          desc: '高信噪比视觉产物与结构化工具调用结果，支持一键放大或查看 Input/Output。',
+          jumpTab: t.visual?.kind === 'ui_and_video' ? 'diff' : 'plan',
+        },
+        {
+          id: 'out-eval',
+          col: 2,
+          row: 2,
+          title: state.feedbackByTarget[t.id] ? (state.feedbackByTarget[t.id].rating === 'up' ? '已获正向评测' : '已记负向复盘样本') : '最终验收与反馈',
+          sub: t.status === 'done' ? '已归档结案' : t.status === 'review_ready' ? '等待合并与评价' : '交付后开放评价',
+          kind: 'Harness 闭环',
+          status: state.feedbackByTarget[t.id] ? 'done' : (t.status === 'review_ready' ? 'review_ready' : 'pending'),
+          desc: '交付后你可一键验收合并并标记正向或负向评价，沉淀用于持续优化 Router 与 Profile 的真实样本。',
+        },
+      ];
+
+      const edges = [
+        { from: 'in-intent', to: 'ex-run1', active: isRun },
+        { from: 'in-mem', to: 'ex-run1', active: isRun },
+        { from: 'in-ctx', to: 'ex-run1', active: false },
+        { from: 'ex-run1', to: 'ex-gate', active: isRun },
+        { from: 'ex-gate', to: 'ex-run2', active: isRun },
+        { from: 'ex-run1', to: 'out-diff', active: false },
+        { from: 'ex-run2', to: 'out-diff', active: isRun },
+        { from: 'ex-run2', to: 'out-vis', active: isRun },
+        { from: 'ex-gate', to: 'out-vis', active: hasClar },
+        { from: 'ex-run2', to: 'out-eval', active: false },
+      ];
+
+      const colX = [12, 278, 566];
+      const colW = [200, 222, 206];
+      const rowH = 84;
+      const pos = {};
+      nodes.forEach((n) => {
+        const x = colX[n.col];
+        const y = 14 + n.row * rowH;
+        pos[n.id] = { x, y, w: colW[n.col], h: 60, cy: y + 30 };
+      });
+
+      const defaultSel = hasAppr || hasClar || hasStalled ? 'ex-gate' : isRun ? 'ex-run2' : 'out-diff';
+      const selId = nodes.some((n) => n.id === state.sheetMapNodeId) ? state.sheetMapNodeId : defaultSel;
+      const selNode = nodes.find((n) => n.id === selId) || nodes[0];
+
+      // Full upstream & downstream causal lineage from selected node
+      const litNodes = new Set([selId]);
+      const litEdges = new Set();
+      const up = new Set([selId]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((e, idx) => {
+          if (up.has(e.to)) { litEdges.add(idx); if (!up.has(e.from)) { up.add(e.from); litNodes.add(e.from); changed = true; } }
+        });
+      }
+      const down = new Set([selId]);
+      changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((e, idx) => {
+          if (down.has(e.from)) { litEdges.add(idx); if (!down.has(e.to)) { down.add(e.to); litNodes.add(e.to); changed = true; } }
+        });
+      }
+
+      return `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="t-body font-semibold" style="color: var(--ink);">单事因果脉络图</div>
+              <div class="t-sm" style="color: var(--ink-3);">点击任意节点高亮它在「${esc(t.title)}」内部的完整因果链路（输入记忆 → 执行与决策 → 交付产物）</div>
+            </div>
+          </div>
+
+          <div class="studio-well p-3.5 overflow-x-auto">
+            <div class="min-w-[784px]">
+              <div class="grid grid-cols-[200px_66px_222px_66px_206px] pb-1.5 px-3 t-sm font-medium" style="color: var(--ink-3);">
+                <span>输入与记忆 · 3</span><span></span>
+                <span>执行与决策 · 3</span><span></span>
+                <span>产物与闭环 · 3</span>
+              </div>
+              <div class="relative w-[784px] h-[266px]">
+                <svg viewBox="0 0 784 266" class="absolute inset-0 w-full h-full pointer-events-none">
+                  ${edges.map((e, idx) => {
+                    const a = pos[e.from];
+                    const b = pos[e.to];
+                    const isLit = litEdges.has(idx);
+                    let d;
+                    let arrow = '';
+                    if (a.x === b.x) {
+                      const cx = a.x + a.w / 2;
+                      const y1 = a.y + a.h;
+                      const y2 = b.y;
+                      d = `M ${cx} ${y1} L ${cx} ${y2 - 3}`;
+                      arrow = `<path d="M ${cx - 3.5} ${y2 - 7} L ${cx} ${y2 - 2} L ${cx + 3.5} ${y2 - 7}" fill="none" stroke="${isLit ? 'var(--brand)' : 'var(--border-strong)'}" stroke-width="${isLit ? 1.8 : 1.2}" stroke-linecap="round" stroke-linejoin="round" opacity="${isLit ? 0.92 : 0.45}"/>`;
+                    } else {
+                      const x1 = a.x + a.w;
+                      const y1 = a.cy;
+                      const x2 = b.x;
+                      const y2 = b.cy;
+                      const dx = (x2 - x1) * 0.52;
+                      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                    }
+                    return `
+                      <path d="${d}" fill="none" stroke="${isLit ? 'var(--brand)' : 'var(--border-strong)'}" stroke-width="${isLit ? 2 : 1.2}" opacity="${isLit ? 0.92 : 0.42}"/>
+                      ${arrow}
+                      ${isLit && e.active ? `<path d="${d}" fill="none" stroke="var(--brand)" stroke-width="3" stroke-linecap="round" class="edge-flow"/>` : ''}
+                    `;
+                  }).join('')}
+                </svg>
+
+                ${nodes.map((n) => {
+                  const p = pos[n.id];
+                  const isSel = n.id === selId;
+                  const isLit = litNodes.has(n.id);
+                  const isWarn = n.status === 'needs_approval' || n.status === 'needs_answer';
+                  const isDanger = n.status === 'stalled';
+                  const isRunning = n.status === 'running';
+                  return `
+                    <button
+                      type="button"
+                      onclick="selectSheetMapNode('${n.id}')"
+                      class="absolute rounded-[14px] px-3 py-2 flex items-center justify-between gap-2 text-left tr-fast tactile"
+                      style="left: ${p.x}px; top: ${p.y}px; width: ${p.w}px; height: ${p.h}px; background: var(--bg-surface); opacity: ${isLit ? 1 : 0.52}; box-shadow: ${isSel ? '0 0 0 2px var(--brand), 0 6px 16px rgba(30, 106, 241, 0.16)' : 'var(--shadow-btn-secondary)'};"
+                    >
+                      <div class="min-w-0 flex-1">
+                        <div class="t-sm font-semibold truncate" style="color: var(--ink);">${esc(n.title)}</div>
+                        <div class="t-sm truncate" style="color: ${isDanger ? 'var(--danger)' : isWarn ? 'var(--warn)' : 'var(--ink-3)'};">${esc(n.sub)}</div>
+                      </div>
+                      <span class="shrink-0 flex items-center">
+                        ${isRunning ? dotMatrixHtml() : isDanger ? `<span class="w-2 h-2 rounded-full" style="background: var(--danger);"></span>` : isWarn ? `<span class="w-2 h-2 rounded-full" style="background: var(--warn);"></span>` : n.status === 'done' || n.status === 'review_ready' ? `<span class="w-2 h-2 rounded-full" style="background: var(--ok);"></span>` : `<span class="w-2 h-2 rounded-full" style="background: var(--border-strong);"></span>`}
+                      </span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- Selected Node Inspector -->
+          <div class="studio-well p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="min-w-0 space-y-1 flex-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2.5 py-0.5 rounded-full t-sm font-medium" style="background: var(--bg-surface); color: var(--ink-2);">${selNode.kind}</span>
+                <span class="t-body font-semibold" style="color: var(--ink);">${esc(selNode.title)}</span>
+              </div>
+              <div class="t-sm" style="color: var(--ink-2);">${esc(selNode.desc)}</div>
+            </div>
+            ${selNode.jumpTab ? `
+              <button type="button" onclick="state.sheetTab='${selNode.jumpTab}'; renderTaskSheet()" class="px-3.5 py-1.5 btn-ink t-sm font-medium whitespace-nowrap shrink-0 tr-fast">直达对应详情</button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function openTaskSheet(taskId, tab = 'plan') {
+      state.sheetTaskId = taskId;
+      state.sheetTab = tab;
+      state.sheetMapNodeId = null;
+      document.getElementById('task-sheet-overlay').classList.remove('hidden');
+      renderTaskSheet();
+    }
+    function closeTaskSheet() {
+      state.sheetTaskId = null;
+      document.getElementById('task-sheet-overlay').classList.add('hidden');
+    }
+    function renderTaskSheet() {
+      const t = state.tasks.find((x) => x.id === state.sheetTaskId);
+      if (!t) return;
+      document.getElementById('task-sheet-header').innerHTML = `
+        <div class="min-w-0 flex items-center gap-2.5">
+          ${taskDot(t.status)}
+          <div class="min-w-0">
+            <div class="font-semibold t-body truncate" style="color: var(--ink);">${t.title}</div>
+            <div class="t-sm t-num truncate" style="color: var(--ink-3);">
+              ${t.autoProject ? `${t.autoProject} · ` : ''}${t.executor} · ${taskStatusText(t.status)}${t.status === 'running' && t.liveness ? ` · 已运行 ${formatElapsed(t.liveness.elapsedSec)} · ${t.liveness.lastActivityAgoSec}秒前有输出` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          ${t.status === 'running' ? `<button type="button" onclick="probeTaskNow('${t.id}')" class="hidden sm:inline-block px-2.5 py-1 rounded-lg border hover-soft tr-fast t-sm whitespace-nowrap" style="border-color: var(--border-strong); color: var(--ink-2);">立即巡检</button>` : ''}
+          <div class="inline-flex rounded-full p-0.5" style="background: var(--bg-soft);">
+            <button type="button" onclick="state.sheetTab='plan'; renderTaskSheet()" class="px-2.5 py-1 rounded-full t-sm whitespace-nowrap tr-fast" style="${state.sheetTab === 'plan' ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">完整历程</button>
+            <button type="button" onclick="state.sheetTab='map'; renderTaskSheet()" class="px-2.5 py-1 rounded-full t-sm whitespace-nowrap tr-fast" style="${state.sheetTab === 'map' ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">单事图谱</button>
+            <button type="button" onclick="state.sheetTab='diff'; renderTaskSheet()" class="px-2.5 py-1 rounded-full t-sm whitespace-nowrap tr-fast" style="${state.sheetTab === 'diff' ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">产物与变更${t.diffs.length ? ` ${t.diffs.length}` : ''}</button>
+            <button type="button" onclick="state.sheetTab='context'; renderTaskSheet()" class="hidden sm:inline-block px-2.5 py-1 rounded-full t-sm whitespace-nowrap tr-fast" style="${state.sheetTab === 'context' ? 'background: var(--bg-surface); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-btn-secondary);' : 'color: var(--ink-2);'}">技术审计</button>
+          </div>
+          <button type="button" onclick="closeTaskSheet()" class="p-1.5 rounded-lg hover-soft tr-fast" style="color: var(--ink-2);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      `;
+      const body = document.getElementById('task-sheet-body');
+      if (state.sheetTab === 'plan') {
+        const hist = t.history || [];
+        body.innerHTML = `
+          ${t.stalledBrief ? `
+            <div class="rounded-2xl border p-4 space-y-2.5" style="background: var(--diff-del-bg); border-color: var(--danger-border);">
+              <div class="t-sm font-semibold" style="color: var(--danger);">Watchdog 巡检告警</div>
+              ${renderDecisionRows(t.stalledBrief.context, '现状', t.stalledBrief.decision, t.stalledBrief.impact, 'danger')}
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button type="button" onclick="recoverStalled('${t.id}', 'wait')" class="px-3.5 py-1.5 rounded-xl border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--border-strong); color: var(--ink);">继续等 5 分钟</button>
+                <button type="button" onclick="recoverStalled('${t.id}', 'retry')" class="px-3.5 py-1.5 rounded-xl btn-ink t-sm font-medium whitespace-nowrap">中止并重跑</button>
+                <button type="button" onclick="recoverStalled('${t.id}', 'builtin')" class="px-3.5 py-1.5 rounded-xl border t-sm font-medium whitespace-nowrap" style="background: var(--bg); border-color: var(--border-strong); color: var(--brand);">改用 builtin 兜底</button>
+              </div>
+            </div>
+          ` : ''}
+          ${t.approval ? `
+            <div class="rounded-2xl border p-4 space-y-2.5" style="background: var(--warn-soft); border-color: var(--warn-border);">
+              <div class="t-sm font-semibold" style="color: var(--warn);">等待你的授权</div>
+              ${renderDecisionRows(t.approval.context, '动作', t.approval.decision, t.approval.impact, 'ok')}
+              <pre class="px-3 py-2 rounded-xl t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="background: var(--code-bg); color: var(--code-fg);">${esc(t.approval.command)}</pre>
+              <div class="flex items-center gap-2 pt-1">
+                <button type="button" onclick="resolveApproval('${t.id}', true)" class="px-3.5 py-1.5 rounded-xl btn-ink t-sm font-medium whitespace-nowrap">批准执行</button>
+                <button type="button" onclick="resolveApproval('${t.id}', false)" class="px-3.5 py-1.5 btn-sec t-sm font-medium whitespace-nowrap tr-fast" style="color: var(--danger);">拒绝</button>
+              </div>
+            </div>
+          ` : ''}
+          ${t.clarification ? `
+            <div class="rounded-2xl border p-4 space-y-2.5" style="background: var(--warn-soft); border-color: var(--warn-border);">
+              <div class="t-sm font-semibold" style="color: var(--warn);">等待你的确认</div>
+              ${renderDecisionRows(t.clarification.context, '决策', t.clarification.decision, t.clarification.impact, 'neutral')}
+              ${renderVisualEvidence(t)}
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                ${t.clarification.options.map((opt) => `<button type="button" onclick="answerClarification('${t.id}', '${esc(opt.label)}')" class="px-3.5 py-1.5 rounded-xl border t-sm font-medium whitespace-nowrap tr-fast ${opt.recommended ? 'btn-ink' : 'hover-soft'}" style="${opt.recommended ? 'border-color: transparent;' : 'background: var(--bg); border-color: var(--border-strong); color: var(--ink);'}">${esc(opt.label)}</button>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Single-Task Chronological Complete History -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between t-sm">
+              <span class="font-semibold" style="color: var(--ink-2);">单事完整历程（已剥离无关闲聊）</span>
+              <span class="t-mono" style="color: var(--ink-3);">${t.branch}</span>
+            </div>
+            <div class="rounded-2xl border divide-y overflow-hidden" style="border-color: var(--border);">
+              ${hist.map((h) => `
+                <div class="px-4 py-3 flex items-start gap-3">
+                  <span class="t-sm t-num shrink-0 w-12" style="color: var(--ink-3);">${h.at}</span>
+                  <div class="min-w-0 flex-1 space-y-0.5">
+                    <div class="t-sm font-semibold" style="color: ${h.kind === 'origin' ? 'var(--brand)' : h.kind === 'watchdog' ? 'var(--ok)' : h.kind === 'decision' ? 'var(--warn)' : 'var(--ink-2)'};">${h.actor}</div>
+                    <div class="t-body" style="color: var(--ink);">${esc(h.text)}</div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Live Output Tail & Execution Steps -->
+          ${t.liveness ? `
+            <div class="space-y-2">
+              <div class="flex items-center justify-between t-sm">
+                <span class="font-semibold" style="color: var(--ink-2);">实时输出与 Watchdog 探针</span>
+                <span style="color: ${t.liveness.pgidAlive ? 'var(--ok)' : 'var(--ink-3)'};">${t.liveness.pgidAlive ? '进程存活' : '进程已休眠/释放槽位'} · 最近巡检 ${t.liveness.lastChecked}</span>
+              </div>
+              <pre class="px-3.5 py-2.5 rounded-xl t-mono t-sm overflow-x-auto whitespace-pre-wrap" style="background: var(--code-bg); color: var(--code-fg);">${esc(t.liveness.tail)}</pre>
+            </div>
+          ` : ''}
+
+          <div class="space-y-2">
+            <span class="t-sm font-semibold" style="color: var(--ink-2);">结构化工具调用（点击展开 Input / Output）</span>
+            ${renderToolCallAccordion(t)}
+          </div>
+        `;
+      } else if (state.sheetTab === 'map') {
+        body.innerHTML = renderSingleTaskMap(t);
+      } else if (state.sheetTab === 'diff') {
+        body.innerHTML = t.diffs.length ? `
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="t-sm" style="color: var(--ink-2);">隔离分支 <span class="t-mono">${t.branch}</span> · 共 ${t.diffs.length} 处变更</span>
+            ${t.status === 'review_ready' ? `<button type="button" onclick="mergeTask('${t.id}')" class="px-4 py-1.5 rounded-xl btn-brand t-sm font-medium whitespace-nowrap">验收并合并</button>` : ''}
+          </div>
+          ${t.visual && t.visual.kind === 'ui_and_video' ? renderVisualEvidence(t) : ''}
+          ${t.diffs.map((d) => `
+            <div class="rounded-2xl border overflow-hidden" style="border-color: var(--border);">
+              <div class="px-4 py-2.5 border-b flex items-center justify-between t-sm" style="background: var(--bg-soft); border-color: var(--border);">
+                <span class="t-mono font-medium" style="color: var(--ink);">${d.file}</span>
+                <span class="t-mono t-num"><span style="color: var(--diff-add-fg);">+${d.add}</span> <span style="color: var(--diff-del-fg);">-${d.del}</span></span>
+              </div>
+              <div class="py-2 t-mono t-sm overflow-x-auto">
+                ${d.lines.map((ln) => {
+                  const bg = ln.startsWith('+') ? 'var(--diff-add-bg)' : ln.startsWith('-') ? 'var(--diff-del-bg)' : 'transparent';
+                  const fg = ln.startsWith('+') ? 'var(--diff-add-fg)' : ln.startsWith('-') ? 'var(--diff-del-fg)' : 'var(--ink-2)';
+                  return `<div class="px-4 py-0.5 whitespace-pre" style="background: ${bg}; color: ${fg};">${esc(ln)}</div>`;
+                }).join('')}
+              </div>
+            </div>
+          `).join('')}
+        ` : `<div class="py-12 text-center t-body" style="color: var(--ink-3);">任务完成后将在此展示代码 Diff 与可视化产物。</div>`;
+      } else {
+        const c = t.context;
+        body.innerHTML = `
+          <div class="rounded-2xl border p-4 space-y-3.5" style="border-color: var(--border);">
+            <div class="flex items-center justify-between t-sm"><span class="font-semibold" style="color: var(--ink);">冻结上下文分布</span><span class="t-num" style="color: var(--ink-2);">${c.total.toLocaleString()} / ${c.window.toLocaleString()} tok</span></div>
+            <div class="h-2.5 w-full rounded-full overflow-hidden flex" style="background: var(--bg-soft);">${c.parts.map((pt) => `<div style="width: ${(pt.tok / c.total) * 100}%; background: ${pt.color};"></div>`).join('')}</div>
+            <div class="divide-y" style="border-color: var(--border);">${c.parts.map((pt) => `<div class="py-2 flex items-center justify-between t-sm"><span class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full" style="background: ${pt.color};"></span>${pt.name}</span><span class="t-num" style="color: var(--ink-2);">${pt.tok.toLocaleString()} tok</span></div>`).join('')}</div>
+          </div>
+        `;
+      }
+    }
+    function probeTaskNow(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t || !t.liveness) return;
+      t.liveness.lastChecked = '刚刚';
+      t.liveness.lastActivityAgoSec = 2;
+      t.history.push({ at: nowTime(), actor: 'Watchdog', kind: 'watchdog', text: '手动探针巡检：进程存活，正在解析剩余文档，Router 判定状态健康。' });
+      renderTaskSheet();
+      refreshAllViews();
+      flashToast('巡检完成：进程存活，输出正常');
+    }
+
+    function simulateWatchdogStall() {
+      const t = state.tasks.find((x) => x.id === 'tk-live');
+      if (!t) return;
+      t.status = 'stalled';
+      t.stepText = '已静默超过 5 分钟，Router 已升级为恢复决策卡';
+      t.liveness.health = 'stalled';
+      t.liveness.lastActivityAgoSec = 318;
+      t.liveness.lastChecked = '刚刚';
+      t.liveness.tail = '[pi] analyzing packages/contracts/src/domain.ts...\n[watchdog] 警告：超过 5 分 18 秒无新输出或工具回调 · Router 判定升级人工决策';
+      t.stalledBrief = {
+        context: '源于 11:04「索引架构文档并生成图谱」· 第 2 步解析契约目录后已静默 5 分 18 秒。',
+        decision: '进程仍在但无新输出，是否继续等待、中止重跑，或切换 builtin 兜底？',
+        impact: '当前为只读扫描任务，中止或切换执行器零副作用，不会丢失已有进度。',
+      };
+      t.history.push({ at: nowTime(), actor: 'Watchdog', kind: 'decision', text: '巡检发现静默超 5 分钟，上报 Router 升级为 L2 恢复决策卡。' });
+      refreshAllViews();
+      if (state.sheetTaskId === t.id) renderTaskSheet();
+      flashToast('Watchdog 检测到静默超时，Router 已升级告警');
+    }
+
+    function recoverStalled(taskId, action) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      t.stalledBrief = null;
+      t.status = 'running';
+      t.liveness.health = 'healthy';
+      t.liveness.lastActivityAgoSec = 1;
+      t.liveness.lastChecked = '刚刚';
+      if (action === 'builtin') {
+        t.executor = 'builtin';
+        t.stepText = '已切换 builtin 兜底执行器继续扫描 (15/22)...';
+        t.history.push({ at: nowTime(), actor: '你', kind: 'origin', text: '选择改用 builtin 兜底重跑，已恢复推进。' });
+        flashToast('已改用 builtin 兜底执行器恢复运行');
+      } else if (action === 'retry') {
+        t.stepText = '已中止卡住进程并启动新一轮 Run #2...';
+        t.history.push({ at: nowTime(), actor: '你', kind: 'origin', text: '中止旧进程并重跑 Run #2。' });
+        flashToast('已中止旧进程并重跑');
+      } else {
+        t.stepText = '继续观察中 · Watchdog 5 分钟后再次巡检';
+        t.history.push({ at: nowTime(), actor: '你', kind: 'origin', text: '选择继续等待 5 分钟。' });
+        flashToast('好的，Watchdog 将在 5 分钟后再次巡检');
+      }
+      refreshAllViews();
+      if (state.sheetTaskId === taskId) renderTaskSheet();
+    }
+
+    function submitTaskSteer(e) {
+      e.preventDefault();
+      const input = document.getElementById('task-steer-input');
+      const v = input.value.trim();
+      const t = state.tasks.find((x) => x.id === state.sheetTaskId);
+      if (!v || !t) return;
+      input.value = '';
+      t.history = t.history || [];
+      t.history.push({ at: nowTime(), actor: '你（纠偏插话）', kind: 'origin', text: v });
+      t.plan.push({ id: 'st-' + Date.now(), label: `已补充要求：${v}`, status: 'done', detail: '已直接注入该后台任务执行流。' });
+      renderTaskSheet();
+      flashToast('已将补充要求发给该后台任务');
+    }
+
+    const PREFS_TITLES = { appearance: '外观与主题', models: '模型与执行器', channels: '通道与安全', usage: '用量账本' };
+    function openPrefs(tab = 'appearance') { state.prefsTab = tab; document.getElementById('prefs-overlay').classList.remove('hidden'); renderPrefs(); }
+    function closePrefs() { document.getElementById('prefs-overlay').classList.add('hidden'); }
+    function setPrefsTab(t) { state.prefsTab = t; renderPrefs(); }
+    function renderPrefs() {
+      document.getElementById('prefs-title').textContent = PREFS_TITLES[state.prefsTab];
+      document.querySelectorAll('.ptab-btn').forEach((b) => {
+        const active = b.dataset.ptab === state.prefsTab;
+        b.style.background = active ? 'var(--bg-hover)' : 'transparent';
+        b.style.color = active ? 'var(--ink)' : 'var(--ink-2)';
+      });
+      const el = document.getElementById('prefs-content');
+      if (state.prefsTab === 'appearance') {
+        el.innerHTML = `
+          <div class="space-y-3">
+            <div class="t-body font-semibold">界面外观</div>
+            <div class="grid grid-cols-3 gap-3">
+              ${[['light', '浅色', '默认常驻', '#FFFFFF', '#F1F5FF', '#1A6BFF'], ['dark', '暗色', '深邃护眼', '#111317', '#1C2942', '#4C8DFF'], ['system', '跟随系统', '随 macOS 切换', 'linear-gradient(135deg,#FFFFFF 50%,#111317 50%)', '#EAEDF2', '#1A6BFF']].map(([id, title, sub, bg, bubble, acc]) => {
+                const active = state.themePref === id;
+                return `<button type="button" onclick="setTheme('${id}')" class="p-3 rounded-xl border text-left space-y-2.5 tr-fast" style="border-color: ${active ? 'var(--brand)' : 'var(--border)'}; background: ${active ? 'var(--brand-soft)' : 'var(--bg)'};"><div class="h-12 rounded-lg border p-2 flex flex-col justify-between" style="background: ${bg}; border-color: var(--border);"><span class="self-end w-10 h-2 rounded-full" style="background: ${bubble}; border: 1px solid ${acc};"></span><span class="self-start w-12 h-1.5 rounded-full opacity-40" style="background: ${acc};"></span></div><div><div class="t-sm font-semibold" style="color: var(--ink);">${title}</div><div class="t-sm" style="color: var(--ink-3);">${sub}</div></div></button>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="border-t pt-4 t-sm" style="border-color: var(--border); color: var(--ink-2);">
+            快捷键：<span class="t-mono">⌘\\</span> 切换禅模式（收起/展开左侧栏）· <span class="t-mono">⌘K</span> 全局检索 · <span class="t-mono">⌘,</span> 偏好设置 · <span class="t-mono">Esc</span> 关闭弹层。
+          </div>
+        `;
+      } else if (state.prefsTab === 'models') {
+        el.innerHTML = `
+          <div class="space-y-4">
+            <div class="rounded-xl border p-4 space-y-1" style="border-color: var(--border);"><div class="flex justify-between"><span class="font-semibold">主用模型渠道</span><span class="t-sm" style="color: var(--ok);">连通正常 · 290ms</span></div><div class="t-sm t-mono" style="color: var(--ink-2);">Anthropic claude-sonnet-4（容灾备选：DeepSeek）</div></div>
+            <div class="rounded-xl border p-4 space-y-1" style="border-color: var(--border);"><div class="font-semibold">并发调度（3 + 1 人类优先预留槽）</div><div class="t-sm" style="color: var(--ink-2);">后台最多并行 3 个任务，额外常驻 1 个应急槽，确保你的即时对话永不排队。</div></div>
+          </div>
+        `;
+      } else if (state.prefsTab === 'channels') {
+        el.innerHTML = `<div class="rounded-xl border p-4 space-y-1.5" style="border-color: var(--border);"><div class="flex justify-between"><span class="font-semibold">Telegram 手机通道</span><span class="t-sm" style="color: var(--ok);">已连接</span></div><div class="t-sm" style="color: var(--ink-2);">离桌时自动推送待授权卡片与每日简报，支持手机直接回复与审批。</div></div>`;
+      } else {
+        el.innerHTML = `<div class="grid grid-cols-3 gap-3"><div class="p-3.5 rounded-xl" style="background: var(--bg-soft);"><div class="t-sm" style="color: var(--ink-3);">近 7 天花费</div><div class="t-heading t-num mt-1">$2.84</div></div><div class="p-3.5 rounded-xl" style="background: var(--bg-soft);"><div class="t-sm" style="color: var(--ink-3);">日预算上限</div><div class="t-heading t-num mt-1">$10.00</div></div><div class="p-3.5 rounded-xl" style="background: var(--bg-soft);"><div class="t-sm" style="color: var(--ink-3);">缓存命中率</div><div class="t-heading t-num mt-1" style="color: var(--ok);">64%</div></div></div>`;
+      }
+    }
+
+    function openCmdPalette() { const ov = document.getElementById('cmd-overlay'); const inp = document.getElementById('cmd-input'); ov.classList.remove('hidden'); inp.value = ''; renderCmdResults(''); setTimeout(() => inp.focus(), 10); }
+    function closeCmdPalette() { document.getElementById('cmd-overlay').classList.add('hidden'); }
+    function renderCmdResults(q) {
+      const kw = q.trim().toLowerCase();
+      const items = [
+        { g: '视图', label: state.railOpen ? '收起侧栏进入禅模式' : '展开左侧栏', hint: '⌘\\', run: () => toggleRail() },
+        { g: '页面', label: '对话', hint: '主心流', run: () => switchView('chat') },
+        { g: '页面', label: '后台任务', hint: 'Tasks', run: () => switchView('tasks') },
+        { g: '页面', label: '书桌与自动化', hint: 'Desks', run: () => switchView('desk') },
+        { g: '页面', label: '每日简报', hint: 'Briefing', run: () => switchView('briefing') },
+        { g: '页面', label: '记忆与项目', hint: 'pinned.md', run: () => switchView('knowledge') },
+        { g: '外观', label: '常驻浅色', hint: 'Light', run: () => setTheme('light') },
+        { g: '外观', label: '常驻暗色', hint: 'Dark', run: () => setTheme('dark') },
+        { g: '外观', label: '跟随系统', hint: 'System', run: () => setTheme('system') },
+        ...state.tasks.map((t) => ({ g: '任务', label: t.title, hint: taskStatusText(t.status), run: () => openTaskSheet(t.id, t.status === 'review_ready' ? 'diff' : 'plan') })),
+      ].filter((x) => !kw || x.label.toLowerCase().includes(kw) || x.g.includes(kw));
+      window.__cmdList = items;
+      document.getElementById('cmd-results').innerHTML = items.length ? items.map((it, i) => `<button type="button" onclick="const f=window.__cmdList[${i}].run; closeCmdPalette(); f();" class="w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left hover-soft tr-fast t-sm"><span class="flex items-center gap-2.5 min-w-0"><span class="shrink-0" style="color: var(--ink-3);">${it.g}</span><span class="font-medium truncate" style="color: var(--ink);">${it.label}</span></span><span class="shrink-0" style="color: var(--ink-3);">${it.hint}</span></button>`).join('') : `<div class="py-8 text-center t-sm" style="color: var(--ink-3);">未找到匹配项</div>`;
+    }
+
+    // EVENTS
+    const mainInput = document.getElementById('main-input');
+    mainInput.addEventListener('input', () => { mainInput.style.height = 'auto'; mainInput.style.height = Math.min(mainInput.scrollHeight, 168) + 'px'; });
+    mainInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMainMessage(); } });
+    document.getElementById('cmd-input').addEventListener('input', (e) => renderCmdResults(e.target.value));
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('cmd-overlay').classList.contains('hidden') ? openCmdPalette() : closeCmdPalette(); }
+      else if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); toggleRail(); }
+      else if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openPrefs('appearance'); }
+      else if (e.key === 'Escape') { closeLightbox(); closeCmdPalette(); closePrefs(); closeTaskSheet(); toggleCapsulePopover(false); toggleRuntimeMenu(false); }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (state.capsuleOpen && !document.getElementById('capsule-popover').contains(e.target) && !document.getElementById('dynamic-capsule-btn').contains(e.target)) toggleCapsulePopover(false);
+      if (state.runtimeMenuOpen && !document.getElementById('runtime-menu').contains(e.target) && !document.getElementById('runtime-pill-btn').contains(e.target)) toggleRuntimeMenu(false);
+    });
+
+    let wasDesk = window.innerWidth >= 768;
+    window.addEventListener('resize', () => {
+      const isDesk = window.innerWidth >= 768;
+      if (wasDesk && !isDesk && state.railOpen) toggleRail(false);
+      else if (!wasDesk && isDesk) document.getElementById('rail-backdrop').classList.add('hidden');
+      wasDesk = isDesk;
+    });
+
+    // BOOT
+    applyTheme();
+    toggleRail(state.railOpen);
+    renderRuntimeMenu();
+    switchView('chat');
+    refreshAllViews();
+  </script>
+</body>
+</html>

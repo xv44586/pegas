@@ -70,7 +70,7 @@
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠与单卡快捷重跑 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」 | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
-| `UI-08` | Task-First 心流交互体系、单事完整档案与 5 类视觉化证据 | `Scaffold` | `docs/UI-UX-DESIGN.md` 已定稿（可折叠极简侧栏、顶部灵动胶囊、3 秒决策上下文、单事完整历程、5 类视觉证据与三档主题），交互原型已评审对齐 | — | 按 `docs/UI-UX-DESIGN.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
+| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Scaffold` | `docs/UI-UX-DESIGN.md` 与原创可交互原型 `docs/assets/ui-ux-v4-prototype.html` 已定稿（Tactile Studio 视觉体系、可折叠极简侧栏、顶部灵动胶囊、3 秒决策卡、单事完整档案、宏观事项全景图 + 微观单事因果图、Run & Plan Card、结构化 Tool Call 折叠器、5 类视觉证据与三档主题） | — | 按 `docs/UI-UX-DESIGN.md` Phase 2–3 在 `web/src/` 落地并补齐 UI 回归与视觉验收 |
 
 ---
 
