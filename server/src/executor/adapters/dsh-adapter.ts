@@ -1,6 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import type { ExecutionRequest, ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
 import { applyIsolatedLlmEnv, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
 
 interface StandardProviderSpec {
@@ -63,6 +64,74 @@ export function buildDshLlmPatchYaml(binding: ExecutorLlmBinding): string {
     `    model: ${yamlQuote(modelId)}`,
     '',
   ].join('\n');
+}
+
+export function detectSiblingWorktreesDir(cwd: string): string | null {
+  try {
+    const sibling = resolve(cwd, '..', 'worktrees');
+    if (existsSync(sibling) && statSync(sibling).isDirectory()) {
+      return sibling;
+    }
+  } catch {
+    // Ignore filesystem stat errors on inaccessible parent paths
+  }
+  return null;
+}
+
+const SANDBOX_BLOCK_RE = /(?:BLOCKED|沙箱|禁用了权限审批|关闭了权限审批|权限审批被禁用|拒绝|允许写入的目录之外|outside.*workspace|permission denied|sandbox.*denied|writable root)/i;
+const WORKTREE_MENTION_RE = /(?:\.\.\/worktrees(?:\/[A-Za-z0-9._-]+)?|[A-Za-z0-9._-]+\/worktrees(?:\/[A-Za-z0-9._-]+)?)/i;
+const ABS_DIR_RE = /(\/[A-Za-z0-9._\-\/]+)/g;
+
+export function detectDshSandboxBlock(
+  text: string,
+  cwd: string,
+): { requestedDirs: string[]; summary: string; detail: string } | null {
+  if (!text || !SANDBOX_BLOCK_RE.test(text)) return null;
+  const hasPermissionSignal = /(沙箱|禁用了权限审批|关闭了权限审批|允许写入|outside.*workspace|sandbox|permission denied|writable root)/i.test(text);
+  if (!hasPermissionSignal) return null;
+
+  const normalizedCwd = resolve(cwd);
+  const requested = new Set<string>();
+
+  if (WORKTREE_MENTION_RE.test(text)) {
+    const siblingWt = resolve(normalizedCwd, '..', 'worktrees');
+    requested.add(siblingWt);
+  }
+
+  for (const m of text.matchAll(ABS_DIR_RE)) {
+    const raw = m[1]?.replace(/[。，,;；)）\]】`]+$/, '');
+    if (!raw || raw.length < 4) continue;
+    const candidate = resolve(raw);
+    if (candidate === normalizedCwd || candidate.startsWith(`${normalizedCwd}/`)) continue;
+    // Normalize ../worktrees/<slug> up to ../worktrees so git worktree add can create the subdir
+    const wtMatch = /^(.*\/worktrees)(?:\/[^/]+)?$/.exec(candidate);
+    if (wtMatch?.[1]) {
+      requested.add(wtMatch[1]);
+      continue;
+    }
+    try {
+      if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+        requested.add(candidate);
+      } else if (existsSync(dirname(candidate)) && statSync(dirname(candidate)).isDirectory()) {
+        requested.add(dirname(candidate));
+      }
+    } catch {
+      // Skip non-existent or inaccessible paths
+    }
+  }
+
+  if (requested.size === 0) {
+    const siblingWt = detectSiblingWorktreesDir(normalizedCwd);
+    if (siblingWt) requested.add(siblingWt);
+  }
+
+  if (requested.size === 0) return null;
+  const requestedDirs = Array.from(requested).slice(0, 4);
+  return {
+    requestedDirs,
+    summary: `dsh 请求写入工作区外目录：${requestedDirs.join(', ')}`,
+    detail: text.slice(0, 1200),
+  };
 }
 
 function extractText(val: unknown): string {
@@ -151,6 +220,36 @@ export function parseDshJsonLine(line: string): ExecutorEvent | null {
   return null;
 }
 
+export function postProcessDshEvent(ev: ExecutorEvent, req: ExecutionRequest): ExecutorEvent {
+  if (ev.type !== 'completed' && ev.type !== 'failed') return ev;
+  const text = ev.type === 'completed' ? ev.summary : ev.error;
+  const block = detectDshSandboxBlock(text, req.workingDirectory);
+  if (!block) return ev;
+
+  const alreadyGranted = new Set((req.grantedDirs ?? []).map((d) => resolve(d)));
+  const pendingDirs = block.requestedDirs.filter((d) => !alreadyGranted.has(resolve(d)));
+  if (pendingDirs.length === 0) return ev;
+
+  const decisionContext = {
+    background: `执行器 dsh 在 ${req.workingDirectory} 推进任务时，因沙箱默认仅允许写入主仓库而被拒绝访问外置目录。`,
+    decision: `是否批准为本次任务追加可写目录（--add-dir ${pendingDirs.join(', ')}）并立即续跑？`,
+    impact: '仅对当前任务生效，不放开宿主机全盘写入权限；批准后立即自动拉起续跑，拒绝则中止本次任务。',
+    riskLevel: 'medium' as const,
+    recommendedOption: '批准执行',
+    options: ['批准执行', '拒绝'],
+    rawDetail: block.detail,
+  };
+
+  return {
+    type: 'approval_needed',
+    approvalId: `apr-${randomUUID().slice(0, 8)}`,
+    actionKind: 'system_change',
+    summary: `dsh 请求追加可写目录：${pendingDirs.join(', ')}`,
+    payloadPreview: JSON.stringify({ grantedDirs: pendingDirs, executorId: 'dsh', decisionContext }),
+    decisionContext,
+  };
+}
+
 export function createDshAdapter(binary = 'dsh'): CliSubprocessAdapter {
   return new CliSubprocessAdapter({
     id: 'dsh',
@@ -176,11 +275,25 @@ export function createDshAdapter(binary = 'dsh'): CliSubprocessAdapter {
         args.push('--session-id', req.resumeSessionRef);
       }
       const ap = req.approvalPolicy ?? 'ask';
+      const addDirs = new Set<string>(req.grantedDirs ?? []);
+      if (ap === 'workspace_auto') {
+        const siblingWt = detectSiblingWorktreesDir(req.workingDirectory);
+        if (siblingWt) addDirs.add(siblingWt);
+      }
+
       if (ap === 'read_only') {
         args.push('--permission-mode', 'read-only', '--approval-policy', 'ask', req.context.taskBrief);
       } else if (ap === 'workspace_auto') {
+        if (addDirs.size > 0) {
+          args.push('--permission-mode', 'workspace-write');
+          for (const d of addDirs) args.push('--add-dir', d);
+        }
         args.push('--approval-policy', 'never', req.context.taskBrief);
       } else {
+        if (addDirs.size > 0) {
+          args.push('--permission-mode', 'workspace-write');
+          for (const d of addDirs) args.push('--add-dir', d);
+        }
         args.push('--approval-policy', 'ask', req.context.taskBrief);
       }
       return args;
@@ -200,5 +313,6 @@ export function createDshAdapter(binary = 'dsh'): CliSubprocessAdapter {
       }
     },
     parseLine: parseDshJsonLine,
+    postProcessEvent: postProcessDshEvent,
   });
 }

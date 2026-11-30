@@ -21,7 +21,9 @@ import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import {
   buildFallbackAssembledContext,
+  collectUpstreamDeliveries,
   resolveExecutorLlmBinding,
+  resolveExecutorStateDir,
   resolveRunWorkDir,
 } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
@@ -73,6 +75,7 @@ export class RunManager {
     instruction?: string,
     attachments?: AssembledContext['attachments'],
     priority: RunPriority = 'human',
+    runOpts?: { grantedDirs?: string[]; resumeSessionRef?: string | null },
   ): Promise<void> {
     // Prevent concurrent double runs on the same taskId (P0-5)
     if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
@@ -97,14 +100,20 @@ export class RunManager {
         }
         this.tasks.updateTaskStatus(task.id, 'running');
         this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
-        void this.#executeRun(task, runId, instruction, attachments);
+        void this.#executeRun(task, runId, instruction, attachments, runOpts);
       });
       return;
     }
-    await this.#executeRun(task, runId, instruction, attachments);
+    await this.#executeRun(task, runId, instruction, attachments, runOpts);
   }
 
-  async #executeRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments']): Promise<void> {
+  async #executeRun(
+    task: Task,
+    runId: string,
+    instruction?: string,
+    attachments?: AssembledContext['attachments'],
+    runOpts?: { grantedDirs?: string[]; resumeSessionRef?: string | null },
+  ): Promise<void> {
     this.#activeRunIds.set(task.id, runId);
     let allocated: { api: number; web: number; release: () => void } | null = null;
     let issuedCap = false;
@@ -142,30 +151,7 @@ export class RunManager {
       const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
       const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
       const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
-      const upstreamDeliveries: AssembledContext['upstreamDeliveries'] = [];
-      for (const upId of task.upstreamTaskIds ?? []) {
-        const upTask = this.tasks.getTask(upId);
-        const upRun = this.tasks.listRunsByTask(upId).find((r) => Boolean(r.summary));
-        if (upTask && upRun?.summary) {
-          upstreamDeliveries.push({
-            taskId: upId,
-            title: upTask.title,
-            summary: upRun.summary.slice(0, 1200),
-            artifactPaths: this.tasks.listArtifactsByTask(upId).map((a) => a.filePath),
-          });
-        }
-      }
-      if (task.reopenedCount > 0) {
-        const prevRun = this.tasks.listRunsByTask(task.id).find((r) => r.id !== runId && (r.summary || r.errorMessage));
-        if (prevRun) {
-          upstreamDeliveries.push({
-            taskId: task.id,
-            title: `上轮执行结果 (${prevRun.id})`,
-            summary: (prevRun.summary ?? prevRun.errorMessage ?? '').slice(0, 1200),
-            artifactPaths: this.tasks.listArtifactsByTask(task.id).map((a) => a.filePath),
-          });
-        }
-      }
+      const upstreamDeliveries = collectUpstreamDeliveries(this.tasks, task, runId);
 
       const assembled = this.contextAssembler
         ? this.contextAssembler.assembleAndFreeze({
@@ -180,7 +166,8 @@ export class RunManager {
           })
         : buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
 
-      const executorStateDir = join(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId);
+      const baseExecutorsDir = this.config.executorsDir ?? join(this.config.homeDir, 'executors');
+      const executorStateDir = resolveExecutorStateDir(baseExecutorsDir, execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const llmBinding = resolveExecutorLlmBinding(this.settings);
 
@@ -199,11 +186,12 @@ export class RunManager {
         executorStateDir,
         llmBinding,
         approvalPolicy: this.settings?.getStored().approvalPolicy ?? 'ask',
+        grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
         capabilityFilePath,
         mcpHubUrl,
         context: assembled.context,
-        resumeSessionRef: null,
+        resumeSessionRef: runOpts?.resumeSessionRef ?? null,
         allowedConnectionIds: project?.allowedConnectionIds ?? [],
         managedToolsPath: this.config.toolsDir,
         budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps },
@@ -328,7 +316,9 @@ export class RunManager {
 
     try {
       for await (const ev of handle.events()) {
-        if (ev.type === 'text_delta') {
+        if (ev.type === 'session_bound') {
+          this.tasks.updateRunSessionRef(runId, ev.sessionRef);
+        } else if (ev.type === 'text_delta') {
           this.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });
         } else if (ev.type === 'tool_start') {

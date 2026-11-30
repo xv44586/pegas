@@ -136,6 +136,10 @@ export class TaskRepository {
       .run(status, summary, errorMessage, now, runId);
   }
 
+  updateRunSessionRef(runId: string, sessionRef: string): void {
+    this.tx.db.prepare('UPDATE runs SET executor_session_ref = ? WHERE id = ?').run(sessionRef, runId);
+  }
+
   listRunsByTask(taskId: string): Run[] {
     const rows = this.tx.db
       .prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC')

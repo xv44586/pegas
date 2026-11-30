@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import type { ServerDeps } from './server.js';
 
 export async function handleExtendedRoutes(
@@ -158,10 +159,16 @@ export async function handleExtendedRoutes(
         const task = deps.tasks.getTask(resolved.taskId);
         if (task) {
           resumedRunId = `run-${randomUUID().slice(0, 8)}`;
+          const { grantedDirs } = parseApprovalGrantPayload(resolved.payloadPreview);
+          const prevSessionRef = deps.tasks.listRunsByTask(task.id).find((r) => Boolean(r.executorSessionRef))?.executorSessionRef ?? null;
           deps.tasks.incrementReopened(task.id, resumedRunId);
           const refreshed = deps.tasks.getTask(task.id)!;
-          const resumeNote = `审批已通过 (${resolved.summary})${body.note ? `，备注：${body.note}` : ''}。请基于 progress.md 断点继续完成任务。`;
-          void deps.runManager.startRun(refreshed, resumedRunId, resumeNote);
+          const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
+          const resumeNote = `审批已通过 (${resolved.summary})${dirNote}${body.note ? `，备注：${body.note}` : ''}。请基于 progress.md 断点继续完成任务。`;
+          void deps.runManager.startRun(refreshed, resumedRunId, resumeNote, undefined, 'human', {
+            grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
+            resumeSessionRef: prevSessionRef,
+          });
         }
       }
     } else if (!deliveredLive) {

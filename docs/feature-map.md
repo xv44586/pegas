@@ -27,12 +27,12 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `EX-01` | `~/.pegas/executors/<id>/` 私有态隔离 | `Hardened` | `dsh`（`DSH_HOME`）与 `pi`（`--agent-dir` / `--session-dir`）完全隔离 | `test/cli-adapters.test.ts`、`test/architecture-guard.test.ts` | 设置页显示各执行器私有目录路径与一键清理缓存 |
+| `EX-01` | `~/.pegas/executors/<id>/` 按项目私有态隔离 | `Hardened` | `dsh`（`DSH_HOME`）与 `pi`（`--agent-dir` / `--session-dir`）与宿主全局目录完全隔离，且按项目进一步隔离到 `~/.pegas/executors/<id>/project-<projectId>`（无归属任务落入 `standalone`） | `test/cli-adapters.test.ts`、`test/architecture-guard.test.ts` | 设置页显示各执行器/项目私有目录路径与一键清理缓存 |
 | `EX-02` | 标准协议模型透传（直连 & Magpie 网关同构） | `Usable` | 统一映射标准 `openai` / `anthropic` / `google` 与标准环境变量 | `test/cli-adapters.test.ts`、`test/llm-multi-protocol.test.ts` | 补齐 `codex` / `claude_code` 适配实测 |
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Partial` | 当前仅能在「模型与设置」页切换，对话页输入框缺少快捷入口 | `test/settings-and-messages.test.ts` | 在输入框工具栏增加执行器快捷下拉胶囊 |
-| `EX-06` | 权限策略（Approval Policy）快捷切换 | `Partial` | 后端策略参数已支持，前端输入框尚无权限预设切换入口 | `test/cli-adapters.test.ts` | 在输入框工具栏增加权限预设胶囊（只读 / 常规审批 / 工作区自动） |
+| `EX-06` | 权限策略（Approval Policy）与外部 CLI 审批桥接 | `Partial` | 后端支持 `read_only` / `ask` / `workspace_auto` 映射，`dsh` headless 沙箱拒绝自动升级为 Pegas 3 秒审批卡，批准后透传 `--add-dir` + `--session-id` 断点续跑；前端输入框快捷预设入口待补 | `test/cli-adapters.test.ts` | 在输入框工具栏增加权限预设胶囊（只读 / 常规审批 / 工作区自动） |
 | `EX-07` | 临时 Agent Team 黑盒 Run（`/team` + Team Bus MCP） | `Usable` | `server/src/mcp/team-bus-mcp.ts`、Watchdog 已落地 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 增加团队协作进度视图卡片 |
 
 ---
@@ -70,7 +70,7 @@
 | `UI-04` | 实时汇报入口（带进行中/待审批角标） | `Partial` | 顶栏已有基础入口，缺少醒目角标与 Active Strip 联动 | — | 升级为带进行中/待审批角标的醒目入口 |
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
-| `UI-07` | 长内容折叠与单卡快捷重跑 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」 | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
+| `UI-07` | 长内容折叠、单卡快捷重跑与同任务多轮折叠 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」、同任务重跑自动折叠历史交付卡（仅留最新一轮 + `第 N 轮` 档案入口，运行中隐藏旧卡，阻塞/失败呈琥珀态） | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
 | `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌（`web/src/index.css` + `useTheme.ts` 三档主题）、可折叠极简侧栏（`⌘\` 禅模式）、顶部灵动后台胶囊（`DynamicCapsule.tsx`）、3 秒决策卡（`DecisionCard.tsx` 原地弹簧态变）、单事完整档案 4 视角（`TaskArchiveModal.tsx`）、双层级因果图谱（`GlobalTaskMap.tsx` + `SingleTaskCausalMap.tsx`）、`RunPlanCard`、`ToolCallAccordion`、5 类视觉证据 + Lightbox（`VisualEvidence.tsx`）、`⌘K` 检索与 `⌘,` 双栏偏好设置全部落地并接入实时 API/SSE | `test/ui-tool-and-artifact-contracts.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 持续接入更多外部执行器产出的真实截图/录屏/文档 Diff 产物渲染 |
 
 ---

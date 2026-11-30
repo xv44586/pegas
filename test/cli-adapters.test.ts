@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildEnrichedPath } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
-import { buildDshLlmPatchYaml, createDshAdapter, parseDshJsonLine } from '../server/src/executor/adapters/dsh-adapter.js';
+import { buildDshLlmPatchYaml, createDshAdapter, detectDshSandboxBlock, parseDshJsonLine, postProcessDshEvent } from '../server/src/executor/adapters/dsh-adapter.js';
 import { buildPiModelsJson, createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
+import { parseApprovalGrantPayload, resolveExecutorStateDir } from '../server/src/executor/run-manager-helpers.js';
 
 const baseReq = {
   runId: 'run-1',
@@ -160,6 +161,54 @@ describe('CLI adapters (standard protocol routing + ~/.pegas/executors isolation
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates executor state per project, converts dsh sandbox blocks into Pegas approval cards, and passes --add-dir on resume', () => {
+    const wsRoot = mkdtempSync(join(tmpdir(), 'pegas-ws-'));
+    const repoDir = join(wsRoot, 'pegas');
+    const worktreesDir = join(wsRoot, 'worktrees');
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(worktreesDir, { recursive: true });
+    try {
+      // 1. Per-project executor state isolation (separate from global and across projects)
+      expect(resolveExecutorStateDir('/home/u/.pegas/executors', 'dsh', 'proj-a')).toBe('/home/u/.pegas/executors/dsh/project-proj-a');
+      expect(resolveExecutorStateDir('/home/u/.pegas/executors', 'dsh', 'proj-b')).toBe('/home/u/.pegas/executors/dsh/project-proj-b');
+      expect(resolveExecutorStateDir('/home/u/.pegas/executors', 'dsh', null)).toBe('/home/u/.pegas/executors/dsh/standalone');
+
+      // 2. Sandbox refusal in headless dsh converts into approval_needed with 3-sec decisionContext & grantedDirs payload
+      const blockedText = 'BLOCKED: 当前沙箱只允许写入主仓库，创建 ../worktrees/rt-06-attachment-menu 时被拒绝；本会话又禁用了权限审批。';
+      const detected = detectDshSandboxBlock(blockedText, repoDir);
+      expect(detected).not.toBeNull();
+      expect(detected?.requestedDirs).toContain(worktreesDir);
+
+      const req = { ...baseReq, workingDirectory: repoDir, executorStateDir: join(wsRoot, 'state') };
+      const converted = postProcessDshEvent({ type: 'completed', summary: blockedText }, req);
+      expect(converted.type).toBe('approval_needed');
+      if (converted.type === 'approval_needed') {
+        expect(converted.decisionContext?.decision).toContain(worktreesDir);
+        const { grantedDirs } = parseApprovalGrantPayload(converted.payloadPreview);
+        expect(grantedDirs).toContain(worktreesDir);
+
+        // 3. On approval resume with grantedDirs, dsh args include --permission-mode workspace-write --add-dir <worktreesDir>
+        const dsh = createDshAdapter();
+        const resumeArgs = dsh.getProfile().buildArgs({ ...req, grantedDirs, resumeSessionRef: 'sess-77' });
+        expect(resumeArgs).toContain('--session-id');
+        expect(resumeArgs).toContain('sess-77');
+        expect(resumeArgs).toContain('--permission-mode');
+        expect(resumeArgs).toContain('workspace-write');
+        expect(resumeArgs).toContain('--add-dir');
+        expect(resumeArgs).toContain(worktreesDir);
+
+        // 4. In workspace_auto mode, sibling ../worktrees is automatically added
+        const autoArgs = dsh.getProfile().buildArgs({ ...req, approvalPolicy: 'workspace_auto' });
+        expect(autoArgs).toContain('--add-dir');
+        expect(autoArgs).toContain(worktreesDir);
+        expect(autoArgs).toContain('--approval-policy');
+        expect(autoArgs).toContain('never');
+      }
+    } finally {
+      rmSync(wsRoot, { recursive: true, force: true });
     }
   });
 });

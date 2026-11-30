@@ -94,19 +94,32 @@ export class OpsRepository {
     const rows = this.tx.db
       .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC")
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      taskId: String(r.task_id),
-      runId: String(r.run_id),
-      actionKind: String(r.action_kind) as ApprovalActionKind,
-      summary: String(r.summary),
-      payloadPreview: String(r.payload_preview),
-      status: String(r.status) as ApprovalRecord['status'],
-      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
-      consumedByRunId: r.consumed_by_run_id ? String(r.consumed_by_run_id) : null,
-      resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
-      createdAt: String(r.created_at),
-    }));
+    return rows.map((r) => {
+      const payloadPreview = String(r.payload_preview);
+      let decisionContext: DecisionContext | undefined;
+      try {
+        const parsed = JSON.parse(payloadPreview) as { decisionContext?: DecisionContext };
+        if (parsed && typeof parsed === 'object' && parsed.decisionContext) {
+          decisionContext = parsed.decisionContext;
+        }
+      } catch {
+        // Plain-text payload preview without structured decisionContext
+      }
+      return {
+        id: String(r.id),
+        taskId: String(r.task_id),
+        runId: String(r.run_id),
+        actionKind: String(r.action_kind) as ApprovalActionKind,
+        summary: String(r.summary),
+        payloadPreview,
+        status: String(r.status) as ApprovalRecord['status'],
+        resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+        consumedByRunId: r.consumed_by_run_id ? String(r.consumed_by_run_id) : null,
+        resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
+        createdAt: String(r.created_at),
+        ...(decisionContext ? { decisionContext } : {}),
+      };
+    });
   }
 
   recordUsage(u: UsageInsert): void {

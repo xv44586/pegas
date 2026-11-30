@@ -10,6 +10,7 @@ export interface CliAdapterProfile {
   binary: string;
   buildArgs: (request: ExecutionRequest) => string[];
   parseLine: (line: string) => ExecutorEvent | null;
+  postProcessEvent?: (ev: ExecutorEvent, request: ExecutionRequest) => ExecutorEvent;
   prepareRuntime?: (request: ExecutionRequest) => void;
   envAdjust?: (env: NodeJS.ProcessEnv, request?: ExecutionRequest) => void;
 }
@@ -135,6 +136,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
 
     const pgid = child.pid ?? process.pid;
     const parseProfileLine = this.profile.parseLine;
+    const postProcessEvent = this.profile.postProcessEvent;
     const binaryName = this.profile.binary;
     const cmdLine = `${binaryName} ${args.join(' ')}`;
 
@@ -152,8 +154,14 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
         try {
           for await (const line of rl) {
             if (stdoutRaw.length < 60) stdoutRaw.push(line);
-            const ev = parseProfileLine(line) ?? parseSafe(line, (l) => (l ? { type: 'text_delta', text: `${l}\n` } : null));
-            if (!ev) continue;
+            const rawEv = parseProfileLine(line) ?? parseSafe(line, (l) => (l ? { type: 'text_delta', text: `${l}\n` } : null));
+            if (!rawEv) continue;
+            const ev = postProcessEvent ? postProcessEvent(rawEv, request) : rawEv;
+            if (ev.type === 'approval_needed') {
+              sawTerminal = true;
+              yield ev;
+              continue;
+            }
             if (ev.type === 'text_delta') {
               cleanTextParts.push(ev.text);
               yield ev;

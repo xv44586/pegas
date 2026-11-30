@@ -1,4 +1,4 @@
-import type { ApprovalActionKind, ArtifactKind, ContextBreakdown, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
+import type { ApprovalActionKind, ArtifactKind, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
 
 export interface AssembledContext {
   userPreferences: string;
@@ -34,6 +34,7 @@ export interface ExecutionRequest {
   executorStateDir?: string;
   llmBinding?: ExecutorLlmBinding;
   approvalPolicy?: 'read_only' | 'ask' | 'workspace_auto';
+  grantedDirs?: string[];
   allocatedPorts: { api: number; web: number };
   capabilityFilePath: string;
   mcpHubUrl?: string;
@@ -68,7 +69,7 @@ export type ExecutorEvent =
       cacheWriteTokens: number;
       estimatedCostUsd?: number;
     }
-  | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean }
+  | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean; decisionContext?: DecisionContext }
   | { type: 'artifact_produced'; kind: ArtifactKind; title: string; filePath: string; mimeType: string }
   | { type: 'completed'; summary: string }
   | { type: 'failed'; error: string };

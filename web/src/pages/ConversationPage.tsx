@@ -89,18 +89,31 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
 
-  const feed = useMemo<FeedItem[]>(() => {
+  const { feed, deliveryCountByTask } = useMemo(() => {
+    const latestDeliv = new Map<string, string>();
+    const counts = new Map<string, number>();
+    for (const ev of timeline) {
+      if (ev.kind === 'delivery_card' && ev.taskId) {
+        latestDeliv.set(ev.taskId, ev.id);
+        counts.set(ev.taskId, (counts.get(ev.taskId) ?? 0) + 1);
+      }
+    }
     const items: FeedItem[] = [];
     for (const ev of timeline) {
       if (ev.taskId && ev.kind === 'assistant_reply' && ev.content.startsWith('任务执行失败：')) continue;
+      if (ev.kind === 'delivery_card' && ev.taskId) {
+        if (latestDeliv.get(ev.taskId) !== ev.id) continue;
+        const linked = tasks.find((t) => t.id === ev.taskId);
+        if (linked && (linked.status === 'running' || linked.status === 'queued' || linked.status === 'waiting_approval')) continue;
+      }
       items.push({ kind: 'event', at: ev.createdAt, ev });
     }
     for (const task of tasks) {
       if (task.status === 'running' || task.status === 'queued') {
-        items.push({ kind: 'task', at: task.createdAt, task });
+        items.push({ kind: 'task', at: task.updatedAt || task.createdAt, task });
       }
     }
-    return items.sort((a, b) => a.at.localeCompare(b.at));
+    return { feed: items.sort((a, b) => a.at.localeCompare(b.at)), deliveryCountByTask: counts };
   }, [timeline, tasks]);
 
   useEffect(() => {
@@ -222,14 +235,27 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               const long = isLongText(ev.content);
               const expanded = !!expandedIds[ev.id];
               const runIdForFeedback = ev.runId ?? linked?.activeRunId ?? `evt:${ev.id}`;
+              const runRound = Math.max(ev.taskId ? (deliveryCountByTask.get(ev.taskId) ?? 1) : 1, (linked?.reopenedCount ?? 0) + 1);
+              const isBlocked = /^BLOCKED\b/i.test(ev.content.trim()) || linked?.status === 'failed';
               return (
                 <article key={ev.id} className="studio-card p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: 'var(--ok)' }} />
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isBlocked ? 'var(--warn)' : 'var(--ok)' }} />
                       <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
                         {linked ? linked.title : '任务交付完成'}
                       </span>
+                      {runRound > 1 && linked && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTask(linked)}
+                          className="px-2 py-0.5 rounded-full studio-well t-sm t-num shrink-0 hover-soft"
+                          style={{ color: 'var(--ink-2)' }}
+                          title="点击查看全部历史运行记录"
+                        >
+                          第 {runRound} 轮
+                        </button>
+                      )}
                       {linked && (
                         <span className="t-sm t-mono shrink-0" style={{ color: 'var(--ink-3)' }}>
                           {projectName(linked.projectId) ? `${projectName(linked.projectId)} · ` : ''}{linked.executorId}

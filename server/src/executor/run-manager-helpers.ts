@@ -3,12 +3,62 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, Task } from '@pegas/contracts';
 import type { SettingsService } from '../domain/settings-service.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorLlmBinding } from './adapter.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 export function expandHome(raw: string): string {
   const t = raw.trim();
   return t.startsWith('~/') ? join(homedir(), t.slice(2)) : t;
+}
+
+export function resolveExecutorStateDir(baseExecutorsDir: string, execId: string, projectId: string | null): string {
+  const scope = projectId ? `project-${projectId.replace(/[^a-zA-Z0-9._-]+/g, '_')}` : 'standalone';
+  return join(baseExecutorsDir, execId, scope);
+}
+
+export function collectUpstreamDeliveries(
+  tasks: TaskRepository,
+  task: Task,
+  currentRunId: string,
+): AssembledContext['upstreamDeliveries'] {
+  const deliveries: AssembledContext['upstreamDeliveries'] = [];
+  for (const upId of task.upstreamTaskIds ?? []) {
+    const upTask = tasks.getTask(upId);
+    const upRun = tasks.listRunsByTask(upId).find((r) => Boolean(r.summary));
+    if (upTask && upRun?.summary) {
+      deliveries.push({
+        taskId: upId,
+        title: upTask.title,
+        summary: upRun.summary.slice(0, 1200),
+        artifactPaths: tasks.listArtifactsByTask(upId).map((a) => a.filePath),
+      });
+    }
+  }
+  if (task.reopenedCount > 0) {
+    const prevRun = tasks.listRunsByTask(task.id).find((r) => r.id !== currentRunId && (r.summary || r.errorMessage));
+    if (prevRun) {
+      deliveries.push({
+        taskId: task.id,
+        title: `上轮执行结果 (${prevRun.id})`,
+        summary: (prevRun.summary ?? prevRun.errorMessage ?? '').slice(0, 1200),
+        artifactPaths: tasks.listArtifactsByTask(task.id).map((a) => a.filePath),
+      });
+    }
+  }
+  return deliveries;
+}
+
+export function parseApprovalGrantPayload(payloadPreview: string): { grantedDirs: string[] } {
+  try {
+    const parsed = JSON.parse(payloadPreview) as { grantedDirs?: unknown };
+    if (Array.isArray(parsed.grantedDirs)) {
+      return { grantedDirs: parsed.grantedDirs.filter((d): d is string => typeof d === 'string' && d.trim().length > 0) };
+    }
+  } catch {
+    // Plain-text payload preview without structured grants
+  }
+  return { grantedDirs: [] };
 }
 
 export function resolveRunWorkDir(params: {
