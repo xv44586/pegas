@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PermissionPolicyConfigSchema } from '@pegas/contracts';
+import { MemoryCategorySchema, parseMemoryUntil, PermissionPolicyConfigSchema } from '@pegas/contracts';
 import { AutoGuardPipeline } from '../../domain/auto-guard.js';
 import type { ChatCompletionMessage } from '../../domain/llm-client.js';
 import type { MemoryService } from '../../domain/memory-service.js';
@@ -183,29 +183,49 @@ export class BuiltinAgentAdapter implements ExecutorAdapter {
               });
               res = { ok: true, exitCode: 0, output: `Scheduled follow-up ${fup.id} at ${fup.nextFireAt}` };
             } else if (parsed.tool === 'memory_save' && self.memoryService) {
-              const nowIso = new Date().toISOString();
-              const prop = self.memoryService.proposeCandidate({
-                id: `mem-${randomUUID().slice(0, 8)}`,
-                scope: 'user',
-                projectId: null,
-                tier: 'pinned',
-                category: 'fact',
-                content: String(args.content ?? ''),
-                keywords: '',
-                status: 'candidate',
-                sourceType: 'model_inferred',
-                sourceTaskId: request.taskId,
-                sourceEventIds: [],
-                contentHash: '',
-                supersededBy: null,
-                lastRecalledAt: null,
-                deletedAt: null,
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              });
-              res = prop.accepted
-                ? { ok: true, exitCode: 0, output: 'Proposed memory candidate safely via MemoryService (pending user confirmation).' }
-                : { ok: false, exitCode: 1, output: prop.reason ?? 'Rejected by memory security scan.' };
+              const rawExpiry = args.until !== undefined ? args.until : args.expiresAt;
+              let expiresAt: string | null = null;
+              let expiryError: string | null = null;
+              if (rawExpiry !== undefined && rawExpiry !== null) {
+                if (typeof rawExpiry !== 'string') {
+                  expiryError = 'Invalid until value: expected YYYY-MM-DD or ISO-8601 string.';
+                } else {
+                  const parsedUntil = parseMemoryUntil(rawExpiry);
+                  if (!parsedUntil.ok) expiryError = parsedUntil.error;
+                  else expiresAt = parsedUntil.expiresAt;
+                }
+              }
+              if (expiryError) {
+                res = { ok: false, exitCode: 1, output: expiryError };
+              } else {
+                const nowIso = new Date().toISOString();
+                const cat = MemoryCategorySchema.safeParse(args.category);
+                const prop = self.memoryService.proposeCandidate({
+                  id: `mem-${randomUUID().slice(0, 8)}`,
+                  scope: 'user',
+                  projectId: null,
+                  tier: 'pinned',
+                  category: cat.success ? cat.data : 'fact',
+                  content: String(args.content ?? ''),
+                  keywords: '',
+                  status: 'candidate',
+                  sourceType: 'model_inferred',
+                  sourceTaskId: request.taskId,
+                  sourceEventIds: [],
+                  contentHash: '',
+                  supersededBy: null,
+                  lastRecalledAt: null,
+                  deletedAt: null,
+                  expiresAt,
+                  archivedAt: null,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+                const untilNote = expiresAt ? ` [until ${expiresAt.slice(0, 10)}]` : '';
+                res = prop.accepted
+                  ? { ok: true, exitCode: 0, output: `Proposed memory candidate safely via MemoryService (pending user confirmation)${untilNote}.` }
+                  : { ok: false, exitCode: 1, output: prop.reason ?? 'Rejected by memory security scan.' };
+              }
             } else {
               res = await executeBuiltinTool(parsed.tool, args, {
                 cwd: request.workingDirectory,

@@ -20,13 +20,39 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies 001_initial.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 006_memory_expiry.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(5);
+    expect(tx.currentSchemaVersion()).toBe(6);
+
+    // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
+    const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
+    const colNames = cols.map((c) => c.name);
+    expect(colNames).toContain('expires_at');
+    expect(colNames).toContain('archived_at');
+
+    const idx = tx.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_expires_active'")
+      .get() as { name: string } | undefined;
+    expect(idx?.name).toBe('idx_memories_expires_active');
+
+    const now = new Date().toISOString();
+    tx.run(() => {
+      tx.db
+        .prepare(`
+          INSERT INTO memories (id, scope, project_id, tier, category, content, keywords, status, created_at, updated_at)
+          VALUES ('m-legacy', 'user', NULL, 'pinned', 'fact', 'legacy permanent memory', 'legacy', 'active', ?, ?)
+        `)
+        .run(now, now);
+    });
+    const row = tx.db
+      .prepare("SELECT expires_at, archived_at FROM memories WHERE id = 'm-legacy'")
+      .get() as { expires_at: string | null; archived_at: string | null };
+    expect(row.expires_at).toBeNull();
+    expect(row.archived_at).toBeNull();
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(5);
+    expect(tx2.currentSchemaVersion()).toBe(6);
     tx2.close();
   });
 

@@ -47,6 +47,10 @@ async function main(): Promise<void> {
   const alwaysOn = new AlwaysOnRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
   const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
+  const startupSweep = memoryService.sweepExpiredAndRefresh();
+  if (startupSweep.archivedCount > 0) {
+    console.log(`[pegas-v2] archived ${startupSweep.archivedCount} expired memories on startup.`);
+  }
   const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
   const settings = new SettingsService(ops);
   const briefing = new BriefingService(projects, tasks, memories, ops);
@@ -181,7 +185,7 @@ async function main(): Promise<void> {
     if (tgBot && tgCfg.enabled && tgCfg.notifyBriefing) {
       await tgBot.sendText(`Pegas 每日简报 (${report.generatedAt.slice(0, 10)})：进行中 ${report.runningCount} · 等待我 ${report.waitingCount} · 昨日费用 $${report.yesterdaySpendUsd.toFixed(4)}`).catch(() => undefined);
     }
-  }, alwaysOn);
+  }, alwaysOn, memoryService);
   scheduler.start();
 
   const deskRepo = new DeskRepository(tx);

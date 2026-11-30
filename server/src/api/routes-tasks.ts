@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { MemoryCategorySchema } from '@pegas/contracts';
+import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { ServerDeps } from './server.js';
 
@@ -173,45 +173,124 @@ export async function handleExtendedRoutes(
     return true;
   }
 
-  // Memories: GET /v1/memories, POST /v1/memories, DELETE /v1/memories/:id (with pinned.md atomic render!)
+  // Memories: GET /v1/memories, POST /v1/memories, POST /v1/memories/:id/confirm, DELETE /v1/memories/:id
   if (method === 'GET' && path === '/v1/memories' && deps.memories) {
     const projectId = url.searchParams.get('projectId');
     const scope = projectId ? 'project' : 'user';
+    const rawStatus = url.searchParams.get('status');
+    let items;
+    if (rawStatus !== null) {
+      const parsedStatus = MemoryStatusSchema.safeParse(rawStatus);
+      if (!parsedStatus.success) {
+        throw new HttpError(400, 'validation_error', 'Invalid memory status filter.');
+      }
+      items = deps.memories.listByStatus(scope, projectId, parsedStatus.data);
+    } else {
+      items = deps.memories.listPinned(scope, projectId);
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ items: deps.memories.listPinned(scope, projectId) }));
+    res.end(JSON.stringify({ items }));
     return true;
   }
 
   if (method === 'POST' && path === '/v1/memories' && deps.memories) {
-    const body = (await readJson(req)) as { scope?: 'user' | 'project'; projectId?: string | null; category?: string; content?: string };
+    const body = (await readJson(req)) as {
+      scope?: 'user' | 'project';
+      projectId?: string | null;
+      category?: string;
+      content?: string;
+      until?: unknown;
+      expiresAt?: unknown;
+      status?: 'active' | 'candidate';
+    };
     const content = (body.content ?? '').trim();
     if (!content) throw new HttpError(400, 'validation_error', 'content is required.');
+    let expiresAt: string | null = null;
+    const rawExpiry = body.until !== undefined ? body.until : body.expiresAt;
+    if (rawExpiry !== undefined && rawExpiry !== null) {
+      if (typeof rawExpiry !== 'string') {
+        throw new HttpError(400, 'validation_error', 'until/expiresAt must be a YYYY-MM-DD date or ISO-8601 timestamp.');
+      }
+      const parsedUntil = parseMemoryUntil(rawExpiry);
+      if (!parsedUntil.ok) {
+        throw new HttpError(400, 'validation_error', parsedUntil.error);
+      }
+      expiresAt = parsedUntil.expiresAt;
+    }
     const now = new Date().toISOString();
     const scope = body.scope === 'project' ? ('project' as const) : ('user' as const);
     const projectId = scope === 'project' ? (body.projectId ?? null) : null;
+    const status = body.status === 'candidate' ? ('candidate' as const) : ('active' as const);
+    const cat = MemoryCategorySchema.safeParse(body.category);
     const item = {
       id: `mem-${randomUUID().slice(0, 8)}`,
       scope,
       projectId,
       tier: 'pinned' as const,
-      category: MemoryCategorySchema.safeParse(body.category).success ? MemoryCategorySchema.parse(body.category) : 'preference',
+      category: cat.success ? cat.data : ('preference' as const),
       content,
       sourceType: 'user_explicit' as const,
       contentHash: '',
       keywords: content.slice(0, 60),
       sourceEventIds: [],
       deletedAt: null,
+      expiresAt,
+      archivedAt: null,
       sourceTaskId: null,
       supersededBy: null,
       lastRecalledAt: null,
-      status: 'active' as const,
+      status,
       createdAt: now,
       updatedAt: now,
     };
     deps.memories.insert(item);
-    deps.memoryService?.renderPinnedFile(scope, projectId);
+    if (status === 'active') {
+      deps.memoryService?.renderPinnedFile(scope, projectId);
+    }
     res.writeHead(201, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ item }));
+    return true;
+  }
+
+  const memConfirm = /^\/v1\/memories\/([^/]+)\/confirm$/.exec(path);
+  if (method === 'POST' && memConfirm?.[1] && deps.memories) {
+    const body = (await readJson(req)) as { until?: unknown; expiresAt?: unknown };
+    let overrideProvided = false;
+    let expiresAt: string | null = null;
+    const rawExpiry = body.until !== undefined ? body.until : body.expiresAt;
+    if (rawExpiry !== undefined) {
+      overrideProvided = true;
+      if (rawExpiry === null) {
+        expiresAt = null;
+      } else if (typeof rawExpiry !== 'string') {
+        throw new HttpError(400, 'validation_error', 'until/expiresAt must be a YYYY-MM-DD date or ISO-8601 timestamp.');
+      } else {
+        const parsedUntil = parseMemoryUntil(rawExpiry);
+        if (!parsedUntil.ok) {
+          throw new HttpError(400, 'validation_error', parsedUntil.error);
+        }
+        expiresAt = parsedUntil.expiresAt;
+      }
+    }
+    const confirmed = deps.memoryService
+      ? (() => {
+          const out = deps.memoryService.confirmCandidate(
+            memConfirm[1],
+            overrideProvided ? { expiresAt } : undefined,
+          );
+          if (!out.ok) throw new HttpError(404, 'not_found', out.error);
+          return out.item;
+        })()
+      : (() => {
+          const item = deps.memories.confirmCandidate(
+            memConfirm[1],
+            overrideProvided ? { expiresAt } : undefined,
+          );
+          if (!item) throw new HttpError(404, 'not_found', 'Candidate memory not found.');
+          return item;
+        })();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ item: confirmed }));
     return true;
   }
 

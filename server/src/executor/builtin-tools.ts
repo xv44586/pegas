@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { MemoryCategorySchema } from '@pegas/contracts';
+import { MemoryCategorySchema, parseMemoryUntil } from '@pegas/contracts';
 import { assertSafeProviderUrl } from '../domain/llm-client.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
@@ -34,7 +34,7 @@ export const BUILTIN_TOOLS_PROMPT = [
   '5. run_shell: {"command": "shell command to execute", "cwd": "optional dir"}',
   '6. web_fetch: {"url": "https://..."}',
   '7. memory_search: {"query": "keywords"}',
-  '8. memory_save: {"content": "fact or preference to remember", "category": "preference|decision|fact|pitfall|rejected"}',
+  '8. memory_save: {"content": "fact or preference to remember", "category": "preference|decision|fact|pitfall|rejected", "until": "optional YYYY-MM-DD or ISO-8601 expiry"}',
   '9. schedule_reminder: {"title": "reminder title", "cronOrRunAt": "ISO time or cron", "prompt": "action prompt"}',
 ].join('\n');
 
@@ -133,6 +133,18 @@ export async function executeBuiltinTool(
     if (toolName === 'memory_save' && ctx.memories) {
       const content = String(args.content ?? '').trim();
       if (!content) return { ok: false, exitCode: 1, output: 'content is required' };
+      let expiresAt: string | null = null;
+      const rawExpiry = args.until !== undefined ? args.until : args.expiresAt;
+      if (rawExpiry !== undefined && rawExpiry !== null) {
+        if (typeof rawExpiry !== 'string') {
+          return { ok: false, exitCode: 1, output: 'Invalid until value: expected YYYY-MM-DD or ISO-8601 string.' };
+        }
+        const parsedUntil = parseMemoryUntil(rawExpiry);
+        if (!parsedUntil.ok) {
+          return { ok: false, exitCode: 1, output: parsedUntil.error };
+        }
+        expiresAt = parsedUntil.expiresAt;
+      }
       const now = new Date().toISOString();
       const cat = MemoryCategorySchema.safeParse(args.category);
       const id = `mem-${randomUUID().slice(0, 8)}`;
@@ -144,10 +156,12 @@ export async function executeBuiltinTool(
         category: cat.success ? cat.data : 'fact',
         content,
         sourceType: 'user_explicit' as const,
-      contentHash: '',
-      keywords: content.slice(0, 60),
-      sourceEventIds: [],
-      deletedAt: null,
+        contentHash: '',
+        keywords: content.slice(0, 60),
+        sourceEventIds: [],
+        deletedAt: null,
+        expiresAt,
+        archivedAt: null,
         sourceTaskId: ctx.taskId,
         supersededBy: null,
         lastRecalledAt: null,
@@ -155,7 +169,8 @@ export async function executeBuiltinTool(
         createdAt: now,
         updatedAt: now,
       });
-      return { ok: true, exitCode: 0, output: `#${id} [已写入长期记忆] (1.00): ${content}` };
+      const untilNote = expiresAt ? ` [until ${expiresAt.slice(0, 10)}]` : '';
+      return { ok: true, exitCode: 0, output: `#${id} [已写入长期记忆] (1.00): ${content}${untilNote}` };
     }
 
     if (toolName === 'schedule_reminder' && ctx.tx) {

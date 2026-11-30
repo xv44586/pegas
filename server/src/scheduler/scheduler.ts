@@ -1,4 +1,5 @@
 import type { BriefingService, DailyBriefing } from '../domain/briefing-service.js';
+import type { MemoryService } from '../domain/memory-service.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 
@@ -10,6 +11,7 @@ export class SingleProcessScheduler {
     private readonly briefing: BriefingService,
     private readonly onBriefing: (report: DailyBriefing) => Promise<void>,
     private readonly alwaysOn?: AlwaysOnRepository,
+    private readonly memoryService?: MemoryService,
   ) {}
 
   start(pollIntervalMs = 30_000): void {
@@ -21,6 +23,13 @@ export class SingleProcessScheduler {
   }
 
   async tick(nowIso = new Date().toISOString()): Promise<number> {
+    if (this.memoryService) {
+      try {
+        this.memoryService.sweepExpiredAndRefresh(nowIso);
+      } catch (err) {
+        console.error('[pegas-scheduler] memory expiry sweep failed:', err);
+      }
+    }
     const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
     const nextDayIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
     const due = this.ops.listDueSchedules(nowIso);

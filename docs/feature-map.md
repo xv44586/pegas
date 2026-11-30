@@ -45,7 +45,7 @@
 | `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）与安全扫描 | `Usable` | 已入库并接入主链路 | `test/memory-and-fts.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
-| `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Scaffold` | 已完成架构增补与任务单 `docs/tasks/mem-05-memory-until-auto-archive.md`（待建 `006_memory_expiry.sql` 与调度器接线） | — | 按任务单在独立 worktree 实现迁移、仓储/服务自动归档与真实 SQLite 回归测试 |
+| `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Usable` | `006_memory_expiry.sql`、`parseMemoryUntil`、`MemoryRepository.archiveExpired` + 双重时间门禁、`MemoryService.sweepExpiredAndRefresh`、`SingleProcessScheduler` / 启动清扫、`memory_save` 与 `/v1/memories` 全链路已接线 | `test/memory-and-fts.test.ts`、`test/storage-and-migrations.test.ts` | Web 设置页补充时效记忆日期选择器与 `archived` 历史视图切换 |
 
 ---
 
