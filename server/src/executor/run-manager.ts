@@ -22,6 +22,7 @@ import type { ExecutorRegistry } from './registry.js';
 import {
   buildFallbackAssembledContext,
   collectUpstreamDeliveries,
+  maybeConvertBlockedToIntervention,
   resolveExecutorLlmBinding,
   resolveExecutorStateDir,
   resolveRunWorkDir,
@@ -315,7 +316,11 @@ export class RunManager {
     };
 
     try {
-      for await (const ev of handle.events()) {
+      for await (const rawEv of handle.events()) {
+        const ev =
+          rawEv.type === 'completed' && !this.#cancelledRuns.has(runId)
+            ? (maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv)
+            : rawEv;
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
@@ -403,7 +408,8 @@ export class RunManager {
             });
             this.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
           }
-          const notifyText = `⚠ 权限审批请求 (${task.title})：${ev.summary}`;
+          const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
+          const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
           this.alwaysOn?.enqueueOutbox({ targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId, timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText, payload: { title: task.title, markdown: notifyText, actions: [] } });
           this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
           this.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });

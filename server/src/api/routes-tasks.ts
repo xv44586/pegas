@@ -164,7 +164,10 @@ export async function handleExtendedRoutes(
           deps.tasks.incrementReopened(task.id, resumedRunId);
           const refreshed = deps.tasks.getTask(task.id)!;
           const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
-          const resumeNote = `审批已通过 (${resolved.summary})${dirNote}${body.note ? `，备注：${body.note}` : ''}。请基于 progress.md 断点继续完成任务。`;
+          const resumeNote =
+            resolved.actionKind === 'human_intervention'
+              ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
+              : `审批已通过 (${resolved.summary})${dirNote}${body.note ? `，备注：${body.note}` : ''}。请基于 progress.md 断点继续完成任务。`;
           void deps.runManager.startRun(refreshed, resumedRunId, resumeNote, undefined, 'human', {
             grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
             resumeSessionRef: prevSessionRef,

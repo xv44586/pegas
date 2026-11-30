@@ -1,11 +1,29 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildEnrichedPath } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { createApiServer } from '../server/src/api/server.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
+import { loadConfig } from '../server/src/config.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
+import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../server/src/executor/adapter.js';
+import { buildEnrichedPath, CliSubprocessAdapter } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
 import { buildDshLlmPatchYaml, createDshAdapter, detectDshSandboxBlock, parseDshJsonLine, postProcessDshEvent } from '../server/src/executor/adapters/dsh-adapter.js';
 import { buildPiModelsJson, createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
-import { parseApprovalGrantPayload, resolveExecutorStateDir } from '../server/src/executor/run-manager-helpers.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import {
+  detectBlockedOutcome,
+  maybeConvertBlockedToIntervention,
+  parseApprovalGrantPayload,
+  resolveExecutorStateDir,
+} from '../server/src/executor/run-manager-helpers.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const baseReq = {
   runId: 'run-1',
@@ -206,6 +224,126 @@ describe('CLI adapters (standard protocol routing + ~/.pegas/executors isolation
         expect(autoArgs).toContain(worktreesDir);
         expect(autoArgs).toContain('--approval-policy');
         expect(autoArgs).toContain('never');
+      }
+    } finally {
+      rmSync(wsRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('applies postProcessEvent on exit-0 fallback completed output and converts non-permission BLOCKED reports into human_intervention', async () => {
+    // 1. Unit checks for detectBlockedOutcome (positive & negative)
+    expect(detectBlockedOutcome('BLOCKED: 缺少测试账号，请补充后继续。')?.reason).toBe('缺少测试账号，请补充后继续。');
+    expect(detectBlockedOutcome('**状态：`BLOCKED`**\n需要你先确认使用哪个分支。')?.reason).toBe('需要你先确认使用哪个分支。');
+    expect(detectBlockedOutcome('需要人工介入：请登录 VPN 后点继续。')?.reason).toBe('请登录 VPN 后点继续。');
+    expect(detectBlockedOutcome('DONE: 已完成重构，其中旧逻辑曾被 blocked 状态卡住，现已修复。')).toBeNull();
+    expect(detectBlockedOutcome('已修复完所有问题，之前提示的 blocked 报错已消除。')).toBeNull();
+    expect(maybeConvertBlockedToIntervention('BLOCKED: 缺少 API key')?.actionKind).toBe('human_intervention');
+
+    // 2. Subprocess exit-0 fallback (no terminal JSON event) still invokes postProcessEvent
+    const wsRoot = mkdtempSync(join(tmpdir(), 'pegas-cli-fb-'));
+    const repoDir = join(wsRoot, 'pegas');
+    const worktreesDir = join(wsRoot, 'worktrees');
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(worktreesDir, { recursive: true });
+    try {
+      const adapter = new CliSubprocessAdapter({
+        id: 'dsh',
+        binary: process.execPath,
+        buildArgs: () => [
+          '-e',
+          'console.log("BLOCKED: 当前沙箱只允许写入主仓库，创建 ../worktrees/demo 时被拒绝；本会话禁用了权限审批。")',
+        ],
+        parseLine: (line) => ({ type: 'text_delta', text: line }),
+        postProcessEvent: postProcessDshEvent,
+      });
+      const handle = await adapter.startRun({ ...baseReq, workingDirectory: repoDir, executorStateDir: join(wsRoot, 'st') });
+      const events: ExecutorEvent[] = [];
+      for await (const ev of handle.events()) events.push(ev);
+      const approvalEv = events.find((e) => e.type === 'approval_needed');
+      expect(approvalEv?.type).toBe('approval_needed');
+      if (approvalEv?.type === 'approval_needed') {
+        expect(approvalEv.actionKind).toBe('system_change');
+        expect(parseApprovalGrantPayload(approvalEv.payloadPreview).grantedDirs).toContain(worktreesDir);
+      }
+
+      // 3. End-to-end SQLite + RunManager + HTTP resolveApproval for non-permission BLOCKED -> human_intervention
+      const home = join(wsRoot, 'home');
+      mkdirSync(home, { recursive: true });
+      const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'blk-tok', PEGAS_PORT: '0' });
+      const tx = new TransactionManager(config.dbPath);
+      const masker = new PrivacyMasker();
+      const projects = new ProjectRepository(tx);
+      const tasks = new TaskRepository(tx, masker);
+      const ops = new OpsRepository(tx);
+      const settings = new SettingsService(ops, config);
+      const sse = new SseHub();
+
+      const seenBriefs: string[] = [];
+      let callCount = 0;
+      const fakeExec: ExecutorAdapter = {
+        id: 'dsh',
+        async healthCheck() { return { ok: true }; },
+        async startRun(req: ExecutionRequest): Promise<ExecutorHandle> {
+          callCount += 1;
+          seenBriefs.push(req.context.taskBrief);
+          const round = callCount;
+          return {
+            pgid: null,
+            async *events() {
+              if (round === 1) {
+                yield { type: 'completed', summary: 'BLOCKED: 缺少目标路径，请告诉我仓库实际目录。' };
+              } else {
+                yield { type: 'completed', summary: '已收到补充路径，附件菜单改造已完成。' };
+              }
+            },
+            async steer() {},
+            async resolveApproval() {},
+            async cancel() {},
+          };
+        },
+      };
+      const executors = new ExecutorRegistry();
+      executors.register(fakeExec);
+      const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, settings);
+      const { server } = createApiServer({ config, tx, projects, tasks, ops, settings, executors, runManager, sse });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      const auth = { authorization: 'Bearer blk-tok', 'content-type': 'application/json' };
+      try {
+        const now = new Date().toISOString();
+        tasks.insertTask({
+          id: 'task-blk-1', projectId: null, title: '改造附件菜单', intent: '改造附件菜单', clarifiedGoal: null,
+          workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+          executorId: 'dsh', status: 'running', mergedAt: null, reopenedCount: 0,
+          upstreamTaskIds: [], activeRunId: 'run-blk-1', createdAt: now, updatedAt: now,
+        });
+        await runManager.startRun(tasks.getTask('task-blk-1')!, 'run-blk-1', '实现附件菜单');
+
+        // Must NOT be marked completed or emit a delivery_card; must park as human_intervention
+        expect(tasks.getTask('task-blk-1')?.status).toBe('waiting_approval');
+        expect(tasks.listTimelineEvents(20).filter((e) => e.kind === 'delivery_card')).toHaveLength(0);
+        const pending = ops.listPendingApprovals();
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.actionKind).toBe('human_intervention');
+        expect(pending[0]?.decisionContext?.background).toContain('缺少目标路径');
+
+        // Human supplies note & resumes via HTTP POST /v1/approvals/:id/resolve
+        const res = await fetch(`http://127.0.0.1:${port}/v1/approvals/${pending[0]!.id}/resolve`, {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({ decision: 'approved', note: '仓库已移到 /tmp/my-pegas' }),
+        });
+        expect(res.status).toBe(200);
+        for (let i = 0; i < 40; i += 1) {
+          if (tasks.getTask('task-blk-1')?.status === 'completed') break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(tasks.getTask('task-blk-1')?.status).toBe('completed');
+        expect(seenBriefs[1]).toContain('仓库已移到 /tmp/my-pegas');
+        expect(tasks.listTimelineEvents(20).filter((e) => e.kind === 'delivery_card')).toHaveLength(1);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        tx.close();
       }
     } finally {
       rmSync(wsRoot, { recursive: true, force: true });

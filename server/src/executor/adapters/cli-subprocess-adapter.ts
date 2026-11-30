@@ -219,7 +219,8 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
         if (!sawTerminal) {
           if (exitCode === 0) {
             const cleanSummary = cleanTextParts.join('').trim() || stdoutRaw.join('\n').trim() || 'CLI run completed.';
-            yield { type: 'completed', summary: cleanSummary };
+            const fallbackEv: ExecutorEvent = { type: 'completed', summary: cleanSummary };
+            yield postProcessEvent ? postProcessEvent(fallbackEv, request) : fallbackEv;
           } else {
             const detail = stderrText || stdoutRaw.slice(-5).join('\n').trim();
             yield {

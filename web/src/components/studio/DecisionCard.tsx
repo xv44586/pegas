@@ -8,7 +8,7 @@ export interface DecisionAction {
   id: string;
   label: string;
   variant: 'primary' | 'secondary' | 'danger';
-  onClick: () => Promise<void> | void;
+  onClick: (note?: string) => Promise<void> | void;
 }
 
 export interface DecisionCardProps {
@@ -20,6 +20,7 @@ export interface DecisionCardProps {
   fallbackDecision?: string;
   fallbackImpact?: string;
   rawCommand?: string;
+  notePlaceholder?: string;
   visual?: VisualEvidenceItem;
   actions: DecisionAction[];
   onOpenArchive?: () => void;
@@ -34,12 +35,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   fallbackDecision,
   fallbackImpact,
   rawCommand,
+  notePlaceholder,
   visual,
   actions,
   onOpenArchive,
 }) => {
   const reduced = useReducedMotion();
   const [showRaw, setShowRaw] = useState(false);
+  const [note, setNote] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmedLabel, setConfirmedLabel] = useState<string | null>(null);
 
@@ -59,7 +62,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   const handleAction = async (act: DecisionAction) => {
     setBusyId(act.id);
     try {
-      await act.onClick();
+      await act.onClick(note.trim() || undefined);
       setConfirmedLabel(act.label);
     } finally {
       setBusyId(null);
@@ -154,6 +157,17 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             </pre>
           )}
         </div>
+      )}
+
+      {notePlaceholder && (
+        <input
+          type="text"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={notePlaceholder}
+          className="w-full px-3 py-2 rounded-[12px] t-sm studio-well outline-none"
+          style={{ color: 'var(--ink)' }}
+        />
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

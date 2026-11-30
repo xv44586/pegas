@@ -169,7 +169,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                         onClick={() => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh)}
                         className="px-3.5 py-1 btn-ink t-sm font-medium"
                       >
-                        批准执行
+                        {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
                       </button>
                       <button
                         type="button"
@@ -177,7 +177,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                         className="px-3.5 py-1 btn-sec t-sm font-medium"
                         style={{ color: 'var(--danger)' }}
                       >
-                        拒绝
+                        {a.actionKind === 'human_intervention' ? '中止任务' : '拒绝'}
                       </button>
                       {linked && (
                         <button

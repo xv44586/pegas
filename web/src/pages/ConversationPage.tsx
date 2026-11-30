@@ -320,23 +320,25 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             );
           })}
 
-          {/* Inline 3-Second Decision Cards for Pending Approvals */}
+          {/* Inline 3-Second Decision Cards for Pending Approvals & Human Interventions */}
           {approvals.map((a) => {
             const linked = tasks.find((t) => t.id === a.taskId);
+            const isHuman = a.actionKind === 'human_intervention';
             return (
               <DecisionCard
                 key={a.id}
-                badge="待你授权"
+                badge={isHuman ? '需要人工介入' : '待你授权'}
                 title={linked?.title ?? a.actionKind}
                 meta={linked ? `${projectName(linked.projectId) ?? '独立事项'} · ${linked.executorId}` : a.actionKind}
                 decisionContext={a.decisionContext}
-                fallbackBackground={`后台任务执行「${a.actionKind}」时命中 AutoGuard 安全门控，已释放槽位挂起等待确认。`}
+                fallbackBackground={isHuman ? a.summary : `后台任务执行「${a.actionKind}」时命中安全门控，已挂起等待确认。`}
                 fallbackDecision={a.summary}
-                fallbackImpact="批准后将从断点自动续跑；拒绝后当前动作被拦截并通知 Worker 改道"
+                fallbackImpact={isHuman ? '补充说明并继续后将从断点续跑；中止将结束当前任务' : '批准后将从断点自动续跑；拒绝后当前动作被拦截'}
                 rawCommand={a.payloadPreview}
+                notePlaceholder={isHuman ? '补充路径、处理结果或指示后点「继续执行」（可选）…' : undefined}
                 actions={[
-                  { id: 'approve', label: '批准执行', variant: 'primary', onClick: () => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh) },
-                  { id: 'reject', label: '拒绝', variant: 'danger', onClick: () => void pegasApi.resolveApproval(a.id, 'rejected').then(onRefresh) },
+                  { id: 'approve', label: isHuman ? '继续执行' : '批准执行', variant: 'primary', onClick: (note) => void pegasApi.resolveApproval(a.id, 'approved', note).then(onRefresh) },
+                  { id: 'reject', label: isHuman ? '中止任务' : '拒绝', variant: 'danger', onClick: (note) => void pegasApi.resolveApproval(a.id, 'rejected', note).then(onRefresh) },
                 ]}
                 onOpenArchive={linked ? () => onOpenTask(linked) : undefined}
               />

@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Project, Task } from '@pegas/contracts';
+import type { DecisionContext, Project, Task } from '@pegas/contracts';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import type { AssembledContext, ExecutorLlmBinding } from './adapter.js';
+import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 export function expandHome(raw: string): string {
@@ -59,6 +60,49 @@ export function parseApprovalGrantPayload(payloadPreview: string): { grantedDirs
     // Plain-text payload preview without structured grants
   }
   return { grantedDirs: [] };
+}
+
+const DONE_HEADER_RE = /^\s*(?:#{1,3}\s*)?(?:\*\*|__)?(?:状态\s*[:：]\s*)?(?:`?DONE(?:_WITH_CONCERNS)?`?|已完成|✅)\b/i;
+const BLOCKED_HEADER_RE = /^\s*(?:#{1,3}\s*)?(?:\*\*|__)?(?:状态\s*[:：]\s*)?(?:`?BLOCKED`?|已阻塞|无法继续|需要人工介入)(?:\*\*|__)?(?:\s*[:：\-—]\s*(.*))?$/i;
+
+export function detectBlockedOutcome(summary: string): { reason: string; detail: string } | null {
+  const trimmed = summary.trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+  if (DONE_HEADER_RE.test(lines[0]!)) return null;
+
+  for (let i = 0; i < Math.min(3, lines.length); i += 1) {
+    const m = BLOCKED_HEADER_RE.exec(lines[i]!);
+    if (!m) continue;
+    const inlineReason = (m[1] ?? '').replace(/^\*+|\*+$/g, '').trim();
+    const fallbackNext = lines[i + 1]?.replace(/^[-*>\s]+/, '').trim() ?? '';
+    const reason = (inlineReason || fallbackNext || '执行器汇报阻塞，需要人工介入确认。').slice(0, 180);
+    return { reason, detail: trimmed };
+  }
+  return null;
+}
+
+export function maybeConvertBlockedToIntervention(summary: string): Extract<ExecutorEvent, { type: 'approval_needed' }> | null {
+  const blocked = detectBlockedOutcome(summary);
+  if (!blocked) return null;
+  const decisionContext: DecisionContext = {
+    background: blocked.reason,
+    decision: '任务遇到阻塞，请补充说明、处理前置条件后继续执行，或中止当前任务',
+    impact: '点击「继续执行」将携带你的补充说明从断点续跑；点击「中止任务」将结束本次任务',
+    riskLevel: 'low',
+    recommendedOption: '继续执行',
+    options: ['继续执行', '中止任务'],
+    rawDetail: blocked.detail.slice(0, 2400),
+  };
+  return {
+    type: 'approval_needed',
+    approvalId: `apr-${randomUUID().slice(0, 8)}`,
+    actionKind: 'human_intervention',
+    summary: `任务受阻，需要人工介入：${blocked.reason}`,
+    payloadPreview: JSON.stringify({ interventionKind: 'blocked_report', decisionContext }),
+    decisionContext,
+  };
 }
 
 export function resolveRunWorkDir(params: {

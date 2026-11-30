@@ -145,6 +145,7 @@ export const ApprovalActionKindSchema = z.enum([
   'escalate_to_team',
   'budget_override',
   'system_change',
+  'human_intervention',
 ]);
 export type ApprovalActionKind = z.infer<typeof ApprovalActionKindSchema>;
 
