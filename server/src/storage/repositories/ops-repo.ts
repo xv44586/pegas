@@ -1,4 +1,5 @@
-import type { ApprovalActionKind } from '@pegas/contracts';
+import { randomUUID } from 'node:crypto';
+import type { ApprovalActionKind, AutomationDispatchMode, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
 export interface ApprovalRecord {
@@ -165,9 +166,9 @@ export class OpsRepository {
       .run(entry.taskId, entry.runId, entry.entryType, entry.summary, JSON.stringify(entry.detail), new Date().toISOString());
   }
 
-  listDueSchedules(nowIso: string): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; payloadJson: string }> {
+  listDueSchedules(nowIso: string): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; payloadJson: string; dispatchMode: AutomationDispatchMode }> {
     const rows = this.tx.db
-      .prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT 20')
+      .prepare("SELECT * FROM schedules WHERE enabled = 1 AND dispatch_mode != 'off' AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT 20")
       .all(nowIso) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
@@ -177,6 +178,107 @@ export class OpsRepository {
       cronOrRunAt: String(r.cron_or_run_at),
       nextRunAt: String(r.next_run_at ?? ''),
       payloadJson: String(r.payload_json ?? '{}'),
+      dispatchMode: (String(r.dispatch_mode ?? 'auto') as AutomationDispatchMode),
+    }));
+  }
+
+  listSchedules(limit = 50): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
+    const rows = this.tx.db
+      .prepare('SELECT * FROM schedules ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      kind: String(r.kind),
+      title: String(r.title),
+      cronOrRunAt: String(r.cron_or_run_at),
+      nextRunAt: String(r.next_run_at ?? ''),
+      enabled: Number(r.enabled) === 1,
+      dispatchMode: (String(r.dispatch_mode ?? 'auto') as AutomationDispatchMode),
+    }));
+  }
+
+  createSchedule(input: {
+    id?: string;
+    projectId?: string | null;
+    kind: string;
+    title: string;
+    cronOrRunAt: string;
+    nextRunAt: string;
+    payload?: Record<string, unknown>;
+    dispatchMode?: AutomationDispatchMode;
+    enabled?: boolean;
+  }): { id: string; dispatchMode: AutomationDispatchMode } {
+    const id = input.id ?? `sched-${randomUUID().slice(0, 8)}`;
+    const defaultMode: AutomationDispatchMode =
+      input.kind === 'daily_briefing' || input.kind === 'follow_up' ? 'auto' : 'observe';
+    const dispatchMode = input.dispatchMode ?? defaultMode;
+    this.tx.db
+      .prepare(`
+        INSERT INTO schedules (id, project_id, kind, title, cron_or_run_at, payload_json, enabled, next_run_at, created_at, dispatch_mode)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        input.projectId ?? null,
+        input.kind,
+        input.title,
+        input.cronOrRunAt,
+        JSON.stringify(input.payload ?? {}),
+        input.enabled === false ? 0 : 1,
+        input.nextRunAt,
+        new Date().toISOString(),
+        dispatchMode,
+      );
+    return { id, dispatchMode };
+  }
+
+  updateScheduleDispatchMode(id: string, dispatchMode: AutomationDispatchMode): boolean {
+    const info = this.tx.db.prepare('UPDATE schedules SET dispatch_mode = ? WHERE id = ?').run(dispatchMode, id);
+    return Number(info.changes) > 0;
+  }
+
+  recordObserveAudit(entry: {
+    sourceKind: 'schedule' | 'desk' | 'webhook';
+    sourceId: string;
+    decision: string;
+    summary: string;
+    detail?: Record<string, unknown>;
+  }): ObserveAuditLog {
+    const rec: ObserveAuditLog = {
+      id: `obs-${randomUUID().slice(0, 8)}`,
+      sourceKind: entry.sourceKind,
+      sourceId: entry.sourceId,
+      decision: entry.decision,
+      summary: entry.summary,
+      detail: entry.detail ?? {},
+      createdAt: new Date().toISOString(),
+    };
+    this.tx.db
+      .prepare(`
+        INSERT INTO observe_audit_logs (id, source_kind, source_id, decision, summary, detail_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(rec.id, rec.sourceKind, rec.sourceId, rec.decision, rec.summary, JSON.stringify(rec.detail), rec.createdAt);
+    return rec;
+  }
+
+  listObserveAuditLogs(limit = 50, sourceKind?: 'schedule' | 'desk' | 'webhook'): ObserveAuditLog[] {
+    const rows = sourceKind
+      ? (this.tx.db
+          .prepare('SELECT * FROM observe_audit_logs WHERE source_kind = ? ORDER BY created_at DESC LIMIT ?')
+          .all(sourceKind, limit) as Array<Record<string, unknown>>)
+      : (this.tx.db
+          .prepare('SELECT * FROM observe_audit_logs ORDER BY created_at DESC LIMIT ?')
+          .all(limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      id: String(r.id),
+      sourceKind: String(r.source_kind) as ObserveAuditLog['sourceKind'],
+      sourceId: String(r.source_id),
+      decision: String(r.decision),
+      summary: String(r.summary),
+      detail: JSON.parse(String(r.detail_json ?? '{}')) as Record<string, unknown>,
+      createdAt: String(r.created_at),
     }));
   }
 

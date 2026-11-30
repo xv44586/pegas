@@ -138,6 +138,7 @@ export async function handleExtendedRoutes(
     }
     const resolved = deps.ops.resolveApproval(apprResolve[1], body.decision, body.note ?? null);
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
+    deps.deskRepo?.resolveApprovalSnapshot(resolved.runId, body.decision, body.note ?? null);
     const inboxEv = deps.alwaysOn?.enqueueInbox({
       sourceChannel: 'web',
       eventType: 'approval_reply',

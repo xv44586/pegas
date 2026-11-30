@@ -1,14 +1,28 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { ScheduleFollowUpToolInputSchema } from '@pegas/contracts';
+import {
+  AutomationDispatchModeSchema,
+  BridgeHandbackInputSchema,
+  ResolveProfileDefaultInputSchema,
+  ScheduleFollowUpToolInputSchema,
+  UpdateProfileInputSchema,
+} from '@pegas/contracts';
+import type { DeskRunner } from '../domain/desk-runner.js';
+import type { DeskWatcher } from '../domain/desk-watcher.js';
+import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
+import type { SettingsService } from '../domain/settings-service.js';
+import type { ExecutorRegistry } from '../executor/registry.js';
+import type { RunManager } from '../executor/run-manager.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
 import { EphemeralTeamBus } from '../mcp/team-bus-mcp.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
-import type { DeskRunner } from '../domain/desk-runner.js';
-import type { DeskWatcher } from '../domain/desk-watcher.js';
 import type { DeskRepository } from '../storage/repositories/desk-repo.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { ProjectRepository } from '../storage/repositories/project-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { handleMcpHubHttp, handleTeamBusHttp } from './mcp-http.js';
 import { tryHandleDeskRoutes } from './routes-desk.js';
+import type { SseHub } from './sse-hub.js';
 
 export interface V23RouteDeps {
   alwaysOn?: AlwaysOnRepository;
@@ -18,6 +32,13 @@ export interface V23RouteDeps {
   deskRepo?: DeskRepository;
   deskWatcher?: DeskWatcher;
   deskRunner?: DeskRunner;
+  ops?: OpsRepository;
+  executors?: ExecutorRegistry;
+  runManager?: RunManager;
+  projects?: ProjectRepository;
+  tasks?: TaskRepository;
+  settings?: SettingsService;
+  sse?: SseHub;
   readJson: (req: IncomingMessage, maxBytes?: number) => Promise<unknown>;
 }
 
@@ -78,10 +99,116 @@ export async function tryHandleV23Routes(
     return true;
   }
 
-  // List file-based Role Profiles (~/.pegas/profiles/*.md)
+  // File-based Role Profiles (~/.pegas/profiles/*.md) with v2.5 base version tracking
   if (req.method === 'GET' && url.pathname === '/v1/profiles' && deps.profiles) {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ profiles: deps.profiles.listSummaries() }));
+    res.end(JSON.stringify({ profiles: deps.profiles.listDetailed() }));
+    return true;
+  }
+
+  const profUpdateMatch = /^\/v1\/profiles\/([^/]+)$/.exec(url.pathname);
+  if (req.method === 'PUT' && profUpdateMatch?.[1] && deps.profiles) {
+    const parsed = UpdateProfileInputSchema.safeParse(await deps.readJson(req));
+    if (!parsed.success) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid profile content' }));
+      return true;
+    }
+    try {
+      const profile = deps.profiles.saveOverride(profUpdateMatch[1], parsed.data.content);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ profile }));
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to save profile' }));
+    }
+    return true;
+  }
+
+  const profResolveMatch = /^\/v1\/profiles\/([^/]+)\/resolve-default$/.exec(url.pathname);
+  if (req.method === 'POST' && profResolveMatch?.[1] && deps.profiles) {
+    const parsed = ResolveProfileDefaultInputSchema.safeParse(await deps.readJson(req));
+    if (!parsed.success) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid action' }));
+      return true;
+    }
+    try {
+      const profile = deps.profiles.resolveDefaultUpdate(profResolveMatch[1], parsed.data.action);
+      if (!profile) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Built-in profile not found' }));
+        return true;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ profile }));
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Invalid profile ID' }));
+    }
+    return true;
+  }
+
+  // v2.5 Worker Slot Status (3 regular + 1 human reserved slot)
+  if (req.method === 'GET' && url.pathname === '/v1/ops/slots' && deps.runManager) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ slots: deps.runManager.getSlotStatus() }));
+    return true;
+  }
+
+  // v2.5 Observe mode "would accept" audit logs
+  if (req.method === 'GET' && url.pathname === '/v1/ops/observe-logs' && deps.ops) {
+    const rawKind = url.searchParams.get('sourceKind');
+    const sourceKind = rawKind === 'schedule' || rawKind === 'desk' || rawKind === 'webhook' ? rawKind : undefined;
+    const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 50;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ logs: deps.ops.listObserveAuditLogs(limit, sourceKind) }));
+    return true;
+  }
+
+  // v2.5 Schedules list & dispatch_mode switcher (off | observe | auto)
+  if (req.method === 'GET' && url.pathname === '/v1/schedules' && deps.ops) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ schedules: deps.ops.listSchedules(50) }));
+    return true;
+  }
+  const schedModeMatch = /^\/v1\/schedules\/([^/]+)\/mode$/.exec(url.pathname);
+  if (req.method === 'PUT' && schedModeMatch?.[1] && deps.ops) {
+    const body = (await deps.readJson(req)) as { dispatchMode?: unknown };
+    const parsed = AutomationDispatchModeSchema.safeParse(body?.dispatchMode);
+    if (!parsed.success) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'dispatchMode must be off, observe, or auto.' }));
+      return true;
+    }
+    const ok = deps.ops.updateScheduleDispatchMode(schedModeMatch[1], parsed.data);
+    res.writeHead(ok ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(ok ? { ok: true, dispatchMode: parsed.data } : { error: 'Schedule not found' }));
+    return true;
+  }
+
+  // v2.5 Worker Handback HTTP endpoint (mirrors Local Bridge POST /bridge/handback)
+  const handbackMatch = /^\/v1\/tasks\/([^/]+)\/handback$/.exec(url.pathname);
+  if (req.method === 'POST' && handbackMatch?.[1] && deps.projects && deps.tasks && deps.sse) {
+    if (!deps.tasks.getTask(handbackMatch[1])) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Task not found' }));
+      return true;
+    }
+    const raw = (await deps.readJson(req)) as Record<string, unknown>;
+    const parsed = BridgeHandbackInputSchema.safeParse({ ...raw, taskId: handbackMatch[1] });
+    if (!parsed.success) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid handback payload' }));
+      return true;
+    }
+    const result = await executeWorkerHandback(
+      { projects: deps.projects, tasks: deps.tasks, ops: deps.ops, settings: deps.settings, executors: deps.executors, runManager: deps.runManager, sse: deps.sse },
+      parsed.data,
+    );
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, result }));
     return true;
   }
 

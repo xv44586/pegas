@@ -1,6 +1,6 @@
 # **Pegas v2 产品规格与极简架构设计（v2.5 融合定稿版）**
 
-状态：Ready-to-Build Master Architecture Spec（已融合 v2.2 全量规格 \+ v2.3 Always-On 原语升级：Event Inbox / Outbox / Follow-up 定时器 / Credential Proxy / 主进程 Git 边界 / 可配置 Auto Mode 风控 \+ v2.4 Worker Profile / Lead 编排 / MCP Hub 懒加载边界 \+ v2.5 吸收 dsh-superagent 调度与演化机制（observe 试跑 / handback 退回 / 人类 \+1 预留槽 / base 版本追踪））  
+状态：Ready-to-Build Master Architecture Spec（已融合 v2.2 全量规格 \+ v2.3 Always-On 原语升级：Event Inbox / Outbox / Follow-up 定时器 / Credential Proxy / 主进程 Git 边界 / 可配置 Auto Mode 风控 \+ v2.4 Worker Profile / Lead 编排 / MCP Hub 懒加载边界 \+ **Desk 书桌机制 & P2 单进程 Electron 桌面端** \+ v2.5 吸收 dsh-superagent 调度与演化机制（`observe` 试跑 / `handback` 退回 / 人类 `+1` 预留槽 / `base` 版本追踪））  
 设计参考：融合 [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)、[How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode) 与 [yetone/magpie](https://github.com/yetone/magpie) 一线工程实践；完整 SQL 迁移与 Zod 源码细节亦收录于 [Pegas v2.3 Always-On 原语架构增补设计](https://docs.google.com/document/d/1vV19VhEGAGguY1MJ7m5XvG5n7NlkJkvDI1QMedyR06c/edit?usp=drivesdk&ouid=100949043288403327152)  
 设计原则：Foundational Thinking、Model the Domain、Boundary Discipline、Separate Before Serializing Shared State、Experience First、Subtract Before You Add、Never Block on the Human
 
@@ -263,11 +263,11 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
   * **Skill 与 Tool 统一懒加载与双重权限判定**：Skill 与 Tool 统一采用懒加载契约（常驻 Memory 工具 \+ `search_skills` / `load_skill` \+ `find_tools` / `call_tool`），在检索与执行两处共用 `canUseTool(policy, tool)` 双重权限判定，且 `write` / `exec` 高危调用走 `auto-guard.ts` 预审与强制 `park_for_approval` 释放槽位，避免阻塞挂起 Worker。  
 * **外部账号与多模态附件/ASR**：凭证存 OS Keychain，按 `Project.allowedConnectionIds` 最小授权；Web/Telegram 附件入库前校验大小/MIME/SHA-256，`server/src/domain/asr.ts` 抽象 `AsrProvider`（Whisper API / 本地 `whisper.cpp`）。
 
-# **6\. 极简 SQLite 表结构（14 张核心表 \+ 3 张 FTS5 虚表）**
+# **6\. 极简 SQLite 表结构（18 张核心表 \+ 3 张 FTS5 虚表）**
 
-在 v2.2 的 12 张表基础上，v2.3 仅最小增量引入 event\_inbox 与 outbox\_messages 2 张队列/投递表，并将 schedules 升级为统一支持 schedule（周期）与 follow\_up（Agent 自主跟进），FTS5 统一采用支持中文的 `trigram`：
+在 v2.2 的 13 张表（含 `schema_migrations`）基础上，v2.3 引入 `event_inbox` 与 `outbox_messages`，Desk 机制引入 `desks` 与 `desk_snapshots`，v2.5 引入 `observe_audit_logs`（并将 `schedules` / `desks` 升级支持 `dispatch_mode: off | observe | auto`），FTS5 统一采用支持中文的 `trigram`：
 
-* **核心 14 表**：`schema_migrations`（元表）+ `kv_state`、`projects`、`tasks`、`runs`、`timeline_events`、`artifacts`、`approvals`、`run_audit_entries`、`memories`、`connections_and_capabilities`、`usage_records` \+ **`event_inbox`**（v2.3 新增）、**`outbox_messages`**（v2.3 新增）、**`schedules`**（v2.3 增强支持 `follow_up`）。  
+* **核心 18 表**：`schema_migrations`（元表）+ `kv_state`、`projects`、`tasks`、`runs`、`timeline_events`、`artifacts`、`approvals`、`run_audit_entries`、`memories`、`connections_and_capabilities`、`usage_records`、`schedules`（v2.3/v2.5 增强支持 `follow_up` 与 `dispatch_mode`）\+ **`event_inbox`**（v2.3）、**`outbox_messages`**（v2.3）\+ **`desks` / `desk_snapshots`**（书桌机制，Migration 004）\+ **`observe_audit_logs`**（v2.5 `observe` 试跑 `"would accept"` 审计日志，Migration 005）。  
 * **3 张 FTS5 虚表（`tokenize = 'trigram'`）**：`memories_fts`、`timeline_events_fts`、`tasks_artifacts_fts`。
 
 ## **6.1 v2.3 常驻原语核心表摘要（完整 DDL 见 `002_always_on_primitives.sql`）**
@@ -367,3 +367,12 @@ pegas-v2/
 ## **9.3 7 种 ArtifactKind 可视化交付卡片**
 
 与 `packages/contracts/src/domain.ts` 中的 `ArtifactKindSchema` 严格 1:1 对齐：`screenshot`（灯箱放大 \+ 明暗双图对比）、diff（红绿比例条 \+ 可展开 Diff）、test\_output（通过率进度条 \+ 可展开日志）、report（字数徽章 \+ 摘要要点 \+ 落盘路径）、`file`（大小 \+ SHA-256 \+ 路径）、audio（交互播放/暂停波形 \+ 转写引文）、image（来源标签 \+ 分辨率）。
+
+# **10\. 书桌（Desk）机制与 P2 单进程 Electron 桌面端**
+
+完整设计详见 `docs/DESK-MECHANISM-DESIGN.md` 与 `docs/DESKTOP-CLIENT-GUIDE.md`，与 v2.5 调度与风控体系融合规范如下：
+
+* **目录即规则队列（`DESK.md` 只读）**：SQLite `desks` 表将本地目录与静态 Role Profile 绑定；`DeskWatcher` 仅扫描根目录与一级子目录，跳过隐藏目录、`_out/`、`node_modules` 与符号链接；无变化且非 `in_progress`/`interrupted` 时 **0 Token 硬短路**。
+* **`dispatch_mode` 三档试跑融合（v2.5）**：书桌与定时规则统一支持 `off` / `observe` / `auto`；新建规则默认 `observe`（扫描命中后仅写 `observe_audit_logs` `"would accept"` 审计记录、不拉起 Worker），确认准确率后一键切换为 `auto` 执行。
+* **防自激与审批门控**：`DeskRunner` 执行期间强制产物写入 `_out/`，结束后立刻重算目录指纹（Post-Run Re-Hash）回写 `desk_snapshots`；`approval_policy` 支持 `deny_on_prompt`（立即拒绝并失败）与 `ask_human`（落库审批并经 Outbox/SSE 推送审批卡片）；产出结果支持一键「转入对话（Promote）」升格为正式 Task。
+* **单进程 Electron 桌面端（`desktop/`）**：与 `server` 通过本地 HTTP/SSE 契约解耦；支持单实例锁、macOS 登录 Shell `PATH` 继承、系统托盘 + `CmdOrCtrl+Shift+P` 全局唤起、60s 闲置销毁 `BrowserWindow` 轻量模式、休眠唤醒重连及 `PEGAS_REMOTE_URL` 远程连接模式。

@@ -125,6 +125,7 @@ export function computeDeskDiff(prevManifestJson: string | null, nextManifest: R
 export class DeskWatcher {
   readonly #runningKeys = new Set<string>();
   readonly #lastManualTrigger = new Map<string, number>();
+  readonly #lastObservedFingerprint = new Map<string, string>();
   readonly #pollTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #fsWatchers = new Map<string, FSWatcher>();
   readonly #debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -133,12 +134,13 @@ export class DeskWatcher {
     private readonly repo: DeskRepository,
     private readonly onTrigger: (event: DeskTriggerEvent) => Promise<void>,
     private readonly manualCooldownMs = 120_000,
+    private readonly onObserve?: (event: DeskTriggerEvent) => void,
   ) {}
 
   start(): number {
     const recovered = this.repo.recoverInterruptedSnapshots(Date.now());
     for (const desk of this.repo.listDesks()) {
-      if (desk.enabled === 1) this.#attachDesk(desk);
+      if (desk.enabled === 1 && desk.dispatch_mode !== 'off') this.#attachDesk(desk);
     }
     return recovered;
   }
@@ -146,7 +148,7 @@ export class DeskWatcher {
   reloadDesk(deskId: string): void {
     this.#detachDesk(deskId);
     const desk = this.repo.getDesk(deskId);
-    if (desk && desk.enabled === 1) this.#attachDesk(desk);
+    if (desk && desk.enabled === 1 && desk.dispatch_mode !== 'off') this.#attachDesk(desk);
   }
 
   stop(): void {
@@ -155,20 +157,25 @@ export class DeskWatcher {
     }
   }
 
-  async triggerNow(deskId: string, options?: { force?: boolean }): Promise<{ ok: boolean; triggered: number; reason?: string }> {
+  async triggerNow(deskId: string, options?: { force?: boolean }): Promise<{ ok: boolean; triggered: number; observed: number; reason?: string }> {
     const desk = this.repo.getDesk(deskId);
-    if (!desk) return { ok: false, triggered: 0, reason: 'Desk not found' };
+    if (!desk) return { ok: false, triggered: 0, observed: 0, reason: 'Desk not found' };
+    if (desk.dispatch_mode === 'off') {
+      return { ok: true, triggered: 0, observed: 0, reason: 'Desk dispatch_mode is off.' };
+    }
     const now = Date.now();
     const last = this.#lastManualTrigger.get(deskId) ?? 0;
     if (!options?.force && now - last < this.manualCooldownMs) {
-      return { ok: false, triggered: 0, reason: 'Manual trigger cooldown active (2m).' };
+      return { ok: false, triggered: 0, observed: 0, reason: 'Manual trigger cooldown active (2m).' };
     }
     this.#lastManualTrigger.set(deskId, now);
-    const triggered = await this.scanDesk(desk);
-    return { ok: true, triggered };
+    let observed = 0;
+    const triggered = await this.scanDesk(desk, () => { observed += 1; }, Boolean(options?.force));
+    return { ok: true, triggered, observed };
   }
 
-  async scanDesk(desk: DeskConfig): Promise<number> {
+  async scanDesk(desk: DeskConfig, onObservedHit?: () => void, forceObserve = false): Promise<number> {
+    if (desk.dispatch_mode === 'off') return 0;
     const scans = scanDeskDirectoryTree(desk);
     let triggered = 0;
     const nowMs = Date.now();
@@ -178,6 +185,12 @@ export class DeskWatcher {
       if (this.#runningKeys.has(lockKey)) continue;
 
       const prev = this.repo.getSnapshot(desk.id, scan.subdir);
+      // Do not re-trigger while awaiting human approval on this Desk subdir (P0-1)
+      if (prev && prev.status === 'in_progress' && prev.progress === 'waiting_approval') {
+        this.repo.touchSnapshotChecked(desk.id, scan.subdir, nowMs);
+        continue;
+      }
+
       const ruleChanged = !prev || prev.rule_hash !== scan.ruleHash;
       const filesChanged = !prev || prev.files_hash !== scan.filesHash;
 
@@ -188,6 +201,19 @@ export class DeskWatcher {
       }
 
       const diff = computeDeskDiff(prev?.files_manifest_json ?? null, scan.manifest);
+      if (desk.dispatch_mode === 'observe') {
+        const fp = `${scan.ruleHash}:${scan.filesHash}`;
+        if (!forceObserve && this.#lastObservedFingerprint.get(lockKey) === fp) {
+          if (prev) this.repo.touchSnapshotChecked(desk.id, scan.subdir, nowMs);
+          continue;
+        }
+        this.#lastObservedFingerprint.set(lockKey, fp);
+        if (prev) this.repo.touchSnapshotChecked(desk.id, scan.subdir, nowMs);
+        onObservedHit?.();
+        this.onObserve?.({ desk, scan, prev, diff });
+        continue;
+      }
+      this.#lastObservedFingerprint.delete(lockKey);
       this.#runningKeys.add(lockKey);
       triggered += 1;
       try {
@@ -228,9 +254,14 @@ export class DeskWatcher {
       const delay = intervalMs - (Date.now() % intervalMs);
       const timer = setTimeout(async () => {
         const latest = this.repo.getDesk(desk.id);
-        if (!latest || latest.enabled !== 1) return;
-        await this.scanDesk(latest);
-        if (this.#pollTimers.has(desk.id)) scheduleNext();
+        if (!latest || latest.enabled !== 1 || latest.dispatch_mode === 'off') return;
+        try {
+          await this.scanDesk(latest);
+        } catch {
+          // Keep poll schedule alive across transient scan errors
+        } finally {
+          if (this.#pollTimers.has(desk.id)) scheduleNext();
+        }
       }, delay);
       timer.unref();
       this.#pollTimers.set(desk.id, timer);

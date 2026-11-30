@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Task } from '@pegas/contracts';
+import type { RunPriority, Task, WorkerSlotStatus } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
@@ -19,6 +19,7 @@ import type { AssembledContext, ExecutorHandle, ExecutorLlmBinding } from './ada
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
+import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
@@ -29,6 +30,9 @@ function expandHome(raw: string): string {
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
+  readonly #activeRunIds = new Map<string, string>();
+  readonly #cancelledRuns = new Set<string>();
+  readonly #slots: WorkerSlotScheduler;
 
   constructor(
     private readonly config: PegasConfig,
@@ -46,148 +50,235 @@ export class RunManager {
     private readonly alwaysOn?: AlwaysOnRepository,
     private readonly profiles?: RoleProfileLoader,
     private readonly bridge?: LocalBridgeServer,
-  ) {}
+  ) {
+    this.#slots = new WorkerSlotScheduler(config.maxConcurrentWorkers, 1);
+  }
 
   activeCount(): number {
     return this.#activeHandles.size;
+  }
+
+  getSlotStatus(): WorkerSlotStatus {
+    return this.#slots.status();
   }
 
   hasActiveHandle(taskId: string): boolean {
     return this.#activeHandles.has(taskId);
   }
 
-  async startRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments']): Promise<void> {
-    let execId = task.executorId;
-    let adapter = this.executors.get(execId);
-    const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
-    if (!health.ok && this.executors.listIds().includes('builtin')) {
-      execId = 'builtin';
-      adapter = this.executors.get('builtin');
-      this.tasks.updateTaskExecutor(task.id, execId);
-    }
-
-    const project = task.projectId ? this.projects.getById(task.projectId) : null;
-    const rawWorkDir = project?.workspacePaths.find((w) => w.isPrimary)?.path ?? this.config.homeDir;
-    let workDir = expandHome(rawWorkDir);
-    if (!existsSync(workDir)) workDir = this.config.homeDir;
-
-    let branchName: string | null = null;
-    if (this.worktrees && task.workspaceMode.kind === 'git_worktree' && existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))) {
-      try {
-        const wt = this.worktrees.create({
-          repoPath: expandHome(task.workspaceMode.repoPath),
-          taskId: task.id,
-          runId,
-          baseBranch: task.workspaceMode.baseBranch,
-          bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
-        });
-        workDir = wt.worktreePath;
-        branchName = wt.branchName;
-      } catch {
-        // Fall back to direct directory if git worktree creation fails
+  async startRun(
+    task: Task,
+    runId: string,
+    instruction?: string,
+    attachments?: AssembledContext['attachments'],
+    priority: RunPriority = 'human',
+  ): Promise<void> {
+    // Prevent concurrent double runs on the same taskId (P0-5)
+    if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
+      const prevRunId = this.#activeRunIds.get(task.id);
+      if (prevRunId) this.#cancelledRuns.add(prevRunId);
+      const prevHandle = this.#activeHandles.get(task.id);
+      if (prevHandle) {
+        this.#activeHandles.delete(task.id);
+        await prevHandle.cancel().catch(() => undefined);
       }
+      this.#slots.release(task.id, prevRunId);
     }
 
-    const allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
-    const effectiveTask: Task = instruction ? { ...task, clarifiedGoal: instruction } : task;
-    const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
-    const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
-    const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
+    const slot = this.#slots.tryAcquire(task.id, runId, priority);
+    if (!slot) {
+      this.tasks.updateTaskStatus(task.id, 'queued');
+      this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'queued' });
+      this.#slots.enqueue(task.id, runId, priority, () => {
+        if (this.#cancelledRuns.has(runId)) {
+          this.#slots.release(task.id, runId);
+          return;
+        }
+        this.tasks.updateTaskStatus(task.id, 'running');
+        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
+        void this.#executeRun(task, runId, instruction, attachments);
+      });
+      return;
+    }
+    await this.#executeRun(task, runId, instruction, attachments);
+  }
 
-    const assembled = this.contextAssembler
-      ? this.contextAssembler.assembleAndFreeze({
-          task: effectiveTask,
-          runId,
-          project,
-          attachments,
-          profile: loadedProfile,
-          pastMessages,
-          progressMarkdown,
-        })
-      : {
-          context: {
-            userPreferences: '',
-            projectSummary: project ? `${project.name}: ${project.description}` : null,
-            nativeInstructionHints: [],
-            secondaryReadOnlyPaths: [],
-            taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
-            attachments: attachments ?? [],
-            upstreamDeliveries: [],
-            tokenBreakdown: { systemPrompt: 0, manualAndPinned: 0, toolsAndMcp: 0, taskAndHistory: 120, toolResults: 0, userPreferences: 0, projectSummary: 0, taskBrief: 120, upstreamDeliveries: 0, total: 120, windowSize: 128000, compactAtTokens: 108800, cacheHitRatio: 0, source: 'estimated' as const },
-          },
-          snapshotPath: null,
-        };
+  async #executeRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments']): Promise<void> {
+    this.#activeRunIds.set(task.id, runId);
+    let allocated: { api: number; web: number; release: () => void } | null = null;
+    let issuedCap = false;
+    let sleepAcquired = false;
+    let startedHandle: ExecutorHandle | null = null;
 
-    const executorStateDir = join(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId);
-    mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
-    let llmBinding: ExecutorLlmBinding | undefined;
-    if (this.settings) {
-      const stored = this.settings.getStored();
-      const active = stored.providers.find((p) => p.id === stored.activeChatProviderId && p.enabled)
-        ?? stored.providers.find((p) => p.enabled)
-        ?? stored.providers[0];
-      if (active) {
-        llmBinding = {
-          protocol: active.protocol,
-          providerName: active.name,
-          baseUrl: active.baseUrl,
-          apiKey: active.apiKey,
-          model: stored.chatModel || active.defaultModel,
-        };
+    try {
+      let execId = task.executorId;
+      let adapter = this.executors.get(execId);
+      const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
+      if (this.#cancelledRuns.has(runId)) {
+        this.#slots.release(task.id, runId);
+        return;
       }
+      if (!health.ok && this.executors.listIds().includes('builtin')) {
+        execId = 'builtin';
+        adapter = this.executors.get('builtin');
+        this.tasks.updateTaskExecutor(task.id, execId);
+      }
+
+      const project = task.projectId ? this.projects.getById(task.projectId) : null;
+      const rawWorkDir =
+        task.workspaceMode.kind === 'directory'
+          ? task.workspaceMode.targetPath
+          : (project?.workspacePaths.find((w) => w.isPrimary)?.path ?? this.config.homeDir);
+      let workDir = expandHome(rawWorkDir);
+      if (!existsSync(workDir)) workDir = this.config.homeDir;
+
+      let branchName: string | null = null;
+      if (this.worktrees && task.workspaceMode.kind === 'git_worktree' && existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))) {
+        try {
+          const wt = this.worktrees.create({
+            repoPath: expandHome(task.workspaceMode.repoPath),
+            taskId: task.id,
+            runId,
+            baseBranch: task.workspaceMode.baseBranch,
+            bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
+          });
+          workDir = wt.worktreePath;
+          branchName = wt.branchName;
+        } catch {
+          // Fall back to direct directory if git worktree creation fails
+        }
+      }
+
+      allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
+      const mergedGoal = instruction
+        ? (task.clarifiedGoal ? `${task.clarifiedGoal}\n\n[继续指令] ${instruction}` : instruction)
+        : task.clarifiedGoal;
+      const effectiveTask: Task = instruction ? { ...task, clarifiedGoal: mergedGoal } : task;
+      const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
+      const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
+      const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
+
+      const assembled = this.contextAssembler
+        ? this.contextAssembler.assembleAndFreeze({
+            task: effectiveTask,
+            runId,
+            project,
+            attachments,
+            profile: loadedProfile,
+            pastMessages,
+            progressMarkdown,
+          })
+        : {
+            context: {
+              userPreferences: '',
+              projectSummary: project ? `${project.name}: ${project.description}` : null,
+              nativeInstructionHints: [],
+              secondaryReadOnlyPaths: [],
+              taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
+              attachments: attachments ?? [],
+              upstreamDeliveries: [],
+              tokenBreakdown: { systemPrompt: 0, manualAndPinned: 0, toolsAndMcp: 0, taskAndHistory: 120, toolResults: 0, userPreferences: 0, projectSummary: 0, taskBrief: 120, upstreamDeliveries: 0, total: 120, windowSize: 128000, compactAtTokens: 108800, cacheHitRatio: 0, source: 'estimated' as const },
+            },
+            snapshotPath: null,
+          };
+
+      const executorStateDir = join(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId);
+      mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
+      let llmBinding: ExecutorLlmBinding | undefined;
+      if (this.settings) {
+        const stored = this.settings.getStored();
+        const active = stored.providers.find((p) => p.id === stored.activeChatProviderId && p.enabled)
+          ?? stored.providers.find((p) => p.enabled)
+          ?? stored.providers[0];
+        if (active) {
+          llmBinding = {
+            protocol: active.protocol,
+            providerName: active.name,
+            baseUrl: active.baseUrl,
+            apiKey: active.apiKey,
+            model: stored.chatModel || active.defaultModel,
+          };
+        }
+      }
+
+      const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId, task.id) : this.config.tmpDir;
+      issuedCap = Boolean(this.bridge);
+      const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
+      const maxToolSteps = loadedProfile ? Math.min(this.config.maxRunToolSteps, loadedProfile.meta.maxSteps) : this.config.maxRunToolSteps;
+
+      const now = new Date().toISOString();
+      const handle = await adapter.startRun({
+        runId,
+        taskId: task.id,
+        workerProfile: effectiveTask.workerProfile,
+        executionMode: effectiveTask.executionMode ?? 'standard',
+        workingDirectory: workDir,
+        executorStateDir,
+        llmBinding,
+        approvalPolicy: this.settings?.getStored().approvalPolicy ?? 'ask',
+        allocatedPorts: { api: allocated.api, web: allocated.web },
+        capabilityFilePath,
+        mcpHubUrl,
+        context: assembled.context,
+        resumeSessionRef: null,
+        allowedConnectionIds: project?.allowedConnectionIds ?? [],
+        managedToolsPath: this.config.toolsDir,
+        budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps },
+      });
+      startedHandle = handle;
+
+      if (this.#cancelledRuns.has(runId)) {
+        await handle.cancel().catch(() => undefined);
+        if (issuedCap) this.bridge?.revokeCapability(runId);
+        allocated.release();
+        this.#slots.release(task.id, runId);
+        return;
+      }
+
+      this.#activeHandles.set(task.id, handle);
+      this.sleepGuard?.acquire();
+      sleepAcquired = true;
+      this.tasks.insertRun({
+        id: runId,
+        taskId: task.id,
+        executorId: execId,
+        executionMode: task.executionMode ?? 'standard',
+        status: 'running',
+        pgid: handle.pgid,
+        leaseExpiresAt: null,
+        branchName,
+        worktreePath: workDir,
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: assembled.snapshotPath,
+        summary: null,
+        errorMessage: null,
+        startedAt: now,
+        finishedAt: null,
+        createdAt: now,
+      });
+
+      this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
+      void this.#consumeEvents(task, runId, handle, allocated.release);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (startedHandle) await startedHandle.cancel().catch(() => undefined);
+      if (this.#activeHandles.get(task.id) === startedHandle) this.#activeHandles.delete(task.id);
+      if (sleepAcquired) this.sleepGuard?.release();
+      if (issuedCap) this.bridge?.revokeCapability(runId);
+      allocated?.release();
+      if (!this.#cancelledRuns.has(runId)) {
+        this.tasks.updateTaskStatus(task.id, 'failed');
+        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
+      }
+      if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);
+      this.#slots.release(task.id, runId);
+      console.error(`[pegas-v2] startRun failed (${task.id}/${runId}):`, msg);
     }
-
-    const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId) : this.config.tmpDir;
-    const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
-    const maxToolSteps = loadedProfile ? Math.min(this.config.maxRunToolSteps, loadedProfile.meta.maxSteps) : this.config.maxRunToolSteps;
-
-    const now = new Date().toISOString();
-    const handle = await adapter.startRun({
-      runId,
-      taskId: task.id,
-      workerProfile: effectiveTask.workerProfile,
-      executionMode: effectiveTask.executionMode ?? 'standard',
-      workingDirectory: workDir,
-      executorStateDir,
-      llmBinding,
-      approvalPolicy: this.settings?.getStored().approvalPolicy ?? 'ask',
-      allocatedPorts: { api: allocated.api, web: allocated.web },
-      capabilityFilePath,
-      mcpHubUrl,
-      context: assembled.context,
-      resumeSessionRef: null,
-      allowedConnectionIds: project?.allowedConnectionIds ?? [],
-      managedToolsPath: this.config.toolsDir,
-      budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps },
-    });
-
-    this.#activeHandles.set(task.id, handle);
-    this.sleepGuard?.acquire();
-    this.tasks.insertRun({
-      id: runId,
-      taskId: task.id,
-      executorId: execId,
-      executionMode: task.executionMode ?? 'standard',
-      status: 'running',
-      pgid: handle.pgid,
-      leaseExpiresAt: null,
-      branchName,
-      worktreePath: workDir,
-      worktreeCleanedAt: null,
-      executorSessionRef: null,
-      contextSnapshotPath: assembled.snapshotPath,
-      summary: null,
-      errorMessage: null,
-      startedAt: now,
-      finishedAt: null,
-      createdAt: now,
-    });
-
-    this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
-    void this.#consumeEvents(task, runId, handle, allocated.release);
   }
 
   async steer(taskId: string, instruction: string): Promise<boolean> {
+    this.bridge?.enqueueSteer(taskId, instruction);
     const handle = this.#activeHandles.get(taskId);
     if (!handle) return false;
     await handle.steer(instruction);
@@ -202,11 +293,18 @@ export class RunManager {
   }
 
   async cancel(taskId: string): Promise<void> {
+    this.#slots.cancelQueued(taskId);
+    const activeRunId = this.#activeRunIds.get(taskId);
+    if (activeRunId) {
+      this.#cancelledRuns.add(activeRunId);
+      this.tasks.finishRun(activeRunId, 'cancelled', null, 'Cancelled by user.');
+    }
     const handle = this.#activeHandles.get(taskId);
     if (handle) {
-      await handle.cancel();
+      await handle.cancel().catch(() => undefined);
       this.#activeHandles.delete(taskId);
     }
+    this.#slots.release(taskId, activeRunId);
     this.tasks.updateTaskStatus(taskId, 'cancelled');
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }
@@ -350,6 +448,7 @@ export class RunManager {
             estimatedCostUsd: ev.estimatedCostUsd ?? 0,
           });
         } else if (ev.type === 'completed') {
+          if (this.#cancelledRuns.has(runId)) break;
           const nowIso = new Date().toISOString();
           this.tasks.finishRun(runId, 'succeeded', ev.summary, null);
           this.tasks.updateTaskStatus(task.id, 'completed');
@@ -383,10 +482,13 @@ export class RunManager {
       this.tasks.updateTaskStatus(task.id, 'failed');
       this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
     } finally {
-      this.#activeHandles.delete(task.id);
+      if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
+      if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);
       this.bridge?.revokeCapability(runId);
       this.sleepGuard?.release();
       releasePorts();
+      this.#slots.release(task.id, runId);
+      this.#cancelledRuns.delete(runId);
     }
   }
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { MemoryItem, Project } from '@pegas/contracts';
 import { getApiToken, pegasApi, setApiToken, type ExecutorHealthItem, type PublicRuntimeSettings, type UsageBreakdownRow } from '../api/client.js';
 import { ProviderPoolPanel } from '../components/ProviderPoolPanel.js';
+import { ProfileVersionPanel } from '../components/ProfileVersionPanel.js';
 import { TelegramSettingsCard } from '../components/TelegramSettingsCard.js';
 
 export const BriefingPage: React.FC = () => {
@@ -239,6 +240,8 @@ export const SettingsPage: React.FC<{ onSettingsSaved?: () => void }> = ({ onSet
       </div>
 
       <TelegramSettingsCard />
+
+      <ProfileVersionPanel />
 
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
         <div className="font-semibold">本地 API Token</div>

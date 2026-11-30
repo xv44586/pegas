@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import type { AutomationDispatchMode, ObserveAuditLog } from '@pegas/contracts';
 import { pegasApi } from '../api/client.js';
 
 interface DeskSnapView {
@@ -18,21 +19,25 @@ interface DeskItemView {
   trigger_mode: 'poll' | 'fs_watch';
   interval_min: number;
   approval_policy: 'deny_on_prompt' | 'ask_human';
+  dispatch_mode: AutomationDispatchMode;
   enabled: number;
   snapshots?: DeskSnapView[];
 }
 
 export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) => {
   const [desks, setDesks] = useState<DeskItemView[]>([]);
+  const [observeLogs, setObserveLogs] = useState<ObserveAuditLog[]>([]);
   const [name, setName] = useState('');
   const [dirPath, setDirPath] = useState('');
   const [roleId, setRoleId] = useState('general');
   const [triggerMode, setTriggerMode] = useState<'poll' | 'fs_watch'>('poll');
   const [approvalPolicy, setApprovalPolicy] = useState<'deny_on_prompt' | 'ask_human'>('deny_on_prompt');
+  const [dispatchMode, setDispatchMode] = useState<AutomationDispatchMode>('observe');
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(() => {
     pegasApi.listDesks().then((r) => setDesks(r.desks as unknown as DeskItemView[])).catch(() => undefined);
+    pegasApi.listObserveLogs('desk').then((r) => setObserveLogs(r.logs ?? [])).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -50,11 +55,12 @@ export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) 
         role_id: roleId,
         trigger_mode: triggerMode,
         approval_policy: approvalPolicy,
+        dispatch_mode: dispatchMode,
         enabled: true,
       });
       setName('');
       setDirPath('');
-      setMsg('书桌已创建，放置 DESK.md 即可按规则自动巡检。');
+      setMsg(dispatchMode === 'observe' ? '书桌已创建（默认 observe 试跑模式，确认命中日志后再切换为 auto）。' : '书桌已创建，放置 DESK.md 即可按规则自动巡检。');
       load();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : '创建失败');
@@ -65,7 +71,15 @@ export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) 
     setMsg('正在巡检书桌...');
     try {
       const r = await pegasApi.triggerDesk(id, true);
-      setMsg(r.ok ? `巡检完成，本次触发 ${r.triggered} 个规则目录。` : (r.reason ?? '巡检未触发'));
+      setMsg(
+        !r.ok
+          ? (r.reason ?? '巡检未触发')
+          : r.reason
+            ? r.reason
+            : (r.observed && r.observed > 0
+              ? `试跑完成：命中 ${r.observed} 个目录（已记入 observe 审计日志，未建任务）。`
+              : `巡检完成，本次触发 ${r.triggered} 个规则目录。`),
+      );
       load();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : '触发失败');
@@ -108,6 +122,11 @@ export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) 
             <option value="deny_on_prompt">静默拒绝高危</option>
             <option value="ask_human">推送审批卡片</option>
           </select>
+          <select value={dispatchMode} onChange={(e) => setDispatchMode(e.target.value as AutomationDispatchMode)} className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent">
+            <option value="observe">observe（试跑观察）</option>
+            <option value="auto">auto（自动执行）</option>
+            <option value="off">off（关闭）</option>
+          </select>
         </div>
         <div className="md:col-span-2 flex items-center justify-between">
           <span className="text-[11px] text-indigo-600 dark:text-indigo-400">{msg ?? ''}</span>
@@ -129,9 +148,18 @@ export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) 
                 <div className="text-[11px] font-mono text-slate-500 mt-0.5">{d.dir_path}</div>
               </div>
               <div className="flex items-center gap-2 text-xs">
+                <select
+                  value={d.dispatch_mode ?? 'observe'}
+                  onChange={(e) => void pegasApi.updateDesk(d.id, { dispatch_mode: e.target.value }).then(load).catch((err) => setMsg(err instanceof Error ? err.message : '更新失败'))}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent text-[11px]"
+                >
+                  <option value="observe">observe</option>
+                  <option value="auto">auto</option>
+                  <option value="off">off</option>
+                </select>
                 <button type="button" onClick={() => void handleTrigger(d.id)} className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 hover:bg-indigo-100">立即巡检</button>
-                <button type="button" onClick={() => void pegasApi.updateDesk(d.id, { enabled: d.enabled !== 1 }).then(load)} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">{d.enabled === 1 ? '已启用' : '已暂停'}</button>
-                <button type="button" onClick={() => void pegasApi.deleteDesk(d.id).then(load)} className="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950">删除</button>
+                <button type="button" onClick={() => void pegasApi.updateDesk(d.id, { enabled: d.enabled !== 1 }).then(load).catch((err) => setMsg(err instanceof Error ? err.message : '切换失败'))} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">{d.enabled === 1 ? '已启用' : '已暂停'}</button>
+                <button type="button" onClick={() => void pegasApi.deleteDesk(d.id).then(load).catch((err) => setMsg(err instanceof Error ? err.message : '删除失败'))} className="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950">删除</button>
               </div>
             </div>
 
@@ -152,6 +180,20 @@ export const DeskPage: React.FC<{ onPromoted?: () => void }> = ({ onPromoted }) 
           </div>
         ))}
       </div>
+
+      {observeLogs.length > 0 && (
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2 text-xs">
+          <div className="font-semibold text-sm">Observe 试跑审计日志（最近 {observeLogs.length} 条）</div>
+          <div className="space-y-1.5">
+            {observeLogs.slice(0, 10).map((log) => (
+              <div key={log.id} className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/30 text-[11px]">
+                <span className="truncate"><span className="font-mono font-semibold text-amber-700 dark:text-amber-300 mr-2">[{log.decision}]</span>{log.summary}</span>
+                <span className="text-slate-400 font-mono shrink-0">{log.createdAt.slice(11, 19)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

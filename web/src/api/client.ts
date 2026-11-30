@@ -1,4 +1,13 @@
-import type { MemoryItem, Project, Run, Task, TimelineEvent } from '@pegas/contracts';
+import type {
+  MemoryItem,
+  ObserveAuditLog,
+  Project,
+  RoleProfileSummaryV25,
+  Run,
+  Task,
+  TimelineEvent,
+  WorkerSlotStatus,
+} from '@pegas/contracts';
 
 const TOKEN_KEY = 'pegas_api_token';
 
@@ -217,6 +226,16 @@ export const pegasApi = {
   createDesk: (input: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>('/v1/desks', { method: 'POST', body: JSON.stringify(input) }),
   updateDesk: (id: string, patch: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>(`/v1/desks/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   deleteDesk: (id: string) => apiFetch<{ ok: boolean }>(`/v1/desks/${id}`, { method: 'DELETE' }),
-  triggerDesk: (id: string, force = true) => apiFetch<{ ok: boolean; triggered: number; reason?: string }>(`/v1/desks/${id}/trigger`, { method: 'POST', body: JSON.stringify({ force }) }),
+  triggerDesk: (id: string, force = true) => apiFetch<{ ok: boolean; triggered: number; observed?: number; reason?: string }>(`/v1/desks/${id}/trigger`, { method: 'POST', body: JSON.stringify({ force }) }),
   promoteDesk: (id: string, subdir: string) => apiFetch<{ task: Task }>(`/v1/desks/${id}/promote`, { method: 'POST', body: JSON.stringify({ subdir }) }),
+  listProfiles: () => apiFetch<{ profiles: RoleProfileSummaryV25[] }>('/v1/profiles'),
+  updateProfile: (id: string, content: string) =>
+    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
+  resolveProfileDefault: (id: string, action: 'keep_user' | 'adopt_default') =>
+    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}/resolve-default`, { method: 'POST', body: JSON.stringify({ action }) }),
+  getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
+  listObserveLogs: (sourceKind?: 'schedule' | 'desk' | 'webhook') =>
+    apiFetch<{ logs: ObserveAuditLog[] }>(sourceKind ? `/v1/ops/observe-logs?sourceKind=${encodeURIComponent(sourceKind)}` : '/v1/ops/observe-logs'),
+  handbackTask: (id: string, message: string, reason: string) =>
+    apiFetch<{ ok: boolean; result: unknown }>(`/v1/tasks/${encodeURIComponent(id)}/handback`, { method: 'POST', body: JSON.stringify({ message, reason }) }),
 };

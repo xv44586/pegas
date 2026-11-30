@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ProfileDiffLine, RoleProfileSummaryV25 } from '@pegas/contracts';
 import { z } from 'zod';
 
 export const RoleProfileFrontmatterSchema = z.object({
@@ -17,6 +19,14 @@ export interface LoadedRoleProfile {
   systemPrompt: string;
   filePath: string;
 }
+
+interface ProfileBaseRecord {
+  baseVersion: string;
+  baseHash: string;
+  baseContent: string;
+}
+
+export const BUILTIN_PROFILES_VERSION = '2.5.0';
 
 const DEFAULT_PROFILES: Record<string, string> = {
   'general.md': `---
@@ -75,10 +85,54 @@ mcpServers: [pegas_memory]
 你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。`,
 };
 
-const DEFAULT_ADAPTERS_YAML = `# Pegas v2.3 Adapter Registry
+const DEFAULT_ADAPTERS_YAML = `# Pegas v2.5 Adapter Registry
 default: auto
 fallback: builtin
 `;
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function normalizeContent(text: string): string {
+  return text.replace(/\r\n/g, '\n').trimEnd() + '\n';
+}
+
+export function computeLineDiff(beforeText: string, afterText: string): ProfileDiffLine[] {
+  const a = beforeText.replace(/\r\n/g, '\n').split('\n');
+  const b = afterText.replace(/\r\n/g, '\n').split('\n');
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const out: ProfileDiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      out.push({ kind: 'context', text: a[i]! });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push({ kind: 'remove', text: a[i]! });
+      i += 1;
+    } else {
+      out.push({ kind: 'add', text: b[j]! });
+      j += 1;
+    }
+  }
+  while (i < a.length) {
+    out.push({ kind: 'remove', text: a[i]! });
+    i += 1;
+  }
+  while (j < b.length) {
+    out.push({ kind: 'add', text: b[j]! });
+    j += 1;
+  }
+  return out;
+}
 
 export function parseSimpleFrontmatter(raw: string): { data: Record<string, unknown>; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw.trim());
@@ -117,20 +171,64 @@ export function parseSimpleFrontmatter(raw: string): { data: Record<string, unkn
 export class RoleProfileLoader {
   readonly profilesDir: string;
   readonly adaptersFile: string;
+  readonly #baseLedgerFile: string;
+  readonly #builtinVersion: string;
+  readonly #builtinTemplates: Record<string, string>;
 
-  constructor(homeDir: string) {
+  constructor(
+    homeDir: string,
+    builtinOverrides?: { version?: string; templates?: Record<string, string> },
+  ) {
     this.profilesDir = join(homeDir, 'profiles');
     this.adaptersFile = join(homeDir, 'adapters.yaml');
+    this.#baseLedgerFile = join(this.profilesDir, '.profile-bases.json');
+    this.#builtinVersion = builtinOverrides?.version ?? BUILTIN_PROFILES_VERSION;
+    this.#builtinTemplates = builtinOverrides?.templates ?? DEFAULT_PROFILES;
     this.ensureDefaults();
   }
 
   ensureDefaults(): void {
     mkdirSync(this.profilesDir, { recursive: true, mode: 0o700 });
-    for (const [fname, content] of Object.entries(DEFAULT_PROFILES)) {
+    const ledger = this.#readLedger();
+    let ledgerChanged = false;
+
+    for (const [fname, rawDefault] of Object.entries(this.#builtinTemplates)) {
+      const id = fname.replace(/\.md$/, '');
+      const normalizedDefault = normalizeContent(rawDefault);
+      const latestHash = sha256(normalizedDefault);
       const target = join(this.profilesDir, fname);
+
       if (!existsSync(target)) {
-        writeFileSync(target, content + '\n', { mode: 0o600 });
+        writeFileSync(target, normalizedDefault, { mode: 0o600 });
+        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+        ledgerChanged = true;
+        continue;
       }
+
+      const currentNormalized = normalizeContent(readFileSync(target, 'utf-8'));
+      const currentHash = sha256(currentNormalized);
+      const existingBase = ledger[id];
+
+      if (!existingBase) {
+        if (currentHash === latestHash) {
+          ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+        } else {
+          ledger[id] = { baseVersion: 'legacy', baseHash: 'legacy', baseContent: '' };
+        }
+        ledgerChanged = true;
+        continue;
+      }
+
+      // Auto-upgrade unmodified built-in profiles when default template upgrades
+      if (currentHash === existingBase.baseHash && existingBase.baseHash !== latestHash) {
+        writeFileSync(target, normalizedDefault, { mode: 0o600 });
+        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+        ledgerChanged = true;
+      }
+    }
+
+    if (ledgerChanged || !existsSync(this.#baseLedgerFile)) {
+      this.#writeLedger(ledger);
     }
     if (!existsSync(this.adaptersFile)) {
       writeFileSync(this.adaptersFile, DEFAULT_ADAPTERS_YAML, { mode: 0o600 });
@@ -138,16 +236,97 @@ export class RoleProfileLoader {
   }
 
   listSummaries(): Array<{ id: string; description: string; maxDepth: number }> {
+    return this.listDetailed().map((p) => ({ id: p.id, description: p.description, maxDepth: p.maxDepth }));
+  }
+
+  listDetailed(): RoleProfileSummaryV25[] {
     this.ensureDefaults();
-    const out: Array<{ id: string; description: string; maxDepth: number }> = [];
+    const ledger = this.#readLedger();
+    const out: RoleProfileSummaryV25[] = [];
     for (const fname of readdirSync(this.profilesDir).sort()) {
       if (!fname.endsWith('.md')) continue;
-      const loaded = this.#readFile(join(this.profilesDir, fname));
-      if (loaded) {
-        out.push({ id: loaded.meta.id, description: loaded.meta.description, maxDepth: loaded.meta.maxDepth });
-      }
+      const fullPath = join(this.profilesDir, fname);
+      const fileId = fname.replace(/\.md$/, '');
+      const loaded = this.#readFile(fullPath);
+      const rawDefault = this.#builtinTemplates[fname];
+      const isBuiltin = rawDefault !== undefined;
+      if (!loaded && !isBuiltin) continue;
+      const currentContent = normalizeContent(readFileSync(fullPath, 'utf-8'));
+      const defaultContent = isBuiltin ? normalizeContent(rawDefault) : null;
+      const effectiveId = isBuiltin ? fileId : loaded!.meta.id;
+      const baseRec = ledger[effectiveId];
+      const currentHash = sha256(currentContent);
+      const latestHash = defaultContent ? sha256(defaultContent) : null;
+      const isCustomized = isBuiltin && baseRec ? currentHash !== baseRec.baseHash : !isBuiltin;
+      const brokenBuiltin = isBuiltin && !loaded;
+      const defaultUpdated = brokenBuiltin || Boolean(isBuiltin && baseRec && latestHash && isCustomized && baseRec.baseHash !== latestHash);
+      const diffLines = defaultUpdated && defaultContent ? computeLineDiff(currentContent, defaultContent) : [];
+
+      out.push({
+        id: effectiveId,
+        description: loaded ? loaded.meta.description : '⚠ Frontmatter 解析失败（可点击采用新版默认修复）',
+        maxDepth: loaded ? loaded.meta.maxDepth : 0,
+        isBuiltin,
+        baseVersion: baseRec?.baseVersion ?? null,
+        latestDefaultVersion: isBuiltin ? this.#builtinVersion : null,
+        isCustomized: brokenBuiltin || isCustomized,
+        defaultUpdated,
+        content: currentContent,
+        defaultContent,
+        diffLines,
+      });
     }
     return out;
+  }
+
+  saveOverride(profileId: string, content: string): RoleProfileSummaryV25 {
+    this.ensureDefaults();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(profileId)) {
+      throw new Error('Invalid profile ID: must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.');
+    }
+    const safeId = profileId;
+    const normalized = normalizeContent(content);
+    const { data } = parseSimpleFrontmatter(normalized);
+    const parsed = RoleProfileFrontmatterSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues[0]?.message ?? 'Invalid profile frontmatter.');
+    }
+    if (parsed.data.id !== safeId) {
+      throw new Error(`Frontmatter id "${parsed.data.id}" must match profile "${safeId}".`);
+    }
+    const fname = `${safeId}.md`;
+    const ledger = this.#readLedger();
+    if (this.#builtinTemplates[fname] && !ledger[safeId]) {
+      const def = normalizeContent(this.#builtinTemplates[fname]!);
+      ledger[safeId] = { baseVersion: this.#builtinVersion, baseHash: sha256(def), baseContent: def };
+      this.#writeLedger(ledger);
+    }
+    writeFileSync(join(this.profilesDir, fname), normalized, { mode: 0o600 });
+    const found = this.listDetailed().find((p) => p.id === safeId);
+    if (!found) throw new Error('Saved profile could not be reloaded.');
+    return found;
+  }
+
+  resolveDefaultUpdate(profileId: string, action: 'keep_user' | 'adopt_default'): RoleProfileSummaryV25 | null {
+    this.ensureDefaults();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(profileId)) {
+      throw new Error('Invalid profile ID: must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.');
+    }
+    const safeId = profileId;
+    const fname = `${safeId}.md`;
+    const rawDefault = this.#builtinTemplates[fname];
+    if (!rawDefault) return null;
+    const normalizedDefault = normalizeContent(rawDefault);
+    const latestHash = sha256(normalizedDefault);
+    const target = join(this.profilesDir, fname);
+
+    if (action === 'adopt_default') {
+      writeFileSync(target, normalizedDefault, { mode: 0o600 });
+    }
+    const ledger = this.#readLedger();
+    ledger[safeId] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+    this.#writeLedger(ledger);
+    return this.listDetailed().find((p) => p.id === safeId) ?? null;
   }
 
   load(profileId: string): LoadedRoleProfile {
@@ -163,6 +342,19 @@ export class RoleProfileLoader {
       throw new Error('Default general.md profile could not be loaded.');
     }
     return fallback;
+  }
+
+  #readLedger(): Record<string, ProfileBaseRecord> {
+    if (!existsSync(this.#baseLedgerFile)) return {};
+    try {
+      return JSON.parse(readFileSync(this.#baseLedgerFile, 'utf-8')) as Record<string, ProfileBaseRecord>;
+    } catch {
+      return {};
+    }
+  }
+
+  #writeLedger(ledger: Record<string, ProfileBaseRecord>): void {
+    writeFileSync(this.#baseLedgerFile, JSON.stringify(ledger, null, 2), { mode: 0o600 });
   }
 
   #readFile(filePath: string): LoadedRoleProfile | null {

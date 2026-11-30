@@ -28,6 +28,7 @@ import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
 import { DeskWatcher } from './domain/desk-watcher.js';
+import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
 import { DeskRepository } from './storage/repositories/desk-repo.js';
 import { MemoryRepository } from './storage/repositories/memory-repo.js';
@@ -117,6 +118,10 @@ async function main(): Promise<void> {
     },
     alwaysOn, profiles, bridge,
   );
+  bridge.setHandlers({
+    onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
+    onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
+  });
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
@@ -150,7 +155,7 @@ async function main(): Promise<void> {
           };
           tasks.insertTask(taskRec);
           sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-          void runManager.startRun(taskRec, runId);
+          void runManager.startRun(taskRec, runId, undefined, undefined, isTimer ? 'background' : 'human');
         }
       }
     },
@@ -180,8 +185,21 @@ async function main(): Promise<void> {
   scheduler.start();
 
   const deskRepo = new DeskRepository(tx);
-  const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub);
-  const deskWatcher = new DeskWatcher(deskRepo, async (ev) => { await deskRunner.runPatrol(ev); });
+  const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);
+  const deskWatcher = new DeskWatcher(
+    deskRepo,
+    async (ev) => { await deskRunner.runPatrol(ev); },
+    120_000,
+    (ev) => {
+      ops.recordObserveAudit({
+        sourceKind: 'desk',
+        sourceId: ev.desk.id,
+        decision: 'would accept',
+        summary: `[observe] Desk "${ev.desk.name}" (${ev.scan.subdir}) matched — would accept (+${ev.diff.added.length}/~${ev.diff.modified.length}/-${ev.diff.removed.length})`,
+        detail: { deskId: ev.desk.id, subdir: ev.scan.subdir, diff: ev.diff, ruleHash: ev.scan.ruleHash },
+      });
+    },
+  );
   deskWatcher.start();
 
   const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });

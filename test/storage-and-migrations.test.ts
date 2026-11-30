@@ -22,11 +22,11 @@ afterEach(() => {
 describe('Storage, Migrations & Transactions', () => {
   it('applies 001_initial.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(4);
+    expect(tx.currentSchemaVersion()).toBe(5);
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(4);
+    expect(tx2.currentSchemaVersion()).toBe(5);
     tx2.close();
   });
 

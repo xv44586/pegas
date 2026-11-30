@@ -100,6 +100,7 @@ describe('Desk (书桌) 7 Acceptance Criteria, Router Implicit Project, RunTool 
         interval_min: 31,
         debounce_ms: 4000,
         approval_policy: 'deny_on_prompt',
+        dispatch_mode: 'auto',
         enabled: true,
       });
 

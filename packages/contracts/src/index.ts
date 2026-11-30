@@ -7,4 +7,5 @@ export * from './sse.js';
 export * from './always-on.js';
 export * from './security.js';
 export * from './desk.js';
-export const PEGAS_VERSION = '2.3.1';
+export * from './v25.js';
+export const PEGAS_VERSION = '2.5.0';

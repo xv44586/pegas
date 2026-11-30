@@ -55,8 +55,8 @@ describe('M2 Telegram Quiet Hours, SSRF Guard, Approvals & Capabilities', () => 
     tx.close();
   });
 
-  it('supports Telegram proxy resolution, custom API mirror, and exports PEGAS_VERSION 2.3.1', async () => {
-    expect(PEGAS_VERSION).toBe('2.3.1');
+  it('supports Telegram proxy resolution, custom API mirror, and exports PEGAS_VERSION 2.5.0', async () => {
+    expect(PEGAS_VERSION).toBe('2.5.0');
     expect(resolveTelegramProxy(' http://127.0.0.1:7890 ', {})).toBe('http://127.0.0.1:7890');
     expect(resolveTelegramProxy('', { HTTPS_PROXY: 'socks5://127.0.0.1:7891' })).toBe('socks5://127.0.0.1:7891');
     expect(resolveTelegramApiOrigin('https://tg.example.com/')).toBe('https://tg.example.com');

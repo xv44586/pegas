@@ -15,6 +15,7 @@ function mapDesk(r: Record<string, unknown>): DeskConfig {
     interval_min: Number(r.interval_min),
     debounce_ms: Number(r.debounce_ms),
     approval_policy: String(r.approval_policy) as DeskConfig['approval_policy'],
+    dispatch_mode: String(r.dispatch_mode ?? 'observe') as DeskConfig['dispatch_mode'],
     enabled: Number(r.enabled),
     created_at: Number(r.created_at),
     updated_at: Number(r.updated_at),
@@ -64,7 +65,8 @@ export class DeskRepository {
       interval_min: input.interval_min ?? 31,
       debounce_ms: input.debounce_ms ?? 4000,
       approval_policy: input.approval_policy ?? 'deny_on_prompt',
-      enabled: input.enabled ? 1 : 0,
+      dispatch_mode: input.dispatch_mode ?? 'observe',
+      enabled: input.enabled === false ? 0 : 1,
       created_at: now,
       updated_at: now,
     };
@@ -72,12 +74,12 @@ export class DeskRepository {
       .prepare(`
         INSERT INTO desks (
           id, name, dir_path, role_id, rules_filename, output_dirname,
-          trigger_mode, interval_min, debounce_ms, approval_policy, enabled, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          trigger_mode, interval_min, debounce_ms, approval_policy, dispatch_mode, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         rec.id, rec.name, rec.dir_path, rec.role_id, rec.rules_filename, rec.output_dirname,
-        rec.trigger_mode, rec.interval_min, rec.debounce_ms, rec.approval_policy, rec.enabled, rec.created_at, rec.updated_at,
+        rec.trigger_mode, rec.interval_min, rec.debounce_ms, rec.approval_policy, rec.dispatch_mode, rec.enabled, rec.created_at, rec.updated_at,
       );
     return rec;
   }
@@ -96,6 +98,7 @@ export class DeskRepository {
       interval_min: patch.interval_min ?? cur.interval_min,
       debounce_ms: patch.debounce_ms ?? cur.debounce_ms,
       approval_policy: patch.approval_policy ?? cur.approval_policy,
+      dispatch_mode: patch.dispatch_mode ?? cur.dispatch_mode,
       enabled: patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : cur.enabled,
       updated_at: Date.now(),
     };
@@ -103,12 +106,12 @@ export class DeskRepository {
       .prepare(`
         UPDATE desks SET
           name = ?, dir_path = ?, role_id = ?, rules_filename = ?, output_dirname = ?,
-          trigger_mode = ?, interval_min = ?, debounce_ms = ?, approval_policy = ?, enabled = ?, updated_at = ?
+          trigger_mode = ?, interval_min = ?, debounce_ms = ?, approval_policy = ?, dispatch_mode = ?, enabled = ?, updated_at = ?
         WHERE id = ?
       `)
       .run(
         next.name, next.dir_path, next.role_id, next.rules_filename, next.output_dirname,
-        next.trigger_mode, next.interval_min, next.debounce_ms, next.approval_policy, next.enabled, next.updated_at, id,
+        next.trigger_mode, next.interval_min, next.debounce_ms, next.approval_policy, next.dispatch_mode, next.enabled, next.updated_at, id,
       );
     return next;
   }
@@ -168,5 +171,18 @@ export class DeskRepository {
       .prepare("UPDATE desk_snapshots SET status = 'interrupted', updated_at = ? WHERE status = 'running'")
       .run(nowMs);
     return Number(info.changes);
+  }
+
+  resolveApprovalSnapshot(runId: string, decision: 'approved' | 'rejected', note: string | null): boolean {
+    const now = Date.now();
+    const status = decision === 'approved' ? 'completed' : 'failed';
+    const progress = decision === 'approved' ? 'approved_resumed' : null;
+    const summary = decision === 'approved'
+      ? `审批已通过并转入续跑${note ? `：${note}` : ''}`
+      : `人工已拒绝审批${note ? `：${note}` : ''}`;
+    const info = this.tx.db
+      .prepare("UPDATE desk_snapshots SET status = ?, progress = ?, last_note = ?, updated_at = ? WHERE last_run_id = ? AND progress = 'waiting_approval'")
+      .run(status, progress, summary.slice(0, 200), now, runId);
+    return Number(info.changes) > 0;
   }
 }

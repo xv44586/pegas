@@ -1,33 +1,63 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
+import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type BridgeHandbackInput } from '@pegas/contracts';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 
 interface RunCapability {
   runId: string;
   projectId: string | null;
+  taskId: string | null;
   secret: string;
   filePath: string;
 }
 
+export interface LocalBridgeHandlers {
+  onHandback?: (input: BridgeHandbackInput, runId: string) => Promise<unknown>;
+  onScheduleFollowUp?: (input: { taskId: string | null; delaySeconds: number; prompt: string; priority: 'urgent' | 'normal' | 'digest' | 'silent' }, runId: string) => unknown;
+}
+
+const MAX_BRIDGE_BODY_BYTES = 1024 * 1024;
+
 export class LocalBridgeServer {
   #server: Server | null = null;
   readonly #caps = new Map<string, RunCapability>();
+  readonly #steerQueues = new Map<string, string[]>();
+  #handlers: LocalBridgeHandlers = {};
 
   constructor(
     private readonly socketPath: string,
     private readonly tmpDir: string,
     private readonly memories: MemoryRepository,
     private readonly tasks: TaskRepository,
-  ) {}
+    handlers?: LocalBridgeHandlers,
+  ) {
+    if (handlers) this.#handlers = handlers;
+  }
 
-  issueCapability(runId: string, projectId: string | null): string {
+  setHandlers(handlers: LocalBridgeHandlers): void {
+    this.#handlers = { ...this.#handlers, ...handlers };
+  }
+
+  enqueueSteer(taskId: string, instruction: string): void {
+    const list = this.#steerQueues.get(taskId) ?? [];
+    list.push(instruction);
+    this.#steerQueues.set(taskId, list);
+  }
+
+  pollSteers(taskId: string): string[] {
+    const list = this.#steerQueues.get(taskId) ?? [];
+    this.#steerQueues.delete(taskId);
+    return list;
+  }
+
+  issueCapability(runId: string, projectId: string | null, taskId: string | null = null): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
-    writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, secret }), { mode: 0o600 });
-    this.#caps.set(secret, { runId, projectId, secret, filePath });
+    writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
+    this.#caps.set(secret, { runId, projectId, taskId, secret, filePath });
     return filePath;
   }
 
@@ -35,6 +65,7 @@ export class LocalBridgeServer {
     for (const [secret, cap] of this.#caps.entries()) {
       if (cap.runId === runId) {
         this.#caps.delete(secret);
+        if (cap.taskId) this.#steerQueues.delete(cap.taskId);
         if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
       }
     }
@@ -43,33 +74,117 @@ export class LocalBridgeServer {
   async start(): Promise<void> {
     if (existsSync(this.socketPath)) unlinkSync(this.socketPath);
     this.#server = createServer(async (req, res) => {
-      const secret = String(req.headers['x-pegas-cap'] ?? '');
-      const cap = this.#caps.get(secret);
-      if (!cap) {
-        res.writeHead(401, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'unauthorized' }));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk as Buffer);
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf-8')) : {};
+      try {
+        const secret = String(req.headers['x-pegas-cap'] ?? '');
+        const cap = this.#caps.get(secret);
+        if (!cap) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unauthorized' }));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += (chunk as Buffer).length;
+          if (total > MAX_BRIDGE_BODY_BYTES) {
+            res.writeHead(413, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'payload_too_large' }));
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk as Buffer);
+        }
+        let body: Record<string, unknown> = {};
+        if (chunks.length > 0) {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as unknown;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              res.writeHead(400, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({ error: 'invalid_json' }));
+              return;
+            }
+            body = parsed as Record<string, unknown>;
+          } catch {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'invalid_json' }));
+            return;
+          }
+        }
+        const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
 
-      if (req.method === 'POST' && req.url === '/bridge/search-memory') {
-        const items = this.memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ items }));
-        return;
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
+          const items = this.memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ items }));
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-tasks') {
+          const items = this.tasks.listTasks(20).filter((t) => t.status === 'completed');
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ items }));
+          return;
+        }
+        if (req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer') {
+          const taskId = parsedUrl.searchParams.get('taskId') ?? cap.taskId ?? '';
+          if (cap.taskId && taskId !== cap.taskId) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
+            return;
+          }
+          const items = taskId ? this.pollSteers(taskId) : [];
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ items }));
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/schedule-followup') {
+          const parsed = ScheduleFollowUpToolInputSchema.safeParse(body);
+          if (!parsed.success) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid follow-up input' }));
+            return;
+          }
+          const result = this.#handlers.onScheduleFollowUp?.(parsed.data, cap.runId) ?? { scheduled: false };
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, result }));
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/handback') {
+          const parsed = BridgeHandbackInputSchema.safeParse(body);
+          if (!parsed.success) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid handback payload' }));
+            return;
+          }
+          if (cap.taskId && parsed.data.taskId !== cap.taskId) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
+            return;
+          }
+          if (!this.#handlers.onHandback) {
+            res.writeHead(503, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'handback_handler_unavailable' }));
+            return;
+          }
+          const result = await this.#handlers.onHandback(parsed.data, cap.runId);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, result }));
+          return;
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'bridge_error', message: err instanceof Error ? err.message : String(err) }));
+        }
       }
-      if (req.method === 'POST' && req.url === '/bridge/search-tasks') {
-        const items = this.tasks.listTasks(20).filter((t) => t.status === 'completed');
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ items }));
-        return;
-      }
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not_found' }));
     });
     await new Promise<void>((resolve) => this.#server!.listen(this.socketPath, resolve));
+    try {
+      chmodSync(this.socketPath, 0o600);
+    } catch {
+      // Best effort on platforms that ignore chmod on sockets
+    }
   }
 
   async close(): Promise<void> {
@@ -77,6 +192,7 @@ export class LocalBridgeServer {
       if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
     }
     this.#caps.clear();
+    this.#steerQueues.clear();
     if (!this.#server) return;
     await new Promise<void>((resolve) => this.#server!.close(() => resolve()));
     if (existsSync(this.socketPath)) unlinkSync(this.socketPath);

@@ -83,15 +83,20 @@ export async function tryHandleDeskRoutes(
         res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid update' }));
         return true;
       }
-      const updated = deps.deskRepo.updateDesk(id, parsed.data);
-      if (!updated) {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Desk not found' }));
-        return true;
+      try {
+        const updated = deps.deskRepo.updateDesk(id, parsed.data);
+        if (!updated) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Desk not found' }));
+          return true;
+        }
+        deps.deskWatcher?.reloadDesk(id);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ desk: updated }));
+      } catch (err) {
+        res.writeHead(409, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Desk update conflict' }));
       }
-      deps.deskWatcher?.reloadDesk(id);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ desk: updated }));
       return true;
     }
     if (method === 'DELETE') {

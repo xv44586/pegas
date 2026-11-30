@@ -1,7 +1,7 @@
 # Pegas v2 Feature Map（功能全景与实现状态）
 
-> 更新日期：2026-11-29  
-> 对齐主文档：`PEGAS-V2-ARCHITECTURE.md`（v2.3）、`PEGAS-V2-ROUTER-MEMORY-DESIGN.md`、`docs/UI-UX-DESIGN.md`  
+> 更新日期：2026-11-30  
+> 对齐主文档：`PEGAS-V2-ARCHITECTURE.md`（v2.5 融合定稿版）、`PEGAS-V2-ROUTER-MEMORY-DESIGN.md`、`docs/DESK-MECHANISM-DESIGN.md`、`docs/UI-UX-DESIGN.md`  
 > 状态图例：`✅ 已实现并验证` ｜ `🟡 已打通基础链路 / 待交互重构` ｜ `⬜ 设计中（待讨论后开发）`
 
 ---
@@ -98,5 +98,16 @@
 | :--- | :---: | :--- | :--- |
 | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | ✅ | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | 补充多目录统计概览 |
 | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | ✅ | `desk-watcher.ts` 仅扫根目录与一级子目录，过滤隐藏目录/符号链接/`_out`，无变化 0 Token 短路 | 支持前端查看差量文件清单 |
-| 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | ✅ | 严格只读 `DESK.md`、产物写 `_out/`、执行后重算指纹、懒加载 `desk_report_status` 保 KV-Cache、支持「转入对话」升格 | 接入 Telegram 内联「转入对话」按钮 |
+| 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | ✅ | 严格只读 `DESK.md`、产物写 `_out/`、执行后重算指纹、懒加载 `desk_report_status` 保 KV-Cache、支持 `deny_on_prompt` 与 `ask_human` 审批及「转入对话」升格 | 接入 Telegram 内联「转入对话」按钮 |
 | P2 单进程 Electron 桌面端（`desktop/`） | ✅ | 单实例锁、macOS 登录 Shell `PATH` 继承、`~/.pegas/logs/desktop.log` 落盘、托盘 + `CmdOrCtrl+Shift+P` 唤起、60s 闲置销毁渲染进程轻量化模式、休眠唤醒重连与 `PEGAS_REMOTE_URL` 远程模式 | macOS DMG 签名公证与自动更新 |
+
+---
+
+## 9. v2.5 调度与演化机制（吸收 dsh-superagent，Migration 005 已闭环）
+
+| 能力模块 | 状态 | 当前实现情况 | 下一步计划 |
+| :--- | :---: | :--- | :--- |
+| `off` / `observe` / `auto` 三档试跑模式（Schedules & Desks） | ✅ | `005_v25_scheduling_and_evolution.sql` 新增 `dispatch_mode` 与 `observe_audit_logs`；新建书桌/定时规则默认 `observe`，命中仅写 `"would accept"` 审计日志不建 Task，支持 `GET /v1/ops/observe-logs` 查看 | 扩展 Webhook 入站规则试跑视图 |
+| Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | ✅ | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup`；Worker 显式附带 `reason` 退回给 Pure Router 重新评估派单，持有消息期间非 `/stop` 不抢答 | 在外部 CLI Adapter 封装一键 handback 工具指令 |
+| 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | ✅ | `slot-scheduler.ts` + `RunManager` 强制常规池（默认 3）与 `+1` 人类优先应急预留槽，后台/定时任务占满常规池时人类交互直通应急槽并优先抢占，暴露 `GET /v1/ops/slots` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
+| 内置 Profile `base` 版本追踪与 `Default updated` 升级提示 | ✅ | `RoleProfileLoader` 持久化 `.profile-bases.json`；未改动内置模板自动跟随升级，已覆写模板标记 `defaultUpdated` 并计算行级 diff，提供 `PUT /v1/profiles/:id`、`POST /v1/profiles/:id/resolve-default` 与设置页可视化面板 | 支持系统 Prompt 模板共用同一套版本 diff 面板 |
