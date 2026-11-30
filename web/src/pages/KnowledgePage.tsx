@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BookOpen, FolderGit2, Clock, Trash2, Plus } from 'lucide-react';
 import type { MemoryItem, Project } from '@pegas/contracts';
 import { pegasApi } from '../api/client.js';
+import { ProjectCard } from '../components/studio/ProjectCard.js';
 
 export interface KnowledgePageProps {
   projects: Project[];
@@ -16,6 +17,7 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
   const [memNotice, setMemNotice] = useState('');
   const [projName, setProjName] = useState('');
   const [projPath, setProjPath] = useState('');
+  const [projNotice, setProjNotice] = useState('');
 
   const loadMemories = (status: 'active' | 'archived') => {
     pegasApi
@@ -189,17 +191,18 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
             <button type="submit" className="px-4 py-2 btn-ink t-sm font-medium shrink-0">登记项目</button>
           </form>
 
+          {projNotice && <div className="t-sm" style={{ color: 'var(--ok)' }}>{projNotice}</div>}
+
           <div className="grid gap-3 sm:grid-cols-2">
             {projects.map((p) => (
-              <div key={p.id} className="studio-well p-4 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{p.name}</span>
-                  <span className="px-2 py-0.5 rounded-full t-sm t-mono" style={{ background: 'var(--bg-surface)', color: 'var(--ink-3)' }}>{p.mergePolicy}</span>
-                </div>
-                <div className="t-sm t-mono truncate" style={{ color: 'var(--ink-3)' }}>
-                  {p.workspacePaths.map((w) => w.path).join(', ') || '未绑定本地路径'}
-                </div>
-              </div>
+              <ProjectCard
+                key={p.id}
+                project={p}
+                onUpdated={(message) => {
+                  setProjNotice(message);
+                  onRefresh();
+                }}
+              />
             ))}
             {projects.length === 0 && (
               <div className="sm:col-span-2 py-6 text-center t-sm" style={{ color: 'var(--ink-3)' }}>
