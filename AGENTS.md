@@ -42,6 +42,7 @@
 2. 一个 worktree 同一时间只属于一个 Task/Agent；禁止多 Agent 并发写同一工作区，禁止在运行中的主工作区直接开发。
 3. 创建 worktree 前记录基线 commit。若主工作区存在未知未提交改动：不覆盖、不格式化、不暂存、不删除；在回报中注明主工作区状态，直接基于目标基线 commit 新建干净的 worktree 隔离开发（除非当前任务显式依赖那些未提交改动，此时应停工确认）。
 4. 新建 worktree 后确保依赖可用并先构建 `@pegas/contracts`。若无法创建隔离 worktree，必须停止修改并报告 `BLOCKED`，不得以“改动很小”为由在共享工作区继续。
+5. **磁盘与依赖克制**：所有 worktree 共用全局 pnpm store（禁止在 worktree 内生成独立 `.pnpm-store/`）；非桌面端任务禁止在 worktree 中安装 `desktop/` 依赖或执行 `dist:mac` / `dist:win` 安装包构建；正式打包收口到发布阶段或 CI，日常开发优先跑 Web。
 
 ---
 
@@ -80,7 +81,7 @@
 2. 合并前复核 diff、任务单、`docs/FEATUREMAP.md` 及迁移/回滚说明，确认无密钥、本地运行数据、临时构建产物或意外文件。
 3. 门禁全绿（启用 CI 后须 CI 全绿）才可合入主分支；合入后在主分支或候选发布上执行关键路径冒烟验证。
 4. **自修改安全规则**：Pegas 修改自身代码时，不直接热覆盖正在运行的进程；通过不可变 Candidate 构建并经独立升级/Supervisor 验证后切换，观察失败立即回滚。
-5. 合入完成后，及时执行 `git worktree remove` 清理对应 worktree 及已合并分支。
+5. 合入完成后，及时执行 `git worktree remove` 清理对应 worktree 及已合并分支，避免遗留构建与打包产物（`dist/`、`coverage/`、`desktop/release/`）堆积；定期执行 `pnpm store prune` 回收无引用依赖缓存。
 
 ---
 
