@@ -1,0 +1,250 @@
+import { randomUUID } from 'node:crypto';
+import { PermissionPolicyConfigSchema } from '@pegas/contracts';
+import { AutoGuardPipeline } from '../../domain/auto-guard.js';
+import type { ChatCompletionMessage } from '../../domain/llm-client.js';
+import type { MemoryService } from '../../domain/memory-service.js';
+import type { SettingsService } from '../../domain/settings-service.js';
+import { SessionPrivacyRedactor } from '../../llm/privacy-redact.js';
+import type { TransactionManager } from '../../storage/db.js';
+import type { AlwaysOnRepository } from '../../storage/repositories/always-on-repo.js';
+import type { MemoryRepository } from '../../storage/repositories/memory-repo.js';
+import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../adapter.js';
+import { BUILTIN_TOOLS_PROMPT, executeBuiltinTool } from '../builtin-tools.js';
+
+const MUTATING_TOOLS = new Set(['write_file', 'edit_file', 'memory_save', 'create_reminder']);
+const DANGEROUS_SHELL_RE = /(?:^|\s|&&|;|\|)(rm\s|git\s+push|git\s+reset|sudo\s|chmod\s|chown\s|kill\s|pkill\s|mv\s)/i;
+
+export function sanitizeDeliverySummary(raw: string): string {
+  let clean = raw
+    .replace(/<system>[\s\S]*?(?=\n\n|$)/gi, '')
+    .replace(/\{\s*"(?:thought|tool)"[\s\S]*?"args"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
+    .replace(/```json\s*\{\s*"(?:thought|tool)"[\s\S]*?```/gi, '')
+    .trim();
+
+  if (!clean) {
+    clean = '任务已完成，详细工具调用记录与输出请展开上方「Run 工具调用轨迹」或右侧「只读审计」查看。';
+  }
+  return clean;
+}
+
+function parseAgentStep(raw: string): { thought?: string; tool?: string; args?: Record<string, unknown>; final?: string } | null {
+  const trimmed = raw.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1)) as { thought?: string; tool?: string; args?: Record<string, unknown>; final?: string };
+  } catch {
+    return null;
+  }
+}
+
+export class BuiltinAgentAdapter implements ExecutorAdapter {
+  readonly id = 'builtin';
+
+  constructor(
+    private readonly settings: SettingsService,
+    private readonly memories?: MemoryRepository,
+    private readonly tx?: TransactionManager,
+    private readonly memoryService?: MemoryService,
+    private readonly alwaysOn?: AlwaysOnRepository,
+  ) {}
+
+  async healthCheck(): Promise<{ ok: boolean; detail?: string }> {
+    const active = this.settings.getActiveProvider('chat');
+    const ready = Boolean(active.profile.apiKey || active.profile.baseUrl.includes('127.0.0.1') || active.profile.baseUrl.includes('localhost'));
+    return { ok: true, detail: ready ? `内置工具执行器就绪 (${active.profile.name}/${active.model})` : '内置执行器就绪（请先配置大模型 Key）' };
+  }
+
+  async startRun(request: ExecutionRequest): Promise<ExecutorHandle> {
+    let cancelled = false;
+    const steers: string[] = [];
+    const maxSteps = Math.min(40, Math.max(1, request.budgetLimits.maxToolSteps));
+    const approvalPolicy = request.approvalPolicy ?? 'ask';
+    const guard = new AutoGuardPipeline(PermissionPolicyConfigSchema.parse({ mode: approvalPolicy }));
+    const self = this;
+
+    return {
+      pgid: process.pid,
+      async *events(): AsyncIterable<ExecutorEvent> {
+        const attHint = request.context.attachments.length > 0
+          ? `Attached files:\n${request.context.attachments.map((a) => `- ${a.originalName} (${a.mimeType}): ${a.path}`).join('\n')}`
+          : '';
+        const profilePrompt = request.context.sections?.systemPrompt?.trim() || 'You are Pegas Work Worker with real local tool execution permissions.';
+        const sysPrompt = [
+          profilePrompt,
+          `Current working directory: ${request.workingDirectory}`,
+          `Active permission policy: ${approvalPolicy}`,
+          request.context.userPreferences ? `User preferences:\n${request.context.userPreferences}` : '',
+          request.context.projectSummary ? `Project context:\n${request.context.projectSummary}` : '',
+          attHint,
+          BUILTIN_TOOLS_PROMPT,
+          'Also available: {"tool":"schedule_followup","args":{"delaySeconds":900,"prompt":"..."}} to schedule a one-shot follow-up check.',
+          'Always respond with valid JSON. When finished, return {"final":"<concise Markdown conclusion only, NEVER include raw tool JSON or <system> logs>"}.',
+        ].filter(Boolean).join('\n\n');
+
+        const messages: ChatCompletionMessage[] = [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: request.context.sections?.taskAndHistory?.trim() || request.context.taskBrief },
+        ];
+
+        for (let step = 0; step < maxSteps; step += 1) {
+          if (cancelled) {
+            yield { type: 'failed', error: 'Cancelled by user.' };
+            return;
+          }
+          while (steers.length > 0) {
+            const s = steers.shift()!;
+            messages.push({ role: 'user', content: `[User Steer Instruction]: ${s}` });
+          }
+
+          let completion;
+          try {
+            completion = await self.settings.completeChatWithFallback(messages);
+          } catch (err) {
+            yield { type: 'failed', error: err instanceof Error ? err.message : String(err) };
+            return;
+          }
+
+          yield {
+            type: 'usage',
+            provider: completion.provider,
+            model: completion.model,
+            inputTokens: completion.inputTokens,
+            outputTokens: completion.outputTokens,
+            cacheReadTokens: completion.cacheReadTokens,
+            cacheWriteTokens: 0,
+            estimatedCostUsd: completion.estimatedCostUsd,
+          };
+
+          const parsed = parseAgentStep(completion.content);
+          if (!parsed) {
+            yield { type: 'completed', summary: sanitizeDeliverySummary(completion.content) };
+            return;
+          }
+
+          if (parsed.final && !parsed.tool) {
+            yield { type: 'completed', summary: sanitizeDeliverySummary(parsed.final) };
+            return;
+          }
+
+          if (parsed.tool) {
+            const callId = `call-${randomUUID().slice(0, 8)}`;
+            const args = parsed.args ?? {};
+            const argsPreview = JSON.stringify(args).slice(0, 180);
+
+            const guardCategory = parsed.tool === 'run_shell'
+              ? (DANGEROUS_SHELL_RE.test(String(args.command ?? '')) ? 'destructive_fs' as const : 'workspace_shell' as const)
+              : MUTATING_TOOLS.has(parsed.tool) ? 'workspace_write' as const : 'workspace_read' as const;
+
+            const guardVerdict = await guard.evaluate({
+              category: guardCategory,
+              toolName: parsed.tool,
+              targetSummary: argsPreview,
+              rawPayload: String(args.command ?? args.path ?? argsPreview),
+            });
+
+            if (guardVerdict.decision === 'deny' || guardVerdict.decision === 'block_retry') {
+              const blockedMsg = guardVerdict.decision === 'block_retry'
+                ? `AutoGuard blocked (${guardVerdict.layer}): ${guardVerdict.reason}${guardVerdict.suggestedSafeAlternative ? ` Suggestion: ${guardVerdict.suggestedSafeAlternative}` : ''}`
+                : `Denied (${guardVerdict.layer}): ${guardVerdict.reason}`;
+              yield { type: 'tool_start', callId, toolName: parsed.tool, argsPreview };
+              yield { type: 'tool_end', callId, ok: false, exitCode: 1, outputPreview: blockedMsg };
+              messages.push({ role: 'assistant', content: completion.content });
+              messages.push({ role: 'user', content: `<system>${blockedMsg}</system>` });
+              continue;
+            }
+
+            if (guardVerdict.decision === 'park_for_approval') {
+              const approvalId = `apr-${randomUUID().slice(0, 8)}`;
+              yield {
+                type: 'approval_needed',
+                approvalId,
+                actionKind: guardCategory === 'destructive_fs' ? 'destructive_fs' : 'system_change',
+                summary: `${guardVerdict.circuitTripped ? '[AUTO_GUARD_CIRCUIT] ' : ''}${guardVerdict.reason} (${parsed.tool}: ${argsPreview.slice(0, 80)})`,
+                payloadPreview: String(args.command ?? argsPreview),
+                circuitTripped: Boolean(guardVerdict.circuitTripped),
+              };
+              // True Park-and-Resume: terminate Run immediately to release Worker slot (no memory hang!)
+              return;
+            }
+
+            yield { type: 'tool_start', callId, toolName: parsed.tool, argsPreview };
+
+            let res: { ok: boolean; exitCode: number; output: string };
+            if (parsed.tool === 'schedule_followup' && self.alwaysOn) {
+              const fup = self.alwaysOn.scheduleFollowUp({
+                taskId: request.taskId,
+                delaySeconds: Number(args.delaySeconds ?? 900),
+                prompt: String(args.prompt ?? 'Follow-up check'),
+                priority: 'normal',
+              });
+              res = { ok: true, exitCode: 0, output: `Scheduled follow-up ${fup.id} at ${fup.nextFireAt}` };
+            } else if (parsed.tool === 'memory_save' && self.memoryService) {
+              const nowIso = new Date().toISOString();
+              const prop = self.memoryService.proposeCandidate({
+                id: `mem-${randomUUID().slice(0, 8)}`,
+                scope: 'user',
+                projectId: null,
+                tier: 'pinned',
+                category: 'fact',
+                content: String(args.content ?? ''),
+                keywords: '',
+                status: 'candidate',
+                sourceType: 'model_inferred',
+                sourceTaskId: request.taskId,
+                sourceEventIds: [],
+                contentHash: '',
+                supersededBy: null,
+                lastRecalledAt: null,
+                deletedAt: null,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+              res = prop.accepted
+                ? { ok: true, exitCode: 0, output: 'Proposed memory candidate safely via MemoryService (pending user confirmation).' }
+                : { ok: false, exitCode: 1, output: prop.reason ?? 'Rejected by memory security scan.' };
+            } else {
+              res = await executeBuiltinTool(parsed.tool, args, {
+                cwd: request.workingDirectory,
+                taskId: request.taskId,
+                projectId: null,
+                memories: self.memories,
+                tx: self.tx,
+              });
+            }
+
+            const redactor = new SessionPrivacyRedactor();
+            const safeOutput = redactor.redact(res.output);
+            yield {
+              type: 'tool_end',
+              callId,
+              ok: res.ok,
+              exitCode: res.exitCode,
+              outputPreview: safeOutput.slice(0, 1800),
+            };
+            messages.push({ role: 'assistant', content: completion.content });
+            messages.push({ role: 'user', content: `<system>Tool ${parsed.tool} result:\n${safeOutput.slice(0, 4000)}</system>` });
+            continue;
+          }
+
+          yield { type: 'completed', summary: sanitizeDeliverySummary(completion.content) };
+          return;
+        }
+
+        yield { type: 'completed', summary: '已达到单次最大工具步数，阶段性结果已记录在工具轨迹中。' };
+      },
+      async steer(instruction: string): Promise<void> {
+        steers.push(instruction);
+      },
+      async resolveApproval(): Promise<void> {
+        // Park-and-Resume: approvals resume via event_inbox + new Run reading progress.md
+      },
+      async cancel(): Promise<void> {
+        cancelled = true;
+      },
+    };
+  }
+}

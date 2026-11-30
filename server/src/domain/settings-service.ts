@@ -1,0 +1,395 @@
+import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
+import { calculateTieredCostUsd } from '../llm/usage-ledger.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import {
+  assertSafeProviderUrl,
+  resolveProviderEndpoint,
+  UniversalLlmClient,
+  type ChatCompletionMessage,
+  type LlmAuthMode,
+  type LlmCompletionResult,
+  type LlmProtocol,
+} from './llm-client.js';
+
+export interface StoredProviderProfile {
+  id: string;
+  name: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  apiKey: string;
+  authMode?: LlmAuthMode;
+  customHeaders?: Record<string, string>;
+  defaultModel: string;
+  models: string[];
+  enabled: boolean;
+}
+
+export interface PublicProviderProfile extends Omit<StoredProviderProfile, 'apiKey'> {
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+}
+
+export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
+
+export interface StoredTelegramSettings {
+  enabled: boolean;
+  botToken: string;
+  allowedUserId: string;
+  proxyUrl?: string;
+  apiBaseUrl?: string;
+  notifyBriefing: boolean;
+  notifyApproval: boolean;
+  notifyDelivery: boolean;
+}
+
+export interface PublicTelegramSettings extends Omit<StoredTelegramSettings, 'botToken'> {
+  hasBotToken: boolean;
+  botTokenMasked: string;
+}
+
+export interface StoredRuntimeSettings {
+  providers: StoredProviderProfile[];
+  activeChatProviderId: string;
+  chatModel: string;
+  activeRouterProviderId: string;
+  routerModel: string;
+  fallbackProviderId: string | null;
+  defaultExecutor: string;
+  approvalPolicy?: ApprovalPolicy;
+}
+
+export interface PublicRuntimeSettings {
+  provider: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  model: string;
+  routerModel: string;
+  defaultExecutor: string;
+  approvalPolicy: ApprovalPolicy;
+  providers: PublicProviderProfile[];
+  activeChatProviderId: string;
+  activeRouterProviderId: string;
+  fallbackProviderId: string | null;
+}
+
+export interface ProviderTestDraft {
+  providerId?: string;
+  protocol?: LlmProtocol;
+  baseUrl?: string;
+  apiKey?: string;
+  authMode?: LlmAuthMode;
+  customHeaders?: Record<string, string>;
+  model?: string;
+}
+
+const KV_KEY = 'settings.runtime.v2';
+const LEGACY_KV_KEY = 'settings.runtime';
+const TG_KV_KEY = 'settings.telegram.v1';
+
+function maskSecret(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '••••';
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+function toPublicProvider(p: StoredProviderProfile): PublicProviderProfile {
+  const { apiKey, ...rest } = p;
+  return { ...rest, hasApiKey: apiKey.trim().length > 0, apiKeyMasked: maskSecret(apiKey) };
+}
+
+export class SettingsService {
+  constructor(
+    private readonly ops: OpsRepository,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+  ) {}
+
+  getStored(): StoredRuntimeSettings {
+    const v2 = this.ops.getKv<StoredRuntimeSettings>(KV_KEY);
+    if (v2 && Array.isArray(v2.providers) && v2.providers.length > 0) {
+      return v2;
+    }
+    const legacy = this.ops.getKv<Record<string, string>>(LEGACY_KV_KEY) ?? {};
+    const defaultProv: StoredProviderProfile = {
+      id: 'default',
+      name: legacy.provider ?? 'Default Provider',
+      protocol: 'openai-chat',
+      baseUrl: legacy.baseUrl ?? this.env.PEGAS_LLM_BASE_URL ?? 'https://api.openai.com/v1',
+      apiKey: legacy.apiKey ?? this.env.PEGAS_LLM_API_KEY ?? '',
+      defaultModel: legacy.model ?? this.env.PEGAS_LLM_MODEL ?? 'gpt-4o-mini',
+      models: [legacy.model ?? this.env.PEGAS_LLM_MODEL ?? 'gpt-4o-mini'],
+      enabled: true,
+    };
+    return {
+      providers: [defaultProv],
+      activeChatProviderId: defaultProv.id,
+      chatModel: defaultProv.defaultModel,
+      activeRouterProviderId: defaultProv.id,
+      routerModel: legacy.routerModel ?? defaultProv.defaultModel,
+      fallbackProviderId: null,
+      defaultExecutor: legacy.defaultExecutor ?? 'builtin',
+      approvalPolicy: 'ask',
+    };
+  }
+
+  getActiveProvider(role: 'chat' | 'router' = 'chat'): { profile: StoredProviderProfile; model: string } {
+    const s = this.getStored();
+    const targetId = role === 'router' ? s.activeRouterProviderId : s.activeChatProviderId;
+    const found = s.providers.find((p) => p.id === targetId) ?? s.providers[0]!;
+    const model = (role === 'router' ? s.routerModel : s.chatModel) || found.defaultModel;
+    return { profile: found, model };
+  }
+
+  getPublic(): PublicRuntimeSettings {
+    const s = this.getStored();
+    const { profile, model } = this.getActiveProvider('chat');
+    return {
+      provider: profile.name,
+      protocol: profile.protocol,
+      baseUrl: profile.baseUrl,
+      hasApiKey: profile.apiKey.trim().length > 0,
+      apiKeyMasked: maskSecret(profile.apiKey),
+      model,
+      routerModel: s.routerModel,
+      defaultExecutor: s.defaultExecutor,
+      approvalPolicy: s.approvalPolicy ?? 'ask',
+      providers: s.providers.map(toPublicProvider),
+      activeChatProviderId: s.activeChatProviderId,
+      activeRouterProviderId: s.activeRouterProviderId,
+      fallbackProviderId: s.fallbackProviderId,
+    };
+  }
+
+  update(patch: {
+    provider?: string;
+    protocol?: LlmProtocol;
+    baseUrl?: string;
+    apiKey?: string;
+    authMode?: LlmAuthMode;
+    customHeaders?: Record<string, string>;
+    model?: string;
+    routerModel?: string;
+    defaultExecutor?: string;
+    approvalPolicy?: ApprovalPolicy;
+    providers?: Array<Partial<StoredProviderProfile> & { id: string }>;
+    activeChatProviderId?: string;
+    activeRouterProviderId?: string;
+    fallbackProviderId?: string | null;
+  }): PublicRuntimeSettings {
+    const cur = this.getStored();
+    let nextProviders = [...cur.providers];
+
+    if (Array.isArray(patch.providers) && patch.providers.length > 0) {
+      nextProviders = patch.providers.map((incoming) => {
+        const prev = cur.providers.find((x) => x.id === incoming.id);
+        const baseUrl = (incoming.baseUrl ?? prev?.baseUrl ?? 'https://api.openai.com/v1').trim();
+        assertSafeProviderUrl(baseUrl);
+        return {
+          id: incoming.id,
+          name: (incoming.name ?? prev?.name ?? incoming.id).trim(),
+          protocol: incoming.protocol ?? prev?.protocol ?? 'openai-chat',
+          baseUrl,
+          apiKey: incoming.apiKey !== undefined && incoming.apiKey.trim().length > 0 ? incoming.apiKey.trim() : (prev?.apiKey ?? ''),
+          authMode: incoming.authMode ?? prev?.authMode,
+          customHeaders: incoming.customHeaders ?? prev?.customHeaders,
+          defaultModel: (incoming.defaultModel ?? prev?.defaultModel ?? 'gpt-4o-mini').trim(),
+          models: incoming.models ?? prev?.models ?? [],
+          enabled: incoming.enabled ?? prev?.enabled ?? true,
+        };
+      });
+    } else if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.protocol !== undefined || patch.provider !== undefined || patch.model !== undefined) {
+      const activeIdx = Math.max(0, nextProviders.findIndex((p) => p.id === cur.activeChatProviderId));
+      const prev = nextProviders[activeIdx]!;
+      const nextUrl = (patch.baseUrl ?? prev.baseUrl).trim();
+      assertSafeProviderUrl(nextUrl);
+      nextProviders[activeIdx] = {
+        ...prev,
+        name: (patch.provider ?? prev.name).trim() || prev.name,
+        protocol: patch.protocol ?? prev.protocol,
+        baseUrl: nextUrl,
+        apiKey: patch.apiKey !== undefined && patch.apiKey.trim().length > 0 ? patch.apiKey.trim() : prev.apiKey,
+        authMode: patch.authMode ?? prev.authMode,
+        customHeaders: patch.customHeaders ?? prev.customHeaders,
+        defaultModel: (patch.model ?? prev.defaultModel).trim() || prev.defaultModel,
+      };
+    }
+
+    const activeChatId = patch.activeChatProviderId ?? cur.activeChatProviderId;
+    const activeChat = nextProviders.find((p) => p.id === activeChatId) ?? nextProviders[0]!;
+    const activeRouterId = patch.activeRouterProviderId ?? cur.activeRouterProviderId;
+    const activeRouter = nextProviders.find((p) => p.id === activeRouterId) ?? activeChat;
+
+    const next: StoredRuntimeSettings = {
+      providers: nextProviders,
+      activeChatProviderId: activeChat.id,
+      chatModel: (patch.model ?? cur.chatModel ?? activeChat.defaultModel).trim() || activeChat.defaultModel,
+      activeRouterProviderId: activeRouter.id,
+      routerModel: (patch.routerModel ?? cur.routerModel ?? activeRouter.defaultModel).trim() || activeRouter.defaultModel,
+      fallbackProviderId: patch.fallbackProviderId !== undefined ? patch.fallbackProviderId : cur.fallbackProviderId,
+      defaultExecutor: (patch.defaultExecutor ?? cur.defaultExecutor).trim() || cur.defaultExecutor,
+      approvalPolicy: patch.approvalPolicy ?? cur.approvalPolicy ?? 'ask',
+    };
+    this.ops.setKv(KV_KEY, next);
+    return this.getPublic();
+  }
+
+  createClientFromProfile(profile: StoredProviderProfile, modelOverride?: string): UniversalLlmClient {
+    return new UniversalLlmClient({
+      protocol: profile.protocol,
+      baseUrl: profile.baseUrl,
+      apiKey: profile.apiKey,
+      provider: profile.name,
+      model: modelOverride || profile.defaultModel,
+      authMode: profile.authMode,
+      customHeaders: profile.customHeaders,
+    });
+  }
+
+  createChatClient(): UniversalLlmClient {
+    const { profile, model } = this.getActiveProvider('chat');
+    return this.createClientFromProfile(profile, model);
+  }
+
+  createRouterClient(): UniversalLlmClient {
+    const { profile, model } = this.getActiveProvider('router');
+    return this.createClientFromProfile(profile, model);
+  }
+
+  async completeChatWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {
+    const s = this.getStored();
+    const primary = this.getActiveProvider('chat');
+    const redactor = new SessionPrivacyRedactor();
+    const safeMessages = messages.map((m) => ({ ...m, content: redactor.redact(m.content) }));
+    const enrich = (res: LlmCompletionResult): LlmCompletionResult => {
+      const restoredContent = redactor.restore(res.content);
+      if (res.estimatedCostUsd > 0) return { ...res, content: restoredContent };
+      const calc = calculateTieredCostUsd({
+        model: res.model,
+        uncachedInputTokens: Math.max(0, res.inputTokens - res.cacheReadTokens),
+        outputTokens: res.outputTokens,
+        cacheReadTokens: res.cacheReadTokens,
+      });
+      return { ...res, content: restoredContent, estimatedCostUsd: calc ?? 0 };
+    };
+    try {
+      return enrich(await this.createClientFromProfile(primary.profile, primary.model).completeText(safeMessages));
+    } catch (primaryErr) {
+      if (s.fallbackProviderId && s.fallbackProviderId !== primary.profile.id) {
+        const fb = s.providers.find((p) => p.id === s.fallbackProviderId && p.enabled);
+        if (fb) {
+          return enrich(await this.createClientFromProfile(fb, fb.defaultModel).completeText(safeMessages));
+        }
+      }
+      throw primaryErr;
+    }
+  }
+
+  #resolveDraft(draft?: ProviderTestDraft): { profile: StoredProviderProfile; model: string } {
+    const s = this.getStored();
+    const base = (draft?.providerId ? s.providers.find((p) => p.id === draft.providerId) : null) ?? this.getActiveProvider('chat').profile;
+    const profile: StoredProviderProfile = {
+      ...base,
+      protocol: draft?.protocol ?? base.protocol,
+      baseUrl: (draft?.baseUrl ?? base.baseUrl).trim(),
+      apiKey: draft?.apiKey && draft.apiKey.trim().length > 0 ? draft.apiKey.trim() : base.apiKey,
+      authMode: draft?.authMode ?? base.authMode,
+      customHeaders: draft?.customHeaders ?? base.customHeaders,
+    };
+    const model = (draft?.model ?? s.chatModel ?? profile.defaultModel).trim() || profile.defaultModel;
+    return { profile, model };
+  }
+
+  async testConnection(draft?: ProviderTestDraft): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    protocol: LlmProtocol;
+    resolvedUrl: string;
+    model: string;
+    reply?: string;
+    error?: string;
+  }> {
+    const t0 = Date.now();
+    const { profile, model } = this.#resolveDraft(draft);
+    let resolvedUrl = profile.baseUrl;
+    try {
+      resolvedUrl = resolveProviderEndpoint(profile.protocol, profile.baseUrl, model);
+      const client = this.createClientFromProfile(profile, model);
+      const res = await client.completeText([
+        { role: 'system', content: 'Reply concisely with OK.' },
+        { role: 'user', content: 'Ping' },
+      ]);
+      return { ok: true, latencyMs: Date.now() - t0, protocol: profile.protocol, resolvedUrl, model: res.model, reply: res.content.slice(0, 120) };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        protocol: profile.protocol,
+        resolvedUrl,
+        model,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async fetchModels(draft?: ProviderTestDraft): Promise<{ ok: boolean; models: string[]; resolvedUrl: string; error?: string }> {
+    const { profile, model } = this.#resolveDraft(draft);
+    try {
+      const client = this.createClientFromProfile(profile, model);
+      const res = await client.listModels();
+      return { ok: true, models: res.models, resolvedUrl: res.resolvedUrl };
+    } catch (err) {
+      return { ok: false, models: [], resolvedUrl: profile.baseUrl, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  getTelegramStored(): StoredTelegramSettings {
+    const saved = this.ops.getKv<StoredTelegramSettings>(TG_KV_KEY);
+    if (saved) {
+      return {
+        ...saved,
+        proxyUrl: saved.proxyUrl ?? (this.env.PEGAS_TELEGRAM_PROXY ?? '').trim(),
+        apiBaseUrl: saved.apiBaseUrl ?? '',
+      };
+    }
+    const envToken = (this.env.PEGAS_TELEGRAM_BOT_TOKEN ?? '').trim();
+    const envChat = (this.env.PEGAS_TELEGRAM_ALLOWED_USER_ID ?? '').trim();
+    return {
+      enabled: Boolean(envToken && envChat),
+      botToken: envToken,
+      allowedUserId: envChat,
+      proxyUrl: (this.env.PEGAS_TELEGRAM_PROXY ?? '').trim(),
+      apiBaseUrl: '',
+      notifyBriefing: true,
+      notifyApproval: true,
+      notifyDelivery: true,
+    };
+  }
+
+  getTelegramPublic(): PublicTelegramSettings {
+    const s = this.getTelegramStored();
+    const { botToken, ...rest } = s;
+    return {
+      ...rest,
+      hasBotToken: botToken.trim().length > 0,
+      botTokenMasked: maskSecret(botToken),
+    };
+  }
+
+  updateTelegram(patch: Partial<StoredTelegramSettings>): PublicTelegramSettings {
+    const cur = this.getTelegramStored();
+    const next: StoredTelegramSettings = {
+      enabled: patch.enabled ?? cur.enabled,
+      botToken: patch.botToken !== undefined && patch.botToken.trim().length > 0 ? patch.botToken.trim() : cur.botToken,
+      allowedUserId: patch.allowedUserId !== undefined ? patch.allowedUserId.trim() : cur.allowedUserId,
+      proxyUrl: patch.proxyUrl !== undefined ? patch.proxyUrl.trim() : (cur.proxyUrl ?? ''),
+      apiBaseUrl: patch.apiBaseUrl !== undefined ? patch.apiBaseUrl.trim() : (cur.apiBaseUrl ?? ''),
+      notifyBriefing: patch.notifyBriefing ?? cur.notifyBriefing,
+      notifyApproval: patch.notifyApproval ?? cur.notifyApproval,
+      notifyDelivery: patch.notifyDelivery ?? cur.notifyDelivery,
+    };
+    this.ops.setKv(TG_KV_KEY, next);
+    return this.getTelegramPublic();
+  }
+}

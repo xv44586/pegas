@@ -1,0 +1,208 @@
+import { randomUUID } from 'node:crypto';
+import { loadConfig } from './config.js';
+import { createApiServer } from './api/server.js';
+import { SseHub } from './api/sse-hub.js';
+import { LocalBridgeServer } from './bridge/local-bridge.js';
+import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
+import { BriefingService } from './domain/briefing-service.js';
+import { ContextAssembler } from './domain/context-assembler.js';
+import { MemoryService } from './domain/memory-service.js';
+import { PrivacyMasker } from './domain/privacy-masker.js';
+import { RoleProfileLoader } from './domain/profile-loader.js';
+import { SearchAndUsageService } from './domain/search-and-usage.js';
+import { SettingsService } from './domain/settings-service.js';
+import { BuiltinAgentAdapter } from './executor/adapters/builtin-agent-adapter.js';
+import { createClaudeCodeAdapter } from './executor/adapters/claude-code-adapter.js';
+import { createCodexAdapter } from './executor/adapters/codex-adapter.js';
+import { createDshAdapter } from './executor/adapters/dsh-adapter.js';
+import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
+import { createPiAdapter } from './executor/adapters/pi-adapter.js';
+import { SleepGuard } from './executor/caffeinate.js';
+import { PortAllocator } from './executor/port-allocator.js';
+import { ExecutorRegistry } from './executor/registry.js';
+import { RunManager } from './executor/run-manager.js';
+import { WorktreeManager } from './executor/worktree-manager.js';
+import { LocalMcpHub } from './mcp/mcp-hub.js';
+import { SingleProcessScheduler } from './scheduler/scheduler.js';
+import { TransactionManager } from './storage/db.js';
+import { DeskRunner } from './domain/desk-runner.js';
+import { DeskWatcher } from './domain/desk-watcher.js';
+import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
+import { DeskRepository } from './storage/repositories/desk-repo.js';
+import { MemoryRepository } from './storage/repositories/memory-repo.js';
+import { OpsRepository } from './storage/repositories/ops-repo.js';
+import { ProjectRepository } from './storage/repositories/project-repo.js';
+import { TaskRepository } from './storage/repositories/task-repo.js';
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const tx = new TransactionManager(config.dbPath);
+  const masker = new PrivacyMasker();
+  const projects = new ProjectRepository(tx);
+  const tasks = new TaskRepository(tx, masker);
+  const memories = new MemoryRepository(tx);
+  const ops = new OpsRepository(tx);
+  const alwaysOn = new AlwaysOnRepository(tx);
+  const profiles = new RoleProfileLoader(config.homeDir);
+  const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
+  const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
+  const settings = new SettingsService(ops);
+  const briefing = new BriefingService(projects, tasks, memories, ops);
+  const searchAndUsage = new SearchAndUsageService(tx);
+  const sse = new SseHub();
+  const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
+  mcpHub.buildCapabilityInstructions();
+
+  for (const zombie of tasks.listZombieRuns()) {
+    if (zombie.pgid && zombie.pgid !== process.pid) {
+      try {
+        process.kill(-zombie.pgid, 'SIGTERM');
+      } catch {
+        // Already exited
+      }
+    }
+    tasks.markRunFailed(zombie.id, 'Interrupted by server restart or sleep; ready to retry.');
+  }
+
+  const executors = new ExecutorRegistry();
+  executors.register(new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn));
+  executors.register(new MockExecutorAdapter());
+  executors.register(createDshAdapter());
+  executors.register(createPiAdapter());
+  executors.register(createClaudeCodeAdapter());
+  executors.register(createCodexAdapter());
+
+  let tgBot: TelegramBotChannel | null = null;
+  const reloadTelegramBot = () => {
+    if (tgBot) {
+      tgBot.stop();
+      tgBot = null;
+    }
+    const tgCfg = settings.getTelegramStored();
+    const chatId = Number(tgCfg.allowedUserId || '0');
+    if (tgCfg.enabled && tgCfg.botToken && chatId > 0) {
+      tgBot = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 }, { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl });
+      tgBot.startPolling(async (update) => {
+        const text = update.message?.text?.trim() ?? update.message?.caption?.trim();
+        if (text && tgBot) {
+          alwaysOn.enqueueInbox({
+            sourceChannel: 'telegram',
+            eventType: 'user_message',
+            batchKey: `tg:${chatId}`,
+            dedupeKey: `tg:${update.update_id}`,
+            payload: { kind: 'user_message', text, mode: 'auto', attachments: [] },
+          });
+          await tgBot.sendText(`已收到指令：${text.slice(0, 120)}（可在 Web 控制台查看实时执行进度）`).catch(() => undefined);
+        }
+      });
+      console.log('[pegas-v2] Telegram channel active (long-polling started).');
+    }
+  };
+  reloadTelegramBot();
+
+  const ports = new PortAllocator();
+  const worktrees = new WorktreeManager(config.worktreesDir);
+  const sleepGuard = new SleepGuard();
+  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
+  await bridge.start();
+
+  const runManager = new RunManager(
+    config, projects, tasks, ops, executors, sse, contextAssembler, ports, worktrees, sleepGuard, settings,
+    (kind, text) => {
+      const tgCfg = settings.getTelegramStored();
+      if (!tgBot || !tgCfg.enabled) return;
+      if (kind === 'approval' && tgCfg.notifyApproval) void tgBot.sendText(text, { urgent: true }).catch(() => undefined);
+      if (kind === 'delivery' && tgCfg.notifyDelivery) void tgBot.sendText(text).catch(() => undefined);
+    },
+    alwaysOn, profiles, bridge,
+  );
+
+  const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
+    onInboxBatch: async (batch) => {
+      for (const ev of batch) {
+        if (ev.payload.kind === 'timer_fired' || ev.payload.kind === 'user_message') {
+          const prompt = ev.payload.kind === 'timer_fired'
+            ? (ev.payload.prompt || 'Follow-up timer triggered')
+            : ev.payload.text.trim();
+          if (!prompt) continue;
+          const taskId = `task-${randomUUID().slice(0, 8)}`;
+          const runId = `run-${randomUUID().slice(0, 8)}`;
+          const now = new Date().toISOString();
+          const execId = settings.getStored().defaultExecutor || 'builtin';
+          const isTimer = ev.payload.kind === 'timer_fired';
+          if (!isTimer) {
+            const evId = `ev-${randomUUID().slice(0, 8)}`;
+            tasks.insertTimelineEvent({
+              id: evId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
+              externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
+              steerConsumedByRunId: null, metadata: { inboxId: ev.id }, createdAt: now,
+            });
+            sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
+          }
+          const taskRec = {
+            id: taskId, projectId: null,
+            title: isTimer ? `[跟进] ${prompt.slice(0, 48)}` : prompt.slice(0, 60),
+            intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
+            workerProfile: isTimer ? 'life_ops' : 'general', executionMode: 'standard' as const, executorId: execId,
+            status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+            activeRunId: runId, createdAt: now, updatedAt: now,
+          };
+          tasks.insertTask(taskRec);
+          sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
+          void runManager.startRun(taskRec, runId);
+        }
+      }
+    },
+    onOutboxDeliver: async (msg) => {
+      const tgCfg = settings.getTelegramStored();
+      if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgBot && tgCfg.enabled) {
+        const allowApproval = msg.kind === 'approval_request' && tgCfg.notifyApproval;
+        const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
+        const allowOther = msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
+        if (allowApproval || allowDelivery || allowOther) {
+          await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
+          return { externalId: `tg-${Date.now()}` };
+        }
+      }
+      return { externalId: `web-${Date.now()}` };
+    },
+  });
+  alwaysOnRuntime.start();
+
+  const scheduler = new SingleProcessScheduler(ops, briefing, async (report) => {
+    sse.broadcast({ type: 'heartbeat', at: report.generatedAt });
+    const tgCfg = settings.getTelegramStored();
+    if (tgBot && tgCfg.enabled && tgCfg.notifyBriefing) {
+      await tgBot.sendText(`Pegas 每日简报 (${report.generatedAt.slice(0, 10)})：进行中 ${report.runningCount} · 等待我 ${report.waitingCount} · 昨日费用 $${report.yesterdaySpendUsd.toFixed(4)}`).catch(() => undefined);
+    }
+  }, alwaysOn);
+  scheduler.start();
+
+  const deskRepo = new DeskRepository(tx);
+  const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub);
+  const deskWatcher = new DeskWatcher(deskRepo, async (ev) => { await deskRunner.runPatrol(ev); });
+  deskWatcher.start();
+
+  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });
+  await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
+
+  const shutdown = async () => {
+    deskWatcher.stop();
+    alwaysOnRuntime.stop();
+    scheduler.stop();
+    tgBot?.stop();
+    server.close();
+    await bridge.close();
+    tx.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+main().catch((err) => {
+  console.error('[pegas-v2] fatal startup error:', err);
+  process.exit(1);
+});

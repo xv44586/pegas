@@ -1,0 +1,222 @@
+import type { MemoryItem, Project, Run, Task, TimelineEvent } from '@pegas/contracts';
+
+const TOKEN_KEY = 'pegas_api_token';
+
+export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini';
+export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
+export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
+
+export interface UploadedAttachment {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface PublicTelegramSettings {
+  enabled: boolean;
+  hasBotToken: boolean;
+  botTokenMasked: string;
+  allowedUserId: string;
+  proxyUrl?: string;
+  apiBaseUrl?: string;
+  notifyBriefing: boolean;
+  notifyApproval: boolean;
+  notifyDelivery: boolean;
+}
+
+export interface PublicProviderProfile {
+  id: string;
+  name: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  authMode?: LlmAuthMode;
+  customHeaders?: Record<string, string>;
+  defaultModel: string;
+  models: string[];
+  enabled: boolean;
+}
+
+export interface PublicRuntimeSettings {
+  provider: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  model: string;
+  routerModel: string;
+  defaultExecutor: string;
+  approvalPolicy: ApprovalPolicy;
+  providers: PublicProviderProfile[];
+  activeChatProviderId: string;
+  activeRouterProviderId: string;
+  fallbackProviderId: string | null;
+}
+
+export interface ProviderTestDraft {
+  providerId?: string;
+  protocol?: LlmProtocol;
+  baseUrl?: string;
+  apiKey?: string;
+  authMode?: LlmAuthMode;
+  customHeaders?: Record<string, string>;
+  model?: string;
+}
+
+export interface ExecutorHealthItem {
+  id: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface PendingApprovalItem {
+  id: string;
+  taskId: string;
+  actionKind: string;
+  summary: string;
+  payloadPreview: string;
+}
+
+export interface UsageBreakdownRow {
+  key: string;
+  label: string;
+  projectName: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface TaskDetailPayload {
+  task: Task;
+  runs: Run[];
+  events: TimelineEvent[];
+  artifacts: Array<{ id: string; kind: string; title: string; filePath: string; mimeType: string; createdAt: string }>;
+  audit: Array<{ id: number; runId: string; entryType: string; summary: string; createdAt: string }>;
+  contextSnapshot?: {
+    userPreferences?: string;
+    projectSummary?: string | null;
+    nativeInstructionHints?: string[];
+    taskBrief?: string;
+    sections?: { systemPrompt: string; manualAndPinned: string; toolsAndMcp: string; taskAndHistory: string };
+    tokenBreakdown?: { systemPrompt?: number; manualAndPinned?: number; toolsAndMcp?: number; taskAndHistory?: number; toolResults?: number; userPreferences: number; projectSummary: number; taskBrief: number; upstreamDeliveries: number; total: number; windowSize?: number; compactAtTokens?: number; source?: 'counted' | 'estimated' };
+  } | null;
+}
+
+export interface PegasDesktopBridge {
+  isDesktop?: boolean;
+  platform?: string;
+  apiBaseUrl?: string;
+  apiToken?: string;
+  notify?: (title: string, body: string) => void;
+  onSystemResume?: (cb: () => void) => void;
+}
+
+export function getDesktopBridge(): PegasDesktopBridge | undefined {
+  return typeof window !== 'undefined' ? (window as unknown as { pegasDesktop?: PegasDesktopBridge }).pegasDesktop : undefined;
+}
+
+export function getApiBaseUrl(): string {
+  return (getDesktopBridge()?.apiBaseUrl ?? '').replace(/\/+$/, '');
+}
+
+export function getApiToken(): string {
+  return getDesktopBridge()?.apiToken || localStorage.getItem(TOKEN_KEY) || (import.meta.env.VITE_PEGAS_API_TOKEN as string | undefined) || '';
+}
+
+export function setApiToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token.trim());
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getApiToken();
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+    ...init,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error(`读取文件失败: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const pegasApi = {
+  healthz: () => apiFetch<{ ok: boolean; schemaVersion: number; executorHealthy: boolean; draining: boolean }>('/healthz'),
+  getSettings: () => apiFetch<{ settings: PublicRuntimeSettings; executors: ExecutorHealthItem[] }>('/v1/settings'),
+  updateSettings: (patch: Record<string, unknown>) =>
+    apiFetch<{ settings: PublicRuntimeSettings }>('/v1/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  getTelegramSettings: () => apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram'),
+  updateTelegramSettings: (patch: Record<string, unknown>) =>
+    apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram', { method: 'PUT', body: JSON.stringify(patch) }),
+  testTelegramSettings: (draft?: { botToken?: string; allowedUserId?: string; proxyUrl?: string; apiBaseUrl?: string }) =>
+    apiFetch<{ ok: boolean; detail: string }>('/v1/settings/telegram/test', { method: 'POST', body: JSON.stringify(draft ?? {}) }),
+  uploadAttachment: async (file: File): Promise<{ attachment: UploadedAttachment }> => {
+    const base64 = await readFileAsBase64(file);
+    return apiFetch<{ attachment: UploadedAttachment }>('/v1/uploads', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, mimeType: file.type || 'application/octet-stream', base64 }),
+    });
+  },
+  testLlm: (draft?: ProviderTestDraft) =>
+    apiFetch<{ ok: boolean; latencyMs: number; protocol: LlmProtocol; resolvedUrl: string; model: string; reply?: string; error?: string }>(
+      '/v1/settings/test-llm',
+      { method: 'POST', body: JSON.stringify(draft ?? {}) },
+    ),
+  fetchModels: (draft?: ProviderTestDraft) =>
+    apiFetch<{ ok: boolean; models: string[]; resolvedUrl: string; error?: string }>(
+      '/v1/settings/fetch-models',
+      { method: 'POST', body: JSON.stringify(draft ?? {}) },
+    ),
+  listTimeline: () => apiFetch<{ events: TimelineEvent[] }>('/v1/timeline'),
+  sendMessage: (text: string, mode: 'auto' | 'chat' | 'task' = 'auto', attachments?: UploadedAttachment[]) =>
+    apiFetch<{ route: 'chat' | 'task'; reply: string | null; task: Task | null }>('/v1/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text, mode, attachments: attachments ?? [] }),
+    }),
+  listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
+  upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
+  archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
+  listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
+  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
+  steerTask: (id: string, instruction: string) => apiFetch<{ ok: boolean; steered: boolean }>(`/v1/tasks/${id}/steer`, { method: 'POST', body: JSON.stringify({ instruction }) }),
+  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
+  reopenTask: (id: string, instruction?: string, executorId?: string) => apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, { method: 'POST', body: JSON.stringify({ instruction, executorId }) }),
+  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
+  listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
+  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string) =>
+    apiFetch<{ ok?: boolean }>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
+  listMemories: (projectId?: string) => apiFetch<{ items: MemoryItem[] }>(projectId ? `/v1/memories?projectId=${encodeURIComponent(projectId)}` : '/v1/memories'),
+  addMemory: (content: string, scope: 'user' | 'project' = 'user', projectId?: string) =>
+    apiFetch<{ item: MemoryItem }>('/v1/memories', { method: 'POST', body: JSON.stringify({ content, scope, projectId }) }),
+  deleteMemory: (id: string) => apiFetch<{ ok: boolean }>(`/v1/memories/${id}`, { method: 'DELETE' }),
+  getLiveReport: () => apiFetch<{ generatedAt: string; activeCount: number; pendingApprovalCount: number; activeTasks: Task[]; recentTasks: Task[]; pendingApprovals: PendingApprovalItem[] }>('/v1/report'),
+  getBriefing: () => apiFetch<{ briefing: { generatedAt: string; yesterdaySpendUsd: number; waitingCount: number; runningCount: number; byProject: Array<{ project: Project; running: Task[]; waiting: Task[]; completedRecent: Task[] }> } }>('/v1/briefing'),
+  getUsage: (days: number, dim: 'project' | 'model' | 'source' | 'executor') =>
+    apiFetch<{ rows: UsageBreakdownRow[] }>(`/v1/usage?days=${days}&dim=${dim}`),
+  search: (q: string) => apiFetch<{ hits: Array<{ kind: string; id: string; snippet: string }> }>(`/v1/search?q=${encodeURIComponent(q)}`),
+  listCapabilities: () => apiFetch<{ items: Array<{ name: string; status: string; path: string | null }> }>('/v1/capabilities'),
+  listDesks: () => apiFetch<{ desks: Array<Record<string, unknown>> }>('/v1/desks'),
+  createDesk: (input: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>('/v1/desks', { method: 'POST', body: JSON.stringify(input) }),
+  updateDesk: (id: string, patch: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>(`/v1/desks/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
+  deleteDesk: (id: string) => apiFetch<{ ok: boolean }>(`/v1/desks/${id}`, { method: 'DELETE' }),
+  triggerDesk: (id: string, force = true) => apiFetch<{ ok: boolean; triggered: number; reason?: string }>(`/v1/desks/${id}/trigger`, { method: 'POST', body: JSON.stringify({ force }) }),
+  promoteDesk: (id: string, subdir: string) => apiFetch<{ task: Task }>(`/v1/desks/${id}/promote`, { method: 'POST', body: JSON.stringify({ subdir }) }),
+};

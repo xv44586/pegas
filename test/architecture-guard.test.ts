@@ -1,0 +1,57 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { checkBudget } from '../server/src/domain/budget-guard.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+
+function walk(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) out.push(...walk(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
+  it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
+    const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
+    for (const file of files) {
+      const lineCount = readFileSync(file, 'utf-8').split('\n').length;
+      expect(lineCount, `${file} exceeds 500-line redline`).toBeLessThanOrEqual(500);
+    }
+  });
+
+  it('enforces zero concrete executor leakage in contracts, domain, and adapter interface', () => {
+    const guarded = [
+      ...walk('packages/contracts/src'),
+      ...walk('server/src/domain'),
+      'server/src/executor/adapter.ts',
+    ];
+    for (const file of guarded) {
+      const content = readFileSync(file, 'utf-8').toLowerCase();
+      expect(content.includes('dsh'), `dsh leaked into ${file}`).toBe(false);
+      expect(content.includes('claude_code'), `claude_code leaked into ${file}`).toBe(false);
+    }
+  });
+
+  it('forbids raw BEGIN IMMEDIATE outside TransactionManager', () => {
+    const files = walk('server/src').filter((f) => f.endsWith('.ts') && !f.endsWith('storage/db.ts'));
+    for (const file of files) {
+      expect(readFileSync(file, 'utf-8').includes('BEGIN IMMEDIATE'), `Raw transaction in ${file}`).toBe(false);
+    }
+  });
+
+  it('masks all sensitive credential classes and triggers budget circuit breakers', () => {
+    const masker = new PrivacyMasker();
+    expect(masker.mask('AWS AKIAIOSFODNN7EXAMPLE')).toContain('[REDACTED_AWS_KEY]');
+    expect(masker.mask('postgres://admin:supersecret@db.local/app')).toContain('[REDACTED_CREDENTIALS]');
+    expect(masker.mask('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijk')).toContain('[REDACTED_JWT]');
+
+    expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 1.5, runToolSteps: 5, dailyUsd: 1 }).ok).toBe(false);
+    expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.5, runToolSteps: 30, dailyUsd: 1 }).ok).toBe(false);
+    expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.5, runToolSteps: 5, dailyUsd: 5.1 }).ok).toBe(false);
+    expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.2, runToolSteps: 3, dailyUsd: 0.4 }).ok).toBe(true);
+  });
+});

@@ -1,0 +1,133 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
+import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
+
+export interface TelegramQuietHours {
+  startHour: number; // e.g. 23
+  endHour: number;   // e.g. 8
+}
+
+export function isInQuietHours(hour: number, quiet: TelegramQuietHours | null): boolean {
+  if (!quiet) return false;
+  if (quiet.startHour > quiet.endHour) {
+    return hour >= quiet.startHour || hour < quiet.endHour;
+  }
+  return hour >= quiet.startHour && hour < quiet.endHour;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    message_id: number;
+    chat: { id: number };
+    text?: string;
+    caption?: string;
+    reply_to_message?: { message_id: number };
+    voice?: { file_id: string; mime_type?: string };
+    photo?: Array<{ file_id: string }>;
+    document?: { file_id: string; file_name?: string; mime_type?: string };
+  };
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: { chat: { id: number }; message_id: number };
+  };
+}
+
+export class TelegramBotChannel {
+  readonly #apiOrigin: string;
+  readonly #apiBase: string;
+  readonly #proxyUrl: string;
+  #running = false;
+
+  constructor(
+    private readonly botToken: string,
+    private readonly allowedChatId: number,
+    private readonly ops: OpsRepository,
+    private readonly inboxFilesDir: string,
+    private readonly quietHours: TelegramQuietHours | null = { startHour: 23, endHour: 8 },
+    netOpts?: { proxyUrl?: string; apiBaseUrl?: string },
+  ) {
+    this.#apiOrigin = resolveTelegramApiOrigin(netOpts?.apiBaseUrl);
+    this.#apiBase = `${this.#apiOrigin}/bot${botToken}`;
+    this.#proxyUrl = (netOpts?.proxyUrl ?? '').trim();
+  }
+
+  async sendText(text: string, opts?: { urgent?: boolean; inlineButtons?: Array<Array<{ text: string; callback_data: string }>> }): Promise<number> {
+    const silent = !opts?.urgent && isInQuietHours(new Date().getHours(), this.quietHours);
+    const { data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
+      method: 'POST',
+      proxyUrl: this.#proxyUrl,
+      body: {
+        chat_id: this.allowedChatId,
+        text,
+        disable_notification: silent,
+        reply_markup: opts?.inlineButtons ? { inline_keyboard: opts.inlineButtons } : undefined,
+      },
+    });
+    return Number((data.result as { message_id?: number } | undefined)?.message_id ?? 0);
+  }
+
+  // Rich delivery: sends screenshots & single-file HTML/MD reports directly into chat (no localhost dead links)
+  async sendArtifactFile(filePath: string, caption: string, kind: 'photo' | 'document', urgent = false): Promise<void> {
+    const endpoint = kind === 'photo' ? 'sendPhoto' : 'sendDocument';
+    const field = kind === 'photo' ? 'photo' : 'document';
+    const form = new FormData();
+    form.append('chat_id', String(this.allowedChatId));
+    form.append('caption', caption.slice(0, 1000));
+    form.append('disable_notification', String(!urgent && isInQuietHours(new Date().getHours(), this.quietHours)));
+    form.append(field, new Blob([readFileSync(filePath)]), basename(filePath));
+    await fetch(`${this.#apiBase}/${endpoint}`, { method: 'POST', body: form });
+  }
+
+  async downloadFile(fileId: string, eventId: string, fallbackName: string): Promise<string> {
+    const infoRes = await fetch(`${this.#apiBase}/getFile?file_id=${encodeURIComponent(fileId)}`);
+    const info = (await infoRes.json()) as { result?: { file_path?: string } };
+    const remotePath = info.result?.file_path;
+    if (!remotePath) throw new Error('Telegram getFile returned no file_path');
+    const fileRes = await fetch(`https://api.telegram.org/file/bot${this.botToken}/${remotePath}`);
+    const buf = Buffer.from(await fileRes.arrayBuffer());
+    const dir = join(this.inboxFilesDir, eventId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const localPath = join(dir, basename(remotePath) || fallbackName);
+    writeFileSync(localPath, buf, { mode: 0o600 });
+    return localPath;
+  }
+
+  async pollOnce(onUpdate: (update: TelegramUpdate) => Promise<void>): Promise<number> {
+    const lastId = this.ops.getKv<number>('telegram_last_update_id') ?? 0;
+    const { ok, data } = await telegramJsonRequest(`${this.#apiBase}/getUpdates?offset=${lastId + 1}&timeout=20`, {
+      proxyUrl: this.#proxyUrl,
+      timeoutMs: 28_000,
+    });
+    if (!ok) return 0;
+    const updates = (data.result as TelegramUpdate[] | undefined) ?? [];
+    for (const u of updates) {
+      const chatId = u.message?.chat.id ?? u.callback_query?.message?.chat.id;
+      if (chatId === this.allowedChatId) {
+        await onUpdate(u);
+      }
+      this.ops.setKv('telegram_last_update_id', u.update_id);
+    }
+    return updates.length;
+  }
+
+  startPolling(onUpdate: (update: TelegramUpdate) => Promise<void>): void {
+    this.#running = true;
+    const loop = async () => {
+      while (this.#running) {
+        try {
+          await this.pollOnce(onUpdate);
+        } catch {
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+    };
+    void loop();
+  }
+
+  stop(): void {
+    this.#running = false;
+  }
+}

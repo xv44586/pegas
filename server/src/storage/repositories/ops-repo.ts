@@ -1,0 +1,194 @@
+import type { ApprovalActionKind } from '@pegas/contracts';
+import type { TransactionManager } from '../db.js';
+
+export interface ApprovalRecord {
+  id: string;
+  taskId: string;
+  runId: string;
+  actionKind: ApprovalActionKind;
+  summary: string;
+  payloadPreview: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  resolutionNote: string | null;
+  consumedByRunId: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+export interface UsageInsert {
+  source: 'router' | 'chat' | 'executor' | 'briefing' | 'memory' | 'asr';
+  projectId: string | null;
+  taskId: string | null;
+  runId: string | null;
+  executorId: string | null;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface CapabilityOrConnection {
+  id: string;
+  entryKind: 'connection' | 'capability';
+  name: string;
+  status: 'active' | 'disabled' | 'needs_auth';
+  configJson: string;
+  installPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export class OpsRepository {
+  constructor(private readonly tx: TransactionManager) {}
+
+  getKv<T>(key: string): T | null {
+    const row = this.tx.db.prepare('SELECT value_json FROM kv_state WHERE key = ?').get(key) as { value_json: string } | undefined;
+    return row ? (JSON.parse(row.value_json) as T) : null;
+  }
+
+  setKv(key: string, value: unknown): void {
+    this.tx.db
+      .prepare('INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at')
+      .run(key, JSON.stringify(value), new Date().toISOString());
+  }
+
+  createApproval(rec: Omit<ApprovalRecord, 'resolutionNote' | 'consumedByRunId' | 'resolvedAt'>): void {
+    this.tx.db
+      .prepare(`
+        INSERT INTO approvals (id, task_id, run_id, action_kind, summary, payload_preview, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(rec.id, rec.taskId, rec.runId, rec.actionKind, rec.summary, rec.payloadPreview, rec.status, rec.createdAt);
+  }
+
+  resolveApproval(id: string, status: 'approved' | 'rejected', note: string | null): ApprovalRecord | null {
+    const now = new Date().toISOString();
+    return this.tx.run(() => {
+      const existing = this.tx.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      if (!existing || existing.status !== 'pending') return null;
+      this.tx.db
+        .prepare('UPDATE approvals SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?')
+        .run(status, note, now, id);
+      return {
+        id: String(existing.id),
+        taskId: String(existing.task_id),
+        runId: String(existing.run_id),
+        actionKind: String(existing.action_kind) as ApprovalActionKind,
+        summary: String(existing.summary),
+        payloadPreview: String(existing.payload_preview),
+        status,
+        resolutionNote: note,
+        consumedByRunId: null,
+        resolvedAt: now,
+        createdAt: String(existing.created_at),
+      };
+    });
+  }
+
+  listPendingApprovals(): ApprovalRecord[] {
+    const rows = this.tx.db
+      .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      taskId: String(r.task_id),
+      runId: String(r.run_id),
+      actionKind: String(r.action_kind) as ApprovalActionKind,
+      summary: String(r.summary),
+      payloadPreview: String(r.payload_preview),
+      status: String(r.status) as ApprovalRecord['status'],
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      consumedByRunId: r.consumed_by_run_id ? String(r.consumed_by_run_id) : null,
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  recordUsage(u: UsageInsert): void {
+    this.tx.db
+      .prepare(`
+        INSERT INTO usage_records (
+          source, project_id, task_id, run_id, executor_id, provider, model,
+          input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        u.source, u.projectId, u.taskId, u.runId, u.executorId, u.provider, u.model,
+        u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.estimatedCostUsd,
+        new Date().toISOString(),
+      );
+  }
+
+  dailySpendUsd(sinceIso: string): number {
+    const row = this.tx.db
+      .prepare('SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?')
+      .get(sinceIso) as { total: number };
+    return Number(row?.total ?? 0);
+  }
+
+  upsertCapability(item: CapabilityOrConnection): void {
+    this.tx.db
+      .prepare(`
+        INSERT INTO connections_and_capabilities (id, entry_kind, name, status, config_json, install_path, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          config_json = excluded.config_json,
+          install_path = excluded.install_path,
+          updated_at = excluded.updated_at
+      `)
+      .run(item.id, item.entryKind, item.name, item.status, item.configJson, item.installPath, item.createdAt, item.updatedAt);
+  }
+
+  listCapabilities(kind?: 'connection' | 'capability'): CapabilityOrConnection[] {
+    const rows = kind
+      ? (this.tx.db.prepare('SELECT * FROM connections_and_capabilities WHERE entry_kind = ? ORDER BY name').all(kind) as Array<Record<string, unknown>>)
+      : (this.tx.db.prepare('SELECT * FROM connections_and_capabilities ORDER BY entry_kind, name').all() as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      id: String(r.id),
+      entryKind: String(r.entry_kind) as 'connection' | 'capability',
+      name: String(r.name),
+      status: String(r.status) as CapabilityOrConnection['status'],
+      configJson: String(r.config_json ?? '{}'),
+      installPath: r.install_path ? String(r.install_path) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  appendAudit(entry: { taskId: string | null; runId: string; entryType: string; summary: string; detail: unknown }): void {
+    this.tx.db
+      .prepare('INSERT INTO run_audit_entries (task_id, run_id, entry_type, summary, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(entry.taskId, entry.runId, entry.entryType, entry.summary, JSON.stringify(entry.detail), new Date().toISOString());
+  }
+
+  listDueSchedules(nowIso: string): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; payloadJson: string }> {
+    const rows = this.tx.db
+      .prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT 20')
+      .all(nowIso) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : null,
+      kind: String(r.kind),
+      title: String(r.title),
+      cronOrRunAt: String(r.cron_or_run_at),
+      nextRunAt: String(r.next_run_at ?? ''),
+      payloadJson: String(r.payload_json ?? '{}'),
+    }));
+  }
+
+  markScheduleRun(id: string, nowIso: string, nextRunIso: string): void {
+    this.tx.db
+      .prepare('UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?')
+      .run(nowIso, nextRunIso, id);
+  }
+
+  disableSchedule(id: string, lastRunAt: string): void {
+    this.tx.db
+      .prepare('UPDATE schedules SET enabled = 0, last_run_at = ? WHERE id = ?')
+      .run(lastRunAt, id);
+  }
+}

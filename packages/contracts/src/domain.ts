@@ -1,0 +1,152 @@
+import { z } from 'zod';
+
+export const ExecutorIdSchema = z.string().min(1);
+export type ExecutorId = z.infer<typeof ExecutorIdSchema>;
+
+export const WorkerProfileIdSchema = z.string().min(1);
+export type WorkerProfileId = z.infer<typeof WorkerProfileIdSchema>;
+
+export const ExecutionModeSchema = z.enum(['standard', 'team']);
+export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
+
+export const MergePolicySchema = z.enum(['manual', 'auto_on_green']);
+export type MergePolicy = z.infer<typeof MergePolicySchema>;
+
+export const SourceChannelSchema = z.enum(['web', 'telegram', 'scheduler']);
+export type SourceChannel = z.infer<typeof SourceChannelSchema>;
+
+export const ProjectWorkspaceRefSchema = z.object({
+  alias: z.string().min(1),
+  path: z.string().min(1),
+  isPrimary: z.boolean(),
+});
+export type ProjectWorkspaceRef = z.infer<typeof ProjectWorkspaceRefSchema>;
+
+export const ProjectSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(120),
+  description: z.string().default(''),
+  workspacePaths: z.array(ProjectWorkspaceRefSchema).default([]),
+  worktreeBootstrapCmd: z.string().nullable().default(null),
+  defaultExecutor: ExecutorIdSchema,
+  mergePolicy: MergePolicySchema.default('manual'),
+  allowedConnectionIds: z.array(z.string()).default([]),
+  archivedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Project = z.infer<typeof ProjectSchema>;
+
+export const WorkspaceModeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('git_worktree'), repoPath: z.string().min(1), baseBranch: z.string().default('main') }),
+  z.object({ kind: z.literal('directory'), targetPath: z.string().min(1) }),
+  z.object({ kind: z.literal('none') }),
+]);
+export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
+
+export const TaskStatusSchema = z.enum([
+  'clarifying',
+  'queued',
+  'running',
+  'waiting_approval',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const TaskSchema = z.object({
+  id: z.string().min(1),
+  projectId: z.string().nullable(),
+  title: z.string().min(1).max(160),
+  intent: z.string().min(1),
+  clarifiedGoal: z.string().nullable(),
+  workspaceMode: WorkspaceModeSchema,
+  workerProfile: WorkerProfileIdSchema.default('general'),
+  executionMode: ExecutionModeSchema.default('standard'),
+  executorId: ExecutorIdSchema,
+  status: TaskStatusSchema,
+  mergedAt: z.string().nullable(),
+  reopenedCount: z.number().int().nonnegative(),
+  upstreamTaskIds: z.array(z.string()),
+  activeRunId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Task = z.infer<typeof TaskSchema>;
+
+export const RunStatusSchema = z.enum([
+  'queued',
+  'running',
+  'waiting_approval',
+  'succeeded',
+  'failed',
+  'superseded',
+  'cancelled',
+]);
+export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const RunSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().nullable(),
+  executorId: ExecutorIdSchema,
+  executionMode: ExecutionModeSchema.default('standard'),
+  status: RunStatusSchema,
+  pgid: z.number().int().nullable(),
+  leaseExpiresAt: z.string().nullable(),
+  branchName: z.string().nullable(),
+  worktreePath: z.string().nullable(),
+  worktreeCleanedAt: z.string().nullable(),
+  executorSessionRef: z.string().nullable(),
+  contextSnapshotPath: z.string().nullable(),
+  summary: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type Run = z.infer<typeof RunSchema>;
+
+export const TimelineEventKindSchema = z.enum([
+  'user_message',
+  'assistant_reply',
+  'clarification_question',
+  'task_card',
+  'approval_request',
+  'approval_resolved',
+  'delivery_card',
+  'project_reassigned',
+  'auto_guard_circuit',
+]);
+export type TimelineEventKind = z.infer<typeof TimelineEventKindSchema>;
+
+export const TimelineEventSchema = z.object({
+  id: z.string().min(1),
+  taskId: z.string().nullable(),
+  runId: z.string().nullable(),
+  sourceChannel: SourceChannelSchema,
+  externalMessageId: z.string().nullable(),
+  kind: TimelineEventKindSchema,
+  content: z.string(),
+  steerConsumedByRunId: z.string().nullable(),
+  metadata: z.record(z.unknown()).default({}),
+  createdAt: z.string(),
+});
+export type TimelineEvent = z.infer<typeof TimelineEventSchema>;
+
+export const ApprovalActionKindSchema = z.enum([
+  'git_merge',
+  'git_push',
+  'external_send',
+  'destructive_fs',
+  'install_capability',
+  'connect_account',
+  'escalate_to_team',
+  'budget_override',
+  'system_change',
+]);
+export type ApprovalActionKind = z.infer<typeof ApprovalActionKindSchema>;
+
+export const ArtifactDirectionSchema = z.enum(['inbound', 'outbound']);
+export const ArtifactKindSchema = z.enum(['screenshot', 'diff', 'test_output', 'file', 'report', 'audio', 'image']);
+export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;

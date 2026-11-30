@@ -1,0 +1,77 @@
+import type { EventInboxRecord, OutboxMessageRecord } from '@pegas/contracts';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+
+export interface AlwaysOnRuntimeHandlers {
+  onInboxBatch: (batch: EventInboxRecord[]) => Promise<void>;
+  onOutboxDeliver: (msg: OutboxMessageRecord) => Promise<{ externalId?: string | null }>;
+}
+
+export class AlwaysOnRuntime {
+  #timer: ReturnType<typeof setInterval> | null = null;
+  #busy = false;
+
+  constructor(
+    private readonly repo: AlwaysOnRepository,
+    private readonly handlers: AlwaysOnRuntimeHandlers,
+    private readonly leaseOwner = `pegas-${process.pid}`,
+    private readonly pollIntervalMs = 2_000,
+  ) {}
+
+  start(): void {
+    if (this.#timer) return;
+    this.#timer = setInterval(() => {
+      void this.tick();
+    }, this.pollIntervalMs);
+    this.#timer.unref();
+  }
+
+  stop(): void {
+    if (this.#timer) {
+      clearInterval(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  async tick(): Promise<{ inboxProcessed: number; outboxSent: number }> {
+    if (this.#busy) return { inboxProcessed: 0, outboxSent: 0 };
+    this.#busy = true;
+    try {
+      const inboxProcessed = await this.drainInboxOnce();
+      const outboxSent = await this.dispatchOutboxOnce();
+      return { inboxProcessed, outboxSent };
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async drainInboxOnce(): Promise<number> {
+    const batch = this.repo.claimInboxBatch(this.leaseOwner, 60_000, 10);
+    if (batch.length === 0) return 0;
+    try {
+      await this.handlers.onInboxBatch(batch);
+      this.repo.ackInboxBatch(batch.map((b) => b.id));
+      return batch.length;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const item of batch) {
+        this.repo.failInboxEvent(item.id, msg);
+      }
+      return 0;
+    }
+  }
+
+  async dispatchOutboxOnce(): Promise<number> {
+    const pending = this.repo.listPendingOutbox(20);
+    let sent = 0;
+    for (const msg of pending) {
+      try {
+        const res = await this.handlers.onOutboxDeliver(msg);
+        this.repo.markOutboxSent(msg.id, res.externalId ?? null);
+        sent += 1;
+      } catch {
+        // Leave pending for next retry cycle
+      }
+    }
+    return sent;
+  }
+}

@@ -1,0 +1,287 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import type { ArtifactKind, Run, Task, TimelineEvent } from '@pegas/contracts';
+import type { TransactionManager } from '../db.js';
+import type { PrivacyMasker } from '../../domain/privacy-masker.js';
+
+export interface ArtifactRow {
+  id: string;
+  taskId: string;
+  runId: string | null;
+  kind: ArtifactKind;
+  title: string;
+  filePath: string;
+  mimeType: string;
+  createdAt: string;
+}
+
+export interface AuditEntryRow {
+  id: number;
+  taskId: string;
+  runId: string;
+  entryType: string;
+  summary: string;
+  detailJson: string;
+  createdAt: string;
+}
+
+export class TaskRepository {
+  constructor(
+    private readonly tx: TransactionManager,
+    private readonly masker: PrivacyMasker,
+  ) {}
+
+  listTasks(limit = 50): Task[] {
+    const rows = this.tx.db
+      .prepare('SELECT * FROM tasks ORDER BY updated_at DESC LIMIT ?')
+      .all(Math.min(limit, 200)) as Array<Record<string, unknown>>;
+    return rows.map(mapTask);
+  }
+
+  listActiveTasks(): Task[] {
+    const rows = this.tx.db
+      .prepare("SELECT * FROM tasks WHERE status IN ('clarifying', 'queued', 'running', 'waiting_approval') ORDER BY updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(mapTask);
+  }
+
+  getTask(id: string): Task | null {
+    const row = this.tx.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapTask(row) : null;
+  }
+
+  insertTask(task: Task): void {
+    this.tx.db
+      .prepare(`
+        INSERT INTO tasks (
+          id, project_id, title, intent, clarified_goal, workspace_mode_json, worker_profile, execution_mode, executor_id,
+          status, merged_at, reopened_count, upstream_task_ids_json, active_run_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        task.id, task.projectId, task.title, task.intent, task.clarifiedGoal,
+        JSON.stringify(task.workspaceMode), task.workerProfile ?? 'general', task.executionMode ?? 'standard',
+        task.executorId, task.status, task.mergedAt,
+        task.reopenedCount, JSON.stringify(task.upstreamTaskIds), task.activeRunId, task.createdAt, task.updatedAt,
+      );
+  }
+
+  updateTaskStatus(taskId: string, status: Task['status'], activeRunId?: string | null): void {
+    const now = new Date().toISOString();
+    if (activeRunId !== undefined) {
+      this.tx.db
+        .prepare('UPDATE tasks SET status = ?, active_run_id = ?, updated_at = ? WHERE id = ?')
+        .run(status, activeRunId, now, taskId);
+    } else {
+      this.tx.db.prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?').run(status, now, taskId);
+    }
+  }
+
+  updateTaskExecutor(taskId: string, executorId: string): void {
+    this.tx.db.prepare('UPDATE tasks SET executor_id = ?, updated_at = ? WHERE id = ?').run(executorId, new Date().toISOString(), taskId);
+  }
+
+  markTaskMerged(taskId: string): void {
+    const now = new Date().toISOString();
+    this.tx.db.prepare('UPDATE tasks SET merged_at = ?, updated_at = ? WHERE id = ?').run(now, now, taskId);
+  }
+
+  incrementReopened(taskId: string, runId: string, executorId?: string): void {
+    const now = new Date().toISOString();
+    if (executorId) {
+      this.tx.db
+        .prepare("UPDATE tasks SET status = 'running', executor_id = ?, reopened_count = reopened_count + 1, active_run_id = ?, updated_at = ? WHERE id = ?")
+        .run(executorId, runId, now, taskId);
+    } else {
+      this.tx.db
+        .prepare("UPDATE tasks SET status = 'running', reopened_count = reopened_count + 1, active_run_id = ?, updated_at = ? WHERE id = ?")
+        .run(runId, now, taskId);
+    }
+  }
+
+  insertRun(run: Run): void {
+    this.tx.db
+      .prepare(`
+        INSERT INTO runs (
+          id, task_id, executor_id, status, pgid, lease_expires_at, branch_name, worktree_path,
+          worktree_cleaned_at, executor_session_ref, context_snapshot_path, summary, error_message,
+          started_at, finished_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        run.id, run.taskId, run.executorId, run.status, run.pgid, run.leaseExpiresAt,
+        run.branchName, run.worktreePath, run.worktreeCleanedAt, run.executorSessionRef,
+        run.contextSnapshotPath, run.summary, run.errorMessage, run.startedAt, run.finishedAt, run.createdAt,
+      );
+  }
+
+  finishRun(runId: string, status: Run['status'], summary: string | null, errorMessage: string | null): void {
+    const now = new Date().toISOString();
+    this.tx.db
+      .prepare('UPDATE runs SET status = ?, summary = ?, error_message = ?, finished_at = ? WHERE id = ?')
+      .run(status, summary, errorMessage, now, runId);
+  }
+
+  listRunsByTask(taskId: string): Run[] {
+    const rows = this.tx.db
+      .prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC')
+      .all(taskId) as Array<Record<string, unknown>>;
+    return rows.map(mapRun);
+  }
+
+  insertArtifact(a: ArtifactRow): void {
+    let byteSize = 0;
+    let sha256 = createHash('sha256').update(`${a.id}:${a.filePath}`).digest('hex');
+    if (a.filePath && existsSync(a.filePath)) {
+      try {
+        byteSize = statSync(a.filePath).size;
+        sha256 = createHash('sha256').update(readFileSync(a.filePath)).digest('hex');
+      } catch {
+        // Keep fallback hash/size if file unreadable
+      }
+    }
+    this.tx.db
+      .prepare('INSERT OR REPLACE INTO artifacts (id, task_id, run_id, direction, kind, title, file_path, mime_type, byte_size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.taskId, a.runId, 'outbound', a.kind, a.title, a.filePath, a.mimeType, byteSize, sha256, a.createdAt);
+  }
+
+  listArtifactsByTask(taskId: string): ArtifactRow[] {
+    const rows = this.tx.db
+      .prepare('SELECT id, task_id, run_id, kind, title, file_path, mime_type, created_at FROM artifacts WHERE task_id = ? ORDER BY created_at DESC')
+      .all(taskId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      taskId: String(r.task_id),
+      runId: r.run_id ? String(r.run_id) : null,
+      kind: String(r.kind) as ArtifactKind,
+      title: String(r.title),
+      filePath: String(r.file_path),
+      mimeType: String(r.mime_type),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  listAuditByTask(taskId: string, limit = 100): AuditEntryRow[] {
+    const rows = this.tx.db
+      .prepare('SELECT id, task_id, run_id, entry_type, summary, detail_json, created_at FROM run_audit_entries WHERE task_id = ? ORDER BY id DESC LIMIT ?')
+      .all(taskId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      taskId: String(r.task_id),
+      runId: String(r.run_id),
+      entryType: String(r.entry_type),
+      summary: String(r.summary),
+      detailJson: String(r.detail_json ?? '{}'),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  listTimelineEvents(limit = 100, taskId?: string): TimelineEvent[] {
+    const rows = taskId
+      ? (this.tx.db.prepare('SELECT * FROM timeline_events WHERE task_id = ? ORDER BY created_at DESC LIMIT ?').all(taskId, Math.min(limit, 300)) as Array<Record<string, unknown>>)
+      : (this.tx.db.prepare('SELECT * FROM timeline_events ORDER BY created_at DESC LIMIT ?').all(Math.min(limit, 300)) as Array<Record<string, unknown>>);
+    return rows.reverse().map((r) => ({
+      id: String(r.id),
+      taskId: r.task_id ? String(r.task_id) : null,
+      runId: r.run_id ? String(r.run_id) : null,
+      sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
+      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
+      kind: String(r.kind) as TimelineEvent['kind'],
+      content: String(r.content),
+      steerConsumedByRunId: r.steer_consumed_by_run_id ? String(r.steer_consumed_by_run_id) : null,
+      metadata: JSON.parse(String(r.metadata_json ?? '{}')),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  insertTimelineEvent(event: TimelineEvent): boolean {
+    return this.tx.run(() => {
+      const info = this.tx.db
+        .prepare(`
+          INSERT OR IGNORE INTO timeline_events (
+            id, task_id, run_id, source_channel, external_message_id,
+            kind, content, steer_consumed_by_run_id, metadata_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          event.id, event.taskId, event.runId, event.sourceChannel, event.externalMessageId,
+          event.kind, event.content, event.steerConsumedByRunId, JSON.stringify(event.metadata), event.createdAt,
+        );
+      if (info.changes === 0) return false;
+      const masked = this.masker.mask(event.content);
+      this.tx.db
+        .prepare('INSERT INTO timeline_events_fts (event_id, task_id, content) VALUES (?, ?, ?)')
+        .run(event.id, event.taskId ?? '', masked);
+      return true;
+    });
+  }
+
+  findTaskIdByExternalMessage(channel: string, externalMessageId: string): string | null {
+    const row = this.tx.db
+      .prepare('SELECT task_id FROM timeline_events WHERE source_channel = ? AND external_message_id = ?')
+      .get(channel, externalMessageId) as { task_id: string | null } | undefined;
+    return row?.task_id ?? null;
+  }
+
+  listZombieRuns(): Run[] {
+    const rows = this.tx.db
+      .prepare("SELECT * FROM runs WHERE status IN ('running', 'queued')")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(mapRun);
+  }
+
+  markRunFailed(runId: string, errorMessage: string): void {
+    const now = new Date().toISOString();
+    this.tx.run(() => {
+      this.tx.db
+        .prepare("UPDATE runs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ?")
+        .run(errorMessage, now, runId);
+      this.tx.db
+        .prepare("UPDATE tasks SET status = 'failed', updated_at = ? WHERE active_run_id = ? AND status = 'running'")
+        .run(now, runId);
+    });
+  }
+}
+
+function mapTask(row: Record<string, unknown>): Task {
+  return {
+    id: String(row.id),
+    projectId: row.project_id ? String(row.project_id) : null,
+    title: String(row.title),
+    intent: String(row.intent),
+    clarifiedGoal: row.clarified_goal ? String(row.clarified_goal) : null,
+    workspaceMode: JSON.parse(String(row.workspace_mode_json)),
+    workerProfile: (row.worker_profile ? String(row.worker_profile) : 'general') as Task['workerProfile'],
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Task['executionMode'],
+    executorId: String(row.executor_id),
+    status: String(row.status) as Task['status'],
+    mergedAt: row.merged_at ? String(row.merged_at) : null,
+    reopenedCount: Number(row.reopened_count ?? 0),
+    upstreamTaskIds: JSON.parse(String(row.upstream_task_ids_json ?? '[]')),
+    activeRunId: row.active_run_id ? String(row.active_run_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapRun(row: Record<string, unknown>): Run {
+  return {
+    id: String(row.id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    executorId: String(row.executor_id),
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Run['executionMode'],
+    status: String(row.status) as Run['status'],
+    pgid: row.pgid !== null && row.pgid !== undefined ? Number(row.pgid) : null,
+    leaseExpiresAt: row.lease_expires_at ? String(row.lease_expires_at) : null,
+    branchName: row.branch_name ? String(row.branch_name) : null,
+    worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+    worktreeCleanedAt: row.worktree_cleaned_at ? String(row.worktree_cleaned_at) : null,
+    executorSessionRef: row.executor_session_ref ? String(row.executor_session_ref) : null,
+    contextSnapshotPath: row.context_snapshot_path ? String(row.context_snapshot_path) : null,
+    summary: row.summary ? String(row.summary) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    startedAt: row.started_at ? String(row.started_at) : null,
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    createdAt: String(row.created_at),
+  };
+}

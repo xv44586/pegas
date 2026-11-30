@@ -1,0 +1,150 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ContextBreakdown, PastMessageDigest, Project, Task } from '@pegas/contracts';
+import type { AssembledContext } from '../executor/adapter.js';
+import { BUILTIN_TOOLS_PROMPT } from '../executor/builtin-tools.js';
+import type { PrivacyMasker } from './privacy-masker.js';
+import type { LoadedRoleProfile } from './profile-loader.js';
+
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 3);
+}
+
+function readCappedFile(path: string, maxChars: number): string {
+  if (!existsSync(path)) return '';
+  const content = readFileSync(path, 'utf-8').trim();
+  return content.length <= maxChars ? content : content.slice(0, maxChars) + '\n[TRUNCATED]';
+}
+
+export class ContextAssembler {
+  constructor(
+    private readonly memoryDir: string,
+    private readonly projectsDir: string,
+    private readonly artifactsDir: string,
+    private readonly masker: PrivacyMasker,
+  ) {}
+
+  assembleAndFreeze(params: {
+    task: Task;
+    runId: string;
+    project: Project | null;
+    attachments?: AssembledContext['attachments'];
+    upstreamDeliveries?: AssembledContext['upstreamDeliveries'];
+    profile?: LoadedRoleProfile | null;
+    pastMessages?: PastMessageDigest[];
+    progressMarkdown?: string;
+    systemPromptText?: string;
+    toolsAndMcpText?: string;
+    windowSize?: number;
+  }): { context: AssembledContext; snapshotPath: string } {
+    const userManual = readCappedFile(join(this.memoryDir, 'manual.md'), 1800);
+    const userPinned = readCappedFile(join(this.memoryDir, 'pinned.md'), 1500);
+    const userPreferences = [userManual, userPinned].filter(Boolean).join('\n\n');
+
+    let projectSummary: string | null = null;
+    const nativeInstructionHints: string[] = [];
+    const secondaryReadOnlyPaths: string[] = [];
+
+    if (params.project) {
+      const pManual = readCappedFile(join(this.projectsDir, params.project.id, 'manual.md'), 2400);
+      const pPinned = readCappedFile(join(this.projectsDir, params.project.id, 'pinned.md'), 3000);
+      projectSummary = [`Project: ${params.project.name}`, params.project.description, pManual, pPinned]
+        .filter(Boolean)
+        .join('\n\n');
+
+      for (const ws of params.project.workspacePaths) {
+        if (!ws.isPrimary) secondaryReadOnlyPaths.push(ws.path);
+        for (const hint of ['README.md', 'AGENTS.md', 'docs/ARCHITECTURE.md']) {
+          const full = join(ws.path, hint);
+          if (existsSync(full)) nativeInstructionHints.push(full);
+        }
+      }
+    }
+
+    const taskBrief = params.task.clarifiedGoal ?? params.task.intent;
+    const upstreamDeliveries = params.upstreamDeliveries ?? [];
+    const upstreamText = upstreamDeliveries.map((u) => `${u.title}: ${u.summary}`).join('\n');
+    const pastMessagesText = (params.pastMessages ?? []).length > 0
+      ? (params.pastMessages ?? []).map((m) => `- [${m.sentAt}] (${m.kind}) ${m.summaryText}`).join('\n')
+      : '';
+    const progressText = (params.progressMarkdown ?? '').trim();
+
+    const profileHeader = params.profile
+      ? [
+          params.profile.systemPrompt,
+          `Role Profile: ${params.profile.meta.id} (maxSteps=${params.profile.meta.maxSteps}, maxDepth=${params.profile.meta.maxDepth})`,
+          params.profile.meta.allowedTools.length > 0 ? `Allowed Tools: ${params.profile.meta.allowedTools.join(', ')}` : '',
+        ].filter(Boolean).join('\n')
+      : [
+          'You are Pegas Work Worker with isolated local workspace and read-only Memory MCP access.',
+          `Worker Profile: ${params.task.workerProfile} | Execution Mode: ${params.task.executionMode}`,
+          'Follow user manual.md rules first, execute tools cleanly, and return a concise Markdown final summary.',
+        ].join('\n');
+
+    const systemPromptText = params.systemPromptText ?? profileHeader;
+    const toolsAndMcpText = params.toolsAndMcpText ?? BUILTIN_TOOLS_PROMPT;
+    const manualAndPinnedText = [
+      userPreferences ? `## User Memory (manual.md + pinned.md)\n${userPreferences}` : '',
+      projectSummary ? `## Project Context & Memory\n${projectSummary}` : '',
+    ].filter(Boolean).join('\n\n');
+    const taskAndHistoryText = [
+      `## User Task Input\n${taskBrief}`,
+      progressText ? `## Previous Progress Checkpoint (progress.md)\n${progressText}` : '',
+      pastMessagesText ? `## Past Messages (Already Sent — Do Not Repeat)\n${pastMessagesText}` : '',
+      nativeInstructionHints.length > 0 ? `## Native Repo Instructions\n${nativeInstructionHints.join('\n')}` : '',
+      upstreamText ? `## Upstream Deliveries\n${upstreamText}` : '',
+    ].filter(Boolean).join('\n\n');
+
+    const userPrefTok = estimateTokens(userPreferences);
+    const projSumTok = estimateTokens(projectSummary ?? '');
+    const taskBriefTok = estimateTokens(taskBrief);
+    const upstreamTok = estimateTokens(upstreamText);
+    const systemPrompt = estimateTokens(systemPromptText);
+    const manualAndPinned = userPrefTok + projSumTok;
+    const toolsAndMcp = estimateTokens(toolsAndMcpText);
+    const taskAndHistory = estimateTokens(taskAndHistoryText);
+    const toolResults = 0;
+    const windowSize = params.windowSize ?? 128_000;
+
+    const tokenBreakdown: ContextBreakdown = {
+      systemPrompt,
+      manualAndPinned,
+      toolsAndMcp,
+      taskAndHistory,
+      toolResults,
+      userPreferences: userPrefTok,
+      projectSummary: projSumTok,
+      taskBrief: taskBriefTok,
+      upstreamDeliveries: upstreamTok,
+      total: systemPrompt + manualAndPinned + toolsAndMcp + taskAndHistory + toolResults,
+      windowSize,
+      compactAtTokens: Math.round(windowSize * 0.85),
+      cacheHitRatio: 0,
+      source: 'estimated',
+    };
+
+    const context: AssembledContext = {
+      userPreferences,
+      projectSummary,
+      nativeInstructionHints,
+      secondaryReadOnlyPaths,
+      taskBrief,
+      attachments: params.attachments ?? [],
+      upstreamDeliveries,
+      tokenBreakdown,
+      sections: {
+        systemPrompt: systemPromptText,
+        manualAndPinned: manualAndPinnedText || '(暂无用户或项目记忆)',
+        toolsAndMcp: toolsAndMcpText,
+        taskAndHistory: taskAndHistoryText,
+      },
+    };
+
+    const snapDir = join(this.artifactsDir, params.task.id, params.runId);
+    mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+    const snapshotPath = join(snapDir, 'context-snapshot.json');
+    writeFileSync(snapshotPath, this.masker.mask(JSON.stringify(context, null, 2)), { mode: 0o600 });
+
+    return { context, snapshotPath };
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@pegas/server",
+  "version": "2.3.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && mkdir -p dist/storage/migrations && cp src/storage/migrations/*.sql dist/storage/migrations/",
+    "dev": "tsx --env-file-if-exists=../.env src/index.ts"
+  },
+  "dependencies": {
+    "@pegas/contracts": "workspace:*",
+    "zod": "^3.24.2"
+  }
+}

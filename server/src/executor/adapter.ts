@@ -1,0 +1,89 @@
+import type { ApprovalActionKind, ArtifactKind, ContextBreakdown, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
+
+export interface AssembledContext {
+  userPreferences: string;
+  projectSummary: string | null;
+  nativeInstructionHints: string[];
+  secondaryReadOnlyPaths: string[];
+  taskBrief: string;
+  attachments: Array<{ path: string; mimeType: string; originalName: string }>;
+  upstreamDeliveries: Array<{ taskId: string; title: string; summary: string; artifactPaths: string[] }>;
+  tokenBreakdown: ContextBreakdown;
+  sections?: {
+    systemPrompt: string;
+    manualAndPinned: string;
+    toolsAndMcp: string;
+    taskAndHistory: string;
+  };
+}
+
+export interface ExecutorLlmBinding {
+  protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini';
+  providerName: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface ExecutionRequest {
+  runId: string;
+  taskId: string | null;
+  workerProfile?: WorkerProfileId;
+  executionMode?: ExecutionMode;
+  workingDirectory: string;
+  executorStateDir?: string;
+  llmBinding?: ExecutorLlmBinding;
+  approvalPolicy?: 'read_only' | 'ask' | 'workspace_auto';
+  allocatedPorts: { api: number; web: number };
+  capabilityFilePath: string;
+  mcpHubUrl?: string;
+  context: AssembledContext;
+  resumeSessionRef: string | null;
+  allowedConnectionIds: string[];
+  managedToolsPath: string;
+  budgetLimits: { maxUsd: number; maxToolSteps: number };
+}
+
+export type ExecutorEvent =
+  | { type: 'session_bound'; sessionRef: string }
+  | { type: 'text_delta'; text: string }
+  | { type: 'tool_start'; callId: string; toolName: string; category?: ToolCategory; argsPreview: string }
+  | {
+      type: 'tool_end';
+      callId: string;
+      ok: boolean;
+      exitCode?: number;
+      category?: ToolCategory;
+      resultSummary?: string;
+      structured?: ToolStructuredResult;
+      outputPreview: string;
+    }
+  | {
+      type: 'usage';
+      provider: string;
+      model: string;
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      estimatedCostUsd?: number;
+    }
+  | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean }
+  | { type: 'artifact_produced'; kind: ArtifactKind; title: string; filePath: string; mimeType: string }
+  | { type: 'completed'; summary: string }
+  | { type: 'failed'; error: string };
+
+export interface ExecutorHandle {
+  readonly pgid: number;
+  events(): AsyncIterable<ExecutorEvent>;
+  steer(instruction: string): Promise<void>;
+  resolveApproval(approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<void>;
+  cancel(): Promise<void>;
+}
+
+export interface ExecutorAdapter {
+  readonly id: ExecutorId;
+  readonly supportsNativeToolSearch?: boolean;
+  healthCheck(): Promise<{ ok: boolean; detail?: string }>;
+  startRun(request: ExecutionRequest): Promise<ExecutorHandle>;
+}

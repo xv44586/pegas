@@ -1,0 +1,165 @@
+import { useEffect, useRef, useState } from 'react';
+import { SseMessageSchema, type SseMessage } from '@pegas/contracts';
+import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
+import { getApiBaseUrl, getApiToken, getDesktopBridge } from './client.js';
+
+export interface LiveRunState {
+  connected: boolean;
+  toolsByTask: Record<string, ToolCallItem[]>;
+  deltasByTask: Record<string, string>;
+  lastEventAt: string | null;
+}
+
+export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
+  const [connected, setConnected] = useState(false);
+  const [toolsByTask, setToolsByTask] = useState<Record<string, ToolCallItem[]>>({});
+  const [deltasByTask, setDeltasByTask] = useState<Record<string, string>>({});
+  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
+  const onTaskUpdatedRef = useRef(onTaskUpdated);
+  onTaskUpdatedRef.current = onTaskUpdated;
+
+  useEffect(() => {
+    let active = true;
+    let attempt = 0;
+    let controller: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleRefresh = () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) onTaskUpdatedRef.current?.();
+      }, 200);
+    };
+
+    const scheduleReconnect = () => {
+      if (!active) return;
+      const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt, 4));
+      attempt += 1;
+      reconnectTimer = setTimeout(() => {
+        if (active) void connect();
+      }, delayMs);
+    };
+
+    async function connect() {
+      controller = new AbortController();
+      const token = getApiToken();
+      try {
+        const res = await fetch(`${getApiBaseUrl()}/v1/sse`, {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          if (active) {
+            setConnected(false);
+            scheduleReconnect();
+          }
+          return;
+        }
+        attempt = 0;
+        setConnected(true);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+
+        while (active) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split('\n\n');
+          buf = frames.pop() ?? '';
+          for (const frame of frames) {
+            const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            try {
+              const raw = JSON.parse(dataLine.slice(5).trim());
+              const parsed = SseMessageSchema.safeParse(raw);
+              if (!parsed.success) continue;
+              handleMessage(parsed.data);
+            } catch {
+              // Ignore malformed frames
+            }
+          }
+        }
+        if (active) {
+          setConnected(false);
+          scheduleReconnect();
+        }
+      } catch {
+        if (active) {
+          setConnected(false);
+          scheduleReconnect();
+        }
+      }
+    }
+
+    function handleMessage(msg: SseMessage) {
+      setLastEventAt(new Date().toLocaleTimeString());
+      if (msg.type === 'task_updated' || msg.type === 'timeline_updated' || msg.type === 'approval_requested') {
+        scheduleRefresh();
+        return;
+      }
+      if (msg.type === 'run_delta' && msg.taskId) {
+        const tid = msg.taskId;
+        setDeltasByTask((prev) => ({ ...prev, [tid]: (prev[tid] ?? '') + msg.text }));
+        return;
+      }
+      if (msg.type === 'run_tool' && msg.taskId) {
+        const tid = msg.taskId;
+        setToolsByTask((prev) => {
+          const list = [...(prev[tid] ?? [])];
+          const idx = list.findIndex((x) => x.id === msg.callId);
+          if (msg.phase === 'start') {
+            const item: ToolCallItem = {
+              id: msg.callId,
+              name: msg.toolName,
+              args: msg.preview,
+              status: 'running',
+              duration: 'running...',
+              progress: msg.progress,
+              output: '',
+            };
+            if (idx >= 0) list[idx] = item;
+            else list.push(item);
+          } else {
+            const existing = idx >= 0 ? list[idx] : null;
+            const failed = (msg.exitCode ?? 0) !== 0;
+            const updated: ToolCallItem = {
+              id: msg.callId,
+              name: existing?.name ?? msg.toolName,
+              args: existing?.args ?? msg.preview,
+              status: failed ? 'failed' : 'done',
+              duration: failed ? 'failed' : 'done',
+              exitCode: msg.exitCode ?? 0,
+              resultSummary: msg.resultSummary,
+              structured: msg.structured,
+              output: msg.preview,
+            };
+            if (idx >= 0) list[idx] = updated;
+            else list.push(updated);
+          }
+          return { ...prev, [tid]: list };
+        });
+      }
+    }
+
+    void connect();
+    getDesktopBridge()?.onSystemResume?.(() => {
+      if (!active) return;
+      controller?.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      attempt = 0;
+      void connect();
+      scheduleRefresh();
+    });
+    return () => {
+      active = false;
+      controller?.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (refreshTimer) clearTimeout(refreshTimer);
+    };
+  }, []);
+
+  return { connected, toolsByTask, deltasByTask, lastEventAt };
+}

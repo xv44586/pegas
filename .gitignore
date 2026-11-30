@@ -1,0 +1,61 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.secret
+secrets.*
+.secrets/
+
+# Pegas local runtime data, databases, sockets & backups
+.pegas/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-*
+*.db
+*.db-wal
+*.db-shm
+*.db-*
+*.sock
+*.backup
+backups/
+
+# Dependencies & caches
+node_modules/
+.pnpm-store/
+.vite/
+.cache/
+.eslintcache
+*.tsbuildinfo
+
+# Build, desktop packaging & test outputs
+dist/
+build/
+out/
+release/
+coverage/
+
+# Logs & temporary files
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+tmp/
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
