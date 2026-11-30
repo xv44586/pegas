@@ -96,6 +96,7 @@
 | `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 熔断） | `Usable` | `BuiltinAgentAdapter` 完整处理 `allow`/`deny`/`block_retry`/`park_for_approval` 并落库 `auto_guard_circuit` | `test/v23-always-on-and-security.test.ts` | 为外部 CLI 增加统一 Hook 拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
 | `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 5 节已定稿（`TaskLivenessSnapshot`、60s 轻量探针、Router `silent`/`ambient_update`/`escalate_stalled` 门控与三处前端实时状态入口） | — | 在 `packages/contracts` 与 `server/src/` 实现 `TaskWatchdog`、SSE `run_liveness` 与单测，并接线前端实时状态视图 |
+| `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Scaffold` | `docs/UI-UX-DESIGN.md` 第 4.3 节已定稿（单点击赞/踩、1 行失败归因标签、关联 `runId`/`routerTrace`/`contextSnapshotPath` 与简报复盘出口） | — | 在 SQLite 新增 `run_feedback` 表与 `/v1/runs/:id/feedback`、`/v1/ops/feedback` 接口，并在前端回复/交付卡接入内联反馈条 |
 
 ---
 

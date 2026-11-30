@@ -110,6 +110,13 @@ Pegas 不是「多聊天室套壳」，也不是「按仓库建目录树的代�
 | **逻辑 / 架构修复** | 内联主题自适应 SVG 流程图（色块标出已修补与待决策节点） | 一眼看懂根因与待拍板参数所处位置 |
 | **文档 / 文案修改** | 内联修订高亮（红底删除线 + 绿底新增词），支持一键切换 `修订高亮 / 纯净成稿` | 像审阅修订稿一样 2 秒确认文案改动 |
 
+### 4.3 Run 级 `👍 / 👎` 人工评测与 Harness 自演化闭环
+每次 `Run` 交付或助手回复结束后，人是最快判断“到底有没有做对”的裁判。为帮助主人定期复盘日志并持续打磨 Router / Role Profile / 记忆 / 工具链（Harness），建立极轻量的反馈闭环：
+- **零干扰内联入口**：每条已完成的交付卡、助手回复底部及单事完整档案中，均常驻极克制的 `👍` / `👎` 图标按钮（静默灰态，点击后原地弹性反馈）。
+- **`👍` 一键正向标记**：单次点击即落库正向信号（无需弹窗）。
+- **`👎` 轻量归因条（1 秒记录）**：点击 `👎` 后，在原位置平滑展开一行可选快速归因胶囊（`路由错了` / `上下文缺了` / `工具用错了` / `未按要求改` / `过度改动`）+ 可选 1 行备注；即点即存，**不打断当前对话流**。
+- **结构化绑定与复盘出口**：反馈记录持久化至 SQLite（`run_feedback`），强关联 `taskId`、`runId`、`executorId`、`workerProfile`、`routerTrace` 与冻结的 `contextSnapshotPath`。在「简报」页与 `GET /v1/ops/feedback?rating=down` 提供集中复盘视图，方便定期抽查所有 `👎` 样本，甚至直接让 Pegas 自身分析失败共性并给出 Harness 优化建议。
+
 ---
 
 ## 5. 系统级 Task Watchdog 巡检、Router 汇报门控与实时状态
@@ -154,31 +161,36 @@ flowchart LR
 
 ---
 
-## 6. 视觉、色彩与排版规范
+## 6. 视觉、材质与微交互体系（Tactile Studio Craft）
 
-1. **主题体系（默认常驻浅色，保留三档自由切换）**：
-   - 用户可在「设置 → 外观与主题」或侧栏底角一键切换：**`浅色`（默认） / `暗色` / `跟随系统`**。
-   - **浅色画布**：纯白主画布 `#FFFFFF`、极淡冷灰侧栏 `#F7F8FA`、柔和浅蓝用户消息 `#F1F5FF`（右对齐，深墨色正文 `#0F172A`）、极细 `1px` 分隔线 `#EAEDF2`。
-   - **暗色画布**：深炭黑主画布 `#111317`、侧栏 `#16191F`、深蓝灰用户消息 `#1C2942`。
-   - **克制语义色**：主交互深钴蓝 `#1A6BFF`、完成/健康松柏绿 `#0D9488`、人类介入琥珀 `#B45309`、错误/不可逆朱红 `#DC2626`。
-2. **严格 3 档正文排版纪律（全站零 `< 13px` 文本）**：
+整体视觉采用**克制的建筑感单色锌灰 + 触感微交互（Tactile Studio）**语言，告别生硬平面框线与刺眼的整卡大面积告警底色，让桌面工作台拥有精密硬件般的温润与利落：
+
+1. **三层色调表面与雕塑感圆角（默认常驻浅色，支持 `浅色 / 暗色 / 跟随系统`）**：
+   - **浅色（Studio Light，默认）**：底板画布 `#F4F4F5` → 浮起主卡片 `#FFFFFF`（`rounded-[20px]`，配极细发丝环阴影 `0 0 0 1px rgb(0 0 0 / 0.09), 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 18px rgb(0 0 0 / 0.04)`）→ 卡片内嵌信息槽 `#F1F1F3`（`rounded-[12px]`，用于承载 `背景 / 动作 / 影响` `<dl>` 明细、分段轨道与内联视觉框）。
+   - **暗色（Studio Dark）**：底板画布 `#1A1A1A` → 浮起主卡片 `#292929`（`0 0 0 1px rgb(255 255 255 / 0.12)`）→ 内嵌信息槽 `#1F1F1F`。
+   - **克制色相与决策卡去噪**：待授权 / 待确认卡片**不再用大片刺眼黄底铺满整卡**，而是保留干净的 `#FFFFFF` / `#292929` 卡片本体，仅在右上角以一枚精致的风险护盾标签（`可逆 · 低风险` / `高危 · 不可逆`）与左侧状态点标示优先级；电光蓝 `#1E6AF1`（暗色 `#4C8DFF`）严格仅用于激活态、主聚焦与运行态，语义绿 `#12A150`、琥珀 `#C27803`、朱红 `#E5484D` 仅作精准点缀。
+2. **微斜面触感按钮与全胶囊控件（Micro-Bevel & Pill Geometry）**：
+   - 按钮、筛选分段器、顶部灵动胶囊均采用 **`rounded-full`** 流畅胶囊形态；键盘快捷键使用精致 `rounded-[6px]` 键帽。
+   - **主按钮微斜面**：采用极微弱垂直渐变（亮色 `#45454B → #2B2B30`；暗色 `#FFFFFF → #E9E9EC`）+ 顶部 `1px` 高光内边（`inset 0 1px 0 rgb(255 255 255 / 0.16)`）；次按钮配纯白顶边高光与发丝环边框。
+   - **真实按压手感**：交互控件统一附加 `active:scale-[0.97]` 微缩放与细腻悬停覆层，拒绝平淡死板。
+3. **严格 3 档正文排版纪律（全站零 `< 13px` 文本）**：
    - Heading：`18px`（600，tracking `-0.02em`）
    - Body：`14.5px`（400，line-height `1.68`，对话流最大阅读宽度 `740px`）
-   - Meta / Control：`13px`（400–500，所有计数/耗时/金额统一 `font-variant-numeric: tabular-nums`）
-3. **图标与动效**：
-   - 全站使用 `lucide-react`（`15px–16px`，`strokeWidth={1.8}`），彻底移除界面控件中的原生 Emoji。
-   - 禁止 `transition-all` 与空闲常驻脉冲动画；显式过渡时长 `150ms–210ms cubic-bezier(0.22, 1, 0.36, 1)`，完整尊重 `prefers-reduced-motion`。
+   - Meta / Control：`13px`（400–500，计数/耗时/金额强制 `font-variant-numeric: tabular-nums`；命令与路径使用等宽字体）
+4. **物理弹簧微交互与原地态变（Motion Craft）**：
+   - 工程落地引入 `motion/react`（轻量且与 React 19 + Tailwind v4 原生契合），核心交互采用清脆弹簧曲线 `{ type: "spring", stiffness: 420, damping: 34 }`（标签指示条平滑滑动、决策批准后卡片**原地平滑变形为已确认态**、`👍/👎` 归因条自然展开），配合 `lucide-react`（`strokeWidth={1.6}`）线性图标。
+   - 禁止 `transition-all` 与空闲常驻脉冲动画；完整遵守 `useReducedMotion()` 与 `@media (prefers-reduced-motion: reduce)`。
 
 ---
 
 ## 7. 分阶段工程落地路线
 
-1. **Phase 1（后端 Watchdog + 契约补齐）**：
-   - 在 `packages/contracts` 增补 `TaskLivenessSnapshotSchema`、SSE `run_liveness` 事件、决策上下文结构化字段（`context / decision / impact / riskLevel`）与扩展视觉产物类型（`diagram / video / doc_diff`）。
-   - 在 `server/src/` 实现 `TaskWatchdog` 定期巡检器 + Router 汇报门控 + 手动探针接口（`POST /v1/tasks/:id/probe`）与单测。
-2. **Phase 2（Task-First 主壳、单事完整档案与实时状态 UI）**：
-   - 重构 `web/src/index.css`、`App.tsx`（可折叠极简左侧栏 + `⌘\` 禅模式 + 顶部灵动胶囊 + 实时状态浮层 + `⌘K` + `⌘,` 双栏偏好设置与三档外观切换）。
+1. **Phase 1（后端 Watchdog + Run 反馈表 + 契约补齐）**：
+   - 在 `packages/contracts` 增补 `TaskLivenessSnapshotSchema`、SSE `run_liveness` 事件、决策上下文结构化字段（`context / decision / impact / riskLevel`）、`RunFeedbackSchema`（`up / down` + 归因标签 + 备注）与扩展视觉产物类型（`diagram / video / doc_diff`）。
+   - 在 `server/src/` 实现 `TaskWatchdog` 定期巡检器 + Router 汇报门控 + 手动探针接口（`POST /v1/tasks/:id/probe`）+ `run_feedback` 持久化与复盘查询接口（`POST /v1/runs/:id/feedback`、`GET /v1/ops/feedback`）与全量单测。
+2. **Phase 2（Tactile Studio 主壳、单事完整档案与实时状态 UI）**：
+   - 在 `web/` 引入 `motion` 并按 Tactile Studio 令牌重构 `index.css` 与 `App.tsx`（可折叠极简左侧栏 + `⌘\` 禅模式 + 顶部 `rounded-full` 灵动胶囊 + 实时状态浮层 + `⌘K` + `⌘,` 双栏偏好设置与三档外观切换）。
    - 重构 `ConversationPage.tsx`、`ComposerBar.tsx` 与新增 `TaskArchiveModal.tsx`（单事完整历程 + 实时流式输出 + Watchdog 巡检记录 + 技术审计）。
-3. **Phase 3（3 秒决策卡、5 类视觉证据渲染器与全量验收）**：
-   - 落地统一 `DecisionCard` 与 5 类视觉证据组件（代码 Diff、UI 对比、录屏回放、SVG 流程图、文档 Redline + Lightbox）。
-   - 重构 `TasksPage`、`DeskPage`、`BriefingPage`、`KnowledgePage`，完成桌面端与移动端实机截图验收与 `pnpm check` 全绿合入。
+3. **Phase 3（3 秒决策卡、5 类视觉证据、Run `👍/👎` 复盘闭环与实机验收）**：
+   - 落地 `DecisionCard`（20px 雕塑感白卡 + 12px 内嵌信息槽 + 原地确认变形）、5 类视觉证据组件与内联 `👍/👎` 归因反馈条。
+   - 重构 `TasksPage`、`DeskPage`、`BriefingPage`（含 Harness `👎` 复盘日志区）、`KnowledgePage`，完成桌面端与移动端实机截图验收与 `pnpm check` 全绿合入。
