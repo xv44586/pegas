@@ -1,0 +1,6 @@
+{
+  "server/src/domain/router-service.ts": 1,
+  "server/src/executor/run-manager.ts": 4,
+  "server/src/executor/worktree-manager.ts": 1,
+  "server/src/index.ts": 4
+}

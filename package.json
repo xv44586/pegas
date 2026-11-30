@@ -16,6 +16,8 @@
     "dev": "pnpm --parallel --filter @pegas/server --filter @pegas/web dev",
     "build": "pnpm --filter @pegas/contracts build && pnpm -r build",
     "upgrade": "node scripts/pegas-upgrade.mjs",
+    "ratchets:check": "node scripts/checks/ratchets.mjs --check",
+    "ratchets:tighten": "node scripts/checks/ratchets.mjs --tighten",
     "check": "pnpm typecheck && pnpm test",
     "test:coverage": "vitest run --coverage"
   },

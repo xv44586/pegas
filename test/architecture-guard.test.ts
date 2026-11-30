@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { runRatchetsCheck } from '../scripts/checks/ratchets.mjs';
 import { checkBudget } from '../server/src/domain/budget-guard.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 
@@ -53,5 +54,11 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.5, runToolSteps: 30, dailyUsd: 1 }).ok).toBe(false);
     expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.5, runToolSteps: 5, dailyUsd: 5.1 }).ok).toBe(false);
     expect(checkBudget({ maxRunUsd: 1.5, maxRunToolSteps: 30, maxDailyUsd: 5 }, { runUsd: 0.2, runToolSteps: 3, dailyUsd: 0.4 }).ok).toBe(true);
+  });
+
+  it('enforces all repository engineering ratchets against frozen baselines', async () => {
+    const result = await runRatchetsCheck(process.cwd());
+    expect(result.rulesChecked).toBeGreaterThanOrEqual(4);
+    expect(result.ok, result.report).toBe(true);
   });
 });
