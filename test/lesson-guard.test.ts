@@ -73,9 +73,28 @@ describe('LESSONS.md Automated Lint & Regression Guardrails', () => {
     expect(clean).toContain('结论：已检查完成');
   });
 
-  it('keeps root master design documents and LESSONS.md present in the repository', () => {
+  it('enforces canonical repository governance & design docs without root duplicates or in-repo research dumps', () => {
+    expect(existsSync('AGENTS.md')).toBe(true);
     expect(existsSync('LESSONS.md')).toBe(true);
-    expect(existsSync('PEGAS-V2-ARCHITECTURE.md')).toBe(true);
-    expect(existsSync('PEGAS-V2-ROUTER-MEMORY-DESIGN.md')).toBe(true);
+    expect(existsSync('docs/ARCHITECTURE.md')).toBe(true);
+    expect(existsSync('docs/ROUTER-MEMORY-DESIGN.md')).toBe(true);
+    expect(existsSync('docs/FEATUREMAP.md')).toBe(true);
+    expect(existsSync('docs/UI-UX-DESIGN.md')).toBe(true);
+    expect(existsSync('docs/engineering-todo.md')).toBe(true);
+
+    // Prevent duplicated root master docs from drifting away from docs/
+    for (const duplicate of [
+      'FEATUREMAP.md',
+      'PEGAS-V2-ARCHITECTURE.md',
+      'PEGAS-V2-ROUTER-MEMORY-DESIGN.md',
+      'PEGAS-V2-UI-UX-DESIGN.md',
+    ]) {
+      expect(existsSync(duplicate), `Duplicate root doc ${duplicate} must not exist; keep single source in docs/`).toBe(false);
+    }
+
+    // Research dumps belong in ../pegas-workspace/research/<topic>/, not docs/
+    const docFiles = readdirSync('docs');
+    const strayResearch = docFiles.filter((name) => /research/i.test(name));
+    expect(strayResearch, `Research files must be kept in ../pegas-workspace/research/, found: ${strayResearch.join(', ')}`).toEqual([]);
   });
 });

@@ -26,7 +26,9 @@ pegas/
 ├── desktop/              # 单进程 Electron 桌面客户端（托盘、快捷键、闲置销毁渲染进程）
 ├── test/                 # 21 组 Vitest 测试套件（含架构红线守卫、路由、记忆、书桌、v2.5 调度与风控回归测试）
 ├── scripts/              # 运维脚本（pegas-upgrade.mjs 安全构建、备份与回滚）
-├── docs/                 # 架构、路由与记忆、Always-On、Desk、MCP、UI/UX 与桌面端设计文档
+├── docs/                 # 架构、Feature Map、设计文档、任务单（docs/tasks/）与候选规则（engineering-todo.md）
+├── AGENTS.md             # 开发流程规范、Worktree 隔离与交付门禁
+├── LESSONS.md            # 工程踩坑记录与守卫规则
 └── .env.example          # 本地环境变量模板（请勿提交真实 .env）
 ```
 
@@ -88,10 +90,12 @@ pnpm test:coverage    # 运行测试并输出覆盖率报告
 pnpm upgrade          # 执行安全升级（drain + 构建 + SQLite 备份 + 失败回滚）
 ```
 
-## 设计文档
+## 设计与工程文档
 
-- [FEATUREMAP.md](./FEATUREMAP.md) — 功能全景与实现状态
+- [AGENTS.md](./AGENTS.md) — 开发流程规范、Worktree 隔离与交付门禁
 - [LESSONS.md](./LESSONS.md) — 工程踩坑记录与守卫规则
+- [docs/FEATUREMAP.md](./docs/FEATUREMAP.md) — 功能全景与实现状态（唯一真相）
+- [docs/engineering-todo.md](./docs/engineering-todo.md) — 候选工程规则与待建门禁
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Pegas v2 总体架构设计
 - [docs/ROUTER-MEMORY-DESIGN.md](./docs/ROUTER-MEMORY-DESIGN.md) — 路由器与记忆系统设计
 - [docs/ALWAYS-ON-PRIMITIVES.md](./docs/ALWAYS-ON-PRIMITIVES.md) — Always-On 原语与 Park-and-Resume 设计
