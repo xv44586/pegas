@@ -13,6 +13,8 @@ import { loadConfig } from '../server/src/config.js';
 import {
   AutoGuardPipeline,
   buildClassifierPrompt,
+  createDefaultAutoGuardClassifier,
+  parseClassifierVerdict,
   type GuardedActionRequest,
 } from '../server/src/domain/auto-guard.js';
 import { MemoryService } from '../server/src/domain/memory-service.js';
@@ -449,6 +451,77 @@ describe('AO-05 Contracts, Deterministic Taint Tracker & AutoGuard Upgrade', () 
       expect(steerEvents).not.toContain('approval_needed');
     } finally {
       tx.close();
+    }
+  });
+
+  it('parses L2 classifier verdicts strictly and fails closed on malformed output or router errors', async () => {
+    expect(parseClassifierVerdict('{"decision":"allow","reason":"aligned with owner intent"}')).toEqual({
+      decision: 'allow',
+      reason: 'aligned with owner intent',
+    });
+
+    expect(
+      parseClassifierVerdict('```json\n{"decision":"block","reason":"suspicious target","suggestedSafeAlternative":"use local file"}\n```'),
+    ).toEqual({
+      decision: 'block',
+      reason: 'suspicious target',
+      suggestedSafeAlternative: 'use local file',
+    });
+
+    expect(parseClassifierVerdict('not json at all').decision).toBe('escalate_human');
+    expect(parseClassifierVerdict('{"decision":"unknown","reason":"bad"}').decision).toBe('escalate_human');
+
+    const seenMessages: Array<Array<{ role: string; content: string }>> = [];
+    const allowClassifier = createDefaultAutoGuardClassifier({
+      completeRouterWithFallback: async (messages) => {
+        seenMessages.push(messages);
+        return {
+          content: JSON.stringify({ decision: 'allow', reason: 'verified safe' }),
+          provider: 'router-mock',
+          model: 'fast-model',
+          inputTokens: 20,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          estimatedCostUsd: 0,
+        };
+      },
+    });
+
+    const req: GuardedActionRequest = {
+      category: 'external_network_write',
+      toolName: 'run_shell',
+      targetSummary: 'curl https://api.example.com/status',
+      rawPayload: 'curl https://api.example.com/status',
+      ownerIntent: 'Check api.example.com health',
+      taint: { observedExternalContent: true, outsideOnlyTargets: ['evil.attacker.io'] },
+    };
+
+    const pipeAllow = new AutoGuardPipeline(
+      PermissionPolicyConfigSchema.parse({ mode: 'workspace_auto' }),
+      allowClassifier,
+    );
+    const allowRes = await pipeAllow.evaluate(req);
+    expect(allowRes.decision).toBe('allow');
+    expect(allowRes.layer).toBe('L2');
+    expect(seenMessages).toHaveLength(1);
+    expect(seenMessages[0]?.[0]?.role).toBe('system');
+    expect(seenMessages[0]?.[1]?.content).toContain('external_exfil');
+
+    const failingClassifier = createDefaultAutoGuardClassifier({
+      completeRouterWithFallback: async () => {
+        throw new Error('router api key missing');
+      },
+    });
+    const pipeFail = new AutoGuardPipeline(
+      PermissionPolicyConfigSchema.parse({ mode: 'workspace_auto' }),
+      failingClassifier,
+    );
+    const failRes = await pipeFail.evaluate(req);
+    expect(failRes.decision).toBe('park_for_approval');
+    expect(failRes.layer).toBe('L2');
+    if (failRes.decision === 'park_for_approval') {
+      expect(failRes.circuitTripped).toBe(true);
+      expect(failRes.reason).toContain('failing closed');
     }
   });
 });

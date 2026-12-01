@@ -1,10 +1,12 @@
-import type {
-  ActionPolicy,
-  ActionTaintContext,
-  ClassifierVerdict,
-  GuardedActionCategory,
-  PermissionPolicyConfig,
+import {
+  ClassifierVerdictSchema,
+  type ActionPolicy,
+  type ActionTaintContext,
+  type ClassifierVerdict,
+  type GuardedActionCategory,
+  type PermissionPolicyConfig,
 } from '@pegas/contracts';
+import type { ChatCompletionMessage, LlmCompletionResult } from './llm-client.js';
 
 export type ClassifierRubric = 'external_exfil' | 'lasting_write' | 'general_irreversible';
 
@@ -172,6 +174,52 @@ function withTaintBadge(reason: string, badge: string): string {
 }
 
 export type ClassifierHook = (req: GuardedActionRequest) => Promise<ClassifierVerdict>;
+
+export interface RouterCompletionClient {
+  completeRouterWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult>;
+}
+
+export function parseClassifierVerdict(raw: string): ClassifierVerdict {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const candidates = [unfenced];
+  const firstBrace = unfenced.indexOf('{');
+  const lastBrace = unfenced.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(unfenced.slice(firstBrace, lastBrace + 1));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      const checked = ClassifierVerdictSchema.safeParse(parsed);
+      if (checked.success) {
+        return checked.data;
+      }
+    } catch {
+      // Try next candidate; fail closed below if none parse cleanly.
+    }
+  }
+
+  return {
+    decision: 'escalate_human',
+    reason: 'Auto-guard classifier returned an unparseable verdict; failing closed to human approval.',
+  };
+}
+
+export function createDefaultAutoGuardClassifier(settings: RouterCompletionClient): ClassifierHook {
+  return async (req: GuardedActionRequest): Promise<ClassifierVerdict> => {
+    const prompt = buildClassifierPrompt(req);
+    const res = await settings.completeRouterWithFallback([
+      { role: 'system', content: prompt.systemPrompt },
+      { role: 'user', content: prompt.userPrompt },
+    ]);
+    return parseClassifierVerdict(res.content);
+  };
+}
 
 export class AutoGuardPipeline {
   #consecutiveBlocks = 0;
