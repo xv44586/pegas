@@ -213,12 +213,56 @@ export class AlwaysOnRepository {
     }));
   }
 
+  listAllQueuedOutbox(limit = 50): OutboxMessageRecord[] {
+    const rows = this.tx.db
+      .prepare(
+        `SELECT * FROM outbox_messages
+         WHERE status IN ('pending', 'deferred_dnd', 'failed')
+         ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at ASC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      targetChannel: String(r.target_channel) as OutboxMessageRecord['targetChannel'],
+      priority: String(r.priority) as OutboxMessageRecord['priority'],
+      kind: String(r.kind) as OutboxMessageRecord['kind'],
+      taskId: r.task_id ? String(r.task_id) : null,
+      runId: r.run_id ? String(r.run_id) : null,
+      timelineEventId: r.timeline_event_id ? String(r.timeline_event_id) : null,
+      dedupeKey: r.dedupe_key ? String(r.dedupe_key) : null,
+      summaryText: String(r.summary_text),
+      payload: JSON.parse(String(r.payload_json)) as OutboxMessageRecord['payload'],
+      status: String(r.status) as OutboxMessageRecord['status'],
+      suppressReason: r.suppress_reason ? (String(r.suppress_reason) as OutboxMessageRecord['suppressReason']) : null,
+      deliverAfter: String(r.deliver_after),
+      attemptCount: Number(r.attempt_count ?? 0),
+      maxAttempts: Number(r.max_attempts ?? 5),
+      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+      createdAt: String(r.created_at),
+      sentAt: r.sent_at ? String(r.sent_at) : null,
+    }));
+  }
+
   markOutboxSent(id: string, externalMessageId: string | null = null): void {
     const nowIso = new Date().toISOString();
     this.tx.run(() => {
       this.tx.db
         .prepare(`UPDATE outbox_messages SET status = 'sent', external_message_id = ?, sent_at = ? WHERE id = ?`)
         .run(externalMessageId, nowIso, id);
+    });
+  }
+
+  cancelOutboxMessage(id: string): boolean {
+    return this.tx.run(() => {
+      const info = this.tx.db
+        .prepare(
+          `UPDATE outbox_messages SET status = 'suppressed', suppress_reason = 'task_cancelled'
+           WHERE id = ? AND status IN ('pending', 'deferred_dnd', 'failed')`,
+        )
+        .run(id);
+      return Number(info.changes) > 0;
     });
   }
 

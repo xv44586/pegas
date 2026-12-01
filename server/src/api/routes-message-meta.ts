@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { WorkspaceMode } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { buildWaitingQueue, formatWaitingQueueMarkdown } from '../domain/waiting-queue.js';
 import type { ServerDeps } from './server.js';
 
 export async function executeMetaDecision(
@@ -14,6 +15,10 @@ export async function executeMetaDecision(
     return tasks.length === 0
       ? '当前没有活跃任务。'
       : `当前活跃任务（${tasks.length}）：\n${tasks.map((task) => `• ${task.title} — ${task.status}（${task.id}）`).join('\n')}`;
+  }
+  if (operation === 'list_waiting') {
+    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn });
+    return formatWaitingQueueMarkdown(queue);
   }
   if (operation === 'stop_all') {
     const tasks = deps.tasks.listActiveTasks();

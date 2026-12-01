@@ -31,6 +31,7 @@ const POLICY_OPTIONS: Array<{ id: ApprovalPolicy; label: string; desc: string }>
 
 const SLASH_COMMANDS = [
   { token: '/tasks', desc: '查看当前后台任务状态' },
+  { token: '/waiting', desc: '查看待审批、待续跑、定时与待发队列' },
   { token: '/stop', desc: '中止当前活跃任务' },
   { token: '/team', desc: '拉起临时 Agent Team 黑盒协同' },
 ];

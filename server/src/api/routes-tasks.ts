@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
+import { computeApprovalDigest, getApprovalLock, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
@@ -172,8 +173,12 @@ export async function handleExtendedRoutes(
 
   // Approvals: GET /v1/approvals & POST /v1/approvals/:id/resolve
   if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
+    const approvals = deps.ops.listPendingApprovals().map((a) => ({
+      ...a,
+      payloadDigest: getApprovalLock(deps.ops!, a.id)?.sha256 ?? computeApprovalDigest(a),
+    }));
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ approvals: deps.ops.listPendingApprovals() }));
+    res.end(JSON.stringify({ approvals }));
     return true;
   }
 
@@ -186,12 +191,28 @@ export async function handleExtendedRoutes(
     return true;
   }
   if (method === 'POST' && apprResolve?.[1] && deps.ops) {
-    const body = (await readJson(req)) as { decision?: 'approved' | 'rejected'; note?: string };
+    const body = (await readJson(req)) as {
+      decision?: 'approved' | 'rejected';
+      note?: string;
+      expectedPayloadSha256?: string;
+      expectedPayloadDigest?: string;
+    };
     if (body.decision !== 'approved' && body.decision !== 'rejected') {
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
     }
     if (apprResolve[1].startsWith('budget:') && deps.ops.getPendingApprovalKind(apprResolve[1]) === 'budget_override') {
       throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
+    }
+    const pendingBefore = deps.ops.listPendingApprovals().find((a) => a.id === apprResolve[1]);
+    let verifiedDigest: string | null = null;
+    if (pendingBefore && body.decision === 'approved') {
+      const lockCheck = verifyApprovalLock(deps.ops, pendingBefore, {
+        expectedDigest: body.expectedPayloadDigest ?? body.expectedPayloadSha256 ?? null,
+      });
+      if (!lockCheck.ok) {
+        throw new HttpError(409, 'approval_payload_drift', lockCheck.reason ?? 'Approval payload SHA-256 mismatch.');
+      }
+      verifiedDigest = lockCheck.actualDigest;
     }
     const resolved = deps.ops.resolveApproval(apprResolve[1], body.decision, body.note ?? null);
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
@@ -220,10 +241,11 @@ export async function handleExtendedRoutes(
           deps.tasks.incrementReopened(task.id, resumedRunId);
           const refreshed = deps.tasks.getTask(task.id)!;
           const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
+          const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
           const resumeNote =
             resolved.actionKind === 'human_intervention'
               ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
-              : `审批已通过 (${resolved.summary})${dirNote}${body.note ? `，备注：${body.note}` : ''}。请基于 progress.md 断点继续完成任务。`;
+              : `审批已通过 (${resolved.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
           void deps.runManager.startRun(refreshed, resumedRunId, resumeNote, undefined, 'human', {
             grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
             resumeSessionRef: prevSessionRef,

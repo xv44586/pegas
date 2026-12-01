@@ -285,6 +285,11 @@ export class OpsRepository {
     return Number(info.changes) > 0;
   }
 
+  cancelSchedule(id: string): boolean {
+    const info = this.tx.db.prepare('UPDATE schedules SET enabled = 0 WHERE id = ? AND enabled = 1').run(id);
+    return Number(info.changes) > 0;
+  }
+
   recordObserveAudit(entry: {
     sourceKind: 'schedule' | 'desk' | 'webhook';
     sourceId: string;

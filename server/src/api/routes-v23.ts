@@ -12,6 +12,7 @@ import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
+import { buildWaitingQueue } from '../domain/waiting-queue.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
@@ -227,6 +228,51 @@ export async function tryHandleV23Routes(
     const created = deps.alwaysOn.scheduleFollowUp(parsed.data);
     res.writeHead(201, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ followUp: created }));
+    return true;
+  }
+
+  // Unified /waiting queue: GET /v1/ops/waiting & POST /v1/ops/waiting/cancel
+  if (req.method === 'GET' && url.pathname === '/v1/ops/waiting' && deps.tasks) {
+    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(queue));
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/v1/ops/waiting/cancel') {
+    const body = (await deps.readJson(req)) as { kind?: string; id?: string };
+    const kind = body?.kind;
+    const id = typeof body?.id === 'string' ? body.id.trim() : '';
+    if (!id || !['approval', 'continuation', 'schedule', 'outbox'].includes(String(kind))) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'kind (approval|continuation|schedule|outbox) and id are required.' }));
+      return true;
+    }
+    let cancelled = false;
+    if (kind === 'approval' && deps.ops) {
+      const resolved = deps.ops.resolveApproval(id, 'rejected', 'Cancelled from /waiting queue');
+      if (resolved) {
+        cancelled = true;
+        deps.tasks?.updateTaskStatus(resolved.taskId, 'cancelled');
+        deps.sse?.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'cancelled' });
+      }
+    } else if (kind === 'continuation' && deps.tasks) {
+      deps.ops?.expireBudgetContinuation(id);
+      if (deps.runManager) {
+        await deps.runManager.cancel(id);
+        cancelled = true;
+      } else if (deps.tasks.getTask(id)) {
+        deps.tasks.updateTaskStatus(id, 'cancelled');
+        deps.sse?.broadcast({ type: 'task_updated', taskId: id, status: 'cancelled' });
+        cancelled = true;
+      }
+    } else if (kind === 'schedule' && deps.ops) {
+      cancelled = deps.ops.cancelSchedule(id);
+    } else if (kind === 'outbox' && deps.alwaysOn) {
+      cancelled = deps.alwaysOn.cancelOutboxMessage(id);
+    }
+    res.writeHead(cancelled ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: cancelled, kind, id }));
     return true;
   }
 
