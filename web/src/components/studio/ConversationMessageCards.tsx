@@ -4,6 +4,7 @@ import type { Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type UploadedAttachment } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
 import { RouterTracePanel, type RouterTraceData } from './RouterTracePanel.js';
+import { CompletedActivityDisclosure } from './RunActivityStream.js';
 import { RunFeedbackBar } from './RunFeedbackBar.js';
 
 interface UserMessageBubbleProps {
@@ -127,7 +128,6 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
 }) => {
   const [idxOffset, setIdxOffset] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [showProgress, setShowProgress] = useState(false);
 
   const activeIdx = idxOffset === null ? deliveries.length - 1 : Math.max(0, Math.min(idxOffset, deliveries.length - 1));
   const ev = deliveries[activeIdx]!;
@@ -135,7 +135,7 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   const runIdForFeedback = ev.runId ?? task?.activeRunId ?? `evt:${ev.id}`;
   const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
   const roundProgress = progressEvents.filter((p) => !ev.runId || !p.runId || p.runId === ev.runId);
-  const latestProgress = roundProgress[roundProgress.length - 1] ?? null;
+  const evMeta = (ev.metadata ?? {}) as { durationMs?: number | null; toolCount?: number | null };
 
   return (
     <article className="studio-card p-5 space-y-3">
@@ -180,6 +180,14 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
           )}
         </div>
       </div>
+      <CompletedActivityDisclosure
+        key={ev.runId ?? ev.id}
+        taskId={ev.taskId}
+        runId={ev.runId}
+        durationMs={evMeta.durationMs}
+        toolCount={evMeta.toolCount}
+        progressNotes={roundProgress.map((p) => p.content)}
+      />
       <div className={!expanded && long ? 'max-h-36 overflow-hidden relative' : ''}>
         <MarkdownView text={ev.content} />
       </div>
@@ -187,24 +195,6 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
         <button type="button" onClick={() => setExpanded((p) => !p)} className="t-sm font-medium hover:underline" style={{ color: 'var(--brand)' }}>
           {expanded ? '收起全文' : '展开全部交付说明'}
         </button>
-      )}
-      {latestProgress && (
-        <div className="rounded-[12px] border px-3 py-2 space-y-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-canvas)' }}>
-          <button
-            type="button"
-            onClick={() => setShowProgress((p) => !p)}
-            className="w-full flex items-center justify-between t-sm font-medium"
-            style={{ color: 'var(--ink-2)' }}
-          >
-            <span>查看本轮进展汇报</span>
-            {showProgress ? <ChevronUp size={14} strokeWidth={1.6} /> : <ChevronDown size={14} strokeWidth={1.6} />}
-          </button>
-          {showProgress && (
-            <div className="pt-1.5 border-t max-h-56 overflow-y-auto clean-scroll" style={{ borderColor: 'var(--border)' }}>
-              <MarkdownView text={latestProgress.content} />
-            </div>
-          )}
-        </div>
       )}
       <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
         <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />

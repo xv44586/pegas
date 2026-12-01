@@ -21,10 +21,17 @@ export function publishWorkerDelivery(
     if (!tasks.completeActiveRun(taskId, runId, markdown, createdAt)) return null;
     const task = tasks.getTask(taskId)!;
     const origin = tasks.findTaskOriginMessage(taskId);
+    const metrics = tasks.getRunDeliveryMetrics(runId, createdAt);
     const appended = tasks.insertTimelineEvent({
       id: eventId, taskId, runId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
       kind: 'delivery_card', content: markdown, steerConsumedByRunId: null,
-      metadata: { title: task.title, originEventId: origin?.id ?? null }, createdAt,
+      metadata: {
+        title: task.title,
+        originEventId: origin?.id ?? null,
+        durationMs: metrics.durationMs,
+        toolCount: metrics.toolCount,
+      },
+      createdAt,
     });
     if (!appended) throw new Error(`Delivery card already exists for ${runId}.`);
     const text = `✅ 任务完成 (${task.title})：${markdown.slice(0, 200)}`;

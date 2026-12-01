@@ -233,6 +233,21 @@ export class TaskRepository {
     }));
   }
 
+  getRunDeliveryMetrics(runId: string, finishedAtIso: string): { durationMs: number | null; toolCount: number } {
+    const runRow = this.tx.db
+      .prepare('SELECT started_at FROM runs WHERE id = ?')
+      .get(runId) as { started_at: string | null } | undefined;
+    const toolRow = this.tx.db
+      .prepare("SELECT COUNT(*) AS cnt FROM run_audit_entries WHERE run_id = ? AND entry_type = 'tool_call'")
+      .get(runId) as { cnt: number } | undefined;
+    const startedMs = runRow?.started_at ? Date.parse(runRow.started_at) : NaN;
+    const finishedMs = Date.parse(finishedAtIso);
+    const durationMs = Number.isFinite(startedMs) && Number.isFinite(finishedMs)
+      ? Math.max(0, finishedMs - startedMs)
+      : null;
+    return { durationMs, toolCount: Number(toolRow?.cnt ?? 0) };
+  }
+
   listTimelineEvents(limit = 100, taskId?: string): TimelineEvent[] {
     const rows = taskId
       ? (this.tx.db.prepare('SELECT * FROM timeline_events WHERE task_id = ? ORDER BY created_at DESC LIMIT ?').all(taskId, Math.min(limit, 300)) as Array<Record<string, unknown>>)

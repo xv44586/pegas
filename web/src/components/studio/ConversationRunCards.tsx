@@ -2,6 +2,7 @@ import React from 'react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
+import type { ActivityEntry } from './run-activity-grouping.js';
 import { DecisionCard } from './DecisionCard.js';
 import { RunPlanCard } from './RunPlanCard.js';
 
@@ -10,13 +11,14 @@ interface LiveRunCardProps {
   projectName?: string;
   started: boolean;
   tools: ToolCallItem[];
+  activity?: ActivityEntry[];
   liveness?: TaskLivenessSnapshot;
   onOpenTask: (task: Task) => void;
   onRefresh: () => void;
 }
 
 export const LiveRunCard: React.FC<LiveRunCardProps> = ({
-  task, projectName, started, tools, liveness, onOpenTask, onRefresh,
+  task, projectName, started, tools, activity = [], liveness, onOpenTask, onRefresh,
 }) => {
   const openArchive = () => onOpenTask(task);
   const currentLiveness = liveness?.runId === task.activeRunId ? liveness : undefined;
@@ -47,6 +49,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
       projectName={projectName}
       started={started}
       tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}
+      activity={started ? activity : []}
       liveness={currentLiveness}
       onOpenArchive={openArchive}
       onProbeNow={started ? () => void pegasApi.probeTask(task.id) : undefined}

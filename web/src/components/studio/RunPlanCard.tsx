@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Layers, Activity, RefreshCw } from 'lucide-react';
+import { ChevronDown, Activity, RefreshCw } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { DotMatrixLoader, formatElapsed, healthMeta } from './DotMatrixLoader.js';
+import type { ActivityEntry } from './run-activity-grouping.js';
+import { LiveActivityStream } from './RunActivityStream.js';
 
 export interface RunPlanCardProps {
   task: Task;
   projectName?: string;
   started: boolean;
   tools: ToolCallItem[];
+  activity?: ActivityEntry[];
   liveness?: TaskLivenessSnapshot;
   onOpenArchive: () => void;
   onProbeNow?: () => void;
@@ -19,12 +22,12 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   projectName,
   started,
   tools,
+  activity = [],
   liveness,
   onOpenArchive,
   onProbeNow,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
-  const [showContextList, setShowContextList] = useState(false);
 
   const runningTool = [...tools].reverse().find((t) => t.status === 'running');
   const doneCount = tools.filter((t) => t.status === 'done').length;
@@ -111,35 +114,12 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
         </div>
       </div>
 
-      {/* Collapsible context/tools read summary */}
-      <div className="studio-well px-3.5 py-2">
-        <button
-          type="button"
-          onClick={() => setShowContextList((v) => !v)}
-          className="w-full flex items-center justify-between t-sm"
-          style={{ color: 'var(--ink-2)' }}
-        >
-          <span className="inline-flex items-center gap-2">
-            <Layers size={14} strokeWidth={1.6} />
-            <span>已关联项目上下文与 {tools.length} 次工具调用</span>
-          </span>
-          {showContextList ? <ChevronDown size={14} strokeWidth={1.6} /> : <ChevronRight size={14} strokeWidth={1.6} />}
-        </button>
-        {showContextList && (
-          <div className="mt-2 pt-2 border-t space-y-1 t-sm t-mono" style={{ borderColor: 'var(--border)', color: 'var(--ink-3)' }}>
-            {tools.length > 0 ? (
-              tools.slice(-6).map((t) => (
-                <div key={t.id} className="flex items-center justify-between gap-2">
-                  <span className="truncate">{t.name}: {t.resultSummary || t.args}</span>
-                  <span className="shrink-0">{t.status === 'done' ? '完成' : t.status === 'failed' ? '失败' : '运行中'}</span>
-                </div>
-              ))
-            ) : (
-              <div>已加载常驻记忆 (pinned.md) 与任务目标，等待首批工具事件…</div>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Codex-style interleaved activity stream: collapsible tool batches + live progress notes */}
+      {activity.length > 0 && (
+        <div className="studio-well px-3.5 py-2.5">
+          <LiveActivityStream entries={activity} />
+        </div>
+      )}
 
       {/* Raised White Current-Step Focus Card */}
       <div

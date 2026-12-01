@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { SseMessageSchema, type SseMessage, type TaskLivenessSnapshot } from '@pegas/contracts';
+import { inferToolCategory, type ActivityEntry } from '../components/studio/run-activity-grouping.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 import { getApiBaseUrl, getApiToken, getDesktopBridge, pegasApi } from './client.js';
 
 export interface LiveRunState {
   connected: boolean;
   toolsByTask: Record<string, ToolCallItem[]>;
+  activityByTask: Record<string, ActivityEntry[]>;
   deltasByTask: Record<string, string>;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   lastEventAt: string | null;
@@ -14,6 +16,7 @@ export interface LiveRunState {
 export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
   const [connected, setConnected] = useState(false);
   const [toolsByTask, setToolsByTask] = useState<Record<string, ToolCallItem[]>>({});
+  const [activityByTask, setActivityByTask] = useState<Record<string, ActivityEntry[]>>({});
   const [deltasByTask, setDeltasByTask] = useState<Record<string, string>>({});
   const [livenessByTask, setLivenessByTask] = useState<Record<string, TaskLivenessSnapshot>>({});
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
@@ -126,9 +129,55 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
         setDeltasByTask((prev) => ({ ...prev, [tid]: (prev[tid] ?? '') + msg.text }));
         return;
       }
+      if (msg.type === 'run_progress_note' && msg.taskId) {
+        const tid = msg.taskId;
+        setActivityByTask((prev) => {
+          const list = [...(prev[tid] ?? [])];
+          if (!list.some((x) => x.id === msg.noteId)) {
+            list.push({ kind: 'note', id: msg.noteId, runId: msg.runId, text: msg.text, createdAt: msg.createdAt });
+          }
+          return { ...prev, [tid]: list };
+        });
+        return;
+      }
       if (msg.type === 'run_tool' && msg.taskId) {
         const tid = msg.taskId;
         const id = `${msg.runId}:${msg.callId}`;
+        setActivityByTask((prev) => {
+          const list = [...(prev[tid] ?? [])];
+          const idx = list.findIndex((x) => x.id === id);
+          if (msg.phase === 'start') {
+            const entry: ActivityEntry = {
+              kind: 'tool',
+              id,
+              runId: msg.runId,
+              toolName: msg.toolName,
+              category: msg.category ?? inferToolCategory(msg.toolName),
+              argsPreview: msg.preview,
+              status: 'running',
+            };
+            if (idx >= 0) list[idx] = entry;
+            else list.push(entry);
+          } else {
+            const existing = idx >= 0 && list[idx]?.kind === 'tool' ? list[idx] : null;
+            const failed = (msg.exitCode ?? 0) !== 0;
+            const updated: ActivityEntry = {
+              kind: 'tool',
+              id,
+              runId: msg.runId,
+              toolName: existing?.toolName ?? msg.toolName,
+              category: existing?.category ?? msg.category ?? inferToolCategory(msg.toolName),
+              argsPreview: existing?.argsPreview ?? msg.preview,
+              outputPreview: msg.preview || undefined,
+              resultSummary: msg.resultSummary,
+              status: failed ? 'error' : 'done',
+              exitCode: msg.exitCode ?? 0,
+            };
+            if (idx >= 0) list[idx] = updated;
+            else list.push(updated);
+          }
+          return { ...prev, [tid]: list };
+        });
         setToolsByTask((prev) => {
           const list = [...(prev[tid] ?? [])];
           const idx = list.findIndex((x) => x.id === id);
@@ -185,5 +234,5 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
     };
   }, []);
 
-  return { connected, toolsByTask, deltasByTask, livenessByTask, lastEventAt };
+  return { connected, toolsByTask, activityByTask, deltasByTask, livenessByTask, lastEventAt };
 }
