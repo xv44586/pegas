@@ -255,6 +255,20 @@ export class AlwaysOnRepository {
     return row?.task_id ?? null;
   }
 
+  recordSentExternalReply(taskId: string, externalMessageId: string, summaryText: string): void {
+    const nowIso = new Date().toISOString();
+    const id = `out-${randomUUID().slice(0, 8)}`;
+    this.tx.run(() => {
+      this.tx.db.prepare(`
+        INSERT OR IGNORE INTO outbox_messages (
+          id, target_channel, priority, kind, task_id, run_id, timeline_event_id, dedupe_key,
+          summary_text, payload_json, status, deliver_after, attempt_count, max_attempts,
+          external_message_id, created_at, sent_at
+        ) VALUES (?, 'telegram', 'normal', 'assistant_reply', ?, NULL, NULL, ?, ?, '{}', 'sent', ?, 1, 1, ?, ?, ?)
+      `).run(id, taskId, `tg-reply:${externalMessageId}`, summaryText.slice(0, 500), nowIso, externalMessageId, nowIso, nowIso);
+    });
+  }
+
   scheduleFollowUp(input: ScheduleFollowUpToolInput): { id: string; nextFireAt: string } {
     const id = `fup-${randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();

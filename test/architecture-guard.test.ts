@@ -52,6 +52,17 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(zombieScan).toBeGreaterThan(bridgeClaim);
   });
 
+  it('initializes Telegram before starting background dispatchers and never overwrites origin externalMessageId', () => {
+    const source = readFileSync('server/src/index.ts', 'utf-8');
+    const reloadIdx = source.indexOf('reloadTelegramBot();');
+    const runtimeIdx = source.indexOf('alwaysOnRuntime.start();');
+    const schedulerIdx = source.indexOf('scheduler.start();');
+    expect(reloadIdx).toBeGreaterThanOrEqual(0);
+    expect(runtimeIdx).toBeGreaterThan(reloadIdx);
+    expect(schedulerIdx).toBeGreaterThan(reloadIdx);
+    expect(source.includes('updateTimelineExternalMessage(result.originEventId')).toBe(false);
+  });
+
   it('masks all sensitive credential classes and triggers budget circuit breakers', () => {
     const masker = new PrivacyMasker();
     expect(masker.mask('AWS AKIAIOSFODNN7EXAMPLE')).toContain('[REDACTED_AWS_KEY]');

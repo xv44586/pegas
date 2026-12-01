@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Run, Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
+import { executeMetaDecision } from '../server/src/api/routes-message-meta.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
@@ -230,5 +232,38 @@ describe('Router-to-Worker dispatch closure', () => {
       gateway.close();
       tx.close();
     }
+  });
+
+  it('tracks Telegram reply external IDs separately from inbound dedupe and records project_reassigned', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-rt07-meta-'));
+    dirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const alwaysOn = new AlwaysOnRepository(tx);
+    const sse = new SseHub();
+    const now = new Date().toISOString();
+    projects.upsert({
+      id: 'proj-target', name: 'TargetRepo', description: '',
+      workspacePaths: [{ alias: 'main', path: dir, isPrimary: true }],
+      worktreeBootstrapCmd: null, defaultExecutor: 'mock', mergePolicy: 'manual',
+      allowedConnectionIds: [], archivedAt: null, createdAt: now, updatedAt: now,
+    });
+    tasks.insertTask({
+      id: 'task-move', projectId: null, title: 'Move me', intent: 'move', clarifiedGoal: 'move',
+      workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+      executorId: 'mock', status: 'completed', mergedAt: null, reopenedCount: 0,
+      upstreamTaskIds: [], activeRunId: null, createdAt: now, updatedAt: now,
+    });
+    alwaysOn.recordSentExternalReply('task-move', 'tg-bot-msg-99', '已派发到任务');
+    expect(alwaysOn.findTaskIdByExternalMessage('tg-bot-msg-99')).toBe('task-move');
+
+    const msg = await executeMetaDecision({ projects, tasks, sse } as never, 'reassign_project', 'task-move', 'proj-target');
+    expect(msg).toContain('TargetRepo');
+    const moved = tasks.getTask('task-move')!;
+    expect(moved.projectId).toBe('proj-target');
+    expect(moved.workspaceMode).toEqual({ kind: 'directory', targetPath: dir });
+    expect(tasks.listTimelineEvents(10, 'task-move').some((e) => e.kind === 'project_reassigned')).toBe(true);
+    tx.close();
   });
 });

@@ -107,7 +107,8 @@ async function main(): Promise<void> {
           tasks.findTaskIdByExternalMessage('telegram', String(repliedMessageId))
           ?? alwaysOn.findTaskIdByExternalMessage(String(repliedMessageId))
         );
-        const response = await fetch(`http://${config.host}:${config.port}/v1/messages`, {
+        const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+        const response = await fetch(`http://${localHost}:${config.port}/v1/messages`, {
           method: 'POST',
           headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -116,10 +117,17 @@ async function main(): Promise<void> {
           }),
         });
         if (!response.ok) throw new Error(`Telegram message routing failed (${response.status}).`);
-        const result = await response.json() as { route: 'chat' | 'task'; reply?: string | null; task?: { id: string; title: string } | null; originEventId?: string };
+        const result = await response.json() as {
+          route: 'chat' | 'task';
+          reply?: string | null;
+          task?: { id: string; title: string } | null;
+          originEventId?: string;
+          replyEventId?: string;
+        };
         const reply = result.reply ?? (result.task ? `已派发到任务「${result.task.title}」（${result.task.id}）。` : '消息已处理。');
         const sentMessageId = await tgBot.sendText(reply);
-        if (result.originEventId) tasks.updateTimelineExternalMessage(result.originEventId, String(sentMessageId));
+        if (result.replyEventId) tasks.updateTimelineExternalMessage(result.replyEventId, String(sentMessageId));
+        if (result.task?.id) alwaysOn.recordSentExternalReply(result.task.id, String(sentMessageId), reply);
       });
       console.log('[pegas-v2] Telegram channel active (long-polling started).');
     }
@@ -200,7 +208,6 @@ async function main(): Promise<void> {
       return { externalId: `web-${Date.now()}` };
     },
   });
-  alwaysOnRuntime.start();
 
   const scheduler = new SingleProcessScheduler(ops, briefing, (report, occurrenceId) => {
     const tgCfg = settings.getTelegramStored();
@@ -213,7 +220,6 @@ async function main(): Promise<void> {
       });
     }
   }, alwaysOn, memoryService, undefined, () => alwaysOnRuntime.wake());
-  scheduler.start();
 
   const deskRepo = new DeskRepository(tx);
   const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);
@@ -231,11 +237,14 @@ async function main(): Promise<void> {
       });
     },
   );
-  deskWatcher.start();
 
   const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo });
   await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
+  // Initialize Telegram channel before background dispatchers so startup briefings and pending outbox are not dropped.
   reloadTelegramBot();
+  alwaysOnRuntime.start();
+  scheduler.start();
+  deskWatcher.start();
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
   const shutdown = async () => {
