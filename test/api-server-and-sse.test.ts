@@ -42,7 +42,7 @@ describe('Control Plane API, Fail-Closed Auth & SSE', () => {
 
     const health = await fetch(`${base}/healthz`);
     expect(health.status).toBe(200);
-    expect(await health.json()).toMatchObject({ ok: true, schemaVersion: 7, executorHealthy: true });
+    expect(await health.json()).toMatchObject({ ok: true, schemaVersion: 8, executorHealthy: true });
 
     // Missing or malformed auth -> 401
     expect((await fetch(`${base}/v1/projects`)).status).toBe(401);

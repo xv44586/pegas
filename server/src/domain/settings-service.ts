@@ -221,7 +221,8 @@ export class SettingsService {
     const activeRouterId = patch.activeRouterProviderId ?? cur.activeRouterProviderId;
     const activeRouter = nextProviders.find((p) => p.id === activeRouterId) ?? activeChat;
     const previousRouter = cur.providers.find((p) => p.id === cur.activeRouterProviderId);
-    const useRouterDefault = activeRouter.id !== previousRouter?.id
+    const useRouterDefault = patch.activeRouterProviderId !== undefined
+      || activeRouter.id !== previousRouter?.id
       || cur.routerModel === previousRouter?.defaultModel;
     const routerModel = patch.routerModel ?? (useRouterDefault ? activeRouter.defaultModel : cur.routerModel);
 
