@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { LocalBridgeServer, isStaleSocketError } from '../server/src/bridge/local-bridge.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { PortAllocator } from '../server/src/executor/port-allocator.js';
@@ -121,5 +121,13 @@ describe('PortAllocator, ExecutorRegistry & LocalBridgeServer', () => {
 
     await first.close();
     tx.close();
+  });
+
+  it('treats only ECONNREFUSED and ENOENT as stale sockets (fail-closed on EPERM/EACCES/ETIMEDOUT)', () => {
+    expect(isStaleSocketError(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }))).toBe(true);
+    expect(isStaleSocketError(Object.assign(new Error('missing'), { code: 'ENOENT' }))).toBe(true);
+    expect(isStaleSocketError(Object.assign(new Error('eperm'), { code: 'EPERM' }))).toBe(false);
+    expect(isStaleSocketError(Object.assign(new Error('eacces'), { code: 'EACCES' }))).toBe(false);
+    expect(isStaleSocketError(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }))).toBe(false);
   });
 });

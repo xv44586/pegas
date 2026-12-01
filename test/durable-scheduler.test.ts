@@ -361,4 +361,22 @@ describe('durable SQLite schedules', () => {
       f.close();
     }
   });
+
+  it('records observe audit without creating a task when plan switches to observe before consumption', async () => {
+    const f = fixture();
+    try {
+      const id = recurring(f.ops);
+      await f.scheduler.tick(late);
+      f.ops.updateScheduleDispatchMode(id, 'observe');
+      const { runtime } = worker(f);
+      expect(await runtime.drainInboxOnce()).toBe(1);
+      expect(f.tasks.listTasks()).toHaveLength(0);
+      const audits = f.ops.listObserveAuditLogs(10);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]?.sourceId).toBe(id);
+      expect(audits[0]?.decision).toBe('would accept');
+    } finally {
+      f.close();
+    }
+  });
 });
