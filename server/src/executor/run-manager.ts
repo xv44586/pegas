@@ -120,9 +120,9 @@ export class RunManager {
     let issuedCap = false;
     let sleepAcquired = false;
     let startedHandle: ExecutorHandle | null = null;
+    let execId = task.executorId;
 
     try {
-      let execId = task.executorId;
       let adapter = this.executors.get(execId);
       const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
       if (this.#cancelledRuns.has(runId)) {
@@ -231,6 +231,7 @@ export class RunManager {
       });
 
       this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
+      this.sse.broadcast({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
       this.watchdog?.recordRunStarted({
         taskId: task.id,
         runId,
@@ -247,14 +248,23 @@ export class RunManager {
       if (sleepAcquired) this.sleepGuard?.release();
       if (issuedCap) this.bridge?.revokeCapability(runId);
       allocated?.release();
-      if (!this.#cancelledRuns.has(runId)) {
-        this.tasks.updateTaskStatus(task.id, 'failed');
-        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
-      }
+      this.#recordFailure(task, runId, execId, msg);
       if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);
       this.#slots.release(task.id, runId);
       console.error(`[pegas-v2] startRun failed (${task.id}/${runId}):`, msg);
     }
+  }
+
+  #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
+    const taskId = task.id;
+    if (this.#cancelledRuns.has(runId)) return;
+    const recorded = this.tasks.markRunFailed(runId, error, {
+      taskId, executorId, executionMode: task.executionMode ?? 'standard', expectedActiveRunId: task.activeRunId,
+    });
+    if (!recorded) return;
+    this.ops.appendAudit({ taskId, runId, entryType: 'run_failed', summary: error.slice(0, 300), detail: { error } });
+    this.sse.broadcast({ type: 'task_updated', taskId, status: this.tasks.getTask(taskId)?.status ?? 'failed' });
+    this.sse.broadcast({ type: 'timeline_updated', eventId: `run-failed:${runId}`, taskId });
   }
 
   async steer(taskId: string, instruction: string): Promise<boolean> {
@@ -340,12 +350,9 @@ export class RunManager {
             { runUsd, runToolSteps, dailyUsd },
           );
           if (!verdict.ok) {
-            await handle.cancel();
+            await handle.cancel().catch((error: unknown) => console.warn(`[pegas-v2] budget stop could not cancel ${runId}:`, error));
             flushOpenCallsAsFailed(verdict.message);
-            this.tasks.finishRun(runId, 'failed', null, verdict.message);
-            this.tasks.updateTaskStatus(task.id, 'failed');
-            this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_failed', summary: verdict.message.slice(0, 300), detail: { error: verdict.message } });
-            this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
+            this.#recordFailure(task, runId, task.executorId, verdict.message);
             return;
           }
         } else if (ev.type === 'tool_end') {
@@ -466,18 +473,14 @@ export class RunManager {
           if (!this.alwaysOn) this.onNotify?.('delivery', deliveryText);
         } else if (ev.type === 'failed') {
           flushOpenCallsAsFailed(ev.error);
-          this.tasks.finishRun(runId, 'failed', null, ev.error);
-          this.tasks.updateTaskStatus(task.id, 'failed');
-          this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_failed', summary: ev.error.slice(0, 300), detail: { error: ev.error } });
-          this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
+          this.#recordFailure(task, runId, task.executorId, ev.error);
+          return;
         }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       flushOpenCallsAsFailed(msg);
-      this.tasks.finishRun(runId, 'failed', null, msg);
-      this.tasks.updateTaskStatus(task.id, 'failed');
-      this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
+      this.#recordFailure(task, runId, task.executorId, msg);
     } finally {
       if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
       if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);

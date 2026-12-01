@@ -1,0 +1,108 @@
+import React from 'react';
+import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import { pegasApi } from '../../api/client.js';
+import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
+import { DecisionCard } from './DecisionCard.js';
+import { RunPlanCard } from './RunPlanCard.js';
+
+interface LiveRunCardProps {
+  task: Task;
+  projectName?: string;
+  started: boolean;
+  tools: ToolCallItem[];
+  liveness?: TaskLivenessSnapshot;
+  onOpenTask: (task: Task) => void;
+  onRefresh: () => void;
+}
+
+export const LiveRunCard: React.FC<LiveRunCardProps> = ({
+  task, projectName, started, tools, liveness, onOpenTask, onRefresh,
+}) => {
+  const openArchive = () => onOpenTask(task);
+  const currentLiveness = liveness?.runId === task.activeRunId ? liveness : undefined;
+
+  if (started && currentLiveness?.health === 'stalled') {
+    return (
+      <DecisionCard
+        badge="Watchdog 告警"
+        title={task.title}
+        meta={`${projectName ?? '独立事项'} · ${task.executorId} · 已静默 ${currentLiveness.lastActivityAgoSec}s`}
+        fallbackBackground={`任务已运行 ${Math.floor(currentLiveness.elapsedSec / 60)} 分钟，卡在「${currentLiveness.currentPhase}」，进程${currentLiveness.processAlive ? '存活但无输出' : '已失联'}。`}
+        fallbackDecision="请选择如何恢复该后台任务"
+        fallbackImpact="可从单事档案查看本次运行和历史审计日志。"
+        rawCommand={currentLiveness.tailPreview || undefined}
+        actions={[
+          { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(task.id); } },
+          { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(task.id); onRefresh(); } },
+          { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(task.id, undefined, 'builtin'); onRefresh(); } },
+        ]}
+        onOpenArchive={openArchive}
+      />
+    );
+  }
+
+  return (
+    <RunPlanCard
+      task={task}
+      projectName={projectName}
+      started={started}
+      tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}
+      liveness={currentLiveness}
+      onOpenArchive={openArchive}
+      onProbeNow={started ? () => void pegasApi.probeTask(task.id) : undefined}
+    />
+  );
+};
+
+interface RunHistoryCardProps {
+  event: TimelineEvent;
+  task?: Task;
+  onOpenTask: (task: Task) => void;
+  onRefresh: () => void;
+}
+
+export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, onOpenTask, onRefresh }) => {
+  const title = typeof event.metadata.title === 'string' ? event.metadata.title : task?.title ?? '后台任务';
+  const executor = typeof event.metadata.executorId === 'string' ? event.metadata.executorId : task?.executorId;
+  const openArchive = task ? () => onOpenTask(task) : undefined;
+
+  if (event.kind === 'run_failed' && task?.status === 'failed' && event.runId && task.activeRunId === event.runId) {
+    const { runId } = event;
+    const retry = async (note?: string, executorId?: string) => {
+      try {
+        await pegasApi.reopenTask(task.id, note, executorId, runId);
+      } finally {
+        onRefresh();
+      }
+    };
+    return (
+      <DecisionCard
+        badge="需要人工介入"
+        title={title}
+        meta={executor}
+        fallbackBackground={event.content}
+        fallbackDecision="补充指令后重跑，或查看失败详情。"
+        fallbackImpact="重跑会启动新的 Worker，本次失败记录可在对话和档案中查看。"
+        notePlaceholder="补充指令（可选）"
+        actions={[
+          { id: 'retry', label: '重跑', variant: 'primary', onClick: retry },
+          ...(executor !== 'builtin' ? [{ id: 'builtin', label: '改用 builtin 重跑', variant: 'secondary' as const, onClick: (note?: string) => retry(note, 'builtin') }] : []),
+        ]}
+        onOpenArchive={openArchive}
+      />
+    );
+  }
+
+  return (
+    <article className="studio-card px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0 space-y-1">
+        <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>
+          {event.kind === 'run_started' ? event.content : 'Worker 执行失败'} · {title}
+        </div>
+        {event.kind === 'run_failed' && <p className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>{event.content}</p>}
+        {executor && <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{executor}</div>}
+      </div>
+      {openArchive && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={openArchive} aria-label={`查看「${title}」的完整档案`}>完整档案</button>}
+    </article>
+  );
+};

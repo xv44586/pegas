@@ -58,7 +58,7 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
       >
         {open ? <ChevronDown size={13} strokeWidth={1.6} /> : <ChevronRight size={13} strokeWidth={1.6} />}
         <span>Router 透视 · Stage {String(trace.stage)} · {finalAction}</span>
-        {conf && <span className="t-num opacity-75">({conf})</span>}
+        {conf && <span className="t-num opacity-75">（置信度 {conf}）</span>}
         {trace.overriddenBy && (
           <span className="px-1.5 py-0.5 rounded-full t-sm" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
             覆写:{trace.overriddenBy}

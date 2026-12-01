@@ -7,6 +7,7 @@ import { DotMatrixLoader, formatElapsed, healthMeta } from './DotMatrixLoader.js
 export interface RunPlanCardProps {
   task: Task;
   projectName?: string;
+  started: boolean;
   tools: ToolCallItem[];
   liveness?: TaskLivenessSnapshot;
   onOpenArchive: () => void;
@@ -16,6 +17,7 @@ export interface RunPlanCardProps {
 export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   task,
   projectName,
+  started,
   tools,
   liveness,
   onOpenArchive,
@@ -27,9 +29,10 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   const runningTool = [...tools].reverse().find((t) => t.status === 'running');
   const doneCount = tools.filter((t) => t.status === 'done').length;
   const totalSteps = Math.max(1, tools.length || 1);
+  const workerStatus = task.status === 'queued' ? '等待 Worker 槽位' : started ? 'Worker 已启动' : '正在启动 Worker';
   const currentPhase =
     liveness?.currentPhase ||
-    (runningTool ? `正在执行 ${runningTool.name}` : '后台推进任务步骤中…');
+    (runningTool ? `正在执行 ${runningTool.name}` : started ? '等待 Worker 输出' : workerStatus);
   const hMeta = healthMeta(liveness?.health);
   const agoLabel = liveness ? `${liveness.lastActivityAgoSec} 秒前有输出` : '实时连接中';
 
@@ -79,7 +82,8 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
           <div className="min-w-0">
             <div className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{task.title}</div>
             <div className="t-sm t-num truncate" style={{ color: 'var(--ink-3)' }}>
-              {projectName ? `${projectName} · ` : ''}{task.executorId} · 步骤 {doneCount}/{totalSteps}
+              {projectName ? `${projectName} · ` : ''}{task.executorId} · {workerStatus}
+              {started ? ` · 步骤 ${doneCount}/${totalSteps}` : ''}
               {liveness ? ` · 已运行 ${formatElapsed(liveness.elapsedSec)}` : ''}
             </div>
           </div>

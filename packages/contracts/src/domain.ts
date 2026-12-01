@@ -113,6 +113,8 @@ export const TimelineEventKindSchema = z.enum([
   'assistant_reply',
   'clarification_question',
   'task_card',
+  'run_started',
+  'run_failed',
   'approval_request',
   'approval_resolved',
   'delivery_card',

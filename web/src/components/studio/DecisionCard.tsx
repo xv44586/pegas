@@ -44,6 +44,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   const [showRaw, setShowRaw] = useState(false);
   const [note, setNote] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
   const [confirmedLabel, setConfirmedLabel] = useState<string | null>(null);
 
   const risk = decisionContext?.riskLevel ?? 'medium';
@@ -61,9 +62,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 
   const handleAction = async (act: DecisionAction) => {
     setBusyId(act.id);
+    setActionError('');
     try {
       await act.onClick(note.trim() || undefined);
       setConfirmedLabel(act.label);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '操作失败，请重试。');
     } finally {
       setBusyId(null);
     }
@@ -164,11 +168,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           type="text"
           value={note}
           onChange={(e) => setNote(e.target.value)}
+          aria-label={notePlaceholder}
           placeholder={notePlaceholder}
           className="w-full px-3 py-2 rounded-[12px] t-sm studio-well outline-none"
           style={{ color: 'var(--ink)' }}
         />
       )}
+
+      <div role="alert" className={actionError ? 't-sm' : 'sr-only'} style={{ color: 'var(--danger)' }}>{actionError}</div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex flex-wrap items-center gap-2">

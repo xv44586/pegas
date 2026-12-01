@@ -226,7 +226,10 @@ export const pegasApi = {
   getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
   steerTask: (id: string, instruction: string) => apiFetch<{ ok: boolean; steered: boolean }>(`/v1/tasks/${id}/steer`, { method: 'POST', body: JSON.stringify({ instruction }) }),
   cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
-  reopenTask: (id: string, instruction?: string, executorId?: string) => apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, { method: 'POST', body: JSON.stringify({ instruction, executorId }) }),
+  reopenTask: (id: string, instruction?: string, executorId?: string, expectedFailedRunId?: string) =>
+    apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, {
+      method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId }),
+    }),
   mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string) =>

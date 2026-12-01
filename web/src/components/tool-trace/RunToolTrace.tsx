@@ -5,6 +5,7 @@ import { ToolResultBody } from './ToolResultBody.js';
 
 export interface ToolCallItem {
   id: string;
+  runId?: string;
   name: string;
   args: string;
   status: 'running' | 'done' | 'failed';

@@ -128,12 +128,14 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
       }
       if (msg.type === 'run_tool' && msg.taskId) {
         const tid = msg.taskId;
+        const id = `${msg.runId}:${msg.callId}`;
         setToolsByTask((prev) => {
           const list = [...(prev[tid] ?? [])];
-          const idx = list.findIndex((x) => x.id === msg.callId);
+          const idx = list.findIndex((x) => x.id === id);
           if (msg.phase === 'start') {
             const item: ToolCallItem = {
-              id: msg.callId,
+              id,
+              runId: msg.runId,
               name: msg.toolName,
               args: msg.preview,
               status: 'running',
@@ -147,7 +149,8 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
             const existing = idx >= 0 ? list[idx] : null;
             const failed = (msg.exitCode ?? 0) !== 0;
             const updated: ToolCallItem = {
-              id: msg.callId,
+              id,
+              runId: msg.runId,
               name: existing?.name ?? msg.toolName,
               args: existing?.args ?? msg.preview,
               status: failed ? 'failed' : 'done',

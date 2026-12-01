@@ -72,7 +72,7 @@
 | `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠、单卡快捷重跑与同任务多轮折叠 | `Usable` | 支持 4 行折叠预览、直接「重跑」与「带要求重跑」、同任务重跑自动折叠历史交付卡（仅留最新一轮 + `第 N 轮` 档案入口，运行中隐藏旧卡，阻塞/失败呈琥珀态） | `web/src/` 编译与类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
-| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌（`web/src/index.css` + `useTheme.ts` 三档主题）、可折叠极简侧栏（`⌘\` 禅模式）、顶部灵动后台胶囊（`DynamicCapsule.tsx`）、3 秒决策卡（`DecisionCard.tsx` 原地弹簧态变）、单事完整档案 4 视角（`TaskArchiveModal.tsx`）、双层级因果图谱（`GlobalTaskMap.tsx` + `SingleTaskCausalMap.tsx`）、`RunPlanCard`、`ToolCallAccordion`、5 类视觉证据 + Lightbox（`VisualEvidence.tsx`）、`⌘K` 检索与 `⌘,` 双栏偏好设置全部落地并接入实时 API/SSE | `test/ui-tool-and-artifact-contracts.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 持续接入更多外部执行器产出的真实截图/录屏/文档 Diff 产物渲染 |
+| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌与三档主题、侧栏和后台胶囊、`DecisionCard`、单事档案、双层级因果图谱、`RunPlanCard`、工具轨迹、证据 Lightbox、检索与偏好设置已接入实时 API/SSE。`ConversationRunCards.tsx` 消费 `task-repo.ts` 从 Run 表生成的启动回执与失败记录，最新失败可人工重跑或切换 builtin | `test/ui-tool-and-artifact-contracts.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 持续接入更多外部执行器产出的真实截图/录屏/文档 Diff 产物渲染 |
 
 ---
 

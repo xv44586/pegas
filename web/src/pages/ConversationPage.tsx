@@ -13,7 +13,7 @@ import { MarkdownView } from '../components/MarkdownView.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
 import { RouterTracePanel, type RouterTraceData } from '../components/studio/RouterTracePanel.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
-import { RunPlanCard } from '../components/studio/RunPlanCard.js';
+import { LiveRunCard, RunHistoryCard } from '../components/studio/ConversationRunCards.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 
 export interface ConversationPageProps {
@@ -92,7 +92,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const { feed, deliveryCountByTask } = useMemo(() => {
     const latestDeliv = new Map<string, string>();
     const counts = new Map<string, number>();
+    const startedRuns = new Set<string>();
     for (const ev of timeline) {
+      if (ev.kind === 'run_started' && ev.runId) startedRuns.add(ev.runId);
       if (ev.kind === 'delivery_card' && ev.taskId) {
         latestDeliv.set(ev.taskId, ev.id);
         counts.set(ev.taskId, (counts.get(ev.taskId) ?? 0) + 1);
@@ -100,7 +102,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     }
     const items: FeedItem[] = [];
     for (const ev of timeline) {
-      if (ev.taskId && ev.kind === 'assistant_reply' && ev.content.startsWith('任务执行失败：')) continue;
       if (ev.kind === 'delivery_card' && ev.taskId) {
         if (latestDeliv.get(ev.taskId) !== ev.id) continue;
         const linked = tasks.find((t) => t.id === ev.taskId);
@@ -109,7 +110,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       items.push({ kind: 'event', at: ev.createdAt, ev });
     }
     for (const task of tasks) {
-      if (task.status === 'running' || task.status === 'queued') {
+      if ((task.status === 'running' || task.status === 'queued') && !startedRuns.has(task.activeRunId ?? '')) {
         items.push({ kind: 'task', at: task.updatedAt || task.createdAt, task });
       }
     }
@@ -135,6 +136,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   const sendingAny = optimistic.some((m) => m.status === 'sending');
+  const liveRunCard = (task: Task, started: boolean) => (
+    <LiveRunCard key={task.activeRunId ?? task.id} task={task} started={started}
+      projectName={projectName(task.projectId)} tools={toolsByTask[task.id] ?? []}
+      liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+  );
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -164,43 +170,16 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           )}
 
           {feed.map((item) => {
-            if (item.kind === 'task') {
-              const t = item.task;
-              const snap = livenessByTask[t.id];
-              if (snap?.health === 'stalled') {
-                return (
-                  <DecisionCard
-                    key={`stalled-${t.id}`}
-                    badge="Watchdog 告警"
-                    title={t.title}
-                    meta={`${projectName(t.projectId) ?? '独立事项'} · ${t.executorId} · 已静默 ${snap.lastActivityAgoSec}s`}
-                    fallbackBackground={`任务已运行 ${Math.floor(snap.elapsedSec / 60)} 分钟，卡在「${snap.currentPhase}」，进程${snap.processAlive ? '存活但无输出' : '已失联'}。`}
-                    fallbackDecision="请选择如何恢复该后台任务"
-                    fallbackImpact="中止或切换兜底不会丢失历史审计日志，可随时从单事档案追踪"
-                    rawCommand={snap.tailPreview || undefined}
-                    actions={[
-                      { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: () => void pegasApi.probeTask(t.id) },
-                      { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: () => void pegasApi.reopenTask(t.id).then(onRefresh) },
-                      { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: () => void pegasApi.reopenTask(t.id, undefined, 'builtin').then(onRefresh) },
-                    ]}
-                    onOpenArchive={() => onOpenTask(t)}
-                  />
-                );
-              }
-              return (
-                <RunPlanCard
-                  key={`run-${t.id}`}
-                  task={t}
-                  projectName={projectName(t.projectId)}
-                  tools={toolsByTask[t.id] ?? []}
-                  liveness={snap}
-                  onOpenArchive={() => onOpenTask(t)}
-                  onProbeNow={() => void pegasApi.probeTask(t.id)}
-                />
-              );
-            }
+            if (item.kind === 'task') return liveRunCard(item.task, false);
 
             const ev = item.ev;
+            if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
+              const task = tasks.find((candidate) => candidate.id === ev.taskId);
+              if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
+                return liveRunCard(task, true);
+              }
+              return <RunHistoryCard key={ev.id} event={ev} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />;
+            }
             const meta = (ev.metadata ?? {}) as {
               routerTrace?: RouterTraceData;
               routedTo?: string;
@@ -236,7 +215,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               const expanded = !!expandedIds[ev.id];
               const runIdForFeedback = ev.runId ?? linked?.activeRunId ?? `evt:${ev.id}`;
               const runRound = Math.max(ev.taskId ? (deliveryCountByTask.get(ev.taskId) ?? 1) : 1, (linked?.reopenedCount ?? 0) + 1);
-              const isBlocked = /^BLOCKED\b/i.test(ev.content.trim()) || linked?.status === 'failed';
+              const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
               return (
                 <article key={ev.id} className="studio-card p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">

@@ -212,6 +212,36 @@ export class TaskRepository {
     }));
   }
 
+  listConversationTimeline(limit = 100): TimelineEvent[] {
+    const rows = this.tx.db.prepare(`
+      WITH activity AS (
+        SELECT id AS run_id, task_id, executor_id, 'run_started' AS kind, started_at AS at, '' AS reason
+        FROM runs WHERE task_id IS NOT NULL AND started_at IS NOT NULL
+        UNION ALL
+        SELECT id, task_id, executor_id, 'run_failed', COALESCE(finished_at, created_at), error_message
+        FROM runs WHERE task_id IS NOT NULL AND status = 'failed'
+      )
+      SELECT activity.*, tasks.title FROM activity JOIN tasks ON tasks.id = activity.task_id
+      ORDER BY at DESC, run_id DESC, kind DESC LIMIT ?
+    `).all(Math.min(limit, 300)) as Array<{
+      run_id: string; task_id: string; executor_id: string; title: string;
+      kind: 'run_started' | 'run_failed'; at: string; reason: string | null;
+    }>;
+    const runEvents = rows.reverse().map((row): TimelineEvent => ({
+      id: `${row.kind === 'run_started' ? 'run-started' : 'run-failed'}:${row.run_id}`,
+      taskId: row.task_id,
+      runId: row.run_id,
+      kind: row.kind,
+      content: row.kind === 'run_started' ? 'Worker 已启动' : this.masker.mask(row.reason || 'Worker 执行失败。'),
+      sourceChannel: 'web',
+      externalMessageId: null,
+      steerConsumedByRunId: null,
+      metadata: { title: row.title, executorId: row.executor_id },
+      createdAt: row.at,
+    }));
+    return [...this.listTimelineEvents(limit), ...runEvents].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   insertTimelineEvent(event: TimelineEvent): boolean {
     return this.tx.run(() => {
       const info = this.tx.db
@@ -248,15 +278,23 @@ export class TaskRepository {
     return rows.map(mapRun);
   }
 
-  markRunFailed(runId: string, errorMessage: string): void {
+  markRunFailed(runId: string, errorMessage: string, attempt?: Pick<Run, 'taskId' | 'executorId' | 'executionMode'> & { expectedActiveRunId: string | null }): boolean {
     const now = new Date().toISOString();
-    this.tx.run(() => {
+    return this.tx.run(() => {
+      const updated = this.tx.db
+        .prepare("UPDATE runs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ? AND status IN ('running', 'queued')")
+        .run(errorMessage, now, runId).changes;
+      if (updated === 0) {
+        if (!attempt) return false;
+        const inserted = this.tx.db
+          .prepare("INSERT INTO runs (id, task_id, executor_id, execution_mode, status, error_message, finished_at, created_at) VALUES (?, ?, ?, ?, 'failed', ?, ?, ?) ON CONFLICT(id) DO NOTHING")
+          .run(runId, attempt.taskId, attempt.executorId, attempt.executionMode, errorMessage, now, now).changes;
+        if (inserted === 0) return false;
+      }
       this.tx.db
-        .prepare("UPDATE runs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ?")
-        .run(errorMessage, now, runId);
-      this.tx.db
-        .prepare("UPDATE tasks SET status = 'failed', updated_at = ? WHERE active_run_id = ? AND status = 'running'")
-        .run(now, runId);
+        .prepare("UPDATE tasks SET status = 'failed', active_run_id = ?, updated_at = ? WHERE (active_run_id = ? OR (id = ? AND active_run_id IS ?)) AND status IN ('running', 'queued')")
+        .run(runId, now, runId, attempt?.taskId ?? null, attempt?.expectedActiveRunId ?? null);
+      return true;
     });
   }
 }

@@ -188,7 +188,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (req.method === 'GET' && url.pathname === '/v1/timeline') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ events: deps.tasks.listTimelineEvents(100) }));
+        res.end(JSON.stringify({ events: deps.tasks.listConversationTimeline() }));
         return;
       }
 

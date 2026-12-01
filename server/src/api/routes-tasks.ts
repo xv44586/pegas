@@ -104,7 +104,13 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'reopen') {
-      const body = (await readJson(req)) as { instruction?: string; executorId?: string };
+      const body = (await readJson(req)) as { instruction?: string; executorId?: string; expectedFailedRunId?: string };
+      if (body.expectedFailedRunId !== undefined) {
+        const current = deps.tasks.getTask(taskId);
+        if (!body.expectedFailedRunId || current?.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
+          throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
+        }
+      }
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       deps.tasks.incrementReopened(taskId, newRunId, body.executorId);
       const updated = deps.tasks.getTask(taskId)!;
