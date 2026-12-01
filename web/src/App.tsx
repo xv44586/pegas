@@ -315,6 +315,7 @@ export const App: React.FC = () => {
               projects={projects}
               approvals={approvals}
               toolsByTask={sse.toolsByTask}
+              activityByTask={sse.activityByTask}
               livenessByTask={sse.livenessByTask}
               hasApiKey={hasApiKey}
               defaultExecutor={defaultExecutor}

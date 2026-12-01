@@ -343,7 +343,20 @@ export class RunManager {
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
-          if (budget.captureText(ev.text)) publishProgress();
+          const capturedBudget = budget.captureText(ev.text);
+          if (capturedBudget) publishProgress();
+          const committedNote = ev.committed && !capturedBudget ? ev.text.trim() : '';
+          if (committedNote && !parseWorkerBudgetProgress(committedNote, true)) {
+            const noteAt = new Date().toISOString();
+            this.ops.appendAudit({
+              taskId: task.id, runId, entryType: 'progress_note',
+              summary: committedNote.slice(0, 200), detail: { text: committedNote },
+            });
+            this.sse.broadcast({
+              type: 'run_progress_note', taskId: task.id, runId,
+              noteId: `note-${randomUUID().slice(0, 8)}`, text: committedNote, createdAt: noteAt,
+            });
+          }
           this.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });
         } else if (ev.type === 'budget_progress') {

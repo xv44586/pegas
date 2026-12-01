@@ -22,6 +22,7 @@ import {
   UserMessageBubble,
 } from '../components/studio/ConversationMessageCards.js';
 import { buildConversationFeed } from '../components/studio/conversation-feed.js';
+import type { ActivityEntry } from '../components/studio/run-activity-grouping.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 
 export interface ConversationPageProps {
@@ -30,6 +31,7 @@ export interface ConversationPageProps {
   projects: Project[];
   approvals: PendingApprovalItem[];
   toolsByTask: Record<string, ToolCallItem[]>;
+  activityByTask?: Record<string, ActivityEntry[]>;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   hasApiKey: boolean;
   defaultExecutor: string;
@@ -71,6 +73,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   projects,
   approvals,
   toolsByTask,
+  activityByTask = {},
   livenessByTask,
   hasApiKey,
   defaultExecutor,
@@ -120,6 +123,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     <div key={task.activeRunId ?? task.id} className="space-y-2">
       <LiveRunCard task={task} started={started}
         projectName={projectName(task.projectId)} tools={toolsByTask[task.id] ?? []}
+        activity={(activityByTask[task.id] ?? []).filter((a) => !task.activeRunId || a.runId === task.activeRunId)}
         liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onRefresh={onRefresh} />
       <LiveProgressPanel progressEvents={progressByTask.get(task.id) ?? []} activeRunId={task.activeRunId} />
       <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />

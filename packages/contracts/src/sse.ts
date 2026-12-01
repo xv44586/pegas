@@ -75,6 +75,14 @@ export const SseMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task_updated'), taskId: z.string(), status: z.string() }),
   z.object({ type: z.literal('run_delta'), taskId: z.string().nullable(), runId: z.string(), text: z.string() }),
   z.object({
+    type: z.literal('run_progress_note'),
+    taskId: z.string(),
+    runId: z.string(),
+    noteId: z.string(),
+    text: z.string(),
+    createdAt: z.string(),
+  }),
+  z.object({
     type: z.literal('run_tool'),
     taskId: z.string().nullable(),
     runId: z.string(),
