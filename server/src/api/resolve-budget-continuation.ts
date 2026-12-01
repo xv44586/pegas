@@ -37,10 +37,17 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
     if (choice.action === 'accept_partial') {
       tasks.updateTaskStatus(task.id, 'completed');
       eventId = `budget-accepted:${previous.id}`;
+      const origin = tasks.findTaskOriginMessage(task.id);
+      const markdown = `**已接受部分结果**\n\n${formatBudgetProgress(pause.data.progress)}`;
       tasks.insertTimelineEvent({
-        id: eventId, taskId: task.id, runId: previous.id, sourceChannel: 'web', externalMessageId: null,
-        kind: 'delivery_card', content: `**已接受部分结果**\n\n${formatBudgetProgress(pause.data.progress)}`,
-        steerConsumedByRunId: null, metadata: { title: task.title, partial: true }, createdAt: now,
+        id: eventId, taskId: task.id, runId: previous.id, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
+        kind: 'delivery_card', content: markdown,
+        steerConsumedByRunId: null, metadata: { title: task.title, partial: true, originEventId: origin?.id ?? null }, createdAt: now,
+      });
+      deps.alwaysOn?.enqueueOutbox({
+        targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId: task.id, runId: previous.id,
+        timelineEventId: eventId, dedupeKey: `deliv:${previous.id}`,
+        summaryText: `✅ 已接受部分结果 (${task.title})`, payload: { title: task.title, markdown, actions: [] },
       });
     } else {
       nextRunId = `run-${randomUUID().slice(0, 8)}`;
