@@ -198,4 +198,29 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       tx.close();
     }
   });
+
+  it('preserves explicit routerModel override when re-saving the same activeRouterProviderId', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-rt02-override-'));
+    dirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    try {
+      const settings = new SettingsService(new OpsRepository(tx), loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'test-token' }));
+      const providers = settings.getStored().providers;
+      const firstId = providers[0]!.id;
+      settings.update({
+        activeRouterProviderId: firstId,
+        routerModel: 'custom-fast-router',
+      });
+      expect(settings.getStored().routerModel).toBe('custom-fast-router');
+
+      // Re-sending the unchanged activeRouterProviderId without routerModel must keep the override.
+      settings.update({
+        activeRouterProviderId: firstId,
+        approvalPolicy: 'workspace_auto',
+      });
+      expect(settings.getStored().routerModel).toBe('custom-fast-router');
+    } finally {
+      tx.close();
+    }
+  });
 });
