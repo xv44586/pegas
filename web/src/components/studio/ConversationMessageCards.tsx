@@ -115,6 +115,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({ versions, 
 
 interface DeliveryVersionCardProps {
   deliveries: TimelineEvent[];
+  progressEvents?: TimelineEvent[];
   task?: Task;
   projectName?: string;
   onOpenTask: (task: Task) => void;
@@ -122,16 +123,19 @@ interface DeliveryVersionCardProps {
 }
 
 export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
-  deliveries, task, projectName, onOpenTask, onRefresh,
+  deliveries, progressEvents = [], task, projectName, onOpenTask, onRefresh,
 }) => {
   const [idxOffset, setIdxOffset] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
 
   const activeIdx = idxOffset === null ? deliveries.length - 1 : Math.max(0, Math.min(idxOffset, deliveries.length - 1));
   const ev = deliveries[activeIdx]!;
   const long = ev.content.length > 480 || ev.content.split('\n').length > 9;
   const runIdForFeedback = ev.runId ?? task?.activeRunId ?? `evt:${ev.id}`;
   const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
+  const roundProgress = progressEvents.filter((p) => !ev.runId || !p.runId || p.runId === ev.runId);
+  const latestProgress = roundProgress[roundProgress.length - 1] ?? null;
 
   return (
     <article className="studio-card p-5 space-y-3">
@@ -184,9 +188,74 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
           {expanded ? '收起全文' : '展开全部交付说明'}
         </button>
       )}
+      {latestProgress && (
+        <div className="rounded-[12px] border px-3 py-2 space-y-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-canvas)' }}>
+          <button
+            type="button"
+            onClick={() => setShowProgress((p) => !p)}
+            className="w-full flex items-center justify-between t-sm font-medium"
+            style={{ color: 'var(--ink-2)' }}
+          >
+            <span>查看本轮进展汇报</span>
+            {showProgress ? <ChevronUp size={14} strokeWidth={1.6} /> : <ChevronDown size={14} strokeWidth={1.6} />}
+          </button>
+          {showProgress && (
+            <div className="pt-1.5 border-t max-h-56 overflow-y-auto clean-scroll" style={{ borderColor: 'var(--border)' }}>
+              <MarkdownView text={latestProgress.content} />
+            </div>
+          )}
+        </div>
+      )}
       <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
         <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
       </div>
+    </article>
+  );
+};
+
+export const LiveProgressPanel: React.FC<{ progressEvents: TimelineEvent[]; activeRunId: string | null }> = ({
+  progressEvents, activeRunId,
+}) => {
+  const matched = progressEvents.filter((p) => !activeRunId || !p.runId || p.runId === activeRunId);
+  const latest = matched[matched.length - 1];
+  if (!latest) return null;
+  return (
+    <div className="rounded-[14px] border px-4 py-3 space-y-1.5" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
+      <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>阶段进展汇报</div>
+      <div className="max-h-56 overflow-y-auto clean-scroll">
+        <MarkdownView text={latest.content} />
+      </div>
+    </div>
+  );
+};
+
+export const StandaloneProgressCard: React.FC<{
+  event: TimelineEvent;
+  task?: Task;
+  projectName?: string;
+  onOpenTask: (task: Task) => void;
+}> = ({ event, task, projectName, onOpenTask }) => {
+  const title = task?.title ?? (typeof event.metadata?.title === 'string' ? event.metadata.title : '后台任务');
+  return (
+    <article className="studio-card p-4 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--brand)' }} />
+          <span className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{title}</span>
+          <span className="px-2 py-0.5 rounded-full studio-well t-sm shrink-0" style={{ color: 'var(--ink-2)' }}>进展汇报</span>
+          {task && (
+            <span className="t-sm t-mono shrink-0" style={{ color: 'var(--ink-3)' }}>
+              {projectName ? `${projectName} · ` : ''}{task.executorId}
+            </span>
+          )}
+        </div>
+        {task && (
+          <button type="button" onClick={() => onOpenTask(task)} className="px-3 py-1 btn-sec t-sm shrink-0">
+            完整档案
+          </button>
+        )}
+      </div>
+      <MarkdownView text={event.content} />
     </article>
   );
 };
