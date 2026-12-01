@@ -220,13 +220,18 @@ export class SettingsService {
     const activeChat = nextProviders.find((p) => p.id === activeChatId) ?? nextProviders[0]!;
     const activeRouterId = patch.activeRouterProviderId ?? cur.activeRouterProviderId;
     const activeRouter = nextProviders.find((p) => p.id === activeRouterId) ?? activeChat;
+    const previousRouter = cur.providers.find((p) => p.id === cur.activeRouterProviderId);
+    const useRouterDefault = patch.activeRouterProviderId !== undefined
+      || activeRouter.id !== previousRouter?.id
+      || cur.routerModel === previousRouter?.defaultModel;
+    const routerModel = patch.routerModel ?? (useRouterDefault ? activeRouter.defaultModel : cur.routerModel);
 
     const next: StoredRuntimeSettings = {
       providers: nextProviders,
       activeChatProviderId: activeChat.id,
       chatModel: (patch.model ?? cur.chatModel ?? activeChat.defaultModel).trim() || activeChat.defaultModel,
       activeRouterProviderId: activeRouter.id,
-      routerModel: (patch.routerModel ?? cur.routerModel ?? activeRouter.defaultModel).trim() || activeRouter.defaultModel,
+      routerModel: routerModel?.trim() || activeRouter.defaultModel,
       fallbackProviderId: patch.fallbackProviderId !== undefined ? patch.fallbackProviderId : cur.fallbackProviderId,
       defaultExecutor: (patch.defaultExecutor ?? cur.defaultExecutor).trim() || cur.defaultExecutor,
       approvalPolicy: patch.approvalPolicy ?? cur.approvalPolicy ?? 'ask',

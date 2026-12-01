@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +8,7 @@ import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { SettingsService } from '../server/src/domain/settings-service.js';
+import { SettingsService, type PublicRuntimeSettings } from '../server/src/domain/settings-service.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -22,6 +24,78 @@ afterEach(() => {
 });
 
 describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, Memories)', () => {
+  it('uses the selected provider default in Stage 1 after saving the provider pool', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-router-binding-'));
+    dirs.push(home);
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'router-test-token', PEGAS_PORT: '0' });
+    const tx = new TransactionManager(config.dbPath);
+    const ops = new OpsRepository(tx);
+    const settings = new SettingsService(ops, {});
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const { server } = createApiServer({ config, tx, ops, settings, projects, tasks, executors: new ExecutorRegistry(), sse: new SseHub() });
+    const routedModels: string[] = [];
+    const gateway = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString()) as { model: string; response_format?: unknown };
+      if (payload.response_format) routedModels.push(payload.model);
+      if (payload.model === 'gpt-4o-mini') {
+        res.writeHead(404).end();
+        return;
+      }
+      const content = payload.response_format ? '{"action":"route_to_chat","confidence":0.95}' : '你好';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+
+    try {
+      await Promise.all([server, gateway].map((s) => new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve))));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const gatewayUrl = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1`;
+      const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
+      const providers = [
+        { id: 'default', name: 'Local gateway', baseUrl: gatewayUrl, defaultModel: 'gateway/chat' },
+        { id: 'alternate', name: 'Alternate', baseUrl: gatewayUrl, defaultModel: 'gateway/alternate' },
+      ];
+      const save = async (patch: Parameters<SettingsService['update']>[0]) => {
+        const response = await fetch(`${base}/v1/settings`, { method: 'PUT', headers, body: JSON.stringify(patch) });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { settings: PublicRuntimeSettings }).settings;
+      };
+      const route = async (text: string) => {
+        const response = await fetch(`${base}/v1/messages`, { method: 'POST', headers, body: JSON.stringify({ text, mode: 'auto' }) });
+        expect(response.status).toBe(200);
+        return (await response.json()).routerTrace;
+      };
+
+      await save({ providers, model: 'gateway/chat', routerModel: 'gpt-4o-mini' });
+      const saved = await save({ providers, activeChatProviderId: 'default', activeRouterProviderId: 'default', model: 'gateway/chat' });
+      const firstTrace = await route('你好，今天星期几？');
+      expect(routedModels).toEqual(['gateway/chat']);
+      expect(firstTrace).toMatchObject({ stage: 1, model: 'Local gateway/gateway/chat' });
+      expect(saved.routerModel).toBe('gateway/chat');
+
+      const switched = await save({ activeRouterProviderId: 'alternate' });
+      expect(switched.routerModel).toBe('gateway/alternate');
+      expect(switched.model).toBe('gateway/chat');
+      expect(await route('你好，你叫什么名字？')).toMatchObject({ stage: 1, model: 'Alternate/gateway/alternate' });
+      expect(routedModels).toEqual(['gateway/chat', 'gateway/alternate']);
+
+      providers[1]!.defaultModel = 'gateway/alternate-v2';
+      expect((await save({ providers })).routerModel).toBe('gateway/alternate-v2');
+      expect((await save({ activeRouterProviderId: 'alternate', routerModel: 'gateway/router' })).routerModel).toBe('gateway/router');
+      expect((await save({ approvalPolicy: 'read_only' })).routerModel).toBe('gateway/router');
+      const readback = await fetch(`${base}/v1/settings`, { headers });
+      expect(readback.status).toBe(200);
+      expect((await readback.json()).settings).toMatchObject({ activeRouterProviderId: 'alternate', routerModel: 'gateway/router' });
+    } finally {
+      server.close();
+      gateway.close();
+      tx.close();
+    }
+  });
+
   it('supports settings CRUD, task execution, steer/reopen/merge, approvals, and memories', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-mvp-'));
     dirs.push(home);

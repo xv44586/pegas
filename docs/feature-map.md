@@ -1,6 +1,7 @@
 # Pegas v2 Feature Map（功能全景与实现状态）
 
-> 更新日期：2026-11-30  
+> 更新日期：2026-12-01
+>
 > 唯一主文档入口：`docs/architecture.md`（v2.5 融合定稿版）、`docs/router-memory-design.md`、`docs/desk-mechanism-design.md`、`docs/ui-ux-design.md`  
 > 状态定义（按 `AGENTS.md` 第 5.3 节如实标记，存在关键缺口或缺少必要交互入口时不得标为 `Usable`）：
 > - `Scaffold`：仅有设计、契约、目录或表结构骨架，尚未形成主链路闭环
@@ -15,7 +16,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配 | `test/router-stage0.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
-| `RT-02` | Stage 1 Pure Router（多轮历史 + 近期任务续跑 + 指代上下文透传 + 置信度门控） | `Usable` | `server/src/domain/router-service.ts` + `routes-messages.ts` / `routes-messages-helpers.ts` + `llm-client.ts`（JSON 模式 400 自动降级重试）支持指代性跟进（`这个需求`/`补上`/`打通`）自动挂载 `upstreamTaskIds` 与对话上下文，且 `dsh`/`pi` CLI 适配器完整注入 `upstreamDeliveries` | `test/router-followup-and-trace.test.ts`、`test/llm-multi-protocol.test.ts`、`test/cli-adapters.test.ts`、`test/lesson-guard.test.ts` | 持续优化跨项目隐式指代消歧 |
+| `RT-02` | Stage 1 Pure Router（多轮历史 + 近期任务续跑 + 指代上下文透传 + 置信度门控） | `Usable` | `router-service.ts`、`routes-messages.ts` 与 `routes-messages-helpers.ts` 支持指代性跟进并挂载 `upstreamTaskIds` 和上下文，`dsh`/`pi` 注入 `upstreamDeliveries`。`settings-service.ts` 在保存渠道选择时绑定该渠道的默认路由模型，支持 API 显式覆盖。`llm-client.ts` 支持 JSON 模式 400 降级重试 | `test/router-followup-and-trace.test.ts`、`test/settings-and-messages.test.ts`、`test/llm-multi-protocol.test.ts`、`test/cli-adapters.test.ts`、`test/lesson-guard.test.ts` | 持续优化跨项目隐式指代消歧 |
 | `RT-03` | Router Prompt 透明透视（完整 System/User Prompt、原始响应、解析异常与覆写诊断） | `Usable` | 落库完整 `metadata.routerTrace`（含 `finalAction`/`overriddenBy`/`parseError`/`model`/`latencyMs`），对话页 `RouterTracePanel` 展开可查看并一键复制完整日志 | `test/router-followup-and-trace.test.ts`、`test/api-server-and-sse.test.ts` | — |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
 | `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
