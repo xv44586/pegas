@@ -120,11 +120,30 @@ export interface UsageBreakdownRow {
   estimatedCostUsd: number;
 }
 
+export interface TaskArtifactDiffPayload {
+  branch?: string;
+  worktreePath?: string;
+  baseRef?: string;
+  headRef?: string;
+  commits: string[];
+  files: Array<{ path: string; add: number; del: number }>;
+  lines: string[];
+  truncated: boolean;
+}
+
 export interface TaskDetailPayload {
   task: Task;
   runs: Run[];
   events: TimelineEvent[];
-  artifacts: Array<{ id: string; kind: string; title: string; filePath: string; mimeType: string; createdAt: string }>;
+  artifacts: Array<{
+    id: string;
+    kind: string;
+    title: string;
+    filePath: string;
+    mimeType: string;
+    createdAt: string;
+    diff?: TaskArtifactDiffPayload;
+  }>;
   audit: Array<{ id: number; runId: string; entryType: string; summary: string; createdAt: string }>;
   contextSnapshot?: {
     userPreferences?: string;
