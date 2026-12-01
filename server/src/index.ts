@@ -63,6 +63,10 @@ async function main(): Promise<void> {
   const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
   mcpHub.buildCapabilityInstructions();
 
+  // Claim this data directory before recovery mutates any persisted Run state.
+  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
+  await bridge.start();
+
   const outstandingRuns = tasks.listZombieRuns();
   for (const zombie of outstandingRuns) {
     if (isQueuedScheduledRun(zombie)) continue;
@@ -115,8 +119,6 @@ async function main(): Promise<void> {
   const ports = new PortAllocator();
   const worktrees = new WorktreeManager(config.worktreesDir);
   const sleepGuard = new SleepGuard();
-  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
-  await bridge.start();
 
   const watchdog = new TaskWatchdog({ tasks, sse, masker, alwaysOn, ops });
 

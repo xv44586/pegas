@@ -44,6 +44,14 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     }
   });
 
+  it('claims the Local Bridge instance socket before recovering interrupted Runs', () => {
+    const source = readFileSync('server/src/index.ts', 'utf-8');
+    const bridgeClaim = source.indexOf('await bridge.start()');
+    const zombieScan = source.indexOf('tasks.listZombieRuns()');
+    expect(bridgeClaim).toBeGreaterThanOrEqual(0);
+    expect(zombieScan).toBeGreaterThan(bridgeClaim);
+  });
+
   it('masks all sensitive credential classes and triggers budget circuit breakers', () => {
     const masker = new PrivacyMasker();
     expect(masker.mask('AWS AKIAIOSFODNN7EXAMPLE')).toContain('[REDACTED_AWS_KEY]');

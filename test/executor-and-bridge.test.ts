@@ -103,4 +103,23 @@ describe('PortAllocator, ExecutorRegistry & LocalBridgeServer', () => {
     await bridge.close();
     tx.close();
   });
+
+  it('refuses a second Local Bridge owner without unlinking the active socket', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-v2-bridge-owner-'));
+    dirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const memories = new MemoryRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const sock = join(dir, 'bridge.sock');
+    const first = new LocalBridgeServer(sock, dir, memories, tasks);
+    const second = new LocalBridgeServer(sock, dir, memories, tasks);
+
+    await first.start();
+    await expect(second.start()).rejects.toThrow('already owns Local Bridge socket');
+    expect(existsSync(sock)).toBe(true);
+    expect((await unixPost(sock, '/bridge/search-memory', 'invalid', { query: 'still alive' })).status).toBe(401);
+
+    await first.close();
+    tx.close();
+  });
 });

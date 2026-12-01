@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type BridgeHandbackInput } from '@pegas/contracts';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
@@ -20,6 +21,17 @@ export interface LocalBridgeHandlers {
 }
 
 const MAX_BRIDGE_BODY_BYTES = 1024 * 1024;
+
+function socketHasListener(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(socketPath);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
 
 export class LocalBridgeServer {
   #server: Server | null = null;
@@ -72,7 +84,12 @@ export class LocalBridgeServer {
   }
 
   async start(): Promise<void> {
-    if (existsSync(this.socketPath)) unlinkSync(this.socketPath);
+    if (existsSync(this.socketPath)) {
+      if (await socketHasListener(this.socketPath)) {
+        throw new Error(`Pegas service already owns Local Bridge socket: ${this.socketPath}`);
+      }
+      unlinkSync(this.socketPath);
+    }
     this.#server = createServer(async (req, res) => {
       try {
         const secret = String(req.headers['x-pegas-cap'] ?? '');
@@ -185,7 +202,15 @@ export class LocalBridgeServer {
         }
       }
     });
-    await new Promise<void>((resolve) => this.#server!.listen(this.socketPath, resolve));
+    await new Promise<void>((resolve, reject) => {
+      const server = this.#server!;
+      const onError = (err: Error) => reject(err);
+      server.once('error', onError);
+      server.listen(this.socketPath, () => {
+        server.off('error', onError);
+        resolve();
+      });
+    });
     try {
       chmodSync(this.socketPath, 0o600);
     } catch {

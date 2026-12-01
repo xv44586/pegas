@@ -184,7 +184,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **3.1 跨进程边界协议**
 
-1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：  
+1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：服务启动时先绑定该 Unix socket，作为同一数据目录的单实例占用标记；只有成功取得 socket 的实例可以扫描/清理僵尸 Run 并启动调度器。若已有监听者，启动立即失败且不触碰任务状态；崩溃后遗留的无监听 socket 可清理后重试。Bridge 同时提供：
    * `memory_search(query, projectId?)` / `memory_read(memoryIds)` / `session_search(query)` / `searchTasks(query)`：均前置过滤 `status='active'` 与 Scope，单次 Run 硬限最多 6 次召回、单次 ≤ 1,000 tokens，所有异构 Worker 与 Team 成员共享只读通道，绝不并发直写 SQLite。  
    * `POST /bridge/request-approval`：提交审批并触发强制 `park_for_approval`（落盘断点、写 Outbox 审批卡、释放 Worker 槽位）。  
    * `POST /bridge/schedule-followup`：允许 Worker 在 Run 结束前自主设定一次性跟进定时器（`kind = 'follow_up'`，如 15 分钟后回查 PR CI）。  
