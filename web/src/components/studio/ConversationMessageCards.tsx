@@ -1,0 +1,216 @@
+import React, { useState } from 'react';
+import { ChevronLeft, ChevronRight, Pencil, RotateCcw, Check, X, ChevronDown, ChevronUp } from 'lucide-react';
+import type { Task, TimelineEvent } from '@pegas/contracts';
+import { pegasApi, type UploadedAttachment } from '../../api/client.js';
+import { MarkdownView } from '../MarkdownView.js';
+import { RouterTracePanel, type RouterTraceData } from './RouterTracePanel.js';
+import { RunFeedbackBar } from './RunFeedbackBar.js';
+
+interface UserMessageBubbleProps {
+  versions: TimelineEvent[];
+  onRefresh: () => void;
+}
+
+export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({ versions, onRefresh }) => {
+  const [idxOffset, setIdxOffset] = useState<number | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const activeIdx = idxOffset === null ? versions.length - 1 : Math.max(0, Math.min(idxOffset, versions.length - 1));
+  const ev = versions[activeIdx]!;
+  const meta = (ev.metadata ?? {}) as { routerTrace?: RouterTraceData; routedTo?: string; attachments?: UploadedAttachment[] };
+
+  const startEdit = () => {
+    setDraft(ev.content);
+    setError('');
+    setEditing(true);
+  };
+
+  const submitEdit = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      await pegasApi.editMessage(ev.id, trimmed);
+      setEditing(false);
+      setIdxOffset(null);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-1.5 group">
+      {editing ? (
+        <div className="w-full max-w-[82%] studio-card p-3 space-y-2">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={3}
+            className="w-full rounded-[12px] px-3 py-2 t-body resize-y outline-none"
+            style={{ background: 'var(--bg-canvas)', color: 'var(--ink)', border: '1px solid var(--border)' }}
+            aria-label="编辑消息内容"
+          />
+          {error && <div className="t-sm" style={{ color: 'var(--err)' }}>{error}</div>}
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" onClick={() => setEditing(false)} className="px-3 py-1 btn-sec t-sm inline-flex items-center gap-1" disabled={saving}>
+              <X size={13} strokeWidth={1.6} /> 取消
+            </button>
+            <button type="button" onClick={() => void submitEdit()} className="px-3 py-1 btn-ink t-sm inline-flex items-center gap-1" disabled={saving || !draft.trim()}>
+              <Check size={13} strokeWidth={1.6} /> {saving ? '重发中…' : '保存并重发'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap"
+          style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
+        >
+          <div>{ev.content}</div>
+          {Array.isArray(meta.attachments) && meta.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              {meta.attachments.map((att) => (
+                <span key={att.id} className="px-2.5 py-0.5 rounded-full studio-well t-sm t-mono">{att.originalName}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex items-center gap-2">
+        {versions.length > 1 && (
+          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-sm t-num" style={{ color: 'var(--ink-2)' }}>
+            <button type="button" onClick={() => setIdxOffset(Math.max(0, activeIdx - 1))} disabled={activeIdx === 0} aria-label="上一版本">
+              <ChevronLeft size={13} strokeWidth={1.6} />
+            </button>
+            <span>{activeIdx + 1}/{versions.length}</span>
+            <button type="button" onClick={() => setIdxOffset(Math.min(versions.length - 1, activeIdx + 1))} disabled={activeIdx === versions.length - 1} aria-label="下一版本">
+              <ChevronRight size={13} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
+        {!editing && (
+          <button
+            type="button"
+            onClick={startEdit}
+            className="opacity-60 group-hover:opacity-100 px-2 py-0.5 rounded-full t-sm inline-flex items-center gap-1 hover-soft tr-fast"
+            style={{ color: 'var(--ink-3)' }}
+            title="编辑并重发"
+          >
+            <Pencil size={12} strokeWidth={1.6} />
+            <span>编辑</span>
+          </button>
+        )}
+        {meta.routerTrace && <RouterTracePanel trace={meta.routerTrace} routedTo={meta.routedTo} />}
+      </div>
+    </div>
+  );
+};
+
+interface DeliveryVersionCardProps {
+  deliveries: TimelineEvent[];
+  task?: Task;
+  projectName?: string;
+  onOpenTask: (task: Task) => void;
+  onRefresh: () => void;
+}
+
+export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
+  deliveries, task, projectName, onOpenTask, onRefresh,
+}) => {
+  const [idxOffset, setIdxOffset] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const activeIdx = idxOffset === null ? deliveries.length - 1 : Math.max(0, Math.min(idxOffset, deliveries.length - 1));
+  const ev = deliveries[activeIdx]!;
+  const long = ev.content.length > 480 || ev.content.split('\n').length > 9;
+  const runIdForFeedback = ev.runId ?? task?.activeRunId ?? `evt:${ev.id}`;
+  const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
+
+  return (
+    <article className="studio-card p-5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isBlocked ? 'var(--warn)' : 'var(--ok)' }} />
+          <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
+            {task ? task.title : '任务交付完成'}
+          </span>
+          {deliveries.length > 1 && (
+            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-sm t-num shrink-0" style={{ color: 'var(--ink-2)' }}>
+              <button type="button" onClick={() => setIdxOffset(Math.max(0, activeIdx - 1))} disabled={activeIdx === 0} aria-label="查看上一轮结果">
+                <ChevronLeft size={13} strokeWidth={1.6} />
+              </button>
+              <span>第 {activeIdx + 1}/{deliveries.length} 轮</span>
+              <button type="button" onClick={() => setIdxOffset(Math.min(deliveries.length - 1, activeIdx + 1))} disabled={activeIdx === deliveries.length - 1} aria-label="查看下一轮结果">
+                <ChevronRight size={13} strokeWidth={1.6} />
+              </button>
+            </div>
+          )}
+          {task && (
+            <span className="t-sm t-mono shrink-0" style={{ color: 'var(--ink-3)' }}>
+              {projectName ? `${projectName} · ` : ''}{task.executorId}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {task && (
+            <>
+              <button
+                type="button"
+                onClick={() => void pegasApi.reopenTask(task.id, undefined, undefined, undefined, { mode: 'retry_sibling', baseRunId: ev.runId ?? undefined }).then(onRefresh)}
+                className="px-3 py-1 btn-sec t-sm inline-flex items-center gap-1"
+              >
+                <RotateCcw size={13} strokeWidth={1.6} />
+                <span>重跑</span>
+              </button>
+              <button type="button" onClick={() => onOpenTask(task)} className="px-3.5 py-1 btn-ink t-sm font-medium">
+                完整档案
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      <div className={!expanded && long ? 'max-h-36 overflow-hidden relative' : ''}>
+        <MarkdownView text={ev.content} />
+      </div>
+      {long && (
+        <button type="button" onClick={() => setExpanded((p) => !p)} className="t-sm font-medium hover:underline" style={{ color: 'var(--brand)' }}>
+          {expanded ? '收起全文' : '展开全部交付说明'}
+        </button>
+      )}
+      <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+        <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
+      </div>
+    </article>
+  );
+};
+
+export const PriorDeliveryCollapse: React.FC<{ deliveries: TimelineEvent[] }> = ({ deliveries }) => {
+  const [open, setOpen] = useState(false);
+  if (deliveries.length === 0) return null;
+  const latest = deliveries[deliveries.length - 1]!;
+  return (
+    <div className="rounded-[14px] border px-3.5 py-2 space-y-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
+      <button
+        type="button"
+        onClick={() => setOpen((p) => !p)}
+        className="w-full flex items-center justify-between t-sm font-medium"
+        style={{ color: 'var(--ink-2)' }}
+      >
+        <span>查看上轮结果（已有 {deliveries.length} 轮交付）</span>
+        {open ? <ChevronUp size={14} strokeWidth={1.6} /> : <ChevronDown size={14} strokeWidth={1.6} />}
+      </button>
+      {open && (
+        <div className="pt-1 border-t max-h-48 overflow-y-auto clean-scroll" style={{ borderColor: 'var(--border)' }}>
+          <MarkdownView text={latest.content} />
+        </div>
+      )}
+    </div>
+  );
+};

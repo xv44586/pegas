@@ -122,23 +122,42 @@ export async function handleExtendedRoutes(
       if (task.status === 'waiting_continue') {
         throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
       }
-      const body = (await readJson(req)) as { instruction?: string; executorId?: string; expectedFailedRunId?: string };
+      const body = (await readJson(req)) as {
+        instruction?: string;
+        executorId?: string;
+        expectedFailedRunId?: string;
+        mode?: 'retry_sibling' | 'rework_child';
+        baseRunId?: string;
+      };
       if (body.expectedFailedRunId !== undefined) {
         const current = deps.tasks.getTask(taskId);
         if (!body.expectedFailedRunId || current?.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
           throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
         }
       }
+      const priorRuns = deps.tasks.listRunsByTask(taskId);
+      const baseRun = (body.baseRunId ? priorRuns.find((r) => r.id === body.baseRunId) : null)
+        ?? priorRuns.find((r) => r.id === task.activeRunId)
+        ?? priorRuns[0]
+        ?? null;
+      const triggerKind = body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
+      const parentRunId = triggerKind === 'rework_child' ? (baseRun?.id ?? null) : (baseRun?.parentRunId ?? null);
       if (task.status === 'running' && deps.runManager) {
-        await deps.runManager.cancel(taskId);
+        await deps.runManager.cancel(taskId, 'superseded');
       }
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       deps.tasks.incrementReopened(taskId, newRunId, body.executorId);
       const updated = deps.tasks.getTask(taskId)!;
       deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-      if (deps.runManager) void deps.runManager.startRun(updated, newRunId, body.instruction);
+      if (deps.runManager) {
+        void deps.runManager.startRun(updated, newRunId, body.instruction, undefined, 'human', {
+          parentRunId,
+          triggerKind,
+          triggerInstruction: body.instruction?.trim() || null,
+        });
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, task: updated, runId: newRunId }));
+      res.end(JSON.stringify({ ok: true, task: updated, runId: newRunId, parentRunId, triggerKind }));
       return true;
     }
 
@@ -208,6 +227,9 @@ export async function handleExtendedRoutes(
           void deps.runManager.startRun(refreshed, resumedRunId, resumeNote, undefined, 'human', {
             grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
             resumeSessionRef: prevSessionRef,
+            parentRunId: resolved.runId,
+            triggerKind: 'resume_child',
+            triggerInstruction: body.note?.trim() || resolved.summary,
           });
         }
       }

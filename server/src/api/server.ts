@@ -27,6 +27,7 @@ import type { ProjectRepository } from '../storage/repositories/project-repo.js'
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { isAuthorized, readJson } from './http-utils.js';
 import { handlePostMessage } from './routes-messages.js';
+import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
 import type { SseHub } from './sse-hub.js';
 
@@ -194,6 +195,12 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (req.method === 'POST' && url.pathname === '/v1/messages') {
         await handlePostMessage(req, res, deps, readJson, getRouterService);
+        return;
+      }
+
+      const editMsgMatch = /^\/v1\/messages\/([^/]+)\/edit$/.exec(url.pathname);
+      if (req.method === 'POST' && editMsgMatch?.[1]) {
+        await handleEditMessage(req, res, deps, readJson, decodeURIComponent(editMsgMatch[1]));
         return;
       }
 

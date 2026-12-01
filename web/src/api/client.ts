@@ -244,6 +244,11 @@ export const pegasApi = {
       method: 'POST',
       body: JSON.stringify({ text, mode, attachments: attachments ?? [], ...routing }),
     }),
+  editMessage: (eventId: string, text: string) =>
+    apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
   archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
@@ -251,9 +256,15 @@ export const pegasApi = {
   getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
   steerTask: (id: string, instruction: string) => apiFetch<{ ok: boolean; steered: boolean }>(`/v1/tasks/${id}/steer`, { method: 'POST', body: JSON.stringify({ instruction }) }),
   cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
-  reopenTask: (id: string, instruction?: string, executorId?: string, expectedFailedRunId?: string) =>
+  reopenTask: (
+    id: string,
+    instruction?: string,
+    executorId?: string,
+    expectedFailedRunId?: string,
+    opts?: { mode?: 'retry_sibling' | 'rework_child'; baseRunId?: string },
+  ) =>
     apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, {
-      method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId }),
+      method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId, ...opts }),
     }),
   mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
