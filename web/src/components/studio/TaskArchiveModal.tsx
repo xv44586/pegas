@@ -182,7 +182,7 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
               <span>验收并合并</span>
             </button>
           )}
-          {activeTask.status !== 'running' && (
+          {activeTask.status !== 'running' && activeTask.status !== 'waiting_continue' && (
             <button type="button" onClick={() => void handleAction('reopen')} className="px-3 py-1.5 btn-sec t-sm font-medium inline-flex items-center gap-1.5">
               <RotateCcw size={13} strokeWidth={1.6} />
               <span>重跑</span>

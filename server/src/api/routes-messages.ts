@@ -90,6 +90,12 @@ export async function handlePostMessage(
     });
     deps.sse.broadcast({ type: 'timeline_updated', eventId: userEvId, taskId: target.id });
 
+    if (target.status === 'waiting_continue') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ route: 'task', continued: true, task: target, reply: null, routerTrace: finalTrace }));
+      return;
+    }
+
     // 1. Currently live running task -> steer in-place
     if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
       await deps.runManager.steer(target.id, instruction);

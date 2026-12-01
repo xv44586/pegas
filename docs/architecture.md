@@ -84,6 +84,7 @@ export type TaskStatus =
   | 'queued'           // 目标明确：等待 Worker 领取
   | 'running'          // 执行中
   | 'waiting_approval' // 不可逆操作 / 账号授权 / 升级 Team / 预算熔断 / Auto Mode 熔断：挂起并释放槽位等待用户决定
+  | 'waiting_continue' // 工具步数触顶，等待接受部分结果、缩小范围或追加步数
   | 'completed'        // 已交付（未合并前可退回修改 reopen -> Run #2；已合并后衍生问题开新 Task）
   | 'failed'           // 执行失败或休眠中断（支持一键重试或一键改用 builtin 重跑）
   | 'cancelled';       // 用户主动中止
@@ -253,7 +254,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 * **Context Inspector 五段拆解**：`context-snapshot.json` 展示 `systemPrompt / manualAndPinned / toolsAndMcp / taskAndHistory / toolResults` 五段占用、`fillRatio`、`cacheHitRatio`，严格标注 `counted` vs `estimated`，且解耦模型真实窗口与 `compactAtTokens`。  
 * **生产级 Token 与成本账本**：`usage_records` 增量拆分 `uncached_input / output / reasoning / cache_read / cache_write_5m / cache_write_1h`，记录 `asked_model / served_model`、`ttft_ms / duration_ms`、`is_estimated`；支持长上下文阶梯定价，**无单价记 `NULL` 并标注"含 N 次未定价调用"，绝不伪装成 `$0.00`**。  
 * **纯正则出站隐私脱敏（`PrivacyMasker`）**：所有出网 LLM 请求、快照与 Credential Proxy 响应统一经微秒级正则脱敏，同一密钥在单会话内映射为稳定占位符（如 `{{API_KEY_k3v9x2mq}}`）保 KV-Cache、映射表仅存内存不落盘、流式回包与工具参数自动无损还原。  
-* **硬成本与死循环熔断**：单 Run 上限（默认 `$1.5` 或 30 轮工具调用）、每日总预算（默认 `$5`）、并发 Worker 上限（默认 3）**\+1 人类优先预留槽**（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；触顶推 `budget_override` 审批卡，Web/Telegram 均支持 `/stop` 按 `-pgid` 急停。
+* **工具步数预算与费用熔断**。Worker 默认每轮可发起 100 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
 
 # **5\. 统一能力注册表、MCP Hub 渐进式加载与附件边界**
 

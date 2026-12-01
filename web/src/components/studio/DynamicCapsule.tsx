@@ -11,6 +11,7 @@ export interface DynamicCapsuleProps {
   yesterdaySpendUsd: number | null;
   connected: boolean;
   onOpenTask: (task: Task) => void;
+  onOpenBudget: (approvalId: string) => void;
   onRefresh: () => void;
 }
 
@@ -21,6 +22,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   yesterdaySpendUsd,
   connected,
   onOpenTask,
+  onOpenBudget,
   onRefresh,
 }) => {
   const [open, setOpen] = useState(false);
@@ -164,6 +166,11 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                       <div className="t-sm" style={{ color: 'var(--ink-3)' }}>影响：{a.decisionContext.impact}</div>
                     )}
                     <div className="flex items-center gap-2 pt-0.5">
+                      {a.actionKind === 'budget_override' && a.id.startsWith('budget:') ? (
+                        <button type="button" className="px-3.5 py-1 btn-ink t-sm font-medium" onClick={() => { setOpen(false); onOpenBudget(a.id); }}>
+                          处理待继续
+                        </button>
+                      ) : <>
                       <button
                         type="button"
                         onClick={() => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh)}
@@ -179,6 +186,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                       >
                         {a.actionKind === 'human_intervention' ? '中止任务' : '拒绝'}
                       </button>
+                      </>}
                       {linked && (
                         <button
                           type="button"

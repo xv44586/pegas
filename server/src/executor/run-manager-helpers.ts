@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { DecisionContext, Project, Task } from '@pegas/contracts';
+import type { DecisionContext, Project, Run, Task } from '@pegas/contracts';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
@@ -111,8 +111,15 @@ export function resolveRunWorkDir(params: {
   homeDir: string;
   worktrees?: WorktreeManager;
   runId: string;
+  resumeRun?: Run;
 }): { workDir: string; branchName: string | null } {
-  const { task, project, homeDir, worktrees, runId } = params;
+  const { task, project, homeDir, worktrees, runId, resumeRun } = params;
+  if (resumeRun) {
+    if (resumeRun.taskId !== task.id || !resumeRun.worktreePath || !existsSync(resumeRun.worktreePath)) {
+      throw new Error('上轮工作目录已不可用，无法安全续跑。');
+    }
+    return { workDir: resumeRun.worktreePath, branchName: resumeRun.branchName };
+  }
   const rawWorkDir =
     task.workspaceMode.kind === 'directory'
       ? task.workspaceMode.targetPath

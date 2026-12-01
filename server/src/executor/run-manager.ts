@@ -19,6 +19,7 @@ import type { AssembledContext, ExecutorHandle } from './adapter.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
+import { recordWorkerApproval } from './run-approval.js';
 import {
   buildFallbackAssembledContext,
   collectUpstreamDeliveries,
@@ -29,7 +30,16 @@ import {
 } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
+import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
+import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
+
+interface RunOptions {
+  grantedDirs?: string[];
+  resumeSessionRef?: string | null;
+  resumeFromRunId?: string;
+  maxToolSteps?: number;
+}
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -76,7 +86,7 @@ export class RunManager {
     instruction?: string,
     attachments?: AssembledContext['attachments'],
     priority: RunPriority = 'human',
-    runOpts?: { grantedDirs?: string[]; resumeSessionRef?: string | null },
+    runOpts?: RunOptions,
   ): Promise<void> {
     // Prevent concurrent double runs on the same taskId (P0-5)
     if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
@@ -113,7 +123,7 @@ export class RunManager {
     runId: string,
     instruction?: string,
     attachments?: AssembledContext['attachments'],
-    runOpts?: { grantedDirs?: string[]; resumeSessionRef?: string | null },
+    runOpts?: RunOptions,
   ): Promise<void> {
     this.#activeRunIds.set(task.id, runId);
     let allocated: { api: number; web: number; release: () => void } | null = null;
@@ -136,19 +146,23 @@ export class RunManager {
       }
 
       const project = task.projectId ? this.projects.getById(task.projectId) : null;
+      const resumeRun = this.tasks.listRunsByTask(task.id).find((run) => run.id === runOpts?.resumeFromRunId);
+      if (runOpts?.resumeFromRunId && !resumeRun) throw new Error('上轮运行记录已不可用，无法安全续跑。');
       const { workDir, branchName } = resolveRunWorkDir({
         task,
         project,
         homeDir: this.config.homeDir,
         worktrees: this.worktrees,
         runId,
+        resumeRun,
       });
 
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
+      const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
       const mergedGoal = instruction
         ? (task.clarifiedGoal ? `${task.clarifiedGoal}\n\n[继续指令] ${instruction}` : instruction)
         : task.clarifiedGoal;
-      const effectiveTask: Task = instruction ? { ...task, clarifiedGoal: mergedGoal } : task;
+      const effectiveTask: Task = { ...task, clarifiedGoal: `${mergedGoal ?? task.intent}\n\n${budget.instruction}` };
       const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
       const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
       const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
@@ -175,8 +189,6 @@ export class RunManager {
       const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId, task.id) : this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
-      const maxToolSteps = loadedProfile ? Math.min(this.config.maxRunToolSteps, loadedProfile.meta.maxSteps) : this.config.maxRunToolSteps;
-
       const now = new Date().toISOString();
       const handle = await adapter.startRun({
         runId,
@@ -195,7 +207,7 @@ export class RunManager {
         resumeSessionRef: runOpts?.resumeSessionRef ?? null,
         allowedConnectionIds: project?.allowedConnectionIds ?? [],
         managedToolsPath: this.config.toolsDir,
-        budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps },
+        budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps: budget.limit },
       });
       startedHandle = handle;
 
@@ -240,7 +252,7 @@ export class RunManager {
         pgid: handle.pgid,
         phase: `执行中 (${execId})`,
       });
-      void this.#consumeEvents(task, runId, handle, allocated.release);
+      void this.#consumeEvents(task, runId, handle, allocated.release, budget);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (startedHandle) await startedHandle.cancel().catch(() => undefined);
@@ -300,12 +312,15 @@ export class RunManager {
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }
 
-  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void): Promise<void> {
+  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget): Promise<void> {
     const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
     const openCalls = new Map<string, { toolName: string; argsPreview: string }>();
     const completedSteps: string[] = [];
     let runUsd = 0;
-    let runToolSteps = 0;
+    const parkBudget = () => parkWorkerAtToolBudget(
+      { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir }, task, runId, budget,
+    );
+    const publishProgress = (warning = false) => publishBudgetProgress(this.tasks, this.sse, task, runId, budget, warning);
 
     const flushOpenCallsAsFailed = (errMsg: string) => {
       for (const [cid, meta] of openCalls.entries()) {
@@ -334,10 +349,14 @@ export class RunManager {
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
+          if (budget.captureText(ev.text)) publishProgress();
           this.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });
+        } else if (ev.type === 'budget_progress') {
+          budget.captureReport(ev.progress);
+          publishProgress();
         } else if (ev.type === 'tool_start') {
-          runToolSteps += 1;
+          if (!ev.executorEnvelope) budget.steps += 1;
           callArgs.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
           openCalls.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
           this.watchdog?.recordRunActivity(task.id, { runId, phase: `正在运行 ${ev.toolName}${ev.argsPreview ? `: ${ev.argsPreview.slice(0, 60)}` : ''}` });
@@ -346,18 +365,25 @@ export class RunManager {
           );
           const dailyUsd = this.ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
           const verdict = checkBudget(
-            { maxRunUsd: this.config.maxRunUsd, maxRunToolSteps: this.config.maxRunToolSteps, maxDailyUsd: this.config.maxDailyUsd },
-            { runUsd, runToolSteps, dailyUsd },
+            { maxRunUsd: this.config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: this.config.maxDailyUsd },
+            { runUsd, runToolSteps: budget.steps, dailyUsd },
           );
           if (!verdict.ok) {
             await handle.cancel().catch((error: unknown) => console.warn(`[pegas-v2] budget stop could not cancel ${runId}:`, error));
             flushOpenCallsAsFailed(verdict.message);
-            this.#recordFailure(task, runId, task.executorId, verdict.message);
+            if (verdict.reason === 'run_steps' && !this.#cancelledRuns.has(runId)) parkBudget();
+            else this.#recordFailure(task, runId, task.executorId, verdict.message);
             return;
+          }
+          const warning = budget.takeWarning();
+          if (warning) {
+            publishProgress(true);
+            await handle.steer(warning).catch((error: unknown) => console.warn(`[pegas-v2] budget warning for ${runId}:`, error));
           }
         } else if (ev.type === 'tool_end') {
           const started = callArgs.get(ev.callId);
           openCalls.delete(ev.callId);
+          if (ev.ok) budget.recordObservation(started?.toolName ?? 'tool', ev.outputPreview);
           this.watchdog?.recordRunActivity(task.id, {
             runId,
             phase: `完成 ${started?.toolName ?? 'tool'} (${ev.ok ? 'ok' : 'err'})`,
@@ -386,42 +412,10 @@ export class RunManager {
             detail: { ok: ev.ok, exitCode: ev.exitCode ?? (ev.ok ? 0 : 1), outputPreview: ev.outputPreview.slice(0, 400) },
           });
         } else if (ev.type === 'approval_needed') {
-          const nowIso = new Date().toISOString();
-          this.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
-          this.ops.createApproval({
-            id: ev.approvalId,
-            taskId: task.id,
-            runId,
-            actionKind: ev.actionKind,
-            summary: ev.summary,
-            payloadPreview: ev.payloadPreview,
-            status: 'pending',
-            createdAt: nowIso,
-          });
-          this.ops.appendAudit({ taskId: task.id, runId, entryType: 'approval_requested', summary: ev.summary.slice(0, 300), detail: { approvalId: ev.approvalId, actionKind: ev.actionKind, circuitTripped: Boolean(ev.circuitTripped) } });
-          this.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
-          this.tasks.updateTaskStatus(task.id, 'waiting_approval');
-          writeProgressCheckpoint(this.config.artifactsDir, {
-            taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
-            completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
-            blockedReason: ev.summary, pendingApprovalId: ev.approvalId, executorSessionRef: null, updatedAt: nowIso,
-          });
-          if (ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断')) {
-            const cgEvId = `ev-${randomUUID().slice(0, 8)}`;
-            this.tasks.insertTimelineEvent({
-              id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
-              kind: 'auto_guard_circuit', content: ev.summary, steerConsumedByRunId: null,
-              metadata: { approvalId: ev.approvalId, payloadPreview: ev.payloadPreview }, createdAt: nowIso,
-            });
-            this.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
-          }
-          const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
-          const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
-          this.alwaysOn?.enqueueOutbox({ targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId, timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText, payload: { title: task.title, markdown: notifyText, actions: [] } });
-          this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
-          this.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });
-          if (!this.alwaysOn) this.onNotify?.('approval', notifyText);
-          // True Park-and-Resume: immediately cancel handle and break to release Worker slot
+          recordWorkerApproval({
+            ops: this.ops, tasks: this.tasks, sse: this.sse, artifactsDir: this.config.artifactsDir,
+            watchdog: this.watchdog, alwaysOn: this.alwaysOn, onNotify: this.onNotify,
+          }, task, runId, ev, completedSteps);
           await handle.cancel();
           break;
         } else if (ev.type === 'artifact_produced') {
@@ -453,6 +447,13 @@ export class RunManager {
           });
         } else if (ev.type === 'completed') {
           if (this.#cancelledRuns.has(runId)) break;
+          const report = parseWorkerBudgetProgress(ev.summary, true);
+          if (report && budget.steps > 0 && budget.steps >= budget.warningAt) {
+            budget.captureReport(report);
+            publishProgress();
+            parkBudget();
+            return;
+          }
           const nowIso = new Date().toISOString();
           this.tasks.finishRun(runId, 'succeeded', ev.summary, null);
           this.tasks.updateTaskStatus(task.id, 'completed');

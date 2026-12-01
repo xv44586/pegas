@@ -10,6 +10,7 @@ import {
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { MarkdownView } from '../components/MarkdownView.js';
+import { BudgetDecisionCard } from '../components/studio/BudgetDecisionCard.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
 import { RouterTracePanel, type RouterTraceData } from '../components/studio/RouterTracePanel.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
@@ -105,7 +106,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       if (ev.kind === 'delivery_card' && ev.taskId) {
         if (latestDeliv.get(ev.taskId) !== ev.id) continue;
         const linked = tasks.find((t) => t.id === ev.taskId);
-        if (linked && (linked.status === 'running' || linked.status === 'queued' || linked.status === 'waiting_approval')) continue;
+        if (linked && (linked.status === 'running' || linked.status === 'queued' || linked.status === 'waiting_approval' || linked.status === 'waiting_continue')) continue;
       }
       items.push({ kind: 'event', at: ev.createdAt, ev });
     }
@@ -173,6 +174,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             if (item.kind === 'task') return liveRunCard(item.task, false);
 
             const ev = item.ev;
+            if (ev.kind === 'budget_progress') return <article key={ev.id} className="studio-card p-4"><MarkdownView text={ev.content} /></article>;
             if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
               const task = tasks.find((candidate) => candidate.id === ev.taskId);
               if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
@@ -302,6 +304,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           {/* Inline 3-Second Decision Cards for Pending Approvals & Human Interventions */}
           {approvals.map((a) => {
             const linked = tasks.find((t) => t.id === a.taskId);
+            if (a.actionKind === 'budget_override' && a.id.startsWith('budget:')) return <BudgetDecisionCard key={a.id} approval={a} title={linked?.title ?? '后台任务'} onRefresh={onRefresh} onOpenArchive={linked ? () => onOpenTask(linked) : undefined} />;
             const isHuman = a.actionKind === 'human_intervention';
             return (
               <DecisionCard

@@ -30,7 +30,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const filtered = useMemo(() => {
     return tasks.filter((t) => {
       const snap = livenessByTask[t.id];
-      if (filter === 'decide') return t.status === 'waiting_approval' || t.status === 'clarifying' || snap?.health === 'stalled';
+      if (filter === 'decide') return t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying' || snap?.health === 'stalled';
       if (filter === 'running') return t.status === 'running' || t.status === 'queued';
       if (filter === 'review') return t.status === 'completed' && !t.mergedAt;
       if (filter === 'done') return (t.status === 'completed' && Boolean(t.mergedAt)) || t.status === 'cancelled' || t.status === 'failed';

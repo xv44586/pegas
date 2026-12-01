@@ -40,7 +40,7 @@ export class TaskRepository {
 
   listActiveTasks(): Task[] {
     const rows = this.tx.db
-      .prepare("SELECT * FROM tasks WHERE status IN ('clarifying', 'queued', 'running', 'waiting_approval') ORDER BY updated_at DESC")
+      .prepare("SELECT * FROM tasks WHERE status IN ('clarifying', 'queued', 'running', 'waiting_approval', 'waiting_continue') ORDER BY updated_at DESC")
       .all() as Array<Record<string, unknown>>;
     return rows.map(mapTask);
   }
@@ -113,17 +113,25 @@ export class TaskRepository {
     }
   }
 
+  updateTaskGoal(taskId: string, goal: string): void {
+    this.tx.db.prepare('UPDATE tasks SET clarified_goal = ? WHERE id = ?').run(goal, taskId);
+  }
+
   insertRun(run: Run): void {
     this.tx.db
       .prepare(`
         INSERT INTO runs (
-          id, task_id, executor_id, status, pgid, lease_expires_at, branch_name, worktree_path,
+          id, task_id, executor_id, execution_mode, status, pgid, lease_expires_at, branch_name, worktree_path,
           worktree_cleaned_at, executor_session_ref, context_snapshot_path, summary, error_message,
           started_at, finished_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET status = excluded.status, executor_id = excluded.executor_id,
+          pgid = excluded.pgid, branch_name = excluded.branch_name, worktree_path = excluded.worktree_path,
+          context_snapshot_path = excluded.context_snapshot_path, started_at = excluded.started_at
+        WHERE runs.status = 'queued' AND runs.task_id = excluded.task_id AND excluded.status = 'running'
       `)
       .run(
-        run.id, run.taskId, run.executorId, run.status, run.pgid, run.leaseExpiresAt,
+        run.id, run.taskId, run.executorId, run.executionMode, run.status, run.pgid, run.leaseExpiresAt,
         run.branchName, run.worktreePath, run.worktreeCleanedAt, run.executorSessionRef,
         run.contextSnapshotPath, run.summary, run.errorMessage, run.startedAt, run.finishedAt, run.createdAt,
       );

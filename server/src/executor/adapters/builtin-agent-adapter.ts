@@ -10,6 +10,7 @@ import type { TransactionManager } from '../../storage/db.js';
 import type { AlwaysOnRepository } from '../../storage/repositories/always-on-repo.js';
 import type { MemoryRepository } from '../../storage/repositories/memory-repo.js';
 import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../adapter.js';
+import { parseWorkerBudgetProgress } from '../worker-step-budget.js';
 import { BUILTIN_TOOLS_PROMPT, executeBuiltinTool } from '../builtin-tools.js';
 import {
   buildBuiltinGuardRequest,
@@ -66,7 +67,7 @@ export class BuiltinAgentAdapter implements ExecutorAdapter {
   async startRun(request: ExecutionRequest): Promise<ExecutorHandle> {
     let cancelled = false;
     const steers: string[] = [];
-    const maxSteps = Math.min(40, Math.max(1, request.budgetLimits.maxToolSteps));
+    const maxSteps = Math.max(1, request.budgetLimits.maxToolSteps);
     const approvalPolicy = request.approvalPolicy ?? 'ask';
     const guard = new AutoGuardPipeline(PermissionPolicyConfigSchema.parse({ mode: approvalPolicy }), this.classifier);
     const taintTracker = new RunTaintTracker();
@@ -92,6 +93,7 @@ export class BuiltinAgentAdapter implements ExecutorAdapter {
           BUILTIN_TOOLS_PROMPT,
           'Also available: {"tool":"schedule_followup","args":{"delaySeconds":900,"prompt":"..."}} to schedule a one-shot follow-up check.',
           'Always respond with valid JSON. When finished, return {"final":"<concise Markdown conclusion only, NEVER include raw tool JSON or <system> logs>"}.',
+          'For an interim Pegas budget report use {"budgetProgress":{"completed":[],"remaining":[]}} as the entire JSON response. Your next turn can continue the task.',
         ].filter(Boolean).join('\n\n');
 
         const messages: ChatCompletionMessage[] = [
@@ -99,7 +101,7 @@ export class BuiltinAgentAdapter implements ExecutorAdapter {
           { role: 'user', content: request.context.sections?.taskAndHistory?.trim() || request.context.taskBrief },
         ];
 
-        for (let step = 0; step < maxSteps; step += 1) {
+        for (let step = 0; step < maxSteps + 2; step += 1) {
           if (cancelled) {
             yield { type: 'failed', error: 'Cancelled by user.' };
             return;
@@ -128,6 +130,13 @@ export class BuiltinAgentAdapter implements ExecutorAdapter {
             estimatedCostUsd: completion.estimatedCostUsd,
           };
 
+          const progress = parseWorkerBudgetProgress(completion.content);
+          if (progress) {
+            yield { type: 'budget_progress', progress };
+            messages.push({ role: 'assistant', content: completion.content });
+            messages.push({ role: 'user', content: '[Pegas] Progress saved. Continue only within the current budget, or deliver your final result.' });
+            continue;
+          }
           const parsed = parseAgentStep(completion.content);
           if (!parsed) {
             yield { type: 'completed', summary: sanitizeDeliverySummary(completion.content) };

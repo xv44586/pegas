@@ -1,4 +1,4 @@
-import type { ApprovalActionKind, ArtifactKind, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
+import type { ApprovalActionKind, ArtifactKind, BudgetProgress, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
 
 export interface AssembledContext {
   userPreferences: string;
@@ -48,7 +48,8 @@ export interface ExecutionRequest {
 export type ExecutorEvent =
   | { type: 'session_bound'; sessionRef: string }
   | { type: 'text_delta'; text: string }
-  | { type: 'tool_start'; callId: string; toolName: string; category?: ToolCategory; argsPreview: string }
+  | { type: 'budget_progress'; progress: BudgetProgress }
+  | { type: 'tool_start'; callId: string; toolName: string; category?: ToolCategory; argsPreview: string; executorEnvelope?: true }
   | {
       type: 'tool_end';
       callId: string;

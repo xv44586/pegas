@@ -46,6 +46,21 @@ export interface CapabilityOrConnection {
 export class OpsRepository {
   constructor(private readonly tx: TransactionManager) {}
 
+  inTransaction<T>(callback: () => T): T {
+    return this.tx.run(callback);
+  }
+
+  getPendingApprovalKind(id: string): ApprovalActionKind | null {
+    const row = this.tx.db.prepare("SELECT action_kind FROM approvals WHERE id = ? AND status = 'pending'")
+      .get(id) as { action_kind: ApprovalActionKind } | undefined;
+    return row?.action_kind ?? null;
+  }
+
+  expireBudgetContinuation(taskId: string): void {
+    this.tx.db.prepare("UPDATE approvals SET status = 'expired', resolved_at = ? WHERE task_id = ? AND status = 'pending' AND action_kind = 'budget_override'")
+      .run(new Date().toISOString(), taskId);
+  }
+
   getKv<T>(key: string): T | null {
     const row = this.tx.db.prepare('SELECT value_json FROM kv_state WHERE key = ?').get(key) as { value_json: string } | undefined;
     return row ? (JSON.parse(row.value_json) as T) : null;
@@ -66,14 +81,14 @@ export class OpsRepository {
       .run(rec.id, rec.taskId, rec.runId, rec.actionKind, rec.summary, rec.payloadPreview, rec.status, rec.createdAt);
   }
 
-  resolveApproval(id: string, status: 'approved' | 'rejected', note: string | null): ApprovalRecord | null {
+  resolveApproval(id: string, status: 'approved' | 'rejected', note: string | null, consumedByRunId: string | null = null): ApprovalRecord | null {
     const now = new Date().toISOString();
     return this.tx.run(() => {
       const existing = this.tx.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
       if (!existing || existing.status !== 'pending') return null;
       this.tx.db
-        .prepare('UPDATE approvals SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?')
-        .run(status, note, now, id);
+        .prepare('UPDATE approvals SET status = ?, resolution_note = ?, resolved_at = ?, consumed_by_run_id = ? WHERE id = ?')
+        .run(status, note, now, consumedByRunId, id);
       return {
         id: String(existing.id),
         taskId: String(existing.task_id),
@@ -83,7 +98,7 @@ export class OpsRepository {
         payloadPreview: String(existing.payload_preview),
         status,
         resolutionNote: note,
-        consumedByRunId: null,
+        consumedByRunId,
         resolvedAt: now,
         createdAt: String(existing.created_at),
       };

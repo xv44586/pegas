@@ -160,7 +160,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
       pgid,
       async *events(): AsyncIterable<ExecutorEvent> {
         const callId = `cli-${Date.now().toString(36)}`;
-        yield { type: 'tool_start', callId, toolName: 'bash', category: 'terminal', argsPreview: cmdLine.slice(0, 140) };
+        yield { type: 'tool_start', callId, toolName: 'bash', category: 'terminal', argsPreview: cmdLine.slice(0, 140), executorEnvelope: true };
 
         const rl = createInterface({ input: child.stdout });
         const activeCalls = new Map<string, { toolName: string; argsPreview: string }>();
@@ -185,7 +185,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
             }
             if (ev.type === 'tool_start') {
               activeCalls.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
-              yield { ...ev, category: ev.category ?? classifyToolCategory(ev.toolName) };
+              yield { ...ev, executorEnvelope: undefined, category: ev.category ?? classifyToolCategory(ev.toolName) };
               continue;
             }
             if (ev.type === 'tool_end') {
@@ -257,18 +257,24 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
         }
       },
       async cancel(): Promise<void> {
+        if (!child.pid) return;
         try {
           process.kill(-pgid, 'SIGTERM');
         } catch {
           return;
         }
-        setTimeout(() => {
-          try {
-            process.kill(-pgid, 'SIGKILL');
-          } catch {
-            // Already exited
-          }
-        }, 1500).unref();
+        if (child.exitCode === null && child.signalCode === null) {
+          await new Promise<void>((resolve) => {
+            const onExit = () => { clearTimeout(timer); resolve(); };
+            const timer = setTimeout(() => { child.off('exit', onExit); resolve(); }, 1500);
+            child.once('exit', onExit);
+          });
+        }
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {
+          // The process group already exited after SIGTERM.
+        }
       },
     };
   }

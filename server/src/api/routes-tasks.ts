@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
+import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import type { ServerDeps } from './server.js';
 
 export async function handleExtendedRoutes(
@@ -71,6 +72,9 @@ export async function handleExtendedRoutes(
     const action = taskAction[2];
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
+    if (task.status === 'waiting_continue' && action !== 'cancel') {
+      throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
+    }
 
     if (action === 'steer') {
       const body = (await readJson(req)) as { instruction?: string };
@@ -97,7 +101,13 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'cancel') {
-      await deps.runManager?.cancel(taskId);
+      if (task.status === 'waiting_continue' && deps.ops) {
+        deps.ops.inTransaction(() => {
+          deps.ops!.expireBudgetContinuation(taskId);
+          deps.tasks.updateTaskStatus(taskId, 'cancelled');
+        });
+        deps.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
+      } else await deps.runManager?.cancel(taskId);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, status: 'cancelled' }));
       return true;
@@ -138,10 +148,20 @@ export async function handleExtendedRoutes(
   }
 
   const apprResolve = /^\/v1\/approvals\/([^/]+)\/resolve$/.exec(path);
+  const budgetResolve = /^\/v1\/approvals\/([^/]+)\/budget$/.exec(path);
+  if (method === 'POST' && budgetResolve?.[1]) {
+    const result = resolveBudgetContinuation(deps, budgetResolve[1], await readJson(req));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(result));
+    return true;
+  }
   if (method === 'POST' && apprResolve?.[1] && deps.ops) {
     const body = (await readJson(req)) as { decision?: 'approved' | 'rejected'; note?: string };
     if (body.decision !== 'approved' && body.decision !== 'rejected') {
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
+    }
+    if (apprResolve[1].startsWith('budget:') && deps.ops.getPendingApprovalKind(apprResolve[1]) === 'budget_override') {
+      throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
     }
     const resolved = deps.ops.resolveApproval(apprResolve[1], body.decision, body.note ?? null);
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');

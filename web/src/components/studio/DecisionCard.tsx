@@ -21,6 +21,7 @@ export interface DecisionCardProps {
   fallbackImpact?: string;
   rawCommand?: string;
   notePlaceholder?: string;
+  fields?: React.ReactNode;
   visual?: VisualEvidenceItem;
   actions: DecisionAction[];
   onOpenArchive?: () => void;
@@ -36,6 +37,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   fallbackImpact,
   rawCommand,
   notePlaceholder,
+  fields,
   visual,
   actions,
   onOpenArchive,
@@ -175,6 +177,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         />
       )}
 
+      {fields}
       <div role="alert" className={actionError ? 't-sm' : 'sr-only'} style={{ color: 'var(--danger)' }}>{actionError}</div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

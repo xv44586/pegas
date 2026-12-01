@@ -1,0 +1,58 @@
+import { randomUUID } from 'node:crypto';
+import type { Task } from '@pegas/contracts';
+import type { SseHub } from '../api/sse-hub.js';
+import { writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
+import type { TaskWatchdog } from '../domain/task-watchdog.js';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import type { ExecutorEvent } from './adapter.js';
+
+export function recordWorkerApproval(
+  deps: {
+    ops: OpsRepository; tasks: TaskRepository; sse: SseHub; artifactsDir: string;
+    watchdog?: TaskWatchdog; alwaysOn?: AlwaysOnRepository;
+    onNotify?: (kind: 'approval' | 'delivery', text: string) => void;
+  },
+  task: Task,
+  runId: string,
+  ev: Extract<ExecutorEvent, { type: 'approval_needed' }>,
+  completedSteps: string[],
+): void {
+  const nowIso = new Date().toISOString();
+  deps.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
+  deps.ops.createApproval({
+    id: ev.approvalId,
+    taskId: task.id,
+    runId,
+    actionKind: ev.actionKind,
+    summary: ev.summary,
+    payloadPreview: ev.payloadPreview,
+    status: 'pending',
+    createdAt: nowIso,
+  });
+  deps.ops.appendAudit({ taskId: task.id, runId, entryType: 'approval_requested', summary: ev.summary.slice(0, 300), detail: { approvalId: ev.approvalId, actionKind: ev.actionKind, circuitTripped: Boolean(ev.circuitTripped) } });
+  deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
+  deps.tasks.updateTaskStatus(task.id, 'waiting_approval');
+  writeProgressCheckpoint(deps.artifactsDir, {
+    taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
+    completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
+    blockedReason: ev.summary, pendingApprovalId: ev.approvalId, executorSessionRef: null, updatedAt: nowIso,
+  });
+  if (ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断')) {
+    const cgEvId = `ev-${randomUUID().slice(0, 8)}`;
+    deps.tasks.insertTimelineEvent({
+      id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
+      kind: 'auto_guard_circuit', content: ev.summary, steerConsumedByRunId: null,
+      metadata: { approvalId: ev.approvalId, payloadPreview: ev.payloadPreview }, createdAt: nowIso,
+    });
+    deps.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
+  }
+  const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
+  const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
+  deps.alwaysOn?.enqueueOutbox({ targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId, timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText, payload: { title: task.title, markdown: notifyText, actions: [] } });
+  deps.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
+  deps.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });
+  if (!deps.alwaysOn) deps.onNotify?.('approval', notifyText);
+  // True Park-and-Resume: immediately cancel handle and break to release Worker slot
+}

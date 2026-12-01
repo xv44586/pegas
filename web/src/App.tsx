@@ -125,7 +125,7 @@ export const App: React.FC = () => {
   };
 
   const pendingTaskCount = tasks.filter(
-    (t) => t.status === 'running' || t.status === 'waiting_approval' || t.status === 'clarifying',
+    (t) => t.status === 'running' || t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying',
   ).length;
 
   const selectView = (next: CoreView) => {
@@ -288,6 +288,10 @@ export const App: React.FC = () => {
             yesterdaySpendUsd={yesterdaySpendUsd}
             connected={sse.connected}
             onOpenTask={setOpenTask}
+            onOpenBudget={(approvalId) => {
+              selectView('chat');
+              requestAnimationFrame(() => document.getElementById(approvalId)?.focus());
+            }}
             onRefresh={refresh}
           />
 

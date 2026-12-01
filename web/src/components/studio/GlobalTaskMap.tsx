@@ -85,7 +85,7 @@ export const GlobalTaskMap: React.FC<GlobalTaskMapProps> = ({
       const rawTask = displayTasks.find((t) => `tk-${t.id}` === tn.id);
       const isRun = rawTask?.status === 'running';
       allEdges.push({ from: 'src-chat', to: tn.id, active: isRun, label: 'Router 派发' });
-      if (isRun || rawTask?.status === 'waiting_approval') {
+      if (isRun || rawTask?.status === 'waiting_approval' || rawTask?.status === 'waiting_continue') {
         allEdges.push({ from: 'src-wd', to: tn.id, active: isRun, label: '60s 巡检' });
       }
       if (rawTask?.projectId) {
@@ -161,7 +161,7 @@ export const GlobalTaskMap: React.FC<GlobalTaskMapProps> = ({
               const p = pos[n.id]!;
               const isSel = n.id === activeSelId;
               const isLit = litNodes.has(n.id);
-              const isWarn = n.status === 'waiting_approval' || n.status === 'clarifying';
+              const isWarn = n.status === 'waiting_approval' || n.status === 'waiting_continue' || n.status === 'clarifying';
               const isDanger = n.status === 'stalled' || n.status === 'failed';
               return (
                 <button

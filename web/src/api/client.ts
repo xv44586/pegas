@@ -1,4 +1,5 @@
 import type {
+  BudgetDecision,
   DecisionContext,
   MemoryItem,
   ObserveAuditLog,
@@ -232,6 +233,8 @@ export const pegasApi = {
     }),
   mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
+  resolveBudget: (id: string, decision: BudgetDecision) =>
+    apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${id}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
   resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string) =>
     apiFetch<{ ok?: boolean }>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
   listMemories: (opts?: string | { projectId?: string; status?: string }) => {

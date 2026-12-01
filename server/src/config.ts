@@ -30,6 +30,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     throw new Error('PEGAS_API_TOKEN is required (Fail-Closed auth policy).');
   }
   const rawHome = (env.PEGAS_HOME ?? '').trim();
+  const maxRunToolSteps = Number(env.PEGAS_MAX_RUN_STEPS ?? '100');
+  if (!Number.isSafeInteger(maxRunToolSteps) || maxRunToolSteps < 1) {
+    throw new Error('PEGAS_MAX_RUN_STEPS must be a positive integer.');
+  }
   const homeDir = !rawHome ? join(homedir(), '.pegas') : rawHome.startsWith('~/') ? join(homedir(), rawHome.slice(2)) : rawHome;
   const cfg: PegasConfig = {
     homeDir,
@@ -49,7 +53,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     apiToken,
     maxConcurrentWorkers: Number(env.PEGAS_MAX_WORKERS ?? '3'),
     maxRunUsd: Number(env.PEGAS_MAX_RUN_USD ?? '1.5'),
-    maxRunToolSteps: Number(env.PEGAS_MAX_RUN_STEPS ?? '60'),
+    maxRunToolSteps,
     maxDailyUsd: Number(env.PEGAS_MAX_DAILY_USD ?? '5.0'),
   };
   for (const dir of [

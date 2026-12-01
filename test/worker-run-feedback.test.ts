@@ -18,7 +18,7 @@ import { TaskRepository } from '../server/src/storage/repositories/task-repo.js'
 describe('Worker run feedback in the conversation timeline', () => {
   it('shows real start, persists a budget failure, and guards recovery against duplicate requests', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-run-feedback-'));
-    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'run-feedback-tests', PEGAS_MAX_RUN_STEPS: '1' });
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'run-feedback-tests', PEGAS_MAX_RUN_USD: '0' });
     const tx = new TransactionManager(config.dbPath);
     const projects = new ProjectRepository(tx);
     const tasks = new TaskRepository(tx, new PrivacyMasker());
@@ -75,7 +75,7 @@ describe('Worker run feedback in the conversation timeline', () => {
       expect(broadcast).toHaveBeenCalledWith({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
 
       allowTool.resolve();
-      const failureEvent = expect.objectContaining({ kind: 'run_failed', taskId: task.id, runId, content: 'Single Run tool steps (1) reached limit (1).' });
+      const failureEvent = expect.objectContaining({ kind: 'run_failed', taskId: task.id, runId, content: 'Single Run spend ($0.00) reached limit ($0.00).' });
       await vi.waitFor(async () => expect(await timeline()).toEqual([requestEvent, startEvent, failureEvent]));
       expect(broadcast).toHaveBeenCalledWith({ type: 'timeline_updated', eventId: `run-failed:${runId}`, taskId: task.id });
       await vi.waitFor(() => expect(runManager.activeCount()).toBe(0));

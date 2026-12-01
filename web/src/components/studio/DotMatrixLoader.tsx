@@ -22,6 +22,7 @@ export function taskStatusLabel(status: Task['status']): string {
     case 'queued': return '排队中';
     case 'clarifying': return '待确认';
     case 'waiting_approval': return '待授权';
+    case 'waiting_continue': return '待继续';
     case 'completed': return '已交付';
     case 'failed': return '执行失败';
     case 'cancelled': return '已中止';
@@ -42,7 +43,7 @@ export const TaskStatusDot: React.FC<{ status: Task['status']; health?: TaskLive
   const color =
     health === 'stalled' || status === 'failed'
       ? 'var(--danger)'
-      : status === 'waiting_approval' || status === 'clarifying'
+      : status === 'waiting_approval' || status === 'waiting_continue' || status === 'clarifying'
         ? 'var(--warn)'
         : status === 'completed'
           ? 'var(--ok)'

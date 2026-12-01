@@ -91,7 +91,7 @@ export class BriefingService {
       return {
         project,
         running: mine.filter((t) => t.status === 'running'),
-        waiting: mine.filter((t) => t.status === 'waiting_approval' || t.status === 'clarifying'),
+        waiting: mine.filter((t) => t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying'),
         completedRecent: mine.filter((t) => t.status === 'completed' && t.updatedAt >= yesterdayIso),
       };
     });
@@ -127,7 +127,7 @@ export class BriefingService {
     const briefing: DailyBriefing = {
       generatedAt: now.toISOString(),
       yesterdaySpendUsd: this.ops.dailySpendUsd(yesterdayIso),
-      waitingCount: recentTasks.filter((t) => t.status === 'waiting_approval' || t.status === 'clarifying').length,
+      waitingCount: recentTasks.filter((t) => t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying').length,
       runningCount: recentTasks.filter((t) => t.status === 'running').length,
       byProject,
       memoryConsolidationSuggestions: suggestions,
