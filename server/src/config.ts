@@ -30,7 +30,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     throw new Error('PEGAS_API_TOKEN is required (Fail-Closed auth policy).');
   }
   const rawHome = (env.PEGAS_HOME ?? '').trim();
-  const maxRunToolSteps = Number(env.PEGAS_MAX_RUN_STEPS ?? '100');
+  const maxRunToolSteps = Number(env.PEGAS_MAX_RUN_STEPS ?? '200');
   if (!Number.isSafeInteger(maxRunToolSteps) || maxRunToolSteps < 1) {
     throw new Error('PEGAS_MAX_RUN_STEPS must be a positive integer.');
   }

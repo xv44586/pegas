@@ -254,7 +254,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 * **Context Inspector 五段拆解**：`context-snapshot.json` 展示 `systemPrompt / manualAndPinned / toolsAndMcp / taskAndHistory / toolResults` 五段占用、`fillRatio`、`cacheHitRatio`，严格标注 `counted` vs `estimated`，且解耦模型真实窗口与 `compactAtTokens`。  
 * **生产级 Token 与成本账本**：`usage_records` 增量拆分 `uncached_input / output / reasoning / cache_read / cache_write_5m / cache_write_1h`，记录 `asked_model / served_model`、`ttft_ms / duration_ms`、`is_estimated`；支持长上下文阶梯定价，**无单价记 `NULL` 并标注"含 N 次未定价调用"，绝不伪装成 `$0.00`**。  
 * **纯正则出站隐私脱敏（`PrivacyMasker`）**：所有出网 LLM 请求、快照与 Credential Proxy 响应统一经微秒级正则脱敏，同一密钥在单会话内映射为稳定占位符（如 `{{API_KEY_k3v9x2mq}}`）保 KV-Cache、映射表仅存内存不落盘、流式回包与工具参数自动无损还原。  
-* **工具步数预算与费用熔断**。Worker 默认每轮可发起 100 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
+* **工具步数预算与费用熔断**。Worker 默认每轮可发起 200 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
 
 # **5\. 统一能力注册表、MCP Hub 渐进式加载与附件边界**
 

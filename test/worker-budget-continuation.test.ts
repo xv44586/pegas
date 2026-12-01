@@ -15,7 +15,7 @@ import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-it('warns at 90 steps and persists the three budget decisions through HTTP and SQLite', async () => {
+it('warns at 180 of 200 steps and persists the three budget decisions through HTTP and SQLite', async () => {
   const home = mkdtempSync(join(tmpdir(), 'pegas-budget-'));
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'local-budget-test' });
   const tx = new TransactionManager(config.dbPath);
@@ -76,11 +76,11 @@ it('warns at 90 steps and persists the three budget decisions through HTTP and S
       return approvals[0];
     };
     const first = await waitForPause(task.activeRunId);
-    expect(requests[0]!.budgetLimits.maxToolSteps).toBe(100);
-    expect(warnings).toEqual([expect.stringContaining('90/100')]);
+    expect(requests[0]!.budgetLimits.maxToolSteps).toBe(200);
+    expect(warnings).toEqual([expect.stringContaining('180/200')]);
     expect(JSON.parse(first.payloadPreview).budgetPause).toMatchObject({
-      steps: 100, limit: 100, workerReported: true,
-      progress: { completed: expect.arrayContaining(['路由逻辑已定位', expect.stringContaining('concrete evidence 99')]), remaining: ['核实测试覆盖'] },
+      steps: 200, limit: 200, workerReported: true,
+      progress: { completed: expect.arrayContaining(['路由逻辑已定位', expect.stringContaining('concrete evidence 199')]), remaining: ['核实测试覆盖'] },
     });
     expect(readFileSync(join(config.artifactsDir, task.id, 'progress.md'), 'utf8')).toMatch(/路由逻辑已定位[\s\S]*核实测试覆盖/);
     const reloaded = new TransactionManager(config.dbPath);
@@ -119,7 +119,7 @@ it('warns at 90 steps and persists the three budget decisions through HTTP and S
     expect(narrowed.status).toBe(200);
     const third = await waitForPause((await narrowed.json()).resumedRunId);
     expect(tasks.getTask(task.id)?.clarifiedGoal).toBe('只核实测试覆盖');
-    expect(requests[2]!.budgetLimits.maxToolSteps).toBe(100);
+    expect(requests[2]!.budgetLimits.maxToolSteps).toBe(200);
     expect(requests.map((req) => req.workingDirectory)).toEqual(Array(3).fill(requests[0]!.workingDirectory));
     expect(cancellations).toHaveLength(3);
 
