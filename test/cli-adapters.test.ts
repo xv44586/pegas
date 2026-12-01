@@ -10,6 +10,8 @@ import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../server/src/executor/adapter.js';
 import { buildCliTaskPrompt, buildEnrichedPath, CliSubprocessAdapter } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { createClaudeCodeAdapter, parseClaudeCodeJsonLine } from '../server/src/executor/adapters/claude-code-adapter.js';
+import { createCodexAdapter, parseCodexJsonLine } from '../server/src/executor/adapters/codex-adapter.js';
 import { buildDshLlmPatchYaml, createDshAdapter, detectDshSandboxBlock, parseDshJsonLine, postProcessDshEvent } from '../server/src/executor/adapters/dsh-adapter.js';
 import { buildPiModelsJson, createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -370,5 +372,118 @@ describe('CLI adapters (standard protocol routing + ~/.pegas/executors isolation
     } finally {
       rmSync(wsRoot, { recursive: true, force: true });
     }
+  });
+
+  it('parses claude_code stream-json and codex exec --json events cleanly', () => {
+    // Claude Code stream-json
+    expect(parseClaudeCodeJsonLine('not-json')).toBeNull();
+    expect(parseClaudeCodeJsonLine('{"type":"system","subtype":"init","session_id":"sess-cc-1"}')).toEqual({
+      type: 'session_bound',
+      sessionRef: 'sess-cc-1',
+    });
+    expect(
+      parseClaudeCodeJsonLine(
+        JSON.stringify({
+          type: 'stream_event',
+          event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } },
+        }),
+      ),
+    ).toEqual({ type: 'text_delta', text: 'Hello ' });
+    expect(
+      parseClaudeCodeJsonLine(
+        JSON.stringify({
+          type: 'assistant',
+          message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'Bash', input: { command: 'ls' } }] },
+        }),
+      ),
+    ).toEqual({
+      type: 'tool_start',
+      callId: 'tu_1',
+      toolName: 'Bash',
+      argsPreview: '{"command":"ls"}',
+    });
+    expect(
+      parseClaudeCodeJsonLine(
+        JSON.stringify({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'README.md', is_error: false }] },
+        }),
+      ),
+    ).toEqual({
+      type: 'tool_end',
+      callId: 'tu_1',
+      ok: true,
+      outputPreview: 'README.md',
+    });
+    expect(parseClaudeCodeJsonLine(JSON.stringify({ type: 'result', subtype: 'success', result: 'All done.' }))).toEqual({
+      type: 'completed',
+      summary: 'All done.',
+    });
+    expect(parseClaudeCodeJsonLine(JSON.stringify({ type: 'result', subtype: 'error', is_error: true, result: 'boom' }))).toEqual({
+      type: 'failed',
+      error: 'boom',
+    });
+
+    const ccProfile = createClaudeCodeAdapter().getProfile();
+    expect(ccProfile.buildArgs({ ...baseReq, resumeSessionRef: 'sess-cc-1' })).toContain('--resume');
+
+    // Codex exec --json
+    expect(parseCodexJsonLine('plain log line')).toBeNull();
+    expect(parseCodexJsonLine(JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }))).toEqual({
+      type: 'session_bound',
+      sessionRef: 'th-1',
+    });
+    expect(
+      parseCodexJsonLine(
+        JSON.stringify({ type: 'item.started', item: { id: 'cmd-1', type: 'command_execution', command: 'pnpm test' } }),
+      ),
+    ).toEqual({
+      type: 'tool_start',
+      callId: 'cmd-1',
+      toolName: 'command_execution',
+      argsPreview: 'pnpm test',
+    });
+    expect(
+      parseCodexJsonLine(
+        JSON.stringify({
+          type: 'item.completed',
+          item: { id: 'cmd-1', type: 'command_execution', exit_code: 0, aggregated_output: 'ok' },
+        }),
+      ),
+    ).toEqual({
+      type: 'tool_end',
+      callId: 'cmd-1',
+      ok: true,
+      exitCode: 0,
+      outputPreview: 'ok',
+    });
+    expect(
+      parseCodexJsonLine(
+        JSON.stringify({ type: 'item.completed', item: { id: 'msg-1', type: 'agent_message', text: 'Finished.' } }),
+      ),
+    ).toEqual({ type: 'text_delta', text: 'Finished.', committed: true });
+    expect(
+      parseCodexJsonLine(
+        JSON.stringify({
+          type: 'turn.completed',
+          usage: { input_tokens: 120, cached_input_tokens: 40, output_tokens: 30 },
+        }),
+      ),
+    ).toEqual({
+      type: 'usage',
+      provider: 'codex',
+      model: 'codex',
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
+    expect(parseCodexJsonLine(JSON.stringify({ type: 'turn.failed', error: { message: 'rate limit' } }))).toEqual({
+      type: 'failed',
+      error: 'rate limit',
+    });
+
+    const codexProfile = createCodexAdapter().getProfile();
+    expect(codexProfile.buildArgs(baseReq)).toEqual(['exec', '--json', 'list files in repo']);
   });
 });
