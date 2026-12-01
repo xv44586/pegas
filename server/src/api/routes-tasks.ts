@@ -101,19 +101,18 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'cancel') {
-      if (task.status === 'waiting_continue' && deps.ops) {
-        deps.ops.inTransaction(() => {
-          deps.ops!.expireBudgetContinuation(taskId);
-          deps.tasks.updateTaskStatus(taskId, 'cancelled');
-        });
-        deps.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
-      } else await deps.runManager?.cancel(taskId);
+      if (!deps.runManager && task.status !== 'cancelled') throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
+      if (task.status === 'waiting_continue' && deps.ops) deps.ops.expireBudgetContinuation(taskId);
+      await deps.runManager?.cancel(taskId);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, status: 'cancelled' }));
       return true;
     }
 
     if (action === 'reopen') {
+      if (task.status === 'waiting_approval') {
+        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+      }
       const body = (await readJson(req)) as { instruction?: string; executorId?: string; expectedFailedRunId?: string };
       if (body.expectedFailedRunId !== undefined) {
         const current = deps.tasks.getTask(taskId);

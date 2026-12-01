@@ -246,6 +246,15 @@ export class AlwaysOnRepository {
     }));
   }
 
+  findTaskIdByExternalMessage(externalMessageId: string): string | null {
+    const row = this.tx.db.prepare(`
+      SELECT task_id FROM outbox_messages
+      WHERE external_message_id = ? AND target_channel IN ('telegram', 'all') AND task_id IS NOT NULL
+      ORDER BY sent_at DESC LIMIT 1
+    `).get(externalMessageId) as { task_id: string | null } | undefined;
+    return row?.task_id ?? null;
+  }
+
   scheduleFollowUp(input: ScheduleFollowUpToolInput): { id: string; nextFireAt: string } {
     const id = `fup-${randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();

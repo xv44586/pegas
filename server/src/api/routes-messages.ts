@@ -17,6 +17,8 @@ import {
 } from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
+import { executeMetaDecision } from './routes-message-meta.js';
+import { recordAssistantReply } from './routes-message-replies.js';
 
 export async function handlePostMessage(
   req: IncomingMessage,
@@ -25,12 +27,31 @@ export async function handlePostMessage(
   readJson: (req: IncomingMessage) => Promise<unknown>,
   getRouterService: () => PureRouterService | null,
 ): Promise<void> {
-  const body = (await readJson(req)) as { text?: string; mode?: 'auto' | 'chat' | 'task'; attachments?: UploadedAttachment[] };
+  const body = (await readJson(req)) as {
+    text?: string;
+    mode?: 'auto' | 'chat' | 'task';
+    taskId?: string | null;
+    replyToTaskId?: string | null;
+    sourceChannel?: 'web' | 'telegram';
+    externalMessageId?: string | null;
+    dedupeKey?: string | null;
+    attachments?: UploadedAttachment[];
+  };
+  const sourceChannel = body.sourceChannel ?? 'web';
   const attachments = Array.isArray(body.attachments) ? body.attachments : [];
   const rawText = (body.text ?? '').trim();
   if (!rawText && attachments.length === 0) throw new HttpError(400, 'validation_error', 'Message text or attachment is required.');
   const attNote = attachments.length > 0 ? `\n[附件] ${attachments.map((a) => `${a.originalName} (${a.path})`).join(', ')}` : '';
   const text = (rawText || `请处理我上传的附件：${attachments.map((a) => a.originalName).join(', ')}`) + attNote;
+  if (sourceChannel === 'telegram' && body.externalMessageId) {
+    const existing = deps.tasks.findTimelineEventByExternalMessage('telegram', body.externalMessageId);
+    if (existing) {
+      const task = existing.taskId ? deps.tasks.getTask(existing.taskId) : null;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ route: task ? 'task' : 'chat', continued: false, task, reply: '这条 Telegram 消息已处理。' }));
+      return;
+    }
+  }
 
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
@@ -46,8 +67,14 @@ export async function handlePostMessage(
 
   // Combine active + recently updated tasks so Router can follow up completed/failed tasks too!
   const taskMap = new Map<string, Task>();
-  for (const t of deps.tasks.listActiveTasks()) taskMap.set(t.id, t);
-  for (const t of deps.tasks.listTasks(10)) {
+  const activeTasks = deps.tasks.listActiveTasks();
+  const activeRank = (status: Task['status']) => status === 'waiting_approval' || status === 'waiting_continue' ? 0 : status === 'running' ? 1 : 2;
+  for (const t of activeTasks.sort((a, b) => activeRank(a.status) - activeRank(b.status) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8)) taskMap.set(t.id, t);
+  for (const id of [body.taskId, body.replyToTaskId]) {
+    const explicit = id ? deps.tasks.getTask(id) : null;
+    if (explicit) taskMap.set(explicit.id, explicit);
+  }
+  for (const t of deps.tasks.listTasks(20)) {
     if (!taskMap.has(t.id)) taskMap.set(t.id, t);
   }
   const candidateTasks = Array.from(taskMap.values()).slice(0, 12);
@@ -65,7 +92,7 @@ export async function handlePostMessage(
     }
   }
 
-  const stage0 = runStage0Router({ text }, activeProjects, candidateTasks);
+  const stage0 = runStage0Router({ text, explicitTaskId: body.taskId, replyToTaskId: body.replyToTaskId }, activeProjects, candidateTasks);
   const recentMsgs = priorEvents.map((e) => {
     const role = e.kind === 'user_message'
       ? '[用户]'
@@ -82,27 +109,41 @@ export async function handlePostMessage(
     trace: RouterTrace,
   ): Promise<void> => {
     const finalTrace: RouterTrace = { ...trace, finalAction: 'continue_task' };
-    const recordContinue = (derived?: Task) => recordIncoming({
-      id: `ev-${randomUUID().slice(0, 8)}`, taskId: derived?.id ?? target.id,
-      runId: null, sourceChannel: 'web', externalMessageId: null,
+    const recordContinue = (derived?: Task) => {
+      const eventId = `ev-${randomUUID().slice(0, 8)}`;
+      recordIncoming({
+      id: eventId, taskId: derived?.id ?? target.id,
+      runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null,
       kind: 'user_message', content: text, steerConsumedByRunId: null,
       metadata: { routerTrace: finalTrace, routedTo: 'continue_task', taskOrigin: Boolean(derived), attachments },
       createdAt: now,
-    }, derived);
+      }, derived);
+      return eventId;
+    };
 
-    if (target.status === 'waiting_continue') {
-      recordContinue();
+    if (target.status === 'waiting_approval' || target.status === 'waiting_continue') {
+      const originEventId = recordContinue();
+      const reply = target.status === 'waiting_approval'
+        ? '这个任务正在等待审批。请先在审批卡上选择批准或拒绝，再继续发送任务指令。'
+        : '这个任务因预算上限暂停。请先在待继续卡上接受部分结果、缩小范围或追加步数。';
+      const replyEventId = `ev-${randomUUID().slice(0, 8)}`;
+      deps.tasks.insertTimelineEvent({
+        id: replyEventId, taskId: target.id, runId: target.activeRunId, sourceChannel,
+        externalMessageId: null, kind: 'assistant_reply', content: reply,
+        steerConsumedByRunId: null, metadata: { sourceUserText: text, routedTo: 'paused_task_guard' }, createdAt: new Date().toISOString(),
+      });
+      deps.sse.broadcast({ type: 'timeline_updated', eventId: replyEventId, taskId: target.id });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: true, task: target, reply: null, routerTrace: finalTrace }));
+      res.end(JSON.stringify({ route: 'task', continued: false, task: target, reply, originEventId, routerTrace: finalTrace }));
       return;
     }
 
     // 1. Currently live running task -> steer in-place
     if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
-      recordContinue();
+      const originEventId = recordContinue();
       await deps.runManager.steer(target.id, instruction);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: true, task: deps.tasks.getTask(target.id), reply: null, routerTrace: finalTrace }));
+      res.end(JSON.stringify({ route: 'task', continued: true, task: deps.tasks.getTask(target.id), reply: null, originEventId, routerTrace: finalTrace }));
       return;
     }
 
@@ -133,16 +174,16 @@ export async function handlePostMessage(
         createdAt: now,
         updatedAt: now,
       };
-      recordContinue(derived);
+      const originEventId = recordContinue(derived);
       deps.sse.broadcast({ type: 'task_updated', taskId: newTaskId, status: 'running' });
       if (deps.runManager) void deps.runManager.startRun(derived, newRunId, undefined, attachments);
       res.writeHead(201, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: true, task: derived, reply: null, routerTrace: finalTrace }));
+      res.end(JSON.stringify({ route: 'task', continued: true, task: derived, reply: null, originEventId, routerTrace: finalTrace }));
       return;
     }
 
     // 3. Reopen unmerged completed / failed / cancelled / clarifying / parked task in-place
-    recordContinue();
+    const originEventId = recordContinue();
     const suppliedDir = extractExistingDirFromText(rawText);
     if (suppliedDir) {
       const matchedByPath = findProjectByPath(suppliedDir, activeProjects);
@@ -158,7 +199,7 @@ export async function handlePostMessage(
     deps.sse.broadcast({ type: 'task_updated', taskId: target.id, status: 'running' });
     if (deps.runManager) void deps.runManager.startRun(updated, newRunId, instruction, attachments);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ route: 'task', continued: true, task: updated, reply: null, routerTrace: finalTrace }));
+    res.end(JSON.stringify({ route: 'task', continued: true, task: updated, reply: null, originEventId, routerTrace: finalTrace }));
   };
 
   // Stage 0 explicit #task continuation
@@ -178,10 +219,10 @@ export async function handlePostMessage(
     }
   }
 
-  let shouldCreateTask = Boolean(stage0.explicitProjectId) || stage0.decision?.action === 'create_task';
+  let shouldCreateTask = body.mode === 'task' || stage0.decision?.action === 'create_task';
   let routedProjectId: string | null = stage0.matchedProjectId ?? null;
-  let routedTitle = text.slice(0, 60);
-  let routedGoal = text;
+  let routedTitle = stage0.decision?.action === 'create_task' ? stage0.decision.title : text.slice(0, 60);
+  let routedGoal = stage0.decision?.action === 'create_task' ? (stage0.decision.clarifiedGoal ?? text) : text;
   let routedUpstreamTaskIds: string[] = [];
   let routedWorkerProfile: string = stage0.decision?.action === 'create_task' ? stage0.decision.workerProfile : 'general';
   let routedExecutionMode: Task['executionMode'] = stage0.decision?.action === 'create_task' ? stage0.decision.executionMode : 'standard';
@@ -201,6 +242,37 @@ export async function handlePostMessage(
     finalAction: shouldCreateTask ? 'create_task' : 'route_to_chat',
   };
 
+  const recordRootMessage = (task?: Task) => {
+    const userEvId = `ev-${randomUUID().slice(0, 8)}`;
+    recordIncoming({
+      id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel,
+      externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: text,
+      steerConsumedByRunId: null,
+      metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
+      createdAt: now,
+    }, task);
+    const inbox = deps.alwaysOn?.enqueueInbox({
+      sourceChannel, eventType: 'user_message', batchKey: `${sourceChannel}:main`, dedupeKey: body.dedupeKey ?? `${sourceChannel}:${body.externalMessageId ?? userEvId}`,
+      payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] },
+    });
+    if (inbox) deps.alwaysOn?.ackInboxBatch([inbox.id]);
+    return userEvId;
+  };
+
+  const replyInChat = (reply: string) => {
+    const originEventId = recordRootMessage();
+    const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace }));
+  };
+
+  if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'manage_meta') {
+    routerTrace = { ...routerTrace, decision: stage0.decision, finalAction: 'manage_meta' };
+    const reply = await executeMetaDecision(deps, stage0.decision.operation, stage0.decision.taskId, stage0.decision.targetProjectId);
+    replyInChat(reply ?? '操作未完成。');
+    return;
+  }
+
   if (!shouldCreateTask && body.mode !== 'chat') {
     const activeRouter = deps.settings?.getActiveProvider('router');
     const hasLlm = Boolean(deps.settings && deps.ops && activeRouter && (activeRouter.profile.apiKey || activeRouter.profile.baseUrl.includes('127.0.0.1') || activeRouter.profile.baseUrl.includes('localhost')));
@@ -215,13 +287,36 @@ export async function handlePostMessage(
           { forceTask: body.mode === 'task', taskSummaries },
         );
         routerTrace = outcome.trace;
-        const dec = outcome.kind === 'decision' ? outcome.decision : outcome.candidateDecision;
+        if (outcome.kind === 'needs_confirmation') {
+          routerTrace = { ...outcome.trace, finalAction: 'needs_confirmation' };
+          replyInChat(outcome.prompt);
+          return;
+        }
+        const dec = outcome.decision;
+        if (outcome.trace.parseError) {
+          routerTrace = { ...outcome.trace, finalAction: 'needs_confirmation' };
+          replyInChat('我没能可靠判断这条消息要继续哪个任务还是另开任务。请补充任务名称/编号，或说明“新建任务”。');
+          return;
+        }
+        if (dec.action === 'direct_reply') {
+          routerTrace = { ...outcome.trace, finalAction: 'direct_reply' };
+          replyInChat(dec.reply);
+          return;
+        }
+        if (dec.action === 'manage_meta') {
+          routerTrace = { ...outcome.trace, finalAction: 'manage_meta' };
+          replyInChat((await executeMetaDecision(deps, dec.operation, dec.taskId, dec.targetProjectId)) ?? '操作未完成。');
+          return;
+        }
         if (dec.action === 'continue_task') {
           const target = candidateTasks.find((t) => t.id === dec.taskId);
           if (target) {
             await executeContinue(target, dec.subAction, dec.instruction, routerTrace);
             return;
           }
+          routerTrace = { ...routerTrace, finalAction: 'needs_confirmation', parseError: `Task ${dec.taskId} is unavailable.` };
+          replyInChat('我没找到要继续的任务。请补充任务编号，或说明要新建任务。');
+          return;
         }
         if (dec.action === 'create_task') {
           shouldCreateTask = true;
@@ -249,7 +344,7 @@ export async function handlePostMessage(
             await executeContinue(recentUnmerged, 'reopen_unmerged', text, routerTrace);
             return;
           }
-          if (body.mode === 'task' || ACTIONABLE_RE.test(rawText) || (Boolean(stage0.matchedProjectId) && attachments.length > 0)) {
+          if (!routerTrace.parseError && (body.mode === 'task' || ACTIONABLE_RE.test(rawText) || (Boolean(stage0.matchedProjectId) && attachments.length > 0))) {
             shouldCreateTask = true;
             if (stage0.matchedProjectId && !routedProjectId) routedProjectId = stage0.matchedProjectId;
             if (routedWorkerProfile === 'general' && stage0.matchedProjectId) routedWorkerProfile = 'coding';
@@ -262,39 +357,9 @@ export async function handlePostMessage(
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
-        if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
-          routerTrace = {
-            ...routerTrace,
-            stage: 'heuristic',
-            parseError: errMsg,
-            overriddenBy: 'router_error_referential_followup',
-            finalAction: 'continue_task',
-          };
-          await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
-          return;
-        }
-        if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
-          routerTrace = {
-            ...routerTrace,
-            stage: 'heuristic',
-            parseError: errMsg,
-            overriddenBy: 'router_error_followup_reopen',
-            finalAction: 'continue_task',
-          };
-          await executeContinue(recentUnmerged, 'reopen_unmerged', text, routerTrace);
-          return;
-        }
-        if (body.mode === 'task' || ACTIONABLE_RE.test(text)) {
-          shouldCreateTask = true;
-          routerTrace = {
-            ...routerTrace,
-            stage: 'heuristic',
-            parseError: errMsg,
-            overriddenBy: body.mode === 'task' ? 'manual_force_task' : 'heuristic_actionable',
-            finalAction: 'create_task',
-          };
-        }
+        routerTrace = { ...routerTrace, stage: 'heuristic', parseError: errMsg, finalAction: 'needs_confirmation' };
+        replyInChat('路由模型暂时不可用或返回了无法识别的结果，这条消息没有启动新任务。请重试，或显式切换到“任务”模式。');
+        return;
       }
     } else {
       const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
@@ -325,18 +390,6 @@ export async function handlePostMessage(
       }
     }
   }
-
-  const recordRootMessage = (task?: Task) => {
-    const userEvId = `ev-${randomUUID().slice(0, 8)}`;
-    recordIncoming({
-      id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel: 'web', externalMessageId: null,
-      kind: 'user_message', content: text, steerConsumedByRunId: null,
-      metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
-      createdAt: now,
-    }, task);
-    const webInbox = deps.alwaysOn?.enqueueInbox({ sourceChannel: 'web', eventType: 'user_message', batchKey: 'web:main', dedupeKey: userEvId, payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] } });
-    if (webInbox) deps.alwaysOn?.ackInboxBatch([webInbox.id]);
-  };
 
   if (shouldCreateTask) {
     const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
@@ -381,15 +434,15 @@ export async function handlePostMessage(
       createdAt: now,
       updatedAt: now,
     };
-    recordRootMessage(task);
+    const originEventId = recordRootMessage(task);
     deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
     if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments);
     res.writeHead(201, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ route: 'task', task, reply: null, routerTrace }));
+    res.end(JSON.stringify({ route: 'task', task, reply: null, originEventId, routerTrace }));
     return;
   }
 
-  recordRootMessage();
+  const originEventId = recordRootMessage();
   const activeChat = deps.settings?.getActiveProvider('chat');
   let replyText = '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。';
   if (deps.settings && activeChat && (activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1') || activeChat.profile.baseUrl.includes('localhost'))) {
@@ -431,20 +484,7 @@ export async function handlePostMessage(
     }
   }
 
-  const replyEvId = `ev-${randomUUID().slice(0, 8)}`;
-  deps.tasks.insertTimelineEvent({
-    id: replyEvId,
-    taskId: null,
-    runId: null,
-    sourceChannel: 'web',
-    externalMessageId: null,
-    kind: 'assistant_reply',
-    content: replyText,
-    steerConsumedByRunId: null,
-    metadata: { routerTrace, sourceUserText: text },
-    createdAt: new Date().toISOString(),
-  });
-  deps.sse.broadcast({ type: 'timeline_updated', eventId: replyEvId, taskId: null });
+  const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText);
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ route: 'chat', reply: replyText, task: null, routerTrace }));
+  res.end(JSON.stringify({ route: 'chat', reply: replyText, task: null, originEventId, replyEventId: replyEvId, routerTrace }));
 }

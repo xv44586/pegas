@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { ROUTER_CONFIDENCE_THRESHOLD, RouterDecisionSchema, type Project, type RouterDecision, type Task } from '@pegas/contracts';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { LlmClient } from './llm-client.js';
+import type { ChatCompletionMessage } from './llm-client.js';
 import { runStage0Router, type InboundMessage } from './router.js';
 
 export const STATIC_ROUTER_PROMPT = [
@@ -19,8 +20,10 @@ export const STATIC_ROUTER_PROMPT = [
   '2. NEW ACTIONABLE REQUEST -> choose create_task:',
   '   If the user starts a brand-new requirement, feature, UI/data change, bugfix, file/code inspection, or attaches files ([附件]) to inspect/modify, choose create_task with matched projectId (if any) and appropriate workerProfile (e.g. "coding").',
   '3. PURE CHAT -> choose route_to_chat ONLY for standalone conceptual Q&A, casual chat, or explanations with NO requested action and NO reference to an unfinished/recent task.',
+  '4. DIRECT REPLY -> choose direct_reply only for greetings or simple Pegas capability/command questions; never use it for business advice or code/project work.',
   'Return strictly valid raw JSON (no markdown fences) matching RouterDecisionSchema:',
   '- route_to_chat: {"action":"route_to_chat","confidence":0.9}',
+  '- direct_reply: {"action":"direct_reply","reply":"<short greeting or capability answer>","confidence":0.9}',
   '- create_task: {"action":"create_task","projectId":"<id or null>","title":"<short title <=80 chars>","clarifiedGoal":"<complete goal>","workerProfile":"coding|research|life_ops|general|lead","workspaceHint":{"kind":"none"},"confidence":0.9}',
   '- continue_task: {"action":"continue_task","taskId":"<exact id from Active & Recent Tasks>","subAction":"steer_running|answer_clarification|reopen_unmerged|follow_up_completed|supersede_and_rerun|spawn_followup_task","instruction":"<user follow-up instruction>","confidence":0.9}',
   '- manage_meta: {"action":"manage_meta","operation":"reassign_project|cancel_task|list_active_tasks|stop_all","taskId":"<id or null>","targetProjectId":"<projectId or null>","confidence":0.9}',
@@ -219,36 +222,46 @@ export class PureRouterService {
     ].filter(Boolean).join('\n\n');
 
     const startedAt = Date.now();
-    const completion = await this.llm.completeJson([
+    const promptMessages: ChatCompletionMessage[] = [
       { role: 'system', content: STATIC_ROUTER_PROMPT },
       { role: 'user', content: userContext },
-    ]);
-    const latencyMs = Date.now() - startedAt;
-
+    ];
+    const completions = [] as Awaited<ReturnType<LlmClient['completeJson']>>[];
+    let completion: Awaited<ReturnType<LlmClient['completeJson']>> | undefined;
     let parseError: string | undefined;
     let decision: RouterDecision = { action: 'route_to_chat', confidence: 0.5 };
-    const extracted = extractJsonObject(completion.content);
-    if (!extracted.ok) {
-      parseError = extracted.error;
-    } else {
-      const normalized = normalizeRouterPayload(extracted.value, input.text);
-      const parsed = RouterDecisionSchema.safeParse(normalized);
-      if (parsed.success) {
-        decision = parsed.data;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      completion = await this.llm.completeJson(attempt === 0 ? promptMessages : [
+        { role: 'system', content: `${STATIC_ROUTER_PROMPT}\nYour previous response was invalid. Return corrected schema-valid JSON only.` },
+        { role: 'user', content: `${userContext}\n\n[Retry ${attempt + 1}] Correct the previous schema error: ${parseError ?? 'invalid response'}.` },
+      ]);
+      completions.push(completion);
+      const extracted = extractJsonObject(completion.content);
+      if (!extracted.ok) {
+        parseError = extracted.error;
       } else {
+        const normalized = normalizeRouterPayload(extracted.value, input.text);
+        const parsed = RouterDecisionSchema.safeParse(normalized);
+        if (parsed.success) {
+          decision = parsed.data;
+          parseError = undefined;
+          break;
+        }
         parseError = parsed.error.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ');
       }
     }
+    const finalCompletion = completion!;
+    const latencyMs = Date.now() - startedAt;
 
     const trace: RouterTrace = {
       stage: 1,
       systemPrompt: STATIC_ROUTER_PROMPT,
       userPrompt: userContext,
-      rawResponse: completion.content,
+      rawResponse: completions.map((item, index) => `[attempt ${index + 1}]\n${item.content}`).join('\n'),
       decision,
       finalAction: decision.action,
       parseError,
-      model: `${completion.provider}/${completion.model}`,
+      model: `${finalCompletion.provider}/${finalCompletion.model}`,
       latencyMs,
     };
 
@@ -259,20 +272,13 @@ export class PureRouterService {
       ? decision.taskId
       : null;
 
-    this.ops.recordUsage({
-      source: 'router',
-      projectId: validProjectId,
-      taskId: validTaskId,
-      runId: null,
-      executorId: null,
-      provider: completion.provider,
-      model: completion.model,
-      inputTokens: completion.inputTokens,
-      outputTokens: completion.outputTokens,
-      cacheReadTokens: completion.cacheReadTokens,
-      cacheWriteTokens: 0,
-      estimatedCostUsd: completion.estimatedCostUsd,
-    });
+    for (const item of completions) {
+      this.ops.recordUsage({
+        source: 'router', projectId: validProjectId, taskId: validTaskId, runId: null, executorId: null,
+        provider: item.provider, model: item.model, inputTokens: item.inputTokens, outputTokens: item.outputTokens,
+        cacheReadTokens: item.cacheReadTokens, cacheWriteTokens: 0, estimatedCostUsd: item.estimatedCostUsd,
+      });
+    }
 
     if (
       (decision.action === 'continue_task' || (decision.action === 'create_task' && decision.projectId !== null)) &&

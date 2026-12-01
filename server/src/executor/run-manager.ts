@@ -300,10 +300,10 @@ export class RunManager {
     await handle.resolveApproval(approvalId, decision, note);
     return true;
   }
-
   async cancel(taskId: string): Promise<void> {
-    const wasQueued = this.#slots.cancelQueued(taskId);
-    const activeRunId = this.#activeRunIds.get(taskId) ?? (wasQueued ? this.tasks.getTask(taskId)?.activeRunId : null);
+    const task = this.tasks.getTask(taskId), wasQueued = this.#slots.cancelQueued(taskId);
+    if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
+    const activeRunId = this.#activeRunIds.get(taskId) ?? ((wasQueued || (task && ['queued', 'running', 'waiting_approval', 'waiting_continue'].includes(task.status))) ? task?.activeRunId : null);
     if (activeRunId) {
       if (this.#activeRunIds.has(taskId)) this.#cancelledRuns.add(activeRunId);
       this.tasks.finishRun(activeRunId, 'cancelled', null, 'Cancelled by user.');

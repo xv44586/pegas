@@ -288,7 +288,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 1. **统一入站与防抖合批（`InboxWorker`）**：所有 Web 消息、Telegram 消息、审批回复、定时器触发与未来 Webhook 均先快速 ACK 写入 `event_inbox`。单一活跃 `InboxWorker` 按 `batch_key` 与 `available_at` 将短窗口（如 Telegram 1.5s）内连发的多条消息合批送入一次路由推理，彻底避免重复路由与重复建 Task；崩溃重启后超期租约自动回收重试。  
 2. **Scheduler 单事务原子推进与试跑模式**。Scheduler 启动即扫描，此后定时检查到期计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未物化的事件在消费时再次检查 `auto`，`observe` 只记审计，`off` 跳过。
 3. **Pure Router \+ 双类 Worker \+ 按需 TeamWorker**：  
-   * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / create_task / continue_task / manage_meta`。Telegram Reply 与 Web 显式 `taskId` 在 Stage 0 零 Token 直连。  
+   * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / direct_reply / create_task / continue_task / manage_meta`。Web 与 Telegram 统一进入 `/v1/messages`；明确 `taskId`/回复目标在 Stage 0 零 Token 直连。`manage_meta` 由 API 显式执行 `/tasks`、`/stop` 等任务管理动作，低置信或两次 JSON/schema 解析失败时向用户展示确认提示且不派发 Worker。审批与预算挂起任务只能通过各自决策卡恢复，普通消息不会创建新 Run。
    * **常驻只读 Chat Worker**：固定 `cwd` 为 `~/.pegas/chat-workspace/`；空闲超 30 分钟或超 24k token / 20 轮自动压缩重置；`manual.md`/`pinned.md` 变更时标记脏位重建。  
    * **Work Worker & 按需 TeamWorker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。  
 4. **持久化发件箱与防打扰节流（`OutboxDispatcher`）**：统一负责失败指数退避重试、夜间免打扰（`deferred_dnd`）到期后的摘要合并推送（Digest Pacing）、Web 端已读后抑制 Telegram 重复推送（`read_on_other_channel`），并尊重 `silent` 静默结局。

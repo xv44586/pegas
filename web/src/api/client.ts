@@ -215,10 +215,15 @@ export const pegasApi = {
       { method: 'POST', body: JSON.stringify(draft ?? {}) },
     ),
   listTimeline: () => apiFetch<{ events: TimelineEvent[] }>('/v1/timeline'),
-  sendMessage: (text: string, mode: 'auto' | 'chat' | 'task' = 'auto', attachments?: UploadedAttachment[]) =>
-    apiFetch<{ route: 'chat' | 'task'; reply: string | null; task: Task | null }>('/v1/messages', {
+  sendMessage: (
+    text: string,
+    mode: 'auto' | 'chat' | 'task' = 'auto',
+    attachments?: UploadedAttachment[],
+    routing?: { taskId?: string; replyToTaskId?: string },
+  ) =>
+    apiFetch<{ route: 'chat' | 'task'; reply: string | null; task: Task | null; continued?: boolean; originEventId?: string; replyEventId?: string }>('/v1/messages', {
       method: 'POST',
-      body: JSON.stringify({ text, mode, attachments: attachments ?? [] }),
+      body: JSON.stringify({ text, mode, attachments: attachments ?? [], ...routing }),
     }),
   listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),

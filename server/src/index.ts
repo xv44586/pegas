@@ -99,23 +99,31 @@ async function main(): Promise<void> {
     if (tgCfg.enabled && tgCfg.botToken && chatId > 0) {
       tgBot = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 }, { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl });
       tgBot.startPolling(async (update) => {
-        const text = update.message?.text?.trim() ?? update.message?.caption?.trim();
-        if (text && tgBot) {
-          alwaysOn.enqueueInbox({
-            sourceChannel: 'telegram',
-            eventType: 'user_message',
-            batchKey: `tg:${chatId}`,
-            dedupeKey: `tg:${update.update_id}`,
-            payload: { kind: 'user_message', text, mode: 'auto', attachments: [] },
-          });
-          await tgBot.sendText(`已收到指令：${text.slice(0, 120)}（可在 Web 控制台查看实时执行进度）`).catch(() => undefined);
-        }
+        const message = update.message;
+        const text = message?.text?.trim() ?? message?.caption?.trim();
+        if (!text || !message || !tgBot) return;
+        const repliedMessageId = message.reply_to_message?.message_id;
+        const replyToTaskId = repliedMessageId === undefined ? null : (
+          tasks.findTaskIdByExternalMessage('telegram', String(repliedMessageId))
+          ?? alwaysOn.findTaskIdByExternalMessage(String(repliedMessageId))
+        );
+        const response = await fetch(`http://${config.host}:${config.port}/v1/messages`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text, mode: 'auto', sourceChannel: 'telegram', externalMessageId: String(message.message_id),
+            dedupeKey: `tg:${update.update_id}`, replyToTaskId,
+          }),
+        });
+        if (!response.ok) throw new Error(`Telegram message routing failed (${response.status}).`);
+        const result = await response.json() as { route: 'chat' | 'task'; reply?: string | null; task?: { id: string; title: string } | null; originEventId?: string };
+        const reply = result.reply ?? (result.task ? `已派发到任务「${result.task.title}」（${result.task.id}）。` : '消息已处理。');
+        const sentMessageId = await tgBot.sendText(reply);
+        if (result.originEventId) tasks.updateTimelineExternalMessage(result.originEventId, String(sentMessageId));
       });
       console.log('[pegas-v2] Telegram channel active (long-polling started).');
     }
   };
-  reloadTelegramBot();
-
   const ports = new PortAllocator();
   const worktrees = new WorktreeManager(config.worktreesDir);
   const sleepGuard = new SleepGuard();
@@ -185,8 +193,8 @@ async function main(): Promise<void> {
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
         const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
         if (allowApproval || allowDelivery || allowOther) {
-          await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
-          return { externalId: `tg-${Date.now()}` };
+          const messageId = await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
+          return { externalId: String(messageId) };
         }
       }
       return { externalId: `web-${Date.now()}` };
@@ -227,6 +235,7 @@ async function main(): Promise<void> {
 
   const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo });
   await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
+  reloadTelegramBot();
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
   const shutdown = async () => {

@@ -315,6 +315,19 @@ export class TaskRepository {
     return row?.task_id ?? null;
   }
 
+  findTimelineEventByExternalMessage(channel: string, externalMessageId: string): { taskId: string | null; kind: string } | null {
+    const row = this.tx.db.prepare(`
+      SELECT task_id, kind FROM timeline_events
+      WHERE source_channel = ? AND external_message_id = ?
+      ORDER BY created_at LIMIT 1
+    `).get(channel, externalMessageId) as { task_id: string | null; kind: string } | undefined;
+    return row ? { taskId: row.task_id, kind: row.kind } : null;
+  }
+
+  updateTimelineExternalMessage(eventId: string, externalMessageId: string): void {
+    this.tx.db.prepare('UPDATE timeline_events SET external_message_id = ? WHERE id = ?').run(externalMessageId, eventId);
+  }
+
   listZombieRuns(): Run[] {
     const rows = this.tx.db
       .prepare("SELECT * FROM runs WHERE status IN ('running', 'queued')")

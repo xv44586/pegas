@@ -21,6 +21,7 @@
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
 | `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
 | `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Partial` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端完整附件/拖拽/`Cmd+V` 体验待补齐 | `test/audit-regressions.test.ts` | 完善输入框附件按钮/拖拽/粘贴全链路验证 |
+| `RT-07` | Router 决策到 Web/Telegram 控制与 Worker 执行闭环 | `Usable` | Web 与 Telegram 共用 `/v1/messages`；Stage 0 管理命令、显式任务回复与 Stage 1 决策接入 `RunManager`；解析失败、低置信及审批/预算挂起状态安全收口 | `test/router-dispatch.test.ts`、`pnpm check` | 补齐真实 Telegram Bot 端到端运行态验证与后续调度可靠性改进 |
 
 ---
 
