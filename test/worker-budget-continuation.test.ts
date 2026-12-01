@@ -4,13 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
+import { resolveBudgetContinuation } from '../server/src/api/resolve-budget-continuation.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import type { ExecutionRequest, ExecutorEvent } from '../server/src/executor/adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { parkWorkerAtToolBudget } from '../server/src/executor/worker-budget-continuation.js';
+import { WorkerStepBudget } from '../server/src/executor/worker-step-budget.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
@@ -151,11 +155,62 @@ it('warns at 180 of 200 steps and persists the three budget decisions through HT
     const rollback = await call('/v1/messages', { text: '检查回滚前清理待继续事项', mode: 'task' });
     const rollbackTask = (await rollback.json()).task;
     await vi.waitFor(() => expect(tasks.getTask(rollbackTask.id)?.status).toBe('waiting_continue'));
+    expect((await call(`/v1/tasks/${rollbackTask.id}/reopen`, {})).status).toBe(409);
     expect((await call(`/v1/tasks/${rollbackTask.id}/cancel`, {})).status).toBe(200);
     expect(tasks.getTask(rollbackTask.id)?.status).toBe('cancelled');
     expect(ops.listPendingApprovals()).toEqual([]);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    tx.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('enqueues urgent outbox on budget park and preserves origin channel on accept_partial', () => {
+  const home = mkdtempSync(join(tmpdir(), 'pegas-budget-outbox-'));
+  const tx = new TransactionManager(join(home, 'pegas.sqlite'));
+  try {
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const ops = new OpsRepository(tx);
+    const alwaysOn = new AlwaysOnRepository(tx);
+    const sse = new SseHub();
+    const now = new Date().toISOString();
+    const task = {
+      id: 'task-tg-budget', projectId: null, title: 'Telegram budget task', intent: 'do work',
+      clarifiedGoal: 'do work', workspaceMode: { kind: 'none' as const }, workerProfile: 'general',
+      executionMode: 'standard' as const, executorId: 'mock', status: 'running' as const,
+      mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], activeRunId: 'run-tg-1',
+      createdAt: now, updatedAt: now,
+    };
+    tasks.insertTask(task);
+    tasks.insertRun({
+      id: 'run-tg-1', taskId: task.id, executorId: 'mock', executionMode: 'standard', status: 'running',
+      pgid: null, leaseExpiresAt: null, branchName: null, worktreePath: null, worktreeCleanedAt: null,
+      executorSessionRef: null, contextSnapshotPath: null, summary: null, errorMessage: null,
+      startedAt: now, finishedAt: null, createdAt: now,
+    });
+    tasks.insertTimelineEvent({
+      id: 'ev-tg-origin', taskId: task.id, runId: null, sourceChannel: 'telegram', externalMessageId: '101',
+      kind: 'user_message', content: 'do work', steerConsumedByRunId: null,
+      metadata: { taskOrigin: true }, createdAt: now,
+    });
+    const budget = new WorkerStepBudget(2);
+    budget.steps = 2;
+    budget.recordObservation('read_file', 'checked files');
+
+    parkWorkerAtToolBudget({ tasks, ops, sse, artifactsDir: join(home, 'artifacts'), alwaysOn }, task, 'run-tg-1', budget);
+    const outboxAfterPark = alwaysOn.listPendingOutbox(10);
+    expect(outboxAfterPark).toContainEqual(expect.objectContaining({
+      kind: 'approval_request', priority: 'urgent', taskId: task.id, runId: 'run-tg-1',
+    }));
+
+    resolveBudgetContinuation({ ops, tasks, sse, alwaysOn, config: { maxDailyUsd: 100 } } as never, 'budget:run-tg-1', { action: 'accept_partial' });
+    const deliveryEvent = tasks.listTimelineEvents(10, task.id).find((e) => e.kind === 'delivery_card');
+    expect(deliveryEvent?.sourceChannel).toBe('telegram');
+    expect(alwaysOn.listPendingOutbox(10)).toContainEqual(expect.objectContaining({
+      kind: 'delivery_card', taskId: task.id, runId: 'run-tg-1',
+    }));
+  } finally {
     tx.close();
     rmSync(home, { recursive: true, force: true });
   }

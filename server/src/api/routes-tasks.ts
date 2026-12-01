@@ -113,12 +113,18 @@ export async function handleExtendedRoutes(
       if (task.status === 'waiting_approval') {
         throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
       }
+      if (task.status === 'waiting_continue') {
+        throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
+      }
       const body = (await readJson(req)) as { instruction?: string; executorId?: string; expectedFailedRunId?: string };
       if (body.expectedFailedRunId !== undefined) {
         const current = deps.tasks.getTask(taskId);
         if (!body.expectedFailedRunId || current?.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
           throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
         }
+      }
+      if (task.status === 'running' && deps.runManager) {
+        await deps.runManager.cancel(taskId);
       }
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       deps.tasks.incrementReopened(taskId, newRunId, body.executorId);

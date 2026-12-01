@@ -325,7 +325,7 @@ export class RunManager {
     const completedSteps: string[] = [];
     let runUsd = 0;
     const parkBudget = () => parkWorkerAtToolBudget(
-      { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir }, task, runId, budget,
+      { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir, alwaysOn: this.alwaysOn }, task, runId, budget,
     );
     const publishProgress = (warning = false) => publishBudgetProgress(this.tasks, this.sse, task, runId, budget, warning);
 

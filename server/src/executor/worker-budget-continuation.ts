@@ -1,6 +1,7 @@
 import type { BudgetPause, Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import { writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { formatBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
@@ -10,6 +11,7 @@ interface BudgetContinuationDeps {
   ops: OpsRepository;
   sse: SseHub;
   artifactsDir: string;
+  alwaysOn?: AlwaysOnRepository;
 }
 
 export function publishBudgetProgress(
@@ -57,6 +59,12 @@ export function parkWorkerAtToolBudget(
       payloadPreview: JSON.stringify({ budgetPause }), status: 'pending', createdAt: now,
     });
     ops.appendAudit({ taskId: task.id, runId, entryType: 'tool_budget_parked', summary, detail: budgetPause });
+    const notifyText = `⏸ 工具预算暂停 (${task.title})：${summary}`;
+    deps.alwaysOn?.enqueueOutbox({
+      targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId,
+      timelineEventId: null, dedupeKey: `apr:${id}`, summaryText: notifyText,
+      payload: { title: task.title, markdown: `${notifyText}\n\n${partial}`, actions: [] },
+    });
   });
   sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_continue' });
   sse.broadcast({ type: 'approval_requested', approvalId: id, taskId: task.id, summary });
