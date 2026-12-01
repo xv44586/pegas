@@ -9,6 +9,7 @@ import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
 import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
 import { RunFeedbackBar } from './RunFeedbackBar.js';
+import { RunLineageList } from './RunLineageList.js';
 import { StudioDialog } from './StudioDialog.js';
 import { ToolCallAccordion } from './ToolCallAccordion.js';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
@@ -234,6 +235,15 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
               <div className="t-sm font-medium" style={{ color: 'var(--ink-3)' }}>原始委托目标</div>
               <div className="t-body" style={{ color: 'var(--ink)' }}>{activeTask.clarifiedGoal || activeTask.intent}</div>
             </div>
+
+            {(detail?.runs ?? []).length > 0 && (
+              <RunLineageList
+                task={activeTask}
+                runs={detail?.runs ?? []}
+                feedbacks={feedbacks}
+                onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
+              />
+            )}
 
             {/* Chronological Single-Task Events */}
             {(detail?.events ?? []).length > 0 && (

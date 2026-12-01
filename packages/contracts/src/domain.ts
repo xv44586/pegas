@@ -88,12 +88,24 @@ export const RunStatusSchema = z.enum([
 ]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+export const RunTriggerKindSchema = z.enum([
+  'initial',
+  'retry_sibling',
+  'rework_child',
+  'resume_child',
+  'edit_origin',
+]);
+export type RunTriggerKind = z.infer<typeof RunTriggerKindSchema>;
+
 export const RunSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().nullable(),
   executorId: ExecutorIdSchema,
   executionMode: ExecutionModeSchema.default('standard'),
   status: RunStatusSchema,
+  parentRunId: z.string().nullable().optional(),
+  triggerKind: RunTriggerKindSchema.optional(),
+  triggerInstruction: z.string().nullable().optional(),
   pgid: z.number().int().nullable(),
   leaseExpiresAt: z.string().nullable(),
   branchName: z.string().nullable(),

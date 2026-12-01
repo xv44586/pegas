@@ -121,20 +121,25 @@ export class TaskRepository {
     this.tx.db
       .prepare(`
         INSERT INTO runs (
-          id, task_id, executor_id, execution_mode, status, pgid, lease_expires_at, branch_name, worktree_path,
-          worktree_cleaned_at, executor_session_ref, context_snapshot_path, summary, error_message,
-          started_at, finished_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, task_id, executor_id, execution_mode, status, parent_run_id, trigger_kind, trigger_instruction,
+          pgid, lease_expires_at, branch_name, worktree_path, worktree_cleaned_at, executor_session_ref,
+          context_snapshot_path, summary, error_message, started_at, finished_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, executor_id = excluded.executor_id,
+          parent_run_id = COALESCE(runs.parent_run_id, excluded.parent_run_id),
+          trigger_kind = CASE WHEN runs.trigger_kind = 'initial' THEN excluded.trigger_kind ELSE runs.trigger_kind END,
+          trigger_instruction = COALESCE(runs.trigger_instruction, excluded.trigger_instruction),
           pgid = excluded.pgid, branch_name = excluded.branch_name, worktree_path = excluded.worktree_path,
           context_snapshot_path = excluded.context_snapshot_path, started_at = excluded.started_at
         WHERE runs.task_id = excluded.task_id AND excluded.status = 'running'
           AND (runs.status = 'queued' OR (runs.status = 'running' AND runs.started_at IS NULL))
       `)
       .run(
-        run.id, run.taskId, run.executorId, run.executionMode, run.status, run.pgid, run.leaseExpiresAt,
-        run.branchName, run.worktreePath, run.worktreeCleanedAt, run.executorSessionRef,
-        run.contextSnapshotPath, run.summary, run.errorMessage, run.startedAt, run.finishedAt, run.createdAt,
+        run.id, run.taskId, run.executorId, run.executionMode, run.status,
+        run.parentRunId ?? null, run.triggerKind ?? 'initial', run.triggerInstruction ?? null,
+        run.pgid, run.leaseExpiresAt, run.branchName, run.worktreePath, run.worktreeCleanedAt,
+        run.executorSessionRef, run.contextSnapshotPath, run.summary, run.errorMessage,
+        run.startedAt, run.finishedAt, run.createdAt,
       );
   }
 
@@ -328,6 +333,51 @@ export class TaskRepository {
     this.tx.db.prepare('UPDATE timeline_events SET external_message_id = ? WHERE id = ?').run(externalMessageId, eventId);
   }
 
+  getTimelineEventById(eventId: string): TimelineEvent | null {
+    const r = this.tx.db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(eventId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      taskId: r.task_id ? String(r.task_id) : null,
+      runId: r.run_id ? String(r.run_id) : null,
+      sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
+      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
+      kind: String(r.kind) as TimelineEvent['kind'],
+      content: String(r.content),
+      steerConsumedByRunId: r.steer_consumed_by_run_id ? String(r.steer_consumed_by_run_id) : null,
+      metadata: JSON.parse(String(r.metadata_json ?? '{}')),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  markTimelineEventSuperseded(eventId: string, supersededByEventId: string): void {
+    const ev = this.getTimelineEventById(eventId);
+    if (!ev) return;
+    const nextMeta = { ...(ev.metadata ?? {}), supersededByEventId };
+    this.tx.db.prepare('UPDATE timeline_events SET metadata_json = ? WHERE id = ?').run(JSON.stringify(nextMeta), eventId);
+  }
+
+  findReplyForUserEvent(userEventId: string, createdAt: string): TimelineEvent | null {
+    const rows = this.tx.db.prepare(`
+      SELECT * FROM timeline_events
+      WHERE kind = 'assistant_reply' AND task_id IS NULL AND created_at >= ?
+      ORDER BY created_at ASC LIMIT 5
+    `).all(createdAt) as Array<Record<string, unknown>>;
+    for (const r of rows) {
+      const meta = JSON.parse(String(r.metadata_json ?? '{}')) as Record<string, unknown>;
+      if (meta.replyToEventId === userEventId || (!meta.supersededByEventId && !meta.replyToEventId)) {
+        return {
+          id: String(r.id), taskId: null, runId: null,
+          sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
+          externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
+          kind: 'assistant_reply', content: String(r.content), steerConsumedByRunId: null,
+          metadata: meta, createdAt: String(r.created_at),
+        };
+      }
+    }
+    return null;
+  }
+
   listZombieRuns(): Run[] {
     const rows = this.tx.db
       .prepare("SELECT * FROM runs WHERE status IN ('running', 'queued')")
@@ -384,6 +434,9 @@ function mapRun(row: Record<string, unknown>): Run {
     executorId: String(row.executor_id),
     executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Run['executionMode'],
     status: String(row.status) as Run['status'],
+    parentRunId: row.parent_run_id ? String(row.parent_run_id) : null,
+    triggerKind: (row.trigger_kind ? String(row.trigger_kind) : 'initial') as NonNullable<Run['triggerKind']>,
+    triggerInstruction: row.trigger_instruction ? String(row.trigger_instruction) : null,
     pgid: row.pgid !== null && row.pgid !== undefined ? Number(row.pgid) : null,
     leaseExpiresAt: row.lease_expires_at ? String(row.lease_expires_at) : null,
     branchName: row.branch_name ? String(row.branch_name) : null,

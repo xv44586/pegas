@@ -28,20 +28,13 @@ import {
   resolveExecutorLlmBinding,
   resolveExecutorStateDir,
   resolveRunWorkDir,
+  type RunOptions,
 } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
 import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
-
-interface RunOptions {
-  grantedDirs?: string[];
-  resumeSessionRef?: string | null;
-  resumeFromRunId?: string;
-  maxToolSteps?: number;
-  durableQueue?: boolean;
-}
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -230,23 +223,10 @@ export class RunManager {
       this.sleepGuard?.acquire();
       sleepAcquired = true;
       this.tasks.insertRun({
-        id: runId,
-        taskId: task.id,
-        executorId: execId,
-        executionMode: task.executionMode ?? 'standard',
-        status: 'running',
-        pgid: handle.pgid,
-        leaseExpiresAt: null,
-        branchName,
-        worktreePath: workDir,
-        worktreeCleanedAt: null,
-        executorSessionRef: null,
-        contextSnapshotPath: assembled.snapshotPath,
-        summary: null,
-        errorMessage: null,
-        startedAt: now,
-        finishedAt: null,
-        createdAt: now,
+        id: runId, taskId: task.id, executorId: execId, executionMode: task.executionMode ?? 'standard', status: 'running',
+        parentRunId: runOpts?.parentRunId ?? null, triggerKind: runOpts?.triggerKind ?? 'initial', triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null,
+        pgid: handle.pgid, leaseExpiresAt: null, branchName, worktreePath: workDir, worktreeCleanedAt: null,
+        executorSessionRef: null, contextSnapshotPath: assembled.snapshotPath, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
       });
 
       this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
@@ -300,13 +280,13 @@ export class RunManager {
     await handle.resolveApproval(approvalId, decision, note);
     return true;
   }
-  async cancel(taskId: string): Promise<void> {
+  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled'): Promise<void> {
     const task = this.tasks.getTask(taskId), wasQueued = this.#slots.cancelQueued(taskId);
     if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
     const activeRunId = this.#activeRunIds.get(taskId) ?? ((wasQueued || (task && ['queued', 'running', 'waiting_approval', 'waiting_continue'].includes(task.status))) ? task?.activeRunId : null);
     if (activeRunId) {
       if (this.#activeRunIds.has(taskId)) this.#cancelledRuns.add(activeRunId);
-      this.tasks.finishRun(activeRunId, 'cancelled', null, 'Cancelled by user.');
+      this.tasks.finishRun(activeRunId, finalRunStatus, null, finalRunStatus === 'superseded' ? 'Superseded by a newer run.' : 'Cancelled by user.');
     }
     const handle = this.#activeHandles.get(taskId);
     if (handle) {

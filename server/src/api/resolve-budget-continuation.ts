@@ -53,9 +53,11 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
       nextRunId = `run-${randomUUID().slice(0, 8)}`;
       if (choice.action === 'narrow_scope') tasks.updateTaskGoal(task.id, choice.scope);
       tasks.incrementReopened(task.id, nextRunId);
+      const triggerInstruction = choice.action === 'narrow_scope' ? choice.scope : `追加 ${choice.steps} 次工具调用`;
       tasks.insertRun({
         id: nextRunId, taskId: task.id, executorId: task.executorId, executionMode: task.executionMode,
-        status: 'queued', pgid: null, leaseExpiresAt: null, branchName: previous.branchName,
+        status: 'queued', parentRunId: previous.id, triggerKind: 'resume_child', triggerInstruction,
+        pgid: null, leaseExpiresAt: null, branchName: previous.branchName,
         worktreePath: previous.worktreePath, worktreeCleanedAt: null, executorSessionRef: null,
         contextSnapshotPath: null, summary: null, errorMessage: null, startedAt: null, finishedAt: null, createdAt: now,
       });
@@ -72,6 +74,9 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
     void runManager?.startRun(result.task, result.nextRunId, `${scope}请从断点继续，避免重复已完成的工作。\n\n${source}\n${formatBudgetProgress(result.pause.progress)}`, undefined, 'human', {
       maxToolSteps: choice.action === 'extend' ? choice.steps : undefined,
       resumeFromRunId: result.previous.id,
+      parentRunId: result.previous.id,
+      triggerKind: 'resume_child',
+      triggerInstruction: choice.action === 'narrow_scope' ? choice.scope : (choice.action === 'extend' ? `追加 ${choice.steps} 次工具调用` : null),
     });
   }
   return { resumedRunId: result.nextRunId };

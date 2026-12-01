@@ -74,6 +74,7 @@
 | `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
 | `UI-07` | 长内容折叠、单卡快捷重跑与同任务多轮折叠 | `Usable` | `conversation-delivery.ts` 将首次和重跑的完整 Worker 结果发布回发起任务的对话，按 Run 去重并拒绝旧轮完成事件。支持折叠预览、直接「重跑」与「带要求重跑」，在档案保留历史各轮 | `test/conversation-delivery.test.ts`、`test/dsh-delivery.test.ts`、`web/src/` 类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
 | `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌与三档主题、侧栏和后台胶囊、`DecisionCard`、单事档案、双层级因果图谱、`RunPlanCard`、工具轨迹、证据 Lightbox、检索与偏好设置已接入实时 API/SSE。`ConversationRunCards.tsx` 消费 `task-repo.ts` 从 Run 表生成的启动回执与失败记录，最新失败可人工重跑或切换 builtin | `test/ui-tool-and-artifact-contracts.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 持续接入更多外部执行器产出的真实截图/录屏/文档 Diff 产物渲染 |
+| `UI-09` | 单事 Run 谱系树、主对话原地翻轮与用户输入编辑重发 | `Usable` | `008_run_lineage.sql` 扩展 `runs` 谱系列（`parent_run_id`/`trigger_kind`/`trigger_instruction`），`POST /v1/tasks/:id/reopen` 与 `POST /v1/messages/:eventId/edit` 支持兄弟重跑、父子返工/续跑、纯 Chat 局部版本与未合并/已合并任务编辑重发；主对话支持 `‹ 第 k/n 轮 ›` 原地翻轮、重跑中保留上轮折叠条与用户气泡内联编辑；`TaskArchiveModal` 接入 `RunLineageList` 缩进谱系树 | `test/run-lineage-and-edit.test.ts`、`test/storage-and-migrations.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 后续补充多轮交付产物 Diff 对比视图 |
 
 ---
 

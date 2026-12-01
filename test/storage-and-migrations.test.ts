@@ -20,9 +20,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 007_run_feedback.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 008_run_lineage.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(7);
+    expect(tx.currentSchemaVersion()).toBe(8);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -63,6 +63,16 @@ describe('Storage, Migrations & Transactions', () => {
     expect(fbIndexNames).toContain('idx_run_feedback_task_id');
     expect(fbIndexNames).toContain('idx_run_feedback_event_id');
 
+    // Verify 008_run_lineage.sql columns and index
+    const runCols = tx.db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+    expect(runCols.map((c) => c.name)).toEqual(
+      expect.arrayContaining(['parent_run_id', 'trigger_kind', 'trigger_instruction']),
+    );
+    const runIdx = tx.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_runs_task_parent'")
+      .get() as { name: string } | undefined;
+    expect(runIdx?.name).toBe('idx_runs_task_parent');
+
     const now = new Date().toISOString();
     tx.run(() => {
       tx.db
@@ -80,7 +90,7 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(7);
+    expect(tx2.currentSchemaVersion()).toBe(8);
     tx2.close();
   });
 

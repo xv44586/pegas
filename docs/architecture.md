@@ -144,7 +144,7 @@ export interface Run {
   1. `emit_outbox`：将交付卡、回复或跟进提醒写入 `outbox_messages`。  
   2. `silent`：定时巡检或 `follow_up` 检查后确认无变化/无需打扰，静默退场，绝不向主时间线或 Telegram 灌水。  
   3. `park_for_approval`：发起审批后**强制落盘断点（`progress.md` \+ `executorSessionRef`）、立刻结束当前 Run 进程并释放并发 Worker 槽位**；等用户回复经 `event_inbox` 回流后派生新 Run 续跑，防止并发上限（默认 3）在夜间被挂起任务锁死。  
-* **返工 vs 衍生新需求**：未合并的交付卡点击「退回修改（带批注）」直接 reopen 原 Task 并在原分支跑 Run \#2；已合并结案后发现新问题，自动开新 Task 并写入 `upstreamTaskIds` 继承旧交付摘要。  
+* **返工 vs 衍生新需求与单事 Run 谱系**：未合并的交付卡点击「退回修改（带批注）」直接 reopen 原 Task 并在原分支跑 Run \#2；已合并结案后发现新问题，自动开新 Task 并写入 `upstreamTaskIds` 继承旧交付摘要。`runs` 通过 `parent_run_id` / `trigger_kind`（`initial | retry_sibling | rework_child | resume_child | edit_origin`）/ `trigger_instruction` 维护单事内轻量谱系树，主对话保持线性并在交付卡原地提供轮次切换，用户输入支持局部编辑重发（纯 Chat 局部版本号、未合并 Task 触发 `edit_origin` 兄弟 Run、已合并 Task 派生新 Task）。  
 * **Worker 回执与失败处理**：对话时间线从 Run 表读取实际启动时间和失败原因。Worker 启动或失败时经 SSE 刷新，历史回执在刷新后可回读。启动异常也保留失败 Run。最新失败 Run 的卡片支持人工重跑、切换执行器和查看档案；重跑针对该失败 Run 校验并创建新 Run。
 * **拒绝审批不直接判死刑**：点击拒绝审批时支持附 1 行理由（如"改用内置库，不要装包"），将 `rejected + note` 经 `event_inbox` 喂回续跑 Run 让 Worker 调整方案，而不是直接杀掉 Task。  
 * **Project 改绑**：非运行态直接改 `task.projectId` 并写 `project_reassigned`；运行中若物理目录未变则直接改绑，若仓库/目录绑错则中止旧 Run（`superseded`）→ 改绑新目录 → 用原意图起新 Run。

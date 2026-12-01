@@ -2,7 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { DecisionContext, Project, Run, Task } from '@pegas/contracts';
+import type { DecisionContext, Project, Run, RunTriggerKind, Task } from '@pegas/contracts';
+
+export interface RunOptions {
+  grantedDirs?: string[];
+  resumeSessionRef?: string | null;
+  resumeFromRunId?: string;
+  maxToolSteps?: number;
+  durableQueue?: boolean;
+  parentRunId?: string | null;
+  triggerKind?: RunTriggerKind;
+  triggerInstruction?: string | null;
+}
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';

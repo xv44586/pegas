@@ -197,7 +197,13 @@ export async function handlePostMessage(
     deps.tasks.incrementReopened(target.id, newRunId);
     const updated = deps.tasks.getTask(target.id)!;
     deps.sse.broadcast({ type: 'task_updated', taskId: target.id, status: 'running' });
-    if (deps.runManager) void deps.runManager.startRun(updated, newRunId, instruction, attachments);
+    if (deps.runManager) {
+      void deps.runManager.startRun(updated, newRunId, instruction, attachments, 'human', {
+        parentRunId: target.activeRunId,
+        triggerKind: 'rework_child',
+        triggerInstruction: instruction,
+      });
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ route: 'task', continued: true, task: updated, reply: null, originEventId, routerTrace: finalTrace }));
   };
@@ -453,7 +459,7 @@ export async function handlePostMessage(
         ? `\nRegistered projects:\n${activeProjects.map((p) => `- ${p.name} (${p.workspacePaths.find((w) => w.isPrimary)?.path ?? 'no path'})`).join('\n')}`
         : '';
       const historyMsgs = priorEvents
-        .filter((e) => !e.taskId && (e.kind === 'user_message' || e.kind === 'assistant_reply'))
+        .filter((e) => !e.taskId && !e.metadata?.supersededByEventId && (e.kind === 'user_message' || e.kind === 'assistant_reply'))
         .slice(-8)
         .map((e) => ({
           role: (e.kind === 'user_message' ? 'user' : 'assistant') as 'user' | 'assistant',
@@ -484,7 +490,7 @@ export async function handlePostMessage(
     }
   }
 
-  const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText);
+  const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText, null, { replyToEventId: originEventId });
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ route: 'chat', reply: replyText, task: null, originEventId, replyEventId: replyEvId, routerTrace }));
 }

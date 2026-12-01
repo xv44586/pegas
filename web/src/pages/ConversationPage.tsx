@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, RotateCcw, Sparkles, AlertTriangle } from 'lucide-react';
-import type { DecisionContext, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import { ArrowRight, Sparkles, AlertTriangle } from 'lucide-react';
+import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   pegasApi,
   type ApprovalPolicy,
@@ -12,9 +12,9 @@ import { ComposerBar } from '../components/ComposerBar.js';
 import { MarkdownView } from '../components/MarkdownView.js';
 import { BudgetDecisionCard } from '../components/studio/BudgetDecisionCard.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
-import { RouterTracePanel, type RouterTraceData } from '../components/studio/RouterTracePanel.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
 import { LiveRunCard, RunHistoryCard } from '../components/studio/ConversationRunCards.js';
+import { DeliveryVersionCard, PriorDeliveryCollapse, UserMessageBubble } from '../components/studio/ConversationMessageCards.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 
 export interface ConversationPageProps {
@@ -80,7 +80,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 }) => {
   const [draft, setDraftState] = useState(loadDraft);
   const [optimistic, setOptimistic] = useState<OptimisticMsg[]>([]);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const setDraft = (v: string) => {
@@ -90,21 +89,36 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
 
-  const { feed, deliveryCountByTask } = useMemo(() => {
-    const latestDeliv = new Map<string, string>();
-    const counts = new Map<string, number>();
+  const { feed, deliveriesByTask, userVersionsByGroup } = useMemo(() => {
+    const delivGroups = new Map<string, TimelineEvent[]>();
+    const userGroups = new Map<string, TimelineEvent[]>();
+    const latestUserByGroup = new Map<string, string>();
     const startedRuns = new Set<string>();
     for (const ev of timeline) {
       if (ev.kind === 'run_started' && ev.runId) startedRuns.add(ev.runId);
       if (ev.kind === 'delivery_card' && ev.taskId) {
-        latestDeliv.set(ev.taskId, ev.id);
-        counts.set(ev.taskId, (counts.get(ev.taskId) ?? 0) + 1);
+        const list = delivGroups.get(ev.taskId) ?? [];
+        list.push(ev);
+        delivGroups.set(ev.taskId, list);
+      }
+      if (ev.kind === 'user_message') {
+        const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+        const list = userGroups.get(groupId) ?? [];
+        list.push(ev);
+        userGroups.set(groupId, list);
+        latestUserByGroup.set(groupId, ev.id);
       }
     }
     const items: FeedItem[] = [];
     for (const ev of timeline) {
+      if (ev.kind === 'user_message') {
+        const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+        if (latestUserByGroup.get(groupId) !== ev.id) continue;
+      }
+      if (ev.kind === 'assistant_reply' && ev.metadata?.supersededByEventId) continue;
       if (ev.kind === 'delivery_card' && ev.taskId) {
-        if (latestDeliv.get(ev.taskId) !== ev.id) continue;
+        const group = delivGroups.get(ev.taskId) ?? [];
+        if (group[group.length - 1]?.id !== ev.id) continue;
         const linked = tasks.find((t) => t.id === ev.taskId);
         if (linked && (linked.status === 'running' || linked.status === 'queued' || linked.status === 'waiting_approval' || linked.status === 'waiting_continue')) continue;
       }
@@ -115,7 +129,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         items.push({ kind: 'task', at: task.updatedAt || task.createdAt, task });
       }
     }
-    return { feed: items.sort((a, b) => a.at.localeCompare(b.at)), deliveryCountByTask: counts };
+    return { feed: items.sort((a, b) => a.at.localeCompare(b.at)), deliveriesByTask: delivGroups, userVersionsByGroup: userGroups };
   }, [timeline, tasks]);
 
   useEffect(() => {
@@ -138,9 +152,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const sendingAny = optimistic.some((m) => m.status === 'sending');
   const liveRunCard = (task: Task, started: boolean) => (
-    <LiveRunCard key={task.activeRunId ?? task.id} task={task} started={started}
-      projectName={projectName(task.projectId)} tools={toolsByTask[task.id] ?? []}
-      liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+    <div key={task.activeRunId ?? task.id} className="space-y-2">
+      <LiveRunCard task={task} started={started}
+        projectName={projectName(task.projectId)} tools={toolsByTask[task.id] ?? []}
+        liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+      <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
+    </div>
   );
 
   return (
@@ -182,98 +199,25 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               }
               return <RunHistoryCard key={ev.id} event={ev} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />;
             }
-            const meta = (ev.metadata ?? {}) as {
-              routerTrace?: RouterTraceData;
-              routedTo?: string;
-              sourceUserText?: string;
-              attachments?: UploadedAttachment[];
-              decisionContext?: DecisionContext;
-            };
+            const meta = (ev.metadata ?? {}) as { sourceUserText?: string };
 
             if (ev.kind === 'user_message') {
-              return (
-                <div key={ev.id} className="flex flex-col items-end gap-1.5">
-                  <div
-                    className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap"
-                    style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
-                  >
-                    <div>{ev.content}</div>
-                    {Array.isArray(meta.attachments) && meta.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-2">
-                        {meta.attachments.map((att) => (
-                          <span key={att.id} className="px-2.5 py-0.5 rounded-full studio-well t-sm t-mono">{att.originalName}</span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  {meta.routerTrace && <RouterTracePanel trace={meta.routerTrace} routedTo={meta.routedTo} />}
-                </div>
-              );
+              const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+              return <UserMessageBubble key={groupId} versions={userVersionsByGroup.get(groupId) ?? [ev]} onRefresh={onRefresh} />;
             }
 
             if (ev.kind === 'delivery_card') {
               const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-              const long = isLongText(ev.content);
-              const expanded = !!expandedIds[ev.id];
-              const runIdForFeedback = ev.runId ?? linked?.activeRunId ?? `evt:${ev.id}`;
-              const runRound = Math.max(ev.taskId ? (deliveryCountByTask.get(ev.taskId) ?? 1) : 1, (linked?.reopenedCount ?? 0) + 1);
-              const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
+              const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
               return (
-                <article key={ev.id} className="studio-card p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isBlocked ? 'var(--warn)' : 'var(--ok)' }} />
-                      <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
-                        {linked ? linked.title : '任务交付完成'}
-                      </span>
-                      {runRound > 1 && linked && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenTask(linked)}
-                          className="px-2 py-0.5 rounded-full studio-well t-sm t-num shrink-0 hover-soft"
-                          style={{ color: 'var(--ink-2)' }}
-                          title="点击查看全部历史运行记录"
-                        >
-                          第 {runRound} 轮
-                        </button>
-                      )}
-                      {linked && (
-                        <span className="t-sm t-mono shrink-0" style={{ color: 'var(--ink-3)' }}>
-                          {projectName(linked.projectId) ? `${projectName(linked.projectId)} · ` : ''}{linked.executorId}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {linked && (
-                        <>
-                          <button type="button" onClick={() => void pegasApi.reopenTask(linked.id).then(onRefresh)} className="px-3 py-1 btn-sec t-sm inline-flex items-center gap-1">
-                            <RotateCcw size={13} strokeWidth={1.6} />
-                            <span>重跑</span>
-                          </button>
-                          <button type="button" onClick={() => onOpenTask(linked)} className="px-3.5 py-1 btn-ink t-sm font-medium">
-                            完整档案
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className={!expanded && long ? 'max-h-36 overflow-hidden relative' : ''}>
-                    <MarkdownView text={ev.content} />
-                  </div>
-                  {long && (
-                    <button
-                      type="button"
-                      onClick={() => setExpandedIds((p) => ({ ...p, [ev.id]: !p[ev.id] }))}
-                      className="t-sm font-medium hover:underline"
-                      style={{ color: 'var(--brand)' }}
-                    >
-                      {expanded ? '收起全文' : '展开全部交付说明'}
-                    </button>
-                  )}
-                  <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
-                    <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
-                  </div>
-                </article>
+                <DeliveryVersionCard
+                  key={ev.taskId ?? ev.id}
+                  deliveries={group}
+                  task={linked}
+                  projectName={linked ? projectName(linked.projectId) : undefined}
+                  onOpenTask={onOpenTask}
+                  onRefresh={onRefresh}
+                />
               );
             }
 
