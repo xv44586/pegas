@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { WorkspaceMode } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { ServerDeps } from './server.js';
 
@@ -35,9 +37,41 @@ export async function executeMetaDecision(
   if (operation === 'reassign_project') {
     if (!taskId || !targetProjectId) return '移动任务需要明确的任务 ID 和项目 ID。';
     const task = deps.tasks.getTask(taskId);
-    if (!task || !deps.projects.listActive().some((project) => project.id === targetProjectId)) return '任务或目标项目不存在。';
-    deps.tasks.updateTaskWorkspace(taskId, { projectId: targetProjectId });
-    return `已将任务「${task.title}」移动到项目。`;
+    const targetProject = deps.projects.listActive().find((project) => project.id === targetProjectId);
+    if (!task || !targetProject) return '任务或目标项目不存在。';
+    const primary = targetProject.workspacePaths.find((w) => w.isPrimary) ?? targetProject.workspacePaths[0];
+    const currentPath = task.workspaceMode.kind === 'git_worktree'
+      ? task.workspaceMode.repoPath
+      : task.workspaceMode.kind === 'directory' ? task.workspaceMode.targetPath : null;
+    const nextWorkspaceMode: WorkspaceMode = primary
+      ? (task.workspaceMode.kind === 'git_worktree'
+        ? { kind: 'git_worktree', repoPath: primary.path, baseBranch: task.workspaceMode.baseBranch }
+        : { kind: 'directory', targetPath: primary.path })
+      : task.workspaceMode;
+    const dirChanged = Boolean(primary && currentPath !== primary.path);
+    const wasRunning = task.status === 'running';
+    if (wasRunning && dirChanged && deps.runManager) {
+      await deps.runManager.cancel(taskId);
+    }
+    deps.tasks.updateTaskWorkspace(taskId, { projectId: targetProjectId, workspaceMode: nextWorkspaceMode });
+    const eventId = `ev-${randomUUID().slice(0, 8)}`;
+    deps.tasks.insertTimelineEvent({
+      id: eventId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+      kind: 'project_reassigned', content: `任务已移动至项目「${targetProject.name}」`,
+      steerConsumedByRunId: null, metadata: { fromProjectId: task.projectId, toProjectId: targetProjectId, dirChanged },
+      createdAt: new Date().toISOString(),
+    });
+    deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+    if (wasRunning && dirChanged && deps.runManager) {
+      const newRunId = `run-${randomUUID().slice(0, 8)}`;
+      deps.tasks.incrementReopened(taskId, newRunId);
+      const updated = deps.tasks.getTask(taskId)!;
+      deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
+      void deps.runManager.startRun(updated, newRunId);
+      return `已将任务「${task.title}」移动到项目「${targetProject.name}」并在新工作区重启执行。`;
+    }
+    deps.sse.broadcast({ type: 'task_updated', taskId, status: deps.tasks.getTask(taskId)?.status ?? task.status });
+    return `已将任务「${task.title}」移动到项目「${targetProject.name}」。`;
   }
   return '无法执行该任务管理操作。';
 }

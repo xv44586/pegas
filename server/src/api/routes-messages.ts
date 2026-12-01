@@ -134,7 +134,7 @@ export async function handlePostMessage(
       });
       deps.sse.broadcast({ type: 'timeline_updated', eventId: replyEventId, taskId: target.id });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: false, task: target, reply, originEventId, routerTrace: finalTrace }));
+      res.end(JSON.stringify({ route: 'task', continued: false, task: target, reply, originEventId, replyEventId, routerTrace: finalTrace }));
       return;
     }
 
