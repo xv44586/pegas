@@ -14,7 +14,14 @@ import { BudgetDecisionCard } from '../components/studio/BudgetDecisionCard.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
 import { LiveRunCard, RunHistoryCard } from '../components/studio/ConversationRunCards.js';
-import { DeliveryVersionCard, PriorDeliveryCollapse, UserMessageBubble } from '../components/studio/ConversationMessageCards.js';
+import {
+  DeliveryVersionCard,
+  LiveProgressPanel,
+  PriorDeliveryCollapse,
+  StandaloneProgressCard,
+  UserMessageBubble,
+} from '../components/studio/ConversationMessageCards.js';
+import { buildConversationFeed } from '../components/studio/conversation-feed.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 
 export interface ConversationPageProps {
@@ -41,10 +48,6 @@ interface OptimisticMsg {
   status: 'sending' | 'error';
   error?: string;
 }
-
-type FeedItem =
-  | { kind: 'event'; at: string; ev: TimelineEvent }
-  | { kind: 'task'; at: string; task: Task };
 
 const CONVERSATION_DRAFT_KEY = 'pegas:conversation-draft:v1';
 
@@ -89,48 +92,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
 
-  const { feed, deliveriesByTask, userVersionsByGroup } = useMemo(() => {
-    const delivGroups = new Map<string, TimelineEvent[]>();
-    const userGroups = new Map<string, TimelineEvent[]>();
-    const latestUserByGroup = new Map<string, string>();
-    const startedRuns = new Set<string>();
-    for (const ev of timeline) {
-      if (ev.kind === 'run_started' && ev.runId) startedRuns.add(ev.runId);
-      if (ev.kind === 'delivery_card' && ev.taskId) {
-        const list = delivGroups.get(ev.taskId) ?? [];
-        list.push(ev);
-        delivGroups.set(ev.taskId, list);
-      }
-      if (ev.kind === 'user_message') {
-        const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
-        const list = userGroups.get(groupId) ?? [];
-        list.push(ev);
-        userGroups.set(groupId, list);
-        latestUserByGroup.set(groupId, ev.id);
-      }
-    }
-    const items: FeedItem[] = [];
-    for (const ev of timeline) {
-      if (ev.kind === 'user_message') {
-        const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
-        if (latestUserByGroup.get(groupId) !== ev.id) continue;
-      }
-      if (ev.kind === 'assistant_reply' && ev.metadata?.supersededByEventId) continue;
-      if (ev.kind === 'delivery_card' && ev.taskId) {
-        const group = delivGroups.get(ev.taskId) ?? [];
-        if (group[group.length - 1]?.id !== ev.id) continue;
-        const linked = tasks.find((t) => t.id === ev.taskId);
-        if (linked && (linked.status === 'running' || linked.status === 'queued' || linked.status === 'waiting_approval' || linked.status === 'waiting_continue')) continue;
-      }
-      items.push({ kind: 'event', at: ev.createdAt, ev });
-    }
-    for (const task of tasks) {
-      if ((task.status === 'running' || task.status === 'queued') && !startedRuns.has(task.activeRunId ?? '')) {
-        items.push({ kind: 'task', at: task.updatedAt || task.createdAt, task });
-      }
-    }
-    return { feed: items.sort((a, b) => a.at.localeCompare(b.at)), deliveriesByTask: delivGroups, userVersionsByGroup: userGroups };
-  }, [timeline, tasks]);
+  const { feed, deliveriesByTask, progressByTask, userVersionsByGroup } = useMemo(
+    () => buildConversationFeed(timeline, tasks),
+    [timeline, tasks],
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -156,6 +121,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       <LiveRunCard task={task} started={started}
         projectName={projectName(task.projectId)} tools={toolsByTask[task.id] ?? []}
         liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+      <LiveProgressPanel progressEvents={progressByTask.get(task.id) ?? []} activeRunId={task.activeRunId} />
       <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
     </div>
   );
@@ -191,7 +157,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             if (item.kind === 'task') return liveRunCard(item.task, false);
 
             const ev = item.ev;
-            if (ev.kind === 'budget_progress') return <article key={ev.id} className="studio-card p-4"><MarkdownView text={ev.content} /></article>;
+            if (ev.kind === 'budget_progress') {
+              const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+              return (
+                <StandaloneProgressCard
+                  key={ev.id}
+                  event={ev}
+                  task={linked}
+                  projectName={linked ? projectName(linked.projectId) : undefined}
+                  onOpenTask={onOpenTask}
+                />
+              );
+            }
             if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
               const task = tasks.find((candidate) => candidate.id === ev.taskId);
               if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
@@ -213,6 +190,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 <DeliveryVersionCard
                   key={ev.taskId ?? ev.id}
                   deliveries={group}
+                  progressEvents={ev.taskId ? (progressByTask.get(ev.taskId) ?? []) : []}
                   task={linked}
                   projectName={linked ? projectName(linked.projectId) : undefined}
                   onOpenTask={onOpenTask}
