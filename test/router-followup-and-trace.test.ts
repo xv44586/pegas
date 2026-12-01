@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Task } from '@pegas/contracts';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
@@ -22,6 +22,8 @@ import { TaskRepository } from '../server/src/storage/repositories/task-repo.js'
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
@@ -156,7 +158,16 @@ describe('RT-02 / RT-03 Router Follow-up Continuity, JSON Normalization & Full T
     const projects = new ProjectRepository(tx);
     const tasks = new TaskRepository(tx, masker);
     const ops = new OpsRepository(tx);
-    const settings = new SettingsService(ops);
+    const ambientGateway = 'http://127.0.0.1:1/v1';
+    vi.stubEnv('PEGAS_LLM_BASE_URL', ambientGateway);
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (String(input).startsWith(ambientGateway)) {
+        return Promise.reject(new Error('Offline router test attempted to call the ambient model gateway.'));
+      }
+      return realFetch(input, init);
+    });
+    const settings = new SettingsService(ops, {});
     const sse = new SseHub();
     const assembler = new ContextAssembler(memDir, projDir, artDir, masker);
 
@@ -290,8 +301,7 @@ describe('RT-02 / RT-03 Router Follow-up Continuity, JSON Normalization & Full T
       // Must NOT create a duplicate orphan task!
       expect(tasks.listTasks(20)).toHaveLength(1);
 
-      // Wait briefly for async mock Run #2 to start & capture request
-      await new Promise((r) => setTimeout(r, 40));
+      await vi.waitFor(() => expect(tasks.getTask(data2.task.id)?.status).toBe('completed'));
       expect(capturedRequests).toHaveLength(1);
       expect(capturedRequests[0]!.workingDirectory).toBe(movedRepoDir);
       expect(capturedRequests[0]!.context.taskBrief).toContain('给 pegas 输入框加上附件下拉菜单');
@@ -347,9 +357,11 @@ describe('RT-02 / RT-03 Router Follow-up Continuity, JSON Normalization & Full T
       expect(data3.task.clarifiedGoal).toContain('给 pegas 输入框加上附件下拉菜单');
       expect(data3.task.clarifiedGoal).toContain('那你帮我把这个需求加一下');
 
-      await new Promise((r) => setTimeout(r, 40));
-      const req3 = capturedRequests[capturedRequests.length - 1]!;
+      await vi.waitFor(() => expect(tasks.getTask(data3.task.id)?.status).toBe('completed'));
+      expect(capturedRequests).toHaveLength(2);
+      const req3 = capturedRequests[1]!;
       expect(req3.context.upstreamDeliveries.some((u) => u.summary.includes('浏览 Gmail、飞书连接器内容接口'))).toBe(true);
+      expect(fetchSpy.mock.calls.some(([input]) => String(input).startsWith(ambientGateway))).toBe(false);
     } finally {
       server.close();
       tx.close();
