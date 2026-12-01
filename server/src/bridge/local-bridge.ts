@@ -22,14 +22,29 @@ export interface LocalBridgeHandlers {
 
 const MAX_BRIDGE_BODY_BYTES = 1024 * 1024;
 
-function socketHasListener(socketPath: string): Promise<boolean> {
+export function isStaleSocketError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ECONNREFUSED' || code === 'ENOENT';
+}
+
+function probeExistingSocket(socketPath: string): Promise<'active' | 'stale' | NodeJS.ErrnoException> {
   return new Promise((resolve) => {
     const socket = createConnection(socketPath);
-    socket.once('connect', () => {
+    const timer = setTimeout(() => {
       socket.destroy();
-      resolve(true);
+      const timeoutErr = new Error(`Timed out probing Local Bridge socket: ${socketPath}`) as NodeJS.ErrnoException;
+      timeoutErr.code = 'ETIMEDOUT';
+      resolve(timeoutErr);
+    }, 1500);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve('active');
     });
-    socket.once('error', () => resolve(false));
+    socket.once('error', (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(isStaleSocketError(err) ? 'stale' : err);
+    });
   });
 }
 
@@ -85,10 +100,18 @@ export class LocalBridgeServer {
 
   async start(): Promise<void> {
     if (existsSync(this.socketPath)) {
-      if (await socketHasListener(this.socketPath)) {
+      const state = await probeExistingSocket(this.socketPath);
+      if (state === 'active') {
         throw new Error(`Pegas service already owns Local Bridge socket: ${this.socketPath}`);
       }
-      unlinkSync(this.socketPath);
+      if (state !== 'stale') {
+        throw new Error(`Cannot safely verify Local Bridge socket (${state.code ?? 'UNKNOWN'}): ${this.socketPath}`);
+      }
+      try {
+        unlinkSync(this.socketPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+      }
     }
     this.#server = createServer(async (req, res) => {
       try {
