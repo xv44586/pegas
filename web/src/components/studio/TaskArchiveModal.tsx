@@ -81,12 +81,19 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
     kind: a.kind as ArtifactCardData['kind'],
     title: a.title,
     path: a.filePath,
+    meta: a.diff?.branch,
+    files: a.diff?.files,
+    snippet: a.diff?.lines.length ? a.diff.lines.join('\n') : undefined,
   }));
 
   const visualItems: VisualEvidenceItem[] = (detail?.artifacts ?? [])
     .filter((a) => a.kind === 'diff' || a.kind === 'screenshot' || a.kind === 'video' || a.kind === 'diagram' || a.kind === 'doc_diff')
     .map((a) => {
-      if (a.kind === 'diff') return { id: a.id, kind: 'diff', title: a.title, filePath: a.filePath, lines: [`+ 产物路径: ${a.filePath}`] };
+      if (a.kind === 'diff') {
+        const diffMeta = [a.diff?.branch, a.diff?.worktreePath].filter(Boolean).join(' · ');
+        const lines = a.diff?.lines.length ? a.diff.lines : [`+ 产物路径: ${a.filePath}`];
+        return { id: a.id, kind: 'diff', title: a.title, filePath: diffMeta || a.filePath, lines };
+      }
       if (a.kind === 'screenshot') return { id: a.id, kind: 'screenshot', title: a.title, caption: a.filePath };
       if (a.kind === 'video') return { id: a.id, kind: 'video', title: a.title, summary: a.filePath };
       if (a.kind === 'diagram') return { id: a.id, kind: 'diagram', title: a.title };

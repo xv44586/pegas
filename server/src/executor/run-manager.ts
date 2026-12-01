@@ -31,6 +31,7 @@ import {
 } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
+import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
 import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
@@ -167,6 +168,7 @@ export class RunManager {
         runId,
         resumeRun,
       });
+      const gitBaseline = captureGitBaseline(workDir);
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
       const mergedGoal = instruction
@@ -259,7 +261,7 @@ export class RunManager {
         pgid: handle.pgid,
         phase: `执行中 (${execId})`,
       });
-      void this.#consumeEvents(task, runId, handle, allocated.release, budget);
+      void this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (startedHandle) await startedHandle.cancel().catch(() => undefined);
@@ -319,7 +321,7 @@ export class RunManager {
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }
 
-  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget): Promise<void> {
+  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null): Promise<void> {
     const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
     const openCalls = new Map<string, { toolName: string; argsPreview: string }>();
     const completedSteps: string[] = [];
@@ -432,14 +434,8 @@ export class RunManager {
           break;
         } else if (ev.type === 'artifact_produced') {
           this.tasks.insertArtifact({
-            id: `art-${randomUUID().slice(0, 8)}`,
-            taskId: task.id,
-            runId,
-            kind: ev.kind,
-            title: ev.title,
-            filePath: ev.filePath,
-            mimeType: ev.mimeType,
-            createdAt: new Date().toISOString(),
+            id: `art-${randomUUID().slice(0, 8)}`, taskId: task.id, runId,
+            kind: ev.kind, title: ev.title, filePath: ev.filePath, mimeType: ev.mimeType, createdAt: new Date().toISOString(),
           });
         } else if (ev.type === 'usage') {
           runUsd += ev.estimatedCostUsd ?? 0;
@@ -465,6 +461,7 @@ export class RunManager {
             parkBudget();
             return;
           }
+          persistRunGitDiffArtifacts({ baseline: gitBaseline, workDir, artifactsDir: this.config.artifactsDir, taskId: task.id, runId, insertArtifact: (a) => this.tasks.insertArtifact(a) });
           const nowIso = publishWorkerDelivery(
             { tasks: this.tasks, ops: this.ops, sse: this.sse, alwaysOn: this.alwaysOn, notify: (text) => this.onNotify?.('delivery', text) },
             { taskId: task.id, runId, markdown: ev.summary },

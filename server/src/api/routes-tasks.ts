@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import type { ServerDeps } from './server.js';
@@ -51,13 +52,18 @@ export async function handleExtendedRoutes(
         contextSnapshot = null;
       }
     }
+    const artifacts = deps.tasks.listArtifactsByTask(task.id).map((artifact) => {
+      if (artifact.kind !== 'diff') return artifact;
+      const diff = readParsedDiffArtifact(artifact.filePath, deps.config.artifactsDir);
+      return diff ? { ...artifact, diff } : artifact;
+    });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
         task,
         runs,
         events: deps.tasks.listTimelineEvents(100, task.id),
-        artifacts: deps.tasks.listArtifactsByTask(task.id),
+        artifacts,
         audit: deps.tasks.listAuditByTask(task.id, 100),
         contextSnapshot,
       }),
