@@ -118,7 +118,10 @@ async function currentTurnText(
     const event = JSON.parse(line) as DshSessionEvent;
     if (event.type === 'turn/start') {
       readingTurn = typeof event.time === 'number' && event.time >= startedAt;
-      if (readingTurn) completed = false;
+      if (readingTurn) {
+        messages.length = 0;
+        completed = false;
+      }
     } else if (readingTurn && event.type === 'turn/end') {
       completed = event.data?.reason?.kind === 'completed';
       readingTurn = false;
