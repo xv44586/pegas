@@ -40,6 +40,7 @@ interface RunOptions {
   resumeSessionRef?: string | null;
   resumeFromRunId?: string;
   maxToolSteps?: number;
+  durableQueue?: boolean;
 }
 
 export class RunManager {
@@ -89,7 +90,7 @@ export class RunManager {
     priority: RunPriority = 'human',
     runOpts?: RunOptions,
   ): Promise<void> {
-    // Prevent concurrent double runs on the same taskId (P0-5)
+    if (runOpts?.durableQueue && this.#slots.isActive(task.id)) return;
     if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
       const prevRunId = this.#activeRunIds.get(task.id);
       if (prevRunId) this.#cancelledRuns.add(prevRunId);
@@ -100,18 +101,21 @@ export class RunManager {
       }
       this.#slots.release(task.id, prevRunId);
     }
-
     const slot = this.#slots.tryAcquire(task.id, runId, priority);
     if (!slot) {
-      this.tasks.updateTaskStatus(task.id, 'queued');
-      this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'queued' });
+      if (!runOpts?.durableQueue) {
+        this.tasks.updateTaskStatus(task.id, 'queued');
+        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'queued' });
+      }
       this.#slots.enqueue(task.id, runId, priority, () => {
         if (this.#cancelledRuns.has(runId)) {
           this.#slots.release(task.id, runId);
           return;
         }
-        this.tasks.updateTaskStatus(task.id, 'running');
-        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
+        if (!runOpts?.durableQueue) {
+          this.tasks.updateTaskStatus(task.id, 'running');
+          this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
+        }
         void this.#executeRun(task, runId, instruction, attachments, runOpts);
       });
       return;
@@ -126,14 +130,20 @@ export class RunManager {
     attachments?: AssembledContext['attachments'],
     runOpts?: RunOptions,
   ): Promise<void> {
-    this.#activeRunIds.set(task.id, runId);
     let allocated: { api: number; web: number; release: () => void } | null = null;
     let issuedCap = false;
     let sleepAcquired = false;
     let startedHandle: ExecutorHandle | null = null;
     let execId = task.executorId;
-
     try {
+      if (runOpts?.durableQueue) {
+        if (!this.tasks.claimQueuedRun(task.id, runId)) {
+          this.#slots.release(task.id, runId);
+          return;
+        }
+        this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
+      }
+      this.#activeRunIds.set(task.id, runId);
       let adapter = this.executors.get(execId);
       const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
       if (this.#cancelledRuns.has(runId)) {
@@ -157,7 +167,6 @@ export class RunManager {
         runId,
         resumeRun,
       });
-
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
       const mergedGoal = instruction
@@ -168,7 +177,6 @@ export class RunManager {
       const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
       const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
       const upstreamDeliveries = collectUpstreamDeliveries(this.tasks, task, runId);
-
       const assembled = this.contextAssembler
         ? this.contextAssembler.assembleAndFreeze({
             task: effectiveTask,
@@ -181,12 +189,10 @@ export class RunManager {
             progressMarkdown,
           })
         : buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
-
       const baseExecutorsDir = this.config.executorsDir ?? join(this.config.homeDir, 'executors');
       const executorStateDir = resolveExecutorStateDir(baseExecutorsDir, execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const llmBinding = resolveExecutorLlmBinding(this.settings);
-
       const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId, task.id) : this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
@@ -296,10 +302,10 @@ export class RunManager {
   }
 
   async cancel(taskId: string): Promise<void> {
-    this.#slots.cancelQueued(taskId);
-    const activeRunId = this.#activeRunIds.get(taskId);
+    const wasQueued = this.#slots.cancelQueued(taskId);
+    const activeRunId = this.#activeRunIds.get(taskId) ?? (wasQueued ? this.tasks.getTask(taskId)?.activeRunId : null);
     if (activeRunId) {
-      this.#cancelledRuns.add(activeRunId);
+      if (this.#activeRunIds.has(taskId)) this.#cancelledRuns.add(activeRunId);
       this.tasks.finishRun(activeRunId, 'cancelled', null, 'Cancelled by user.');
     }
     const handle = this.#activeHandles.get(taskId);
@@ -307,8 +313,8 @@ export class RunManager {
       await handle.cancel().catch(() => undefined);
       this.#activeHandles.delete(taskId);
     }
-    this.#slots.release(taskId, activeRunId);
-    this.watchdog?.recordRunEnded(taskId, activeRunId);
+    this.#slots.release(taskId, activeRunId ?? undefined);
+    this.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
     this.tasks.updateTaskStatus(taskId, 'cancelled');
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }

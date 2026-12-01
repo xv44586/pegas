@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
@@ -549,6 +549,18 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
         taskId: 'task-other', message: 'hi', reason: 'forge',
       });
       expect(crossHb.status).toBe(403);
+      const onScheduleFollowUp = vi.fn();
+      bridge.setHandlers({ onScheduleFollowUp });
+      const crossFollowUp = await socketRequest(config.bridgeSocketPath, 'POST', '/bridge/schedule-followup', cap.secret, {
+        taskId: 'task-other', delaySeconds: 60, prompt: 'Check the task',
+      });
+      expect(crossFollowUp.status).toBe(403);
+      expect(onScheduleFollowUp).not.toHaveBeenCalled();
+      const ownFollowUp = await socketRequest(config.bridgeSocketPath, 'POST', '/bridge/schedule-followup', cap.secret, {
+        delaySeconds: 60, prompt: 'Check the task',
+      });
+      expect(ownFollowUp.status).toBe(200);
+      expect(onScheduleFollowUp).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'task-owned' }), 'run-scope');
 
       // Resolve Desk approval via HTTP -> resumes in deskDir with DESK.md rules and updates snapshot!
       const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, runManager, sse, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });

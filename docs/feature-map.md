@@ -81,7 +81,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Partial` | 后端 `TelegramBotChannel` 已实现，但目前仅支持 `.env` 配置，无设置页 UI | `test/m2-telegram-and-ops.test.ts` | 设置页新增「Telegram 接入」卡片与热启停 |
-| `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `briefing-service.ts` + `scheduler.ts` 已落地 | `test/m3-briefing-usage-search.test.ts` | — |
+| `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 后续补齐 `pnpm smoke` 与 CI 工作流（见 `docs/engineering-todo.md`） |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁 | `test/ratchets.test.ts`、`test/architecture-guard.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
@@ -92,7 +92,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | `003_always_on_primitives.sql` + `AlwaysOnRepository` + `AlwaysOnRuntime` 已接入主链路 | `test/v23-always-on-and-security.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道双向审批回调 |
+| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，未启动的队列重启后可恢复。Follow-up 保留来源 Task 与 Project | `test/durable-scheduler.test.ts`、`test/v23-always-on-and-security.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |

@@ -38,6 +38,7 @@ export const InboxPayloadSchema = z.discriminatedUnion('kind', [
     timerKind: z.enum(['schedule', 'follow_up']),
     prompt: z.string(),
     scheduledFor: IsoDateTimeSchema,
+    projectId: z.string().nullable().optional(),
   }),
   z.object({
     kind: z.literal('system_event'),

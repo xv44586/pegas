@@ -9,6 +9,7 @@ export interface AlwaysOnRuntimeHandlers {
 export class AlwaysOnRuntime {
   #timer: ReturnType<typeof setInterval> | null = null;
   #busy = false;
+  #wake: ReturnType<typeof setImmediate> | null = null;
 
   constructor(
     private readonly repo: AlwaysOnRepository,
@@ -20,12 +21,24 @@ export class AlwaysOnRuntime {
   start(): void {
     if (this.#timer) return;
     this.#timer = setInterval(() => {
-      void this.tick();
+      this.wake();
     }, this.pollIntervalMs);
     this.#timer.unref();
+    this.wake();
+  }
+
+  wake(): void {
+    if (this.#wake || !this.#timer) return;
+    this.#wake = setImmediate(() => {
+      this.#wake = null;
+      void this.tick().catch((err: unknown) => console.error('[pegas-inbox] tick failed:', err));
+    });
+    this.#wake.unref();
   }
 
   stop(): void {
+    if (this.#wake) clearImmediate(this.#wake);
+    this.#wake = null;
     if (this.#timer) {
       clearInterval(this.#timer);
       this.#timer = null;

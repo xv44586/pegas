@@ -21,7 +21,7 @@
 # **2\. 关键运行时约定（编码前对齐）**
 
 1. **所有唤醒统一进 `event_inbox`**：Web 消息、Telegram 消息、审批回复、Scheduler 触发的 `timer_fired` 与未来 Webhook 均先落库 `event_inbox`（带 `dedupe_key` 去重），再由单活跃消费者按 `batch_key` 与 `available_at` 合批消费。  
-2. **Scheduler 单事务原子推进**：Scheduler 不直接拉起 Agent，而是单事务扫描 `schedules` 到期记录 → `INSERT OR IGNORE` 写入 `event_inbox` → 更新 `schedules`（`follow_up` 达 `max_fires` 标 `completed`，`schedule` 算下次 `next_fire_at`）→ 提交后触发进程内 `wakeInboxWorker()`。  
+2. **Scheduler 单事务原子推进**。读到期计划、按发生键写 `event_inbox` 或简报 `outbox_messages`、保存下次时间或关闭一次性计划在同一事务完成。提交后唤醒消费。当前存储用 `cron_or_run_at`、`next_run_at`、`last_run_at` 和 `enabled`。可选 `payload_json.timezone` 接受 IANA 时区，默认 UTC。错过多个周期合并为一次，下一次从当前时间之后计算。消费时按发生键持久化一个任务和 queued Run，来源 Task 作为上游。queued 可恢复，已认领的运行中断时标为失败。
 3. **Run 的三种合法结局（`RunOutcomeSchema`）**：每次 Run 必须显式收口为 `emit_outbox`（写发件箱）、`silent`（定时巡检无变化时静默退场，不向用户灌水）或 `park_for_approval`（落盘断点、立刻结束进程并释放并发 Worker 槽位，等用户回复经 `event_inbox` 回来再续跑）。  
 4. **Past Messages 防重复播报**：后台定时或 `follow_up` 唤醒的 Run 启动时，从 `outbox_messages` 拉取最近 `status = 'sent'` 的 `summary_text` 摘要注入上下文，防止重复提醒已经告知过用户的内容。  
 5. **跨执行器断点进度文件**：长任务在 `~/.pegas/artifacts/<task-id>/progress.md` 维护结构化进度（已完成项 / 剩余项 / 关键决策），崩溃恢复或从 `claude_code` 降级到 `builtin` 时不依赖不透明的 `executorSessionRef`。  

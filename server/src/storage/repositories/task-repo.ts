@@ -128,13 +128,26 @@ export class TaskRepository {
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, executor_id = excluded.executor_id,
           pgid = excluded.pgid, branch_name = excluded.branch_name, worktree_path = excluded.worktree_path,
           context_snapshot_path = excluded.context_snapshot_path, started_at = excluded.started_at
-        WHERE runs.status = 'queued' AND runs.task_id = excluded.task_id AND excluded.status = 'running'
+        WHERE runs.task_id = excluded.task_id AND excluded.status = 'running'
+          AND (runs.status = 'queued' OR (runs.status = 'running' AND runs.started_at IS NULL))
       `)
       .run(
         run.id, run.taskId, run.executorId, run.executionMode, run.status, run.pgid, run.leaseExpiresAt,
         run.branchName, run.worktreePath, run.worktreeCleanedAt, run.executorSessionRef,
         run.contextSnapshotPath, run.summary, run.errorMessage, run.startedAt, run.finishedAt, run.createdAt,
       );
+  }
+
+  claimQueuedRun(taskId: string, runId: string): boolean {
+    return this.tx.run(() => {
+      const claimed = this.tx.db.prepare(`
+        UPDATE runs SET status = 'running' WHERE id = ? AND task_id = ? AND status = 'queued'
+          AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND active_run_id = ? AND status = 'queued')
+      `).run(runId, taskId, taskId, runId).changes;
+      if (claimed === 0) return false;
+      this.updateTaskStatus(taskId, 'running', runId);
+      return true;
+    });
   }
 
   finishRun(runId: string, status: Run['status'], summary: string | null, errorMessage: string | null): void {

@@ -8,6 +8,8 @@ import { MemoryCategorySchema, parseMemoryUntil } from '@pegas/contracts';
 import { assertSafeProviderUrl } from '../domain/llm-client.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
+import { nextCronRun, normalizeScheduleInstant } from '../scheduler/schedule-time.js';
+import { OpsRepository } from '../storage/repositories/ops-repo.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,7 +37,7 @@ export const BUILTIN_TOOLS_PROMPT = [
   '6. web_fetch: {"url": "https://..."}',
   '7. memory_search: {"query": "keywords"}',
   '8. memory_save: {"content": "fact or preference to remember", "category": "preference|decision|fact|pitfall|rejected", "until": "optional YYYY-MM-DD or ISO-8601 expiry"}',
-  '9. schedule_reminder: {"title": "reminder title", "cronOrRunAt": "ISO time or cron", "prompt": "action prompt"}',
+  '9. schedule_reminder: {"title": "reminder title", "cronOrRunAt": "ISO time (include offset for local time) or cron", "timezone": "optional IANA zone for cron, default UTC", "prompt": "action prompt"}',
 ].join('\n');
 
 function resolveUserPath(rawPath: string, cwd: string): string {
@@ -175,14 +177,16 @@ export async function executeBuiltinTool(
 
     if (toolName === 'schedule_reminder' && ctx.tx) {
       const title = String(args.title ?? '定时提醒').trim();
-      const cronOrRunAt = String(args.cronOrRunAt ?? new Date(Date.now() + 3600_000).toISOString()).trim();
+      const now = new Date();
+      const cronOrRunAt = String(args.cronOrRunAt ?? new Date(now.getTime() + 3600_000).toISOString()).trim();
+      const timezone = String(args.timezone ?? 'UTC').trim();
       const prompt = String(args.prompt ?? title).trim();
-      const id = `sched-${randomUUID().slice(0, 8)}`;
-      const now = new Date().toISOString();
-      ctx.tx.db
-        .prepare('INSERT INTO schedules (id, project_id, kind, title, cron_or_run_at, payload_json, enabled, last_run_at, next_run_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)')
-        .run(id, ctx.projectId, 'reminder', title, cronOrRunAt, JSON.stringify({ prompt }), cronOrRunAt, now);
-      return { ok: true, exitCode: 0, output: `已创建定时提醒 ${id}：${title} (${cronOrRunAt})` };
+      const nextRunAt = normalizeScheduleInstant(cronOrRunAt) ?? nextCronRun(cronOrRunAt, now.toISOString(), timezone);
+      const { id } = new OpsRepository(ctx.tx).createSchedule({
+        projectId: ctx.projectId, kind: 'reminder', title, cronOrRunAt, nextRunAt,
+        payload: { prompt, timezone }, dispatchMode: 'auto',
+      });
+      return { ok: true, exitCode: 0, output: `已创建定时提醒 ${id}：${title} (${nextRunAt})` };
     }
 
     return { ok: false, exitCode: 1, output: `Unknown or unavailable tool: ${toolName}` };

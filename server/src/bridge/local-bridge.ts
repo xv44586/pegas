@@ -143,7 +143,13 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid follow-up input' }));
             return;
           }
-          const result = this.#handlers.onScheduleFollowUp?.(parsed.data, cap.runId) ?? { scheduled: false };
+          if (parsed.data.taskId && parsed.data.taskId !== cap.taskId) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
+            return;
+          }
+          const input = { ...parsed.data, taskId: cap.taskId };
+          const result = this.#handlers.onScheduleFollowUp?.(input, cap.runId) ?? { scheduled: false };
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: true, result }));
           return;

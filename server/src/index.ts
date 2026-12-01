@@ -26,6 +26,7 @@ import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
+import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
 import { DeskWatcher } from './domain/desk-watcher.js';
@@ -62,7 +63,9 @@ async function main(): Promise<void> {
   const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
   mcpHub.buildCapabilityInstructions();
 
-  for (const zombie of tasks.listZombieRuns()) {
+  const outstandingRuns = tasks.listZombieRuns();
+  for (const zombie of outstandingRuns) {
+    if (isQueuedScheduledRun(zombie)) continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
@@ -133,40 +136,44 @@ async function main(): Promise<void> {
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
   });
 
+  const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
+  for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
+    void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
+  }
+
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
       for (const ev of batch) {
-        if (ev.payload.kind === 'timer_fired' || ev.payload.kind === 'user_message') {
-          const prompt = ev.payload.kind === 'timer_fired'
-            ? (ev.payload.prompt || 'Follow-up timer triggered')
-            : ev.payload.text.trim();
-          if (!prompt) continue;
-          const taskId = `task-${randomUUID().slice(0, 8)}`;
-          const runId = `run-${randomUUID().slice(0, 8)}`;
-          const now = new Date().toISOString();
-          const execId = settings.getStored().defaultExecutor || 'builtin';
-          const isTimer = ev.payload.kind === 'timer_fired';
-          const taskRec = {
-            id: taskId, projectId: null,
-            title: isTimer ? `[跟进] ${prompt.slice(0, 48)}` : prompt.slice(0, 60),
-            intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
-            workerProfile: isTimer ? 'life_ops' : 'general', executionMode: 'standard' as const, executorId: execId,
-            status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
-            activeRunId: runId, createdAt: now, updatedAt: now,
-          };
-          const originEventId = isTimer ? null : `ev-${randomUUID().slice(0, 8)}`;
-          tx.run(() => {
-            tasks.insertTask(taskRec);
-            if (originEventId) tasks.insertTimelineEvent({
-              id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
-              externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
-              steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
-            });
-          });
-          if (originEventId) sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
-          sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-          void runManager.startRun(taskRec, runId, undefined, undefined, isTimer ? 'background' : 'human');
+        if (ev.payload.kind === 'timer_fired') {
+          await scheduledRuns.dispatch(ev);
+          continue;
         }
+        if (ev.payload.kind !== 'user_message') continue;
+        const prompt = ev.payload.text.trim();
+        if (!prompt) continue;
+        const taskId = `task-${randomUUID().slice(0, 8)}`;
+        const runId = `run-${randomUUID().slice(0, 8)}`;
+        const now = new Date().toISOString();
+        const taskRec = {
+          id: taskId, projectId: null, title: prompt.slice(0, 60),
+          intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
+          workerProfile: 'general' as const, executionMode: 'standard' as const,
+          executorId: settings.getStored().defaultExecutor || 'builtin',
+          status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+          activeRunId: runId, createdAt: now, updatedAt: now,
+        };
+        const originEventId = `ev-${randomUUID().slice(0, 8)}`;
+        tx.run(() => {
+          tasks.insertTask(taskRec);
+          tasks.insertTimelineEvent({
+            id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
+            externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
+            steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
+          });
+        });
+        sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
+        sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
+        void runManager.startRun(taskRec, runId);
       }
     },
     onOutboxDeliver: async (msg) => {
@@ -174,7 +181,7 @@ async function main(): Promise<void> {
       if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgBot && tgCfg.enabled) {
         const allowApproval = msg.kind === 'approval_request' && tgCfg.notifyApproval;
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
-        const allowOther = msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
+        const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
         if (allowApproval || allowDelivery || allowOther) {
           await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
           return { externalId: `tg-${Date.now()}` };
@@ -185,13 +192,17 @@ async function main(): Promise<void> {
   });
   alwaysOnRuntime.start();
 
-  const scheduler = new SingleProcessScheduler(ops, briefing, async (report) => {
-    sse.broadcast({ type: 'heartbeat', at: report.generatedAt });
+  const scheduler = new SingleProcessScheduler(ops, briefing, (report, occurrenceId) => {
     const tgCfg = settings.getTelegramStored();
     if (tgBot && tgCfg.enabled && tgCfg.notifyBriefing) {
-      await tgBot.sendText(`Pegas 每日简报 (${report.generatedAt.slice(0, 10)})：进行中 ${report.runningCount} · 等待我 ${report.waitingCount} · 昨日费用 $${report.yesterdaySpendUsd.toFixed(4)}`).catch(() => undefined);
+      const text = `Pegas 每日简报 (${report.generatedAt.slice(0, 10)})：进行中 ${report.runningCount} · 等待我 ${report.waitingCount} · 昨日费用 $${report.yesterdaySpendUsd.toFixed(4)}`;
+      alwaysOn.enqueueOutbox({
+        kind: 'briefing_digest', targetChannel: 'telegram', priority: 'normal',
+        taskId: null, runId: null, timelineEventId: null, dedupeKey: occurrenceId,
+        summaryText: text, payload: { markdown: text, actions: [] },
+      });
     }
-  }, alwaysOn, memoryService);
+  }, alwaysOn, memoryService, undefined, () => alwaysOnRuntime.wake());
   scheduler.start();
 
   const deskRepo = new DeskRepository(tx);

@@ -286,7 +286,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 ## **7.1 Always-On 事件驱动闭环（Inbox → Router/Worker → Outbox）**
 
 1. **统一入站与防抖合批（`InboxWorker`）**：所有 Web 消息、Telegram 消息、审批回复、定时器触发与未来 Webhook 均先快速 ACK 写入 `event_inbox`。单一活跃 `InboxWorker` 按 `batch_key` 与 `available_at` 将短窗口（如 Telegram 1.5s）内连发的多条消息合批送入一次路由推理，彻底避免重复路由与重复建 Task；崩溃重启后超期租约自动回收重试。  
-2. **Scheduler 单事务原子推进与试跑模式**：Scheduler 定时扫描 `schedules` 到期记录，在单个 SQLite 写事务内完成：`INSERT OR IGNORE` 投递 `timer_fired` 进 `event_inbox` → 更新 `schedules`（`follow_up` 达 `max_fires` 标 `completed`，`schedule` 计算下次 `next_fire_at`）→ 提交后发进程内 `wakeInboxWorker()` 信号；用户提前回复目标 Task 时自动取消带 `cancelOnUserReply` 的待触发 `follow_up`。针对定时巡检、Webhook 或未来的自动接单规则，支持 `off` / `observe` / `auto` 三档；新规则默认启用 `observe`（照常跑路由评估，命中仅记录 `"would accept"` 审计日志而不真建 Task），确认准确率后再切至 `auto`。  
+2. **Scheduler 单事务原子推进与试跑模式**。Scheduler 启动即扫描，此后定时检查到期计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未物化的事件在消费时再次检查 `auto`，`observe` 只记审计，`off` 跳过。
 3. **Pure Router \+ 双类 Worker \+ 按需 TeamWorker**：  
    * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / create_task / continue_task / manage_meta`。Telegram Reply 与 Web 显式 `taskId` 在 Stage 0 零 Token 直连。  
    * **常驻只读 Chat Worker**：固定 `cwd` 为 `~/.pegas/chat-workspace/`；空闲超 30 分钟或超 24k token / 20 轮自动压缩重置；`manual.md`/`pinned.md` 变更时标记脏位重建。  
@@ -296,7 +296,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**
 
-* **启动崩溃自愈**：主进程启动扫描 `runs.status IN ('running', 'queued')` 清理孤儿进程组（`kill(-pgid, 0)`），同时回收 `event_inbox` 中 `lease_expires_at` 已过期的任务，确保不丢事件。  
+* **启动崩溃自愈**。定时 Inbox 消费先事务写入当前 occurrence 的稳定 Task、queued Run 及来源事件。租约回收后重放使用同一身份。启动恢复可重派尚未启动的定时 queued Run。调度器分配后台槽位后，在调用 Adapter 前事务认领 queued Run 并切为 running。running 由既有启动清理终止可识别的孤儿进程组并记录失败，随后由人决定重跑。
 * **macOS 防休眠**：存在活跃 running 任务时自动挂载 `caffeinate -i -s`（绑定 error 事件），任务清空即释放。  
 * **Telegram 原生富交付**：截图发原图、长报告/diff 发单页 HTML/Markdown 附件 \+ Inline Button（批准合并 / 退回修改 / 准许升级 Team），支持免打扰时段；Web 顶栏提供「实时汇报」弹窗、`Cmd+K` 全局检索与 3 步冷启动 Onboarding。
 

@@ -195,20 +195,38 @@ export class OpsRepository {
       .run(entry.taskId, entry.runId, entry.entryType, entry.summary, JSON.stringify(entry.detail), new Date().toISOString());
   }
 
-  listDueSchedules(nowIso: string): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; payloadJson: string; dispatchMode: AutomationDispatchMode }> {
+  listDueSchedules(nowIso: string) {
     const rows = this.tx.db
-      .prepare("SELECT * FROM schedules WHERE enabled = 1 AND dispatch_mode != 'off' AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT 20")
-      .all(nowIso) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      projectId: r.project_id ? String(r.project_id) : null,
-      kind: String(r.kind),
-      title: String(r.title),
-      cronOrRunAt: String(r.cron_or_run_at),
-      nextRunAt: String(r.next_run_at ?? ''),
-      payloadJson: String(r.payload_json ?? '{}'),
-      dispatchMode: (String(r.dispatch_mode ?? 'auto') as AutomationDispatchMode),
+      .prepare(`SELECT * FROM schedules WHERE enabled = 1 AND dispatch_mode != 'off'
+        AND (julianday(next_run_at) <= julianday(?) OR julianday(next_run_at) IS NULL)
+        ORDER BY next_run_at ASC LIMIT 20`)
+      .all(nowIso);
+    return rows.map((row) => ({
+      id: String(row.id),
+      projectId: row.project_id ? String(row.project_id) : null,
+      taskId: row.task_id ? String(row.task_id) : null,
+      kind: String(row.kind),
+      title: String(row.title),
+      cronOrRunAt: String(row.cron_or_run_at),
+      nextRunAt: String(row.next_run_at),
+      createdAt: String(row.created_at),
+      lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
+      payloadJson: String(row.payload_json),
+      dispatchMode: row.dispatch_mode as AutomationDispatchMode,
     }));
+  }
+
+  getScheduleTarget(id: string) {
+    const row = this.tx.db.prepare('SELECT task_id, project_id, dispatch_mode FROM schedules WHERE id = ?').get(id);
+    return row ? {
+      taskId: row.task_id ? String(row.task_id) : null,
+      projectId: row.project_id ? String(row.project_id) : null,
+      dispatchMode: row.dispatch_mode as AutomationDispatchMode,
+    } : null;
+  }
+
+  initializeScheduleRun(id: string, nextRunAt: string): void {
+    this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(nextRunAt, id);
   }
 
   listSchedules(limit = 50): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
@@ -317,7 +335,7 @@ export class OpsRepository {
       .run(nowIso, nextRunIso, id);
   }
 
-  disableSchedule(id: string, lastRunAt: string): void {
+  disableSchedule(id: string, lastRunAt: string | null): void {
     this.tx.db
       .prepare('UPDATE schedules SET enabled = 0, last_run_at = ? WHERE id = ?')
       .run(lastRunAt, id);
