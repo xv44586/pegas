@@ -146,15 +146,6 @@ async function main(): Promise<void> {
           const now = new Date().toISOString();
           const execId = settings.getStored().defaultExecutor || 'builtin';
           const isTimer = ev.payload.kind === 'timer_fired';
-          if (!isTimer) {
-            const evId = `ev-${randomUUID().slice(0, 8)}`;
-            tasks.insertTimelineEvent({
-              id: evId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
-              externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
-              steerConsumedByRunId: null, metadata: { inboxId: ev.id }, createdAt: now,
-            });
-            sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
-          }
           const taskRec = {
             id: taskId, projectId: null,
             title: isTimer ? `[跟进] ${prompt.slice(0, 48)}` : prompt.slice(0, 60),
@@ -163,7 +154,16 @@ async function main(): Promise<void> {
             status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
             activeRunId: runId, createdAt: now, updatedAt: now,
           };
-          tasks.insertTask(taskRec);
+          const originEventId = isTimer ? null : `ev-${randomUUID().slice(0, 8)}`;
+          tx.run(() => {
+            tasks.insertTask(taskRec);
+            if (originEventId) tasks.insertTimelineEvent({
+              id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
+              externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
+              steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
+            });
+          });
+          if (originEventId) sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
           sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
           void runManager.startRun(taskRec, runId, undefined, undefined, isTimer ? 'background' : 'human');
         }

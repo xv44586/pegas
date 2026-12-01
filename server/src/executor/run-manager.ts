@@ -6,6 +6,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import { checkBudget } from '../domain/budget-guard.js';
+import { publishWorkerDelivery } from '../domain/conversation-delivery.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { readProgressCheckpoint, writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
@@ -342,10 +343,15 @@ export class RunManager {
 
     try {
       for await (const rawEv of handle.events()) {
-        const ev =
-          rawEv.type === 'completed' && !this.#cancelledRuns.has(runId)
-            ? (maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv)
-            : rawEv;
+        if (this.#cancelledRuns.has(runId)) break;
+        let ev = rawEv;
+        if (rawEv.type === 'completed' || rawEv.type === 'approval_needed') {
+          const current = this.tasks.getTask(task.id);
+          if (current?.activeRunId !== runId || current.status !== 'running') continue;
+        }
+        if (rawEv.type === 'completed') {
+          ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
+        }
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
@@ -446,7 +452,6 @@ export class RunManager {
             estimatedCostUsd: ev.estimatedCostUsd ?? 0,
           });
         } else if (ev.type === 'completed') {
-          if (this.#cancelledRuns.has(runId)) break;
           const report = parseWorkerBudgetProgress(ev.summary, true);
           if (report && budget.steps > 0 && budget.steps >= budget.warningAt) {
             budget.captureReport(report);
@@ -454,24 +459,16 @@ export class RunManager {
             parkBudget();
             return;
           }
-          const nowIso = new Date().toISOString();
-          this.tasks.finishRun(runId, 'succeeded', ev.summary, null);
-          this.tasks.updateTaskStatus(task.id, 'completed');
+          const nowIso = publishWorkerDelivery(
+            { tasks: this.tasks, ops: this.ops, sse: this.sse, alwaysOn: this.alwaysOn, notify: (text) => this.onNotify?.('delivery', text) },
+            { taskId: task.id, runId, markdown: ev.summary },
+          );
+          if (!nowIso) continue;
           writeProgressCheckpoint(this.config.artifactsDir, {
             taskId: task.id, runId, executorId: task.executorId, status: 'completed',
             completedSteps, remainingSteps: [], keyDecisions: [],
             blockedReason: null, pendingApprovalId: null, executorSessionRef: null, updatedAt: nowIso,
           });
-          const evId = `ev-${randomUUID().slice(0, 8)}`;
-          this.tasks.insertTimelineEvent({
-            id: evId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
-            kind: 'delivery_card', content: ev.summary, steerConsumedByRunId: null, metadata: { title: task.title }, createdAt: nowIso,
-          });
-          const deliveryText = `✅ 任务完成 (${task.title})：${ev.summary.slice(0, 200)}`;
-          this.alwaysOn?.enqueueOutbox({ targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId: task.id, runId, timelineEventId: evId, dedupeKey: `deliv:${runId}`, summaryText: deliveryText, payload: { title: task.title, markdown: ev.summary, actions: [] } });
-          this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'completed' });
-          this.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId: task.id });
-          if (!this.alwaysOn) this.onNotify?.('delivery', deliveryText);
         } else if (ev.type === 'failed') {
           flushOpenCallsAsFailed(ev.error);
           this.#recordFailure(task, runId, task.executorId, ev.error);

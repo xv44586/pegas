@@ -292,6 +292,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
    * **常驻只读 Chat Worker**：固定 `cwd` 为 `~/.pegas/chat-workspace/`；空闲超 30 分钟或超 24k token / 20 轮自动压缩重置；`manual.md`/`pinned.md` 变更时标记脏位重建。  
    * **Work Worker & 按需 TeamWorker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。  
 4. **持久化发件箱与防打扰节流（`OutboxDispatcher`）**：统一负责失败指数退避重试、夜间免打扰（`deferred_dnd`）到期后的摘要合并推送（Digest Pacing）、Web 端已读后抑制 Telegram 重复推送（`read_on_other_channel`），并尊重 `silent` 静默结局。
+5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。
 
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**
 

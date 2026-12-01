@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Task } from '@pegas/contracts';
+import type { Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { runStage0Router } from '../domain/router.js';
 import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
@@ -34,6 +34,13 @@ export async function handlePostMessage(
 
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
+  const recordIncoming = (event: TimelineEvent, task?: Task) => {
+    deps.tx.run(() => {
+      if (task) deps.tasks.insertTask(task);
+      deps.tasks.insertTimelineEvent(event);
+    });
+    deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
+  };
   const priorEvents = deps.tasks.listTimelineEvents(14);
   const activeProjects = deps.projects.listActive();
 
@@ -75,22 +82,16 @@ export async function handlePostMessage(
     trace: RouterTrace,
   ): Promise<void> => {
     const finalTrace: RouterTrace = { ...trace, finalAction: 'continue_task' };
-    const userEvId = `ev-${randomUUID().slice(0, 8)}`;
-    deps.tasks.insertTimelineEvent({
-      id: userEvId,
-      taskId: target.id,
-      runId: null,
-      sourceChannel: 'web',
-      externalMessageId: null,
-      kind: 'user_message',
-      content: text,
-      steerConsumedByRunId: null,
-      metadata: { routerTrace: finalTrace, routedTo: 'continue_task', attachments },
+    const recordContinue = (derived?: Task) => recordIncoming({
+      id: `ev-${randomUUID().slice(0, 8)}`, taskId: derived?.id ?? target.id,
+      runId: null, sourceChannel: 'web', externalMessageId: null,
+      kind: 'user_message', content: text, steerConsumedByRunId: null,
+      metadata: { routerTrace: finalTrace, routedTo: 'continue_task', taskOrigin: Boolean(derived), attachments },
       createdAt: now,
-    });
-    deps.sse.broadcast({ type: 'timeline_updated', eventId: userEvId, taskId: target.id });
+    }, derived);
 
     if (target.status === 'waiting_continue') {
+      recordContinue();
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ route: 'task', continued: true, task: target, reply: null, routerTrace: finalTrace }));
       return;
@@ -98,6 +99,7 @@ export async function handlePostMessage(
 
     // 1. Currently live running task -> steer in-place
     if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
+      recordContinue();
       await deps.runManager.steer(target.id, instruction);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ route: 'task', continued: true, task: deps.tasks.getTask(target.id), reply: null, routerTrace: finalTrace }));
@@ -131,7 +133,7 @@ export async function handlePostMessage(
         createdAt: now,
         updatedAt: now,
       };
-      deps.tasks.insertTask(derived);
+      recordContinue(derived);
       deps.sse.broadcast({ type: 'task_updated', taskId: newTaskId, status: 'running' });
       if (deps.runManager) void deps.runManager.startRun(derived, newRunId, undefined, attachments);
       res.writeHead(201, { 'content-type': 'application/json' });
@@ -140,6 +142,7 @@ export async function handlePostMessage(
     }
 
     // 3. Reopen unmerged completed / failed / cancelled / clarifying / parked task in-place
+    recordContinue();
     const suppliedDir = extractExistingDirFromText(rawText);
     if (suppliedDir) {
       const matchedByPath = findProjectByPath(suppliedDir, activeProjects);
@@ -323,22 +326,17 @@ export async function handlePostMessage(
     }
   }
 
-  const userEvId = `ev-${randomUUID().slice(0, 8)}`;
-  deps.tasks.insertTimelineEvent({
-    id: userEvId,
-    taskId: null,
-    runId: null,
-    sourceChannel: 'web',
-    externalMessageId: null,
-    kind: 'user_message',
-    content: text,
-    steerConsumedByRunId: null,
-    metadata: { routerTrace, routedTo: shouldCreateTask ? 'task' : 'chat', attachments },
-    createdAt: now,
-  });
-  deps.sse.broadcast({ type: 'timeline_updated', eventId: userEvId, taskId: null });
-  const webInbox = deps.alwaysOn?.enqueueInbox({ sourceChannel: 'web', eventType: 'user_message', batchKey: 'web:main', dedupeKey: userEvId, payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] } });
-  if (webInbox) deps.alwaysOn?.ackInboxBatch([webInbox.id]);
+  const recordRootMessage = (task?: Task) => {
+    const userEvId = `ev-${randomUUID().slice(0, 8)}`;
+    recordIncoming({
+      id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel: 'web', externalMessageId: null,
+      kind: 'user_message', content: text, steerConsumedByRunId: null,
+      metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
+      createdAt: now,
+    }, task);
+    const webInbox = deps.alwaysOn?.enqueueInbox({ sourceChannel: 'web', eventType: 'user_message', batchKey: 'web:main', dedupeKey: userEvId, payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] } });
+    if (webInbox) deps.alwaysOn?.ackInboxBatch([webInbox.id]);
+  };
 
   if (shouldCreateTask) {
     const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
@@ -383,7 +381,7 @@ export async function handlePostMessage(
       createdAt: now,
       updatedAt: now,
     };
-    deps.tasks.insertTask(task);
+    recordRootMessage(task);
     deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
     if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments);
     res.writeHead(201, { 'content-type': 'application/json' });
@@ -391,6 +389,7 @@ export async function handlePostMessage(
     return;
   }
 
+  recordRootMessage();
   const activeChat = deps.settings?.getActiveProvider('chat');
   let replyText = '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。';
   if (deps.settings && activeChat && (activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1') || activeChat.profile.baseUrl.includes('localhost'))) {

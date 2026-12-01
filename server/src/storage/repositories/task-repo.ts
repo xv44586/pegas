@@ -144,6 +144,19 @@ export class TaskRepository {
       .run(status, summary, errorMessage, now, runId);
   }
 
+  completeActiveRun(taskId: string, runId: string, summary: string, at: string): boolean {
+    return this.tx.run(() => {
+      const run = this.tx.db.prepare(`
+        UPDATE runs SET status = 'succeeded', summary = ?, error_message = NULL, finished_at = ?
+        WHERE id = ? AND task_id = ? AND status = 'running'
+          AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND active_run_id = ? AND status = 'running')
+      `).run(summary, at, runId, taskId, taskId, runId);
+      if (run.changes === 0) return false;
+      this.tx.db.prepare("UPDATE tasks SET status = 'completed', updated_at = ? WHERE id = ?").run(at, taskId);
+      return true;
+    });
+  }
+
   updateRunSessionRef(runId: string, sessionRef: string): void {
     this.tx.db.prepare('UPDATE runs SET executor_session_ref = ? WHERE id = ?').run(sessionRef, runId);
   }
@@ -218,6 +231,16 @@ export class TaskRepository {
       metadata: JSON.parse(String(r.metadata_json ?? '{}')),
       createdAt: String(r.created_at),
     }));
+  }
+
+  findTaskOriginMessage(taskId: string): Pick<TimelineEvent, 'id' | 'sourceChannel'> | null {
+    const row = this.tx.db.prepare(`
+      SELECT id, source_channel FROM timeline_events
+      WHERE task_id = ? AND kind = 'user_message'
+        AND (json_extract(metadata_json, '$.taskOrigin') = 1 OR source_channel = 'telegram')
+      ORDER BY created_at, rowid LIMIT 1
+    `).get(taskId) as { id: string; source_channel: TimelineEvent['sourceChannel'] } | undefined;
+    return row ? { id: row.id, sourceChannel: row.source_channel } : null;
   }
 
   listConversationTimeline(limit = 100): TimelineEvent[] {

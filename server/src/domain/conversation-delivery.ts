@@ -1,0 +1,42 @@
+import type { SseHub } from '../api/sse-hub.js';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
+
+interface ConversationDeliveryDeps {
+  tasks: TaskRepository;
+  ops: OpsRepository;
+  sse: SseHub;
+  alwaysOn?: AlwaysOnRepository;
+  notify?: (text: string) => void;
+}
+
+export function publishWorkerDelivery(
+  { tasks, ops, sse, alwaysOn, notify }: ConversationDeliveryDeps,
+  { taskId, runId, markdown }: { taskId: string; runId: string; markdown: string },
+): string | null {
+  const eventId = `delivery:${runId}`;
+  const createdAt = new Date().toISOString();
+  const summaryText = ops.inTransaction(() => {
+    if (!tasks.completeActiveRun(taskId, runId, markdown, createdAt)) return null;
+    const task = tasks.getTask(taskId)!;
+    const origin = tasks.findTaskOriginMessage(taskId);
+    const appended = tasks.insertTimelineEvent({
+      id: eventId, taskId, runId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
+      kind: 'delivery_card', content: markdown, steerConsumedByRunId: null,
+      metadata: { title: task.title, originEventId: origin?.id ?? null }, createdAt,
+    });
+    if (!appended) throw new Error(`Delivery card already exists for ${runId}.`);
+    const text = `✅ 任务完成 (${task.title})：${markdown.slice(0, 200)}`;
+    alwaysOn?.enqueueOutbox({
+      targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId, runId, timelineEventId: eventId,
+      dedupeKey: `deliv:${runId}`, summaryText: text, payload: { title: task.title, markdown, actions: [] },
+    });
+    return text;
+  });
+  if (summaryText === null) return null;
+  sse.broadcast({ type: 'task_updated', taskId, status: 'completed' });
+  sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+  if (!alwaysOn) notify?.(summaryText);
+  return createdAt;
+}
