@@ -192,6 +192,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
    * `POST /bridge/handback`：运行中或线程续接的 Worker 判定人类追问超出当前 Task 范围时，显式附带 `reason` 退回给 Pure Router 重新评估派单（Worker 持有该消息期间 Router 不抢答，仅 `/stop` 例外）。  
 2. **安全凭证传递**：主进程为每次 Run 在 `~/.pegas/tmp/` 生成 0600 权限临时 capability 文件（含一次性随机凭据、socket 路径与 `runId`），通过不含敏感词的环境变量 `PEGAS_RUN_CAP_FILE` 注入子进程，Run 结束立即删除。子进程不持有任何第三方 API Key 或 Git 远程凭证。  
 3. **统一 `ExecutorAdapter` 契约与缺二进制自动降级**：  
+   * `dsh` 成功交付由本轮已提交的助手文本组成，并将终止帧复述的末段去重。流截断时，适配器从该项目的执行器私有目录只读恢复对应会话与本轮文本。终止帧仍负责审批、预算和失败语义。
    * `builtin` 为默认开箱执行器，内置 10 项基础工具：`read_file`、`write_file`、`edit_file`、`list_dir`、`run_shell`、`web_fetch`、`memory_search`、`memory_save`、`schedule_reminder`、`schedule_followup`。  
    * RunManager 启动外部 CLI Adapter 前先执行 `healthCheck()`，若目标二进制缺失自动回退 `builtin`；子进程必须绑定 `child.on('error')` 与完整 stderr/stdout 采集写入审计日志，并在失败卡片提供一键「改用 builtin 重跑」。  
    * **跨执行器通用断点文件（`progress.md`）**：长任务在 `~/.pegas/artifacts/<task-id>/progress.md` 维护结构化进度（已完成项 / 剩余项 / 关键决策 / 阻塞点），确保崩溃恢复或从 `claude_code` 降级到 `builtin` 时无需依赖不透明的 `executorSessionRef` 也能无缝续跑。  

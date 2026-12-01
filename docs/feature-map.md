@@ -33,7 +33,7 @@
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Partial` | 当前仅能在「模型与设置」页切换，对话页输入框缺少快捷入口 | `test/settings-and-messages.test.ts` | 在输入框工具栏增加执行器快捷下拉胶囊 |
-| `EX-06` | 权限策略（Approval Policy）与外部 CLI 审批/人工介入桥接 | `Partial` | 后端支持 `read_only` / `ask` / `workspace_auto` 映射，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）自动升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑；任意执行器输出非权限 `BLOCKED` 自动转 `human_intervention` 挂起等待人工补充说明并续跑；前端输入框快捷预设入口待补 | `test/cli-adapters.test.ts` | 在输入框工具栏增加权限预设胶囊（只读 / 常规审批 / 工作区自动） |
+| `EX-06` | 外部 CLI 交付、权限策略与人工介入桥接 | `Partial` | `dsh-delivery.ts` 保存本轮助手正文，流截断时从同一私有会话恢复。支持 `read_only` / `ask` / `workspace_auto` 映射，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑。非权限 `BLOCKED` 转 `human_intervention` 等待人工补充说明并续跑 | `test/dsh-delivery.test.ts`、`test/cli-adapters.test.ts` | 在输入框工具栏增加权限预设胶囊（只读 / 常规审批 / 工作区自动） |
 | `EX-07` | 临时 Agent Team 黑盒 Run（`/team` + Team Bus MCP） | `Usable` | `server/src/mcp/team-bus-mcp.ts`、Watchdog 已落地 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 增加团队协作进度视图卡片 |
 
 ---

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { ExecutionRequest, ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
 import { applyIsolatedLlmEnv, buildCliTaskPrompt, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
+import { completeDshSummary } from './dsh-delivery.js';
 
 interface StandardProviderSpec {
   providerKey: 'openai' | 'anthropic' | 'google';
@@ -184,6 +185,13 @@ export function parseDshJsonLine(line: string): ExecutorEvent | null {
     const text = extractText(obj.text ?? obj.summary ?? obj.message);
     return text ? { type: 'completed', summary: text } : null;
   }
+  if (type === 'text') {
+    const text = extractText(obj.text);
+    if (!text) return null;
+    return obj.truncated === true
+      ? { type: 'text_delta', text, committed: true, truncated: true }
+      : { type: 'text_delta', text, committed: true };
+  }
   if (type === 'text_delta' || type === 'delta' || type === 'assistant_delta' || type === 'message_delta') {
     const text = extractText(obj.text ?? obj.delta ?? obj.content);
     return text ? { type: 'text_delta', text } : null;
@@ -315,5 +323,6 @@ export function createDshAdapter(binary = 'dsh'): CliSubprocessAdapter {
     },
     parseLine: parseDshJsonLine,
     postProcessEvent: postProcessDshEvent,
+    completeSummary: completeDshSummary,
   });
 }

@@ -27,8 +27,15 @@ export interface CliAdapterProfile {
   buildArgs: (request: ExecutionRequest) => string[];
   parseLine: (line: string) => ExecutorEvent | null;
   postProcessEvent?: (ev: ExecutorEvent, request: ExecutionRequest) => ExecutorEvent;
+  completeSummary?: (summary: string, request: ExecutionRequest, output: CliRunOutput) => Promise<string>;
   prepareRuntime?: (request: ExecutionRequest) => void;
   envAdjust?: (env: NodeJS.ProcessEnv, request?: ExecutionRequest) => void;
+}
+
+export interface CliRunOutput {
+  startedAt: number;
+  sessionRef: string | null;
+  committedText: Array<{ text: string; truncated?: true }>;
 }
 
 const GLOBAL_PROVIDER_ENV_KEYS = [
@@ -131,6 +138,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
   async startRun(request: ExecutionRequest): Promise<ExecutorHandle> {
     this.profile.prepareRuntime?.(request);
     const args = this.profile.buildArgs(request);
+    const startedAt = Date.now();
     const child = spawn(this.profile.binary, args, {
       cwd: request.workingDirectory,
       detached: true,
@@ -153,6 +161,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
     const pgid = child.pid ?? process.pid;
     const parseProfileLine = this.profile.parseLine;
     const postProcessEvent = this.profile.postProcessEvent;
+    const completeSummary = this.profile.completeSummary;
     const binaryName = this.profile.binary;
     const cmdLine = `${binaryName} ${args.join(' ')}`;
 
@@ -165,6 +174,7 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
         const rl = createInterface({ input: child.stdout });
         const activeCalls = new Map<string, { toolName: string; argsPreview: string }>();
         const cleanTextParts: string[] = [];
+        const output: CliRunOutput = { startedAt, sessionRef: null, committedText: [] };
         let sawTerminal = false;
 
         try {
@@ -173,14 +183,22 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
             const rawEv = parseProfileLine(line) ?? parseSafe(line, (l) => (l ? { type: 'text_delta', text: `${l}\n` } : null));
             if (!rawEv) continue;
             const ev = postProcessEvent ? postProcessEvent(rawEv, request) : rawEv;
+            if (ev.type === 'session_bound') output.sessionRef = ev.sessionRef;
             if (ev.type === 'approval_needed') {
               sawTerminal = true;
               yield ev;
               continue;
             }
             if (ev.type === 'text_delta') {
-              cleanTextParts.push(ev.text);
-              yield ev;
+              if (completeSummary && ev.committed) {
+                output.committedText.push(ev);
+                const text = `${ev.text}\n\n`;
+                cleanTextParts.push(text);
+                yield { ...ev, text };
+              } else {
+                cleanTextParts.push(ev.text);
+                yield ev;
+              }
               continue;
             }
             if (ev.type === 'tool_start') {
@@ -200,7 +218,9 @@ export class CliSubprocessAdapter implements ExecutorAdapter {
               continue;
             }
             if (ev.type === 'completed' || ev.type === 'failed') sawTerminal = true;
-            yield ev;
+            yield ev.type === 'completed' && completeSummary
+              ? { ...ev, summary: await completeSummary(ev.summary, request, output) }
+              : ev;
           }
         } catch {
           // Stream closed due to spawn error
