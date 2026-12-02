@@ -240,5 +240,44 @@ describe('deriveLiveSlotState 2-slot progressive lifecycle', () => {
       footerText: '正在运行 sqlite3 -readonly ~/.pegas/pegas.sqlite "SELECT * FROM approvals"',
       toolCount: 1,
     });
+
+    // When a tool is already running without prior narrative, clear "正在思考…" immediately.
+    const toolOnly = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [
+        {
+          kind: 'tool',
+          id: 't2',
+          runId: 'run-1',
+          toolName: 'bash',
+          category: 'terminal',
+          argsPreview: '{"command":"pnpm test"}',
+          status: 'running',
+        },
+      ],
+    });
+    expect(toolOnly).toMatchObject({
+      stage: 'tool_only',
+      placeholder: '',
+      footerKind: 'tool',
+      footerText: '正在运行 bash · {"command":"pnpm test"}',
+    });
+
+    // Hydrated audit progress_note restores narrative after page reload mid-run.
+    const hydrated = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [],
+      hydratedNote: '两个 review subagent 已并行启动，正在复核 P2。',
+    });
+    expect(hydrated).toMatchObject({
+      stage: 'narrating',
+      narrative: '两个 review subagent 已并行启动，正在复核 P2。',
+      footerKind: 'thinking',
+      footerText: '正在思考',
+    });
   });
 });

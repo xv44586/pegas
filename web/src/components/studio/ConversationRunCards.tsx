@@ -17,6 +17,7 @@ interface LiveRunCardProps {
   tools: ToolCallItem[];
   activity?: ActivityEntry[];
   progressEvents?: TimelineEvent[];
+  liveDelta?: string;
   liveness?: TaskLivenessSnapshot;
   replyTo?: FeedReplyRef;
   focused?: boolean;
@@ -32,6 +33,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   tools,
   activity = [],
   progressEvents = [],
+  liveDelta,
   liveness,
   replyTo,
   focused = false,
@@ -74,6 +76,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
       tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}
       activity={started ? activity : []}
       progressEvents={progressEvents}
+      liveDelta={started ? liveDelta : undefined}
       liveness={currentLiveness}
       replyTo={replyTo}
       focused={focused}

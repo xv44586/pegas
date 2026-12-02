@@ -147,6 +147,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         tools={toolsByTask[task.id] ?? []}
         activity={(activityByTask[task.id] ?? []).filter((a) => !task.activeRunId || a.runId === task.activeRunId)}
         progressEvents={progressByTask.get(task.id) ?? []}
+        liveDelta={deltasByTask[task.id]}
         liveness={livenessByTask[task.id]}
         replyTo={replyToByKey.get(itemKey)}
         focused={focusedTaskId === task.id}
