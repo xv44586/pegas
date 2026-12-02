@@ -24,6 +24,7 @@ import type { ProjectRepository } from '../storage/repositories/project-repo.js'
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { handleMcpHubHttp, handleTeamBusHttp } from './mcp-http.js';
 import { tryHandleDeskRoutes } from './routes-desk.js';
+import { tryHandleInboxRoutes } from './routes-inbox.js';
 import { tryHandleWatchdogRoutes } from './routes-watchdog.js';
 import type { SseHub } from './sse-hub.js';
 
@@ -282,6 +283,10 @@ export async function tryHandleV23Routes(
     const items = deps.alwaysOn.listPastMessageDigests(15, taskId);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ items }));
+    return true;
+  }
+
+  if (await tryHandleInboxRoutes(req, res, url, { alwaysOn: deps.alwaysOn, sse: deps.sse, readJson: deps.readJson })) {
     return true;
   }
 

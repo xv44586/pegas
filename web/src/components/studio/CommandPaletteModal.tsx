@@ -10,7 +10,7 @@ export interface CommandPaletteModalProps {
   tasks: Task[];
   onClose: () => void;
   onOpenTask: (task: Task) => void;
-  onNavigate: (view: 'chat' | 'tasks' | 'desk' | 'briefing' | 'knowledge') => void;
+  onNavigate: (view: 'chat' | 'inbox' | 'tasks' | 'desk' | 'knowledge') => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({

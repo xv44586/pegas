@@ -131,7 +131,12 @@ export const OutboxMessageRecordSchema = EnqueueOutboxMessageInputSchema.extend(
   lastError: z.string().nullable(),
   createdAt: IsoDateTimeSchema,
   sentAt: IsoDateTimeSchema.nullable(),
+  readAt: IsoDateTimeSchema.nullable().optional(),
+  archivedAt: IsoDateTimeSchema.nullable().optional(),
 });
+
+export const InboxStateActionSchema = z.enum(['read', 'unread', 'archive', 'unarchive', 'read_all']);
+export type InboxStateAction = z.infer<typeof InboxStateActionSchema>;
 
 export const RunOutcomeSchema = z.discriminatedUnion('kind', [
   z.object({

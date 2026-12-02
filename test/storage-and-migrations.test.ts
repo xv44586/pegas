@@ -20,9 +20,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 008_run_lineage.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 009_outbox_read_state.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(8);
+    expect(tx.currentSchemaVersion()).toBe(9);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -73,6 +73,14 @@ describe('Storage, Migrations & Transactions', () => {
       .get() as { name: string } | undefined;
     expect(runIdx?.name).toBe('idx_runs_task_parent');
 
+    // Verify 009_outbox_read_state.sql columns and index
+    const outboxCols = tx.db.prepare('PRAGMA table_info(outbox_messages)').all() as Array<{ name: string }>;
+    expect(outboxCols.map((c) => c.name)).toEqual(expect.arrayContaining(['read_at', 'archived_at']));
+    const outboxIdx = tx.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_outbox_inbox_feed'")
+      .get() as { name: string } | undefined;
+    expect(outboxIdx?.name).toBe('idx_outbox_inbox_feed');
+
     const now = new Date().toISOString();
     tx.run(() => {
       tx.db
@@ -90,7 +98,7 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(8);
+    expect(tx2.currentSchemaVersion()).toBe(9);
     tx2.close();
   });
 

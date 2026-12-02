@@ -1,8 +1,10 @@
 import type {
   BudgetDecision,
   DecisionContext,
+  InboxStateAction,
   MemoryItem,
   ObserveAuditLog,
+  OutboxMessageRecord,
   Project,
   RoleProfileSummaryV25,
   Run,
@@ -94,6 +96,7 @@ export interface PendingApprovalItem {
   summary: string;
   payloadPreview: string;
   decisionContext?: DecisionContext;
+  createdAt?: string;
 }
 
 export interface DailyBriefingPayload {
@@ -306,6 +309,12 @@ export const pegasApi = {
   resolveProfileDefault: (id: string, action: 'keep_user' | 'adopt_default') =>
     apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}/resolve-default`, { method: 'POST', body: JSON.stringify({ action }) }),
   getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
+  getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
+  updateInboxState: (action: InboxStateAction, ids: string[] = []) =>
+    apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', {
+      method: 'POST',
+      body: JSON.stringify({ action, ids }),
+    }),
   listObserveLogs: (sourceKind?: 'schedule' | 'desk' | 'webhook') =>
     apiFetch<{ logs: ObserveAuditLog[] }>(sourceKind ? `/v1/ops/observe-logs?sourceKind=${encodeURIComponent(sourceKind)}` : '/v1/ops/observe-logs'),
   handbackTask: (id: string, message: string, reason: string) =>
