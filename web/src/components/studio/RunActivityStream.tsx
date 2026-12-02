@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Wrench, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { ChevronRight, Wrench, BookOpen, Pencil, Terminal, Search, Loader2 } from 'lucide-react';
 import { pegasApi } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
 import {
@@ -7,62 +7,80 @@ import {
   formatDurationChinese,
   groupActivityEntries,
   type ActivityEntry,
+  type ActivityToolEntry,
   type ToolBatchSegment,
 } from './run-activity-grouping.js';
+import { ToolDetailCard } from './ToolDetailCards.js';
 
-const ToolBatchRow: React.FC<{ batch: ToolBatchSegment; defaultOpen?: boolean }> = ({ batch, defaultOpen = false }) => {
-  const [open, setOpen] = useState(defaultOpen);
+function CategoryIcon({ category, running }: { category: ActivityToolEntry['category']; running?: boolean }) {
+  if (running) return <Loader2 size={13} strokeWidth={1.8} className="animate-spin shrink-0" style={{ color: 'var(--brand)' }} />;
+  if (category === 'edit') return <Pencil size={13} strokeWidth={1.6} className="shrink-0" />;
+  if (category === 'read') return <BookOpen size={13} strokeWidth={1.6} className="shrink-0" />;
+  if (category === 'terminal' || category === 'test' || category === 'git') return <Terminal size={13} strokeWidth={1.6} className="shrink-0" />;
+  if (category === 'recall') return <Search size={13} strokeWidth={1.6} className="shrink-0" />;
+  return <Wrench size={13} strokeWidth={1.6} className="shrink-0" />;
+}
+
+function compactToolLabel(tool: ActivityToolEntry): string {
+  if (tool.category === 'terminal' || tool.category === 'test' || tool.category === 'git') {
+    return tool.argsPreview || tool.toolName;
+  }
+  if (/search|web_fetch/i.test(tool.toolName)) {
+    return `已搜索网页：${tool.argsPreview || tool.toolName}`;
+  }
+  return tool.argsPreview ? `${tool.toolName} · ${tool.argsPreview}` : tool.toolName;
+}
+
+const ToolBatchRow: React.FC<{ batch: ToolBatchSegment }> = ({ batch }) => {
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const runningTool = batch.tools.find((t) => t.status === 'running');
+  const primaryCategory = batch.tools[0]?.category ?? 'terminal';
+
+  const toggleTool = (id: string) => setOpenTools((prev) => ({ ...prev, [id]: !prev[id] }));
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1">
+      {/* Level 1: Compact tool batch line (hover darkens + reveals >) */}
       <button
         type="button"
-        onClick={() => setOpen((p) => !p)}
-        className="w-full flex items-center gap-2 text-left py-1 t-sm hover:opacity-90 tr-fast"
-        style={{ color: batch.hasError ? 'var(--err)' : 'var(--ink-3)' }}
+        onClick={() => setBatchOpen((v) => !v)}
+        data-open={String(batchOpen)}
+        className="disclosure-row inline-flex items-center gap-2 text-left t-sm py-0.5 max-w-full"
       >
-        {batch.hasRunning ? (
-          <Loader2 size={13} strokeWidth={1.8} className="animate-spin shrink-0" style={{ color: 'var(--brand)' }} />
-        ) : (
-          <Wrench size={13} strokeWidth={1.6} className="shrink-0" />
-        )}
+        <CategoryIcon category={primaryCategory} running={batch.hasRunning} />
         <span className="truncate">
-          {runningTool ? `正在执行 ${runningTool.toolName} · ${batch.summary}` : batch.summary}
+          {runningTool ? `正在执行 · ${batch.summary}` : batch.summary}
         </span>
-        <span className="shrink-0 ml-auto inline-flex items-center gap-1 t-num">
-          <span>{batch.tools.length}</span>
-          {open ? <ChevronDown size={13} strokeWidth={1.6} /> : <ChevronRight size={13} strokeWidth={1.6} />}
+        <span className="disclosure-chevron inline-flex items-center shrink-0">
+          <ChevronRight size={14} strokeWidth={1.7} />
         </span>
       </button>
 
-      {open && (
-        <div className="ml-4 pl-3 border-l space-y-2" style={{ borderColor: 'var(--border)' }}>
-          {batch.tools.map((tool) => (
-            <div key={tool.id} className="rounded-[10px] px-3 py-2 space-y-1" style={{ background: 'var(--bg-canvas)' }}>
-              <div className="flex items-center gap-2 t-sm">
-                {tool.status === 'running' ? (
-                  <Loader2 size={12} strokeWidth={1.8} className="animate-spin shrink-0" style={{ color: 'var(--brand)' }} />
-                ) : tool.status === 'error' ? (
-                  <AlertCircle size={12} strokeWidth={1.8} className="shrink-0" style={{ color: 'var(--err)' }} />
-                ) : (
-                  <CheckCircle2 size={12} strokeWidth={1.8} className="shrink-0" style={{ color: 'var(--ok)' }} />
-                )}
-                <span className="t-mono font-medium shrink-0" style={{ color: 'var(--ink)' }}>{tool.toolName}</span>
-                {tool.argsPreview && (
-                  <span className="t-mono truncate" style={{ color: 'var(--ink-3)' }}>{tool.argsPreview}</span>
-                )}
-                {tool.resultSummary && (
-                  <span className="ml-auto shrink-0 t-sm" style={{ color: 'var(--ink-3)' }}>{tool.resultSummary}</span>
-                )}
+      {/* Level 2: Indented 1px vertical guide line + compact single tool rows */}
+      {batchOpen && (
+        <div className="ml-1.5 pl-4 border-l space-y-1 pt-0.5" style={{ borderColor: 'var(--border)' }}>
+          {batch.tools.map((tool) => {
+            const isOpen = !!openTools[tool.id];
+            return (
+              <div key={tool.id}>
+                <button
+                  type="button"
+                  onClick={() => toggleTool(tool.id)}
+                  data-open={String(isOpen)}
+                  className="disclosure-row w-full flex items-center gap-2 text-left t-sm py-0.5"
+                >
+                  <CategoryIcon category={tool.category} running={tool.status === 'running'} />
+                  <span className="truncate">{compactToolLabel(tool)}</span>
+                  <span className="disclosure-chevron inline-flex items-center shrink-0 ml-1">
+                    <ChevronRight size={13} strokeWidth={1.7} />
+                  </span>
+                </button>
+                {/* Level 3: Tool-specific detail card */}
+                {isOpen && <ToolDetailCard tool={tool} />}
               </div>
-              {tool.outputPreview && (
-                <pre className="t-mono t-sm whitespace-pre-wrap break-words max-h-32 overflow-y-auto clean-scroll pt-1" style={{ color: 'var(--ink-2)' }}>
-                  {tool.outputPreview}
-                </pre>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -74,7 +92,7 @@ export const LiveActivityStream: React.FC<{ entries: ActivityEntry[] }> = ({ ent
   if (segments.length === 0) return null;
 
   return (
-    <div className="space-y-2.5 pt-1">
+    <div className="space-y-2.5">
       {segments.map((seg) =>
         seg.kind === 'tool_batch' ? (
           <ToolBatchRow key={seg.id} batch={seg} />
@@ -108,11 +126,7 @@ export const CompletedActivityDisclosure: React.FC<CompletedActivityDisclosurePr
   const hasNotes = progressNotes.length > 0;
   if (!durationLabel && !hasTools && !hasNotes) return null;
 
-  const headerParts = [
-    durationLabel,
-    hasTools ? `${toolCount} 次工具调用` : null,
-    !hasTools && hasNotes ? '过程汇报' : null,
-  ].filter(Boolean).join(' · ');
+  const triggerLabel = durationLabel ?? (hasTools ? `共 ${toolCount} 次工具调用` : '查看过程');
 
   const toggle = async () => {
     const next = !open;
@@ -136,19 +150,23 @@ export const CompletedActivityDisclosure: React.FC<CompletedActivityDisclosurePr
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
+      {/* Level 0: Subtle gray elapsed time; hover darkens + reveals > */}
       <button
         type="button"
         onClick={() => void toggle()}
-        className="inline-flex items-center gap-1.5 t-sm hover:opacity-90 tr-fast"
-        style={{ color: 'var(--ink-3)' }}
+        data-open={String(open)}
+        className="disclosure-row inline-flex items-center gap-1.5 t-sm py-0.5"
       >
-        <span>{headerParts}</span>
-        {open ? <ChevronDown size={14} strokeWidth={1.6} /> : <ChevronRight size={14} strokeWidth={1.6} />}
+        <span>{triggerLabel}</span>
+        <span className="disclosure-chevron inline-flex items-center shrink-0">
+          <ChevronRight size={14} strokeWidth={1.7} />
+        </span>
       </button>
 
+      {/* Level 1..3: Expanded interleaved stream (no heavy outer box) */}
       {open && (
-        <div className="rounded-[12px] border px-3.5 py-2.5 space-y-2" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
+        <div className="pb-1">
           {loading ? (
             <div className="inline-flex items-center gap-2 t-sm" style={{ color: 'var(--ink-3)' }}>
               <Loader2 size={13} strokeWidth={1.8} className="animate-spin" />

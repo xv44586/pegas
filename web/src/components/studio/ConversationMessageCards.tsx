@@ -138,21 +138,22 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   const evMeta = (ev.metadata ?? {}) as { durationMs?: number | null; toolCount?: number | null };
 
   return (
-    <article className="studio-card p-5 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <article className="pl-3.5 border-l-2 space-y-2.5 py-0.5" style={{ borderColor: isBlocked ? 'var(--warn)' : 'var(--ok)' }}>
+      {/* Compact task identity header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isBlocked ? 'var(--warn)' : 'var(--ok)' }} />
-          <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: isBlocked ? 'var(--warn)' : 'var(--ok)' }} />
+          <span className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>
             {task ? task.title : '任务交付完成'}
           </span>
           {deliveries.length > 1 && (
-            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-sm t-num shrink-0" style={{ color: 'var(--ink-2)' }}>
+            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full studio-well t-sm t-num shrink-0" style={{ color: 'var(--ink-2)' }}>
               <button type="button" onClick={() => setIdxOffset(Math.max(0, activeIdx - 1))} disabled={activeIdx === 0} aria-label="查看上一轮结果">
-                <ChevronLeft size={13} strokeWidth={1.6} />
+                <ChevronLeft size={12} strokeWidth={1.6} />
               </button>
               <span>第 {activeIdx + 1}/{deliveries.length} 轮</span>
               <button type="button" onClick={() => setIdxOffset(Math.min(deliveries.length - 1, activeIdx + 1))} disabled={activeIdx === deliveries.length - 1} aria-label="查看下一轮结果">
-                <ChevronRight size={13} strokeWidth={1.6} />
+                <ChevronRight size={12} strokeWidth={1.6} />
               </button>
             </div>
           )}
@@ -162,24 +163,25 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {task && (
-            <>
-              <button
-                type="button"
-                onClick={() => void pegasApi.reopenTask(task.id, undefined, undefined, undefined, { mode: 'retry_sibling', baseRunId: ev.runId ?? undefined }).then(onRefresh)}
-                className="px-3 py-1 btn-sec t-sm inline-flex items-center gap-1"
-              >
-                <RotateCcw size={13} strokeWidth={1.6} />
-                <span>重跑</span>
-              </button>
-              <button type="button" onClick={() => onOpenTask(task)} className="px-3.5 py-1 btn-ink t-sm font-medium">
-                完整档案
-              </button>
-            </>
-          )}
-        </div>
+        {task && (
+          <div className="flex items-center gap-2.5 shrink-0 t-sm" style={{ color: 'var(--ink-3)' }}>
+            <button
+              type="button"
+              onClick={() => void pegasApi.reopenTask(task.id, undefined, undefined, undefined, { mode: 'retry_sibling', baseRunId: ev.runId ?? undefined }).then(onRefresh)}
+              className="inline-flex items-center gap-1 hover:underline"
+              style={{ color: 'var(--ink-2)' }}
+            >
+              <RotateCcw size={12} strokeWidth={1.6} />
+              <span>重跑</span>
+            </button>
+            <button type="button" onClick={() => onOpenTask(task)} className="hover:underline" style={{ color: 'var(--ink-2)' }}>
+              完整档案
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Level 0: Subtle elapsed time disclosure -> expands L1..L3 */}
       <CompletedActivityDisclosure
         key={ev.runId ?? ev.id}
         taskId={ev.taskId}
@@ -188,7 +190,9 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
         toolCount={evMeta.toolCount}
         progressNotes={roundProgress.map((p) => p.content)}
       />
-      <div className={!expanded && long ? 'max-h-36 overflow-hidden relative' : ''}>
+
+      {/* Clean final delivery content */}
+      <div className={!expanded && long ? 'max-h-60 overflow-hidden relative' : ''}>
         <MarkdownView text={ev.content} />
       </div>
       {long && (
@@ -196,7 +200,7 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
           {expanded ? '收起全文' : '展开全部交付说明'}
         </button>
       )}
-      <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+      <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
         <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
       </div>
     </article>
