@@ -30,7 +30,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EX-01` | `~/.pegas/executors/<id>/` 按项目私有态隔离 | `Hardened` | `dsh`（`DSH_HOME`）与 `pi`（`--agent-dir` / `--session-dir`）与宿主全局目录完全隔离，且按项目进一步隔离到 `~/.pegas/executors/<id>/project-<projectId>`（无归属任务落入 `standalone`） | `test/cli-adapters.test.ts`、`test/architecture-guard.test.ts` | 设置页显示各执行器/项目私有目录路径与一键清理缓存 |
-| `EX-02` | 标准协议模型透传（直连 & Magpie 网关同构） | `Usable` | 统一映射标准 `openai` / `anthropic` / `google` 与标准环境变量 | `test/cli-adapters.test.ts`、`test/llm-multi-protocol.test.ts` | 补齐 `codex` / `claude_code` 适配实测 |
+| `EX-02` | 标准协议模型透传（直连 & Magpie 网关同构）与多 CLI 流式解析 | `Usable` | 统一映射标准 `openai` / `anthropic` / `google` 与标准环境变量，`dsh`、`pi`、`claude_code`（`stream-json`）与 `codex`（`exec --json`）均已实现结构化 JSONL 流式事件解析与隔离环境变量注入 | `test/cli-adapters.test.ts`、`test/llm-multi-protocol.test.ts` | 后续在装有真实 `claude` / `codex` CLI 的环境补充实机回归 |
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Partial` | 当前仅能在「模型与设置」页切换，对话页输入框缺少快捷入口 | `test/settings-and-messages.test.ts` | 在输入框工具栏增加执行器快捷下拉胶囊 |
