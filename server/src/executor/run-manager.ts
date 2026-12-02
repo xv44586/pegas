@@ -12,6 +12,7 @@ import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { readProgressCheckpoint, writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
+import { RunTelemetryTracker } from '../domain/turn-checks.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
@@ -305,6 +306,7 @@ export class RunManager {
     const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
     const openCalls = new Map<string, { toolName: string; argsPreview: string }>();
     const completedSteps: string[] = [];
+    const telemetry = new RunTelemetryTracker();
     let runUsd = 0;
     const parkBudget = () => parkWorkerAtToolBudget(
       { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir, alwaysOn: this.alwaysOn }, task, runId, budget,
@@ -390,6 +392,7 @@ export class RunManager {
         } else if (ev.type === 'tool_end') {
           const started = callArgs.get(ev.callId);
           openCalls.delete(ev.callId);
+          telemetry.recordToolResult(ev.ok);
           if (ev.ok) budget.recordObservation(started?.toolName ?? 'tool', ev.outputPreview);
           this.watchdog?.recordRunActivity(task.id, {
             runId,
@@ -432,6 +435,7 @@ export class RunManager {
           });
         } else if (ev.type === 'usage') {
           runUsd += ev.estimatedCostUsd ?? 0;
+          telemetry.recordUsage(ev);
           this.ops.recordUsage({
             source: 'executor',
             projectId: task.projectId,
@@ -455,9 +459,13 @@ export class RunManager {
             return;
           }
           persistRunGitDiffArtifacts({ baseline: gitBaseline, workDir, artifactsDir: this.config.artifactsDir, taskId: task.id, runId, insertArtifact: (a) => this.tasks.insertArtifact(a) });
+          const { turnChecks, usageReceipt } = telemetry.finalize({ executorId: task.executorId, summary: ev.summary, toolSteps: budget.steps, budgetLimit: budget.limit });
+          if (turnChecks.status !== 'pass') {
+            this.ops.appendAudit({ taskId: task.id, runId, entryType: 'turn_checks', summary: `Turn checks ${turnChecks.status}: ${turnChecks.checks.map((c) => c.code).join(', ')}`, detail: { turnChecks } });
+          }
           const nowIso = publishWorkerDelivery(
             { tasks: this.tasks, ops: this.ops, sse: this.sse, alwaysOn: this.alwaysOn, notify: (text) => this.onNotify?.('delivery', text) },
-            { taskId: task.id, runId, markdown: ev.summary },
+            { taskId: task.id, runId, markdown: ev.summary, turnChecks, usageReceipt },
           );
           if (!nowIso) continue;
           writeProgressCheckpoint(this.config.artifactsDir, {
