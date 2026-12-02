@@ -1,42 +1,27 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  ArrowRight,
-  BookOpen,
-  CheckSquare,
-  MessageSquare,
-  Moon,
-  PanelLeft,
-  RefreshCw,
-  Search,
-  Settings,
-  Sun,
-} from 'lucide-react';
-import type { Project, Task, TimelineEvent } from '@pegas/contracts';
-import {
-  pegasApi,
-  type ApprovalPolicy,
-  type ExecutorHealthItem,
-  type PendingApprovalItem,
-} from './api/client.js';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, BookOpen, CheckSquare, Inbox, MessageSquare, Moon, PanelLeft, RefreshCw, Search, Settings, Sun } from 'lucide-react';
+import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/contracts';
+import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from './api/client.js';
 import { usePegasSse } from './api/useSse.js';
 import { DeskPage } from './components/DeskPage.js';
 import { CommandPaletteModal } from './components/studio/CommandPaletteModal.js';
 import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
+import { buildInboxModel } from './components/studio/inbox-model.js';
 import { PreferencesModal, type PrefSection } from './components/studio/PreferencesModal.js';
 import { TaskArchiveModal } from './components/studio/TaskArchiveModal.js';
 import { useTheme } from './hooks/useTheme.js';
-import { BriefingPage } from './pages/BriefingPage.js';
 import { ConversationPage } from './pages/ConversationPage.js';
+import { InboxPage } from './pages/InboxPage.js';
 import { KnowledgePage } from './pages/KnowledgePage.js';
 import { TasksPage } from './pages/TasksPage.js';
 
-type CoreView = 'chat' | 'tasks' | 'desk' | 'briefing' | 'knowledge';
+type CoreView = 'chat' | 'inbox' | 'tasks' | 'desk' | 'knowledge';
 
 const VIEW_LABELS: Record<CoreView, string> = {
   chat: '对话',
+  inbox: '收件箱',
   tasks: '任务',
   desk: '书桌',
-  briefing: '简报',
   knowledge: '记忆与项目',
 };
 
@@ -49,6 +34,7 @@ export const App: React.FC = () => {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
+  const [outboxItems, setOutboxItems] = useState<OutboxMessageRecord[]>([]);
   const [deskCount, setDeskCount] = useState(0);
   const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
@@ -62,11 +48,16 @@ export const App: React.FC = () => {
 
   const theme = useTheme();
 
+  const refreshInbox = useCallback(() => {
+    pegasApi.getInbox().then((r) => setOutboxItems(r.items ?? [])).catch(() => undefined);
+  }, []);
+
   const refresh = useCallback(() => {
     pegasApi.listProjects().then((r) => setProjects(r.projects)).catch(() => undefined);
     pegasApi.listTasks().then((r) => setTasks(r.tasks)).catch(() => undefined);
     pegasApi.listTimeline().then((r) => setTimeline(r.events)).catch(() => undefined);
     pegasApi.listApprovals().then((r) => setApprovals(r.approvals)).catch(() => undefined);
+    refreshInbox();
     pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
     pegasApi.getSettings().then((r) => {
@@ -128,6 +119,11 @@ export const App: React.FC = () => {
     (t) => t.status === 'running' || t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying',
   ).length;
 
+  const inboxSummary = useMemo(
+    () => buildInboxModel({ approvals, tasks, livenessByTask: sse.livenessByTask, outboxItems }),
+    [approvals, tasks, sse.livenessByTask, outboxItems],
+  );
+
   const selectView = (next: CoreView) => {
     setView(next);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -181,11 +177,12 @@ export const App: React.FC = () => {
           <nav className="flex-1 overflow-y-auto clean-scroll px-2.5 pt-1 space-y-0.5" aria-label="主导航">
             {([
               ['chat', '对话', MessageSquare, 0],
+              ['inbox', '收件箱', Inbox, inboxSummary.badgeCount],
               ['tasks', '任务', CheckSquare, pendingTaskCount],
               ['desk', '书桌', RefreshCw, deskCount],
-              ['briefing', '简报', Sun, 0],
             ] as const).map(([id, label, Icon, count]) => {
               const active = view === id;
+              const isWarnBadge = (id === 'inbox' && inboxSummary.actionCount > 0) || (id === 'tasks' && approvals.length > 0);
               return (
                 <button
                   key={id}
@@ -205,7 +202,7 @@ export const App: React.FC = () => {
                   {count > 0 && (
                     <span
                       className="t-sm t-num font-semibold"
-                      style={{ color: id === 'tasks' && approvals.length > 0 ? 'var(--warn)' : 'var(--ink-3)' }}
+                      style={{ color: isWarnBadge ? 'var(--warn)' : id === 'inbox' ? 'var(--brand)' : 'var(--ink-3)' }}
                     >
                       {count}
                     </span>
@@ -285,6 +282,7 @@ export const App: React.FC = () => {
             tasks={tasks}
             approvals={approvals}
             livenessByTask={sse.livenessByTask}
+            unreadInboxCount={inboxSummary.unreadCount}
             yesterdaySpendUsd={yesterdaySpendUsd}
             connected={sse.connected}
             onOpenTask={setOpenTask}
@@ -292,6 +290,7 @@ export const App: React.FC = () => {
               selectView('chat');
               requestAnimationFrame(() => document.getElementById(approvalId)?.focus());
             }}
+            onOpenInbox={() => selectView('inbox')}
             onRefresh={refresh}
           />
 
@@ -328,6 +327,17 @@ export const App: React.FC = () => {
               onRefresh={refresh}
             />
           </div>
+          {view === 'inbox' && (
+            <InboxPage
+              approvals={approvals}
+              tasks={tasks}
+              livenessByTask={sse.livenessByTask}
+              outboxItems={outboxItems}
+              onOpenTask={setOpenTask}
+              onRefresh={refresh}
+              onRefreshInbox={refreshInbox}
+            />
+          )}
           {view === 'tasks' && (
             <TasksPage
               tasks={tasks}
@@ -338,7 +348,6 @@ export const App: React.FC = () => {
             />
           )}
           {view === 'desk' && <DeskPage onPromoted={() => { refresh(); setView('chat'); }} />}
-          {view === 'briefing' && <BriefingPage tasks={tasks} onOpenTask={setOpenTask} />}
           {view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
         </main>
       </div>

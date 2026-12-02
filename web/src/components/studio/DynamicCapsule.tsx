@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw } from 'lucide-react';
+import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, Inbox, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
@@ -8,10 +8,12 @@ export interface DynamicCapsuleProps {
   tasks: Task[];
   approvals: PendingApprovalItem[];
   livenessByTask: Record<string, TaskLivenessSnapshot>;
+  unreadInboxCount?: number;
   yesterdaySpendUsd: number | null;
   connected: boolean;
   onOpenTask: (task: Task) => void;
   onOpenBudget: (approvalId: string) => void;
+  onOpenInbox?: () => void;
   onRefresh: () => void;
 }
 
@@ -19,10 +21,12 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   tasks,
   approvals,
   livenessByTask,
+  unreadInboxCount = 0,
   yesterdaySpendUsd,
   connected,
   onOpenTask,
   onOpenBudget,
+  onOpenInbox,
   onRefresh,
 }) => {
   const [open, setOpen] = useState(false);
@@ -254,6 +258,26 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               })
             )}
           </div>
+
+          {onOpenInbox && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenInbox();
+              }}
+              className="w-full px-3.5 py-2 rounded-[12px] btn-sec t-sm font-medium flex items-center justify-between gap-2"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Inbox size={14} strokeWidth={1.7} style={{ color: 'var(--brand)' }} />
+                <span>进入收件箱查看全部通知与历史</span>
+              </span>
+              <span className="inline-flex items-center gap-1 t-num" style={{ color: 'var(--ink-3)' }}>
+                {unreadInboxCount > 0 ? `${unreadInboxCount} 未读` : ''}
+                <ArrowRight size={13} strokeWidth={1.7} />
+              </span>
+            </button>
+          )}
         </div>
       )}
     </div>

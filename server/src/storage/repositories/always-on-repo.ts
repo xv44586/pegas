@@ -180,17 +180,8 @@ export class AlwaysOnRepository {
     });
   }
 
-  listPendingOutbox(limit = 20): OutboxMessageRecord[] {
-    const nowIso = new Date().toISOString();
-    const rows = this.tx.db
-      .prepare(
-        `SELECT * FROM outbox_messages
-         WHERE status IN ('pending', 'deferred_dnd', 'failed') AND deliver_after <= ?
-         ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at ASC
-         LIMIT ?`,
-      )
-      .all(nowIso, limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+  #mapOutboxRow(r: Record<string, unknown>): OutboxMessageRecord {
+    return {
       id: String(r.id),
       targetChannel: String(r.target_channel) as OutboxMessageRecord['targetChannel'],
       priority: String(r.priority) as OutboxMessageRecord['priority'],
@@ -210,7 +201,22 @@ export class AlwaysOnRepository {
       lastError: r.last_error ? String(r.last_error) : null,
       createdAt: String(r.created_at),
       sentAt: r.sent_at ? String(r.sent_at) : null,
-    }));
+      readAt: r.read_at ? String(r.read_at) : null,
+      archivedAt: r.archived_at ? String(r.archived_at) : null,
+    };
+  }
+
+  listPendingOutbox(limit = 20): OutboxMessageRecord[] {
+    const nowIso = new Date().toISOString();
+    const rows = this.tx.db
+      .prepare(
+        `SELECT * FROM outbox_messages
+         WHERE status IN ('pending', 'deferred_dnd', 'failed') AND deliver_after <= ?
+         ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at ASC
+         LIMIT ?`,
+      )
+      .all(nowIso, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.#mapOutboxRow(r));
   }
 
   listAllQueuedOutbox(limit = 50): OutboxMessageRecord[] {
@@ -222,27 +228,80 @@ export class AlwaysOnRepository {
          LIMIT ?`,
       )
       .all(limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      targetChannel: String(r.target_channel) as OutboxMessageRecord['targetChannel'],
-      priority: String(r.priority) as OutboxMessageRecord['priority'],
-      kind: String(r.kind) as OutboxMessageRecord['kind'],
-      taskId: r.task_id ? String(r.task_id) : null,
-      runId: r.run_id ? String(r.run_id) : null,
-      timelineEventId: r.timeline_event_id ? String(r.timeline_event_id) : null,
-      dedupeKey: r.dedupe_key ? String(r.dedupe_key) : null,
-      summaryText: String(r.summary_text),
-      payload: JSON.parse(String(r.payload_json)) as OutboxMessageRecord['payload'],
-      status: String(r.status) as OutboxMessageRecord['status'],
-      suppressReason: r.suppress_reason ? (String(r.suppress_reason) as OutboxMessageRecord['suppressReason']) : null,
-      deliverAfter: String(r.deliver_after),
-      attemptCount: Number(r.attempt_count ?? 0),
-      maxAttempts: Number(r.max_attempts ?? 5),
-      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
-      lastError: r.last_error ? String(r.last_error) : null,
-      createdAt: String(r.created_at),
-      sentAt: r.sent_at ? String(r.sent_at) : null,
-    }));
+    return rows.map((r) => this.#mapOutboxRow(r));
+  }
+
+  listInboxOutbox(limit = 150): OutboxMessageRecord[] {
+    const rows = this.tx.db
+      .prepare(
+        `SELECT * FROM outbox_messages
+         WHERE status != 'suppressed'
+         ORDER BY (archived_at IS NULL AND read_at IS NULL) DESC, created_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.#mapOutboxRow(r));
+  }
+
+  countUnreadOutbox(): number {
+    const row = this.tx.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM outbox_messages
+         WHERE status != 'suppressed' AND read_at IS NULL AND archived_at IS NULL`,
+      )
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  updateOutboxReadState(
+    action: 'read' | 'unread' | 'archive' | 'unarchive' | 'read_all',
+    ids: string[] = [],
+  ): number {
+    const nowIso = new Date().toISOString();
+    return this.tx.run(() => {
+      if (action === 'read_all') {
+        const info = this.tx.db
+          .prepare(
+            `UPDATE outbox_messages SET read_at = ?
+             WHERE status != 'suppressed' AND read_at IS NULL AND archived_at IS NULL`,
+          )
+          .run(nowIso);
+        return Number(info.changes);
+      }
+      const cleanIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+      if (cleanIds.length === 0) return 0;
+
+      let totalChanges = 0;
+      if (action === 'read') {
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET read_at = ? WHERE id = ? AND read_at IS NULL`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(nowIso, id).changes);
+        return totalChanges;
+      }
+      if (action === 'unread') {
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET read_at = NULL, archived_at = NULL
+           WHERE id = ? AND (read_at IS NOT NULL OR archived_at IS NOT NULL)`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(id).changes);
+        return totalChanges;
+      }
+      if (action === 'archive') {
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET archived_at = ?, read_at = COALESCE(read_at, ?)
+           WHERE id = ? AND archived_at IS NULL`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(nowIso, nowIso, id).changes);
+        return totalChanges;
+      }
+      const stmt = this.tx.db.prepare(
+        `UPDATE outbox_messages SET archived_at = NULL, read_at = NULL
+         WHERE id = ? AND (archived_at IS NOT NULL OR read_at IS NOT NULL)`,
+      );
+      for (const id of cleanIds) totalChanges += Number(stmt.run(id).changes);
+      return totalChanges;
+    });
   }
 
   markOutboxSent(id: string, externalMessageId: string | null = null): void {
