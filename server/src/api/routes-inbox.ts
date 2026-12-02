@@ -35,8 +35,13 @@ export async function tryHandleInboxRoutes(
       res.end(JSON.stringify({ error: 'Valid action (read|unread|archive|unarchive|read_all) is required.' }));
       return true;
     }
-    const ids = Array.isArray(body?.ids) ? body.ids.filter((v): v is string => typeof v === 'string') : [];
-    const updated = deps.alwaysOn.updateOutboxReadState(parsedAction.data, ids);
+    const rawIds = Array.isArray(body?.ids) ? body.ids.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : [];
+    if (parsedAction.data !== 'read_all' && rawIds.length > 500) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'ids cannot exceed 500 items per request.' }));
+      return true;
+    }
+    const updated = deps.alwaysOn.updateOutboxReadState(parsedAction.data, rawIds);
     const unreadCount = deps.alwaysOn.countUnreadOutbox();
     if (updated > 0) {
       deps.sse?.broadcast({ type: 'timeline_updated', eventId: `inbox:${Date.now()}`, taskId: null });

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -15,6 +15,8 @@ import { InboxDetailPane } from '../components/studio/InboxDetailPane.js';
 import {
   buildInboxModel,
   filterInboxThreads,
+  formatInboxTime,
+  INBOX_KIND_FILTERS,
   outboxKindLabel,
   type InboxActionEntry,
   type InboxKindFilter,
@@ -31,29 +33,7 @@ export interface InboxPageProps {
   initialTab?: InboxTab;
   onOpenTask: (task: Task) => void;
   onRefresh: () => void;
-}
-
-const KIND_FILTERS: Array<{ id: InboxKindFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'alert', label: '告警与巡检' },
-  { id: 'delivery', label: '任务交付' },
-  { id: 'approval', label: '审批与澄清' },
-  { id: 'briefing', label: '每日简报' },
-];
-
-function formatShortTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const d = new Date(ts);
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  onRefreshInbox?: () => void;
 }
 
 export const InboxPage: React.FC<InboxPageProps> = ({
@@ -64,6 +44,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   initialTab,
   onOpenTask,
   onRefresh,
+  onRefreshInbox,
 }) => {
   const model = useMemo(
     () => buildInboxModel({ approvals, tasks, livenessByTask, outboxItems }),
@@ -74,10 +55,30 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     if (initialTab) return initialTab;
     return model.actionCount > 0 ? 'action' : model.unreadCount > 0 ? 'unread' : 'action';
   });
+  const userSwitchedTabRef = useRef(Boolean(initialTab));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [sessionReadIds, setSessionReadIds] = useState<Set<string>>(() => new Set());
   const [kindFilter, setKindFilter] = useState<InboxKindFilter>('all');
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Auto-switch from empty 'action' to 'unread' once async inbox data arrives (unless user switched manually).
+  useEffect(() => {
+    if (!userSwitchedTabRef.current && tab === 'action' && model.actionCount === 0 && model.unreadCount > 0) {
+      setTab('unread');
+    }
+  }, [tab, model.actionCount, model.unreadCount]);
+
+  // Keep threads just marked read during this unread-tab session visible so the detail pane never jumps away.
+  const visibleUnreadThreads = useMemo(() => {
+    if (sessionReadIds.size === 0) return model.unreadThreads;
+    const pinned = model.archiveThreads.filter((t) => sessionReadIds.has(t.id) && !t.isArchived);
+    if (pinned.length === 0) return model.unreadThreads;
+    const seen = new Set(model.unreadThreads.map((t) => t.id));
+    return [...model.unreadThreads, ...pinned.filter((t) => !seen.has(t.id))].sort((a, b) => b.at.localeCompare(a.at));
+  }, [model.unreadThreads, model.archiveThreads, sessionReadIds]);
 
   const filteredArchive = useMemo(
     () => filterInboxThreads(model.archiveThreads, kindFilter, query),
@@ -85,17 +86,31 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   );
 
   const currentList: Array<InboxActionEntry | InboxOutboxThread> =
-    tab === 'action' ? model.actionItems : tab === 'unread' ? model.unreadThreads : tab === 'archive' ? filteredArchive : [];
+    tab === 'action' ? model.actionItems : tab === 'unread' ? visibleUnreadThreads : tab === 'archive' ? filteredArchive : [];
 
-  const activeItem =
-    currentList.find((item) => item.id === selectedId) ?? currentList[0] ?? null;
+  const activeItem = currentList.find((item) => item.id === selectedId) ?? currentList[0] ?? null;
+  const refreshInboxOnly = onRefreshInbox ?? onRefresh;
+
+  const switchTab = (next: InboxTab) => {
+    userSwitchedTabRef.current = true;
+    setTab(next);
+    setSelectedId(null);
+    setMobileDetailOpen(false);
+    setSessionReadIds(new Set());
+    setActionError(null);
+  };
 
   const handleSelectThread = async (thread: InboxOutboxThread) => {
     setSelectedId(thread.id);
+    setMobileDetailOpen(true);
+    setActionError(null);
     if (thread.unreadIds.length > 0) {
+      if (tab === 'unread') {
+        setSessionReadIds((prev) => new Set(prev).add(thread.id));
+      }
       try {
         await pegasApi.updateInboxState('read', thread.unreadIds);
-        onRefresh();
+        refreshInboxOnly();
       } catch {
         // Ignore transient read-sync errors
       }
@@ -105,9 +120,20 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const handleThreadAction = async (action: 'read' | 'unread' | 'archive' | 'unarchive', ids: string[]) => {
     if (busy || ids.length === 0) return;
     setBusy(true);
+    setActionError(null);
     try {
       await pegasApi.updateInboxState(action, ids);
-      onRefresh();
+      if (action === 'archive' && selectedId) {
+        setSessionReadIds((prev) => {
+          if (!prev.has(selectedId)) return prev;
+          const next = new Set(prev);
+          next.delete(selectedId);
+          return next;
+        });
+      }
+      refreshInboxOnly();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -116,9 +142,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const handleMarkAllRead = async () => {
     if (busy || model.unreadCount === 0) return;
     setBusy(true);
+    setActionError(null);
     try {
       await pegasApi.updateInboxState('read_all');
-      onRefresh();
+      setSessionReadIds(new Set());
+      refreshInboxOnly();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -164,10 +194,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               <button
                 key={t.id}
                 type="button"
-                onClick={() => {
-                  setTab(t.id);
-                  setSelectedId(null);
-                }}
+                onClick={() => switchTab(t.id)}
                 className="px-3.5 py-1.5 rounded-full t-sm font-medium inline-flex items-center gap-1.5 tr-fast"
                 style={
                   active
@@ -202,11 +229,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           <BriefingPage tasks={tasks} onOpenTask={onOpenTask} />
         </div>
       ) : (
-        <div className="flex-1 overflow-hidden">
+        <div className="flex-1 min-h-0 overflow-hidden">
           <div className="h-full max-w-[1120px] mx-auto grid grid-cols-1 md:grid-cols-[340px_1fr]">
             <section
-              className="h-full overflow-y-auto clean-scroll p-3 space-y-2.5"
-              style={{ borderRight: '1px solid var(--border)' }}
+              className={`h-full min-h-0 overflow-y-auto clean-scroll p-3 space-y-2.5 md:border-r ${mobileDetailOpen ? 'hidden md:block' : 'block'}`}
+              style={{ borderColor: 'var(--border)' }}
               aria-label="收件箱列表"
             >
               {tab === 'archive' && (
@@ -225,7 +252,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     />
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {KIND_FILTERS.map((f) => (
+                    {INBOX_KIND_FILTERS.map((f) => (
                       <button
                         key={f.id}
                         type="button"
@@ -265,7 +292,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setSelectedId(item.id)}
+                      onClick={() => {
+                        setSelectedId(item.id);
+                        setMobileDetailOpen(true);
+                      }}
                       className="w-full text-left rounded-[14px] p-3 space-y-1 tr-fast"
                       style={
                         selected
@@ -279,7 +309,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           {item.kind === 'stalled' ? '疑似卡死' : '待你拍板'}
                         </span>
                         <span className="text-[11px] t-num" style={{ color: 'var(--ink-3)' }}>
-                          {formatShortTime(item.at)}
+                          {formatInboxTime(item.at)}
                         </span>
                       </div>
                       <div className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{item.title}</div>
@@ -315,7 +345,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                           {thread.messages.length > 1 && ` · ${thread.messages.length} 条`}
                         </span>
                         <span className="text-[11px] t-num" style={{ color: 'var(--ink-3)' }}>
-                          {formatShortTime(thread.at)}
+                          {formatInboxTime(thread.at)}
                         </span>
                       </div>
                       <div className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{thread.title}</div>
@@ -326,11 +356,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               )}
             </section>
 
-            <section className="h-full overflow-y-auto clean-scroll p-4 sm:p-6" aria-label="收件箱详情">
+            <section
+              className={`h-full min-h-0 overflow-y-auto clean-scroll p-4 sm:p-6 ${mobileDetailOpen ? 'block' : 'hidden md:block'}`}
+              aria-label="收件箱详情"
+            >
               <InboxDetailPane
                 activeItem={activeItem}
                 busy={busy}
-                formatTime={formatShortTime}
+                actionError={actionError}
+                formatTime={formatInboxTime}
+                onBack={() => setMobileDetailOpen(false)}
                 onThreadAction={(action, ids) => void handleThreadAction(action, ids)}
                 onOpenTask={onOpenTask}
                 onRefresh={onRefresh}

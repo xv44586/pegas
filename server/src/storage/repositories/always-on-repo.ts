@@ -236,7 +236,7 @@ export class AlwaysOnRepository {
       .prepare(
         `SELECT * FROM outbox_messages
          WHERE status != 'suppressed'
-         ORDER BY created_at DESC
+         ORDER BY (archived_at IS NULL AND read_at IS NULL) DESC, created_at DESC
          LIMIT ?`,
       )
       .all(limit) as Array<Record<string, unknown>>;
@@ -268,35 +268,39 @@ export class AlwaysOnRepository {
           .run(nowIso);
         return Number(info.changes);
       }
-      const cleanIds = ids.map((id) => id.trim()).filter(Boolean);
+      const cleanIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
       if (cleanIds.length === 0) return 0;
-      const placeholders = cleanIds.map(() => '?').join(', ');
+
+      let totalChanges = 0;
       if (action === 'read') {
-        const info = this.tx.db
-          .prepare(`UPDATE outbox_messages SET read_at = COALESCE(read_at, ?) WHERE id IN (${placeholders})`)
-          .run(nowIso, ...cleanIds);
-        return Number(info.changes);
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET read_at = ? WHERE id = ? AND read_at IS NULL`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(nowIso, id).changes);
+        return totalChanges;
       }
       if (action === 'unread') {
-        const info = this.tx.db
-          .prepare(`UPDATE outbox_messages SET read_at = NULL WHERE id IN (${placeholders})`)
-          .run(...cleanIds);
-        return Number(info.changes);
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET read_at = NULL, archived_at = NULL
+           WHERE id = ? AND (read_at IS NOT NULL OR archived_at IS NOT NULL)`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(id).changes);
+        return totalChanges;
       }
       if (action === 'archive') {
-        const info = this.tx.db
-          .prepare(
-            `UPDATE outbox_messages
-             SET archived_at = COALESCE(archived_at, ?), read_at = COALESCE(read_at, ?)
-             WHERE id IN (${placeholders})`,
-          )
-          .run(nowIso, nowIso, ...cleanIds);
-        return Number(info.changes);
+        const stmt = this.tx.db.prepare(
+          `UPDATE outbox_messages SET archived_at = ?, read_at = COALESCE(read_at, ?)
+           WHERE id = ? AND archived_at IS NULL`,
+        );
+        for (const id of cleanIds) totalChanges += Number(stmt.run(nowIso, nowIso, id).changes);
+        return totalChanges;
       }
-      const info = this.tx.db
-        .prepare(`UPDATE outbox_messages SET archived_at = NULL WHERE id IN (${placeholders})`)
-        .run(...cleanIds);
-      return Number(info.changes);
+      const stmt = this.tx.db.prepare(
+        `UPDATE outbox_messages SET archived_at = NULL, read_at = NULL
+         WHERE id = ? AND (archived_at IS NOT NULL OR read_at IS NOT NULL)`,
+      );
+      for (const id of cleanIds) totalChanges += Number(stmt.run(id).changes);
+      return totalChanges;
     });
   }
 

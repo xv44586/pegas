@@ -1,24 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ArrowRight,
-  BookOpen,
-  CheckSquare,
-  Inbox,
-  MessageSquare,
-  Moon,
-  PanelLeft,
-  RefreshCw,
-  Search,
-  Settings,
-  Sun,
-} from 'lucide-react';
+import { ArrowRight, BookOpen, CheckSquare, Inbox, MessageSquare, Moon, PanelLeft, RefreshCw, Search, Settings, Sun } from 'lucide-react';
 import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/contracts';
-import {
-  pegasApi,
-  type ApprovalPolicy,
-  type ExecutorHealthItem,
-  type PendingApprovalItem,
-} from './api/client.js';
+import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from './api/client.js';
 import { usePegasSse } from './api/useSse.js';
 import { DeskPage } from './components/DeskPage.js';
 import { CommandPaletteModal } from './components/studio/CommandPaletteModal.js';
@@ -65,12 +48,16 @@ export const App: React.FC = () => {
 
   const theme = useTheme();
 
+  const refreshInbox = useCallback(() => {
+    pegasApi.getInbox().then((r) => setOutboxItems(r.items ?? [])).catch(() => undefined);
+  }, []);
+
   const refresh = useCallback(() => {
     pegasApi.listProjects().then((r) => setProjects(r.projects)).catch(() => undefined);
     pegasApi.listTasks().then((r) => setTasks(r.tasks)).catch(() => undefined);
     pegasApi.listTimeline().then((r) => setTimeline(r.events)).catch(() => undefined);
     pegasApi.listApprovals().then((r) => setApprovals(r.approvals)).catch(() => undefined);
-    pegasApi.getInbox().then((r) => setOutboxItems(r.items ?? [])).catch(() => undefined);
+    refreshInbox();
     pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
     pegasApi.getSettings().then((r) => {
@@ -347,6 +334,7 @@ export const App: React.FC = () => {
               outboxItems={outboxItems}
               onOpenTask={setOpenTask}
               onRefresh={refresh}
+              onRefreshInbox={refreshInbox}
             />
           )}
           {view === 'tasks' && (

@@ -113,7 +113,7 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
       expect(body1.unreadCount).toBe(2);
       expect(body1.items.every((m) => m.readAt === null && m.archivedAt === null)).toBe(true);
 
-      // Mark first read
+      // Mark first read (and verify idempotent re-read reports updated=0)
       const r2 = await fetch(`${base}/v1/inbox/state`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -121,6 +121,14 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
       });
       expect(r2.status).toBe(200);
       expect(await r2.json()).toMatchObject({ ok: true, updated: 1, unreadCount: 1 });
+
+      const r2Repeat = await fetch(`${base}/v1/inbox/state`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'read', ids: [first.id] }),
+      });
+      expect(r2Repeat.status).toBe(200);
+      expect(await r2Repeat.json()).toMatchObject({ ok: true, updated: 0, unreadCount: 1 });
 
       // Archive second
       const r3 = await fetch(`${base}/v1/inbox/state`, {
@@ -131,20 +139,35 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
       expect(r3.status).toBe(200);
       expect(await r3.json()).toMatchObject({ ok: true, updated: 1, unreadCount: 0 });
 
-      // Unarchive & mark unread
+      // Unarchive immediately restores unread state (clears both archived_at and read_at)
       const r4 = await fetch(`${base}/v1/inbox/state`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'unarchive', ids: [second.id] }),
       });
       expect(r4.status).toBe(200);
+      expect(await r4.json()).toMatchObject({ ok: true, updated: 1, unreadCount: 1 });
+
+      // Mark first unread as well
       const r5 = await fetch(`${base}/v1/inbox/state`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'unread', ids: [first.id, second.id] }),
+        body: JSON.stringify({ action: 'unread', ids: [first.id] }),
       });
       expect(r5.status).toBe(200);
-      expect(await r5.json()).toMatchObject({ ok: true, updated: 2, unreadCount: 2 });
+      expect(await r5.json()).toMatchObject({ ok: true, updated: 1, unreadCount: 2 });
+
+      // Archive second again, then verify unread-first ordering keeps older unread ahead of archived items under small limit
+      await fetch(`${base}/v1/inbox/state`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'archive', ids: [second.id] }),
+      });
+      const rLimit = await fetch(`${base}/v1/inbox?limit=1`);
+      const bodyLimit = (await rLimit.json()) as { items: OutboxMessageRecord[]; unreadCount: number };
+      expect(bodyLimit.unreadCount).toBe(1);
+      expect(bodyLimit.items).toHaveLength(1);
+      expect(bodyLimit.items[0]?.id).toBe(first.id);
 
       // Mark all read
       const r6 = await fetch(`${base}/v1/inbox/state`, {
@@ -153,7 +176,15 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
         body: JSON.stringify({ action: 'read_all' }),
       });
       expect(r6.status).toBe(200);
-      expect(await r6.json()).toMatchObject({ ok: true, updated: 2, unreadCount: 0 });
+      expect(await r6.json()).toMatchObject({ ok: true, updated: 1, unreadCount: 0 });
+
+      // Oversized ids batch (>500) returns 400
+      const rTooMany = await fetch(`${base}/v1/inbox/state`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'read', ids: Array.from({ length: 501 }, (_, i) => `id-${i}`) }),
+      });
+      expect(rTooMany.status).toBe(400);
 
       // Invalid action returns 400
       const rBad = await fetch(`${base}/v1/inbox/state`, {
@@ -313,5 +344,7 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
     expect(model.archiveThreads).toHaveLength(1);
     expect(filterInboxThreads(model.archiveThreads, 'briefing', '简报')).toHaveLength(1);
     expect(filterInboxThreads(model.archiveThreads, 'alert', '')).toHaveLength(0);
+    // Delivery thread with prior system_alert is still discoverable under 'alert' filter.
+    expect(filterInboxThreads([doneThread], 'alert', '')).toHaveLength(1);
   });
 });

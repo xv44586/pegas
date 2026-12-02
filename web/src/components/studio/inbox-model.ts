@@ -4,6 +4,29 @@ import type { PendingApprovalItem } from '../../api/client.js';
 export type InboxTab = 'action' | 'unread' | 'briefing' | 'archive';
 export type InboxKindFilter = 'all' | 'alert' | 'delivery' | 'approval' | 'briefing';
 
+export const INBOX_KIND_FILTERS: Array<{ id: InboxKindFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'alert', label: '告警与巡检' },
+  { id: 'delivery', label: '任务交付' },
+  { id: 'approval', label: '审批与澄清' },
+  { id: 'briefing', label: '每日简报' },
+];
+
+export function formatInboxTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export type InboxActionEntry =
   | {
       id: string;
@@ -188,7 +211,8 @@ export function filterInboxThreads(
 ): InboxOutboxThread[] {
   const q = query.trim().toLowerCase();
   return threads.filter((t) => {
-    if (filter !== 'all' && t.category !== filter) return false;
+    if (filter === 'alert' && t.category !== 'alert' && t.alertCount === 0) return false;
+    if (filter !== 'all' && filter !== 'alert' && t.category !== filter) return false;
     if (!q) return true;
     return (
       t.title.toLowerCase().includes(q) ||

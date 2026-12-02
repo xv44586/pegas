@@ -1,5 +1,5 @@
 import React from 'react';
-import { Archive, ArchiveRestore, MailOpen } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
@@ -15,7 +15,9 @@ import {
 export interface InboxDetailPaneProps {
   activeItem: InboxActionEntry | InboxOutboxThread | null;
   busy: boolean;
+  actionError?: string | null;
   formatTime: (iso: string) => string;
+  onBack?: () => void;
   onThreadAction: (action: 'read' | 'unread' | 'archive' | 'unarchive', ids: string[]) => void;
   onOpenTask: (task: Task) => void;
   onRefresh: () => void;
@@ -24,7 +26,9 @@ export interface InboxDetailPaneProps {
 export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
   activeItem,
   busy,
+  actionError,
   formatTime,
+  onBack,
   onThreadAction,
   onOpenTask,
   onRefresh,
@@ -37,11 +41,23 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
     );
   }
 
+  const backButton = onBack ? (
+    <button
+      type="button"
+      onClick={onBack}
+      className="md:hidden btn-sec px-3 py-1 t-sm inline-flex items-center gap-1 mb-3"
+    >
+      <ArrowLeft size={13} strokeWidth={1.7} /> 返回列表
+    </button>
+  ) : null;
+
   if ('approval' in activeItem) {
     return (
       <div className="max-w-[680px] space-y-4">
+        {backButton}
         {activeItem.approval.actionKind === 'budget_override' && activeItem.approval.id.startsWith('budget:') ? (
           <BudgetDecisionCard
+            key={activeItem.id}
             approval={activeItem.approval}
             title={activeItem.title}
             onRefresh={onRefresh}
@@ -49,6 +65,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
           />
         ) : (
           <DecisionCard
+            key={activeItem.id}
             badge={activeItem.approval.actionKind === 'human_intervention' ? '需要人工介入' : '待你授权'}
             title={activeItem.title}
             meta={activeItem.task ? activeItem.task.executorId : activeItem.approval.actionKind}
@@ -67,13 +84,19 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 id: 'approve',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '继续执行' : '批准执行',
                 variant: 'primary',
-                onClick: (note) => void pegasApi.resolveApproval(activeItem.approval.id, 'approved', note).then(onRefresh),
+                onClick: async (note) => {
+                  await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note);
+                  onRefresh();
+                },
               },
               {
                 id: 'reject',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '中止任务' : '拒绝',
                 variant: 'danger',
-                onClick: (note) => void pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note).then(onRefresh),
+                onClick: async (note) => {
+                  await pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note);
+                  onRefresh();
+                },
               },
             ]}
             onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined}
@@ -86,7 +109,9 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
   if ('liveness' in activeItem) {
     return (
       <div className="max-w-[680px] space-y-4">
+        {backButton}
         <DecisionCard
+          key={activeItem.id}
           badge="Watchdog 告警"
           title={activeItem.task.title}
           meta={`${activeItem.task.executorId} · 已静默 ${activeItem.liveness.lastActivityAgoSec}s`}
@@ -95,7 +120,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
           fallbackImpact="选择「继续等待 5 分钟」不中断当前进程；重跑将终止旧进程并基于已有上下文重新执行。"
           rawCommand={activeItem.liveness.tailPreview || undefined}
           actions={[
-            { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(activeItem.task.id); } },
+            { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(activeItem.task.id); onRefresh(); } },
             { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id); onRefresh(); } },
             { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id, undefined, 'builtin'); onRefresh(); } },
           ]}
@@ -107,6 +132,12 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
 
   return (
     <div className="max-w-[680px] space-y-4">
+      {backButton}
+      {actionError && (
+        <div className="rounded-[12px] px-3.5 py-2 t-sm" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
+          操作失败：{actionError}
+        </div>
+      )}
       <div className="studio-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
