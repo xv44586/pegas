@@ -105,6 +105,7 @@
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
 | `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Usable` | 后端 `TaskWatchdog`（零 LLM 60s 探针 + `silent`/`ambient_update`/`escalate_stalled` 门控 + `POST /v1/tasks/:id/probe` + `GET /v1/ops/liveness` + SSE `run_liveness`）已与前端三处实时状态入口（顶部 `DynamicCapsule`、对话流 `RunPlanCard`/卡死恢复 `DecisionCard`、`TaskArchiveModal` 实时探针与「立即巡检」按钮）端到端打通 | `test/task-watchdog.test.ts`、`test/ui-tool-and-artifact-contracts.test.ts` | 后续补充多执行器原生子进程树探针细化 |
 | `AO-08` | Run 级 `👍 / 👎` 人工评测反馈与 Harness 复盘日志 | `Usable` | SQLite Migration `007_run_feedback.sql`、`FeedbackRepository`、`/v1/runs/:id/feedback`、`/v1/ops/feedback`、`BriefingService` 复盘摘要已与前端内联 `RunFeedbackBar`（回复/交付卡/单事档案）及「简报」页 Harness `👎` 复盘面板端到端打通 | `test/run-feedback.test.ts`、`test/storage-and-migrations.test.ts` | 后续新增一键将近期 `👎` 样本交给 Pegas 自动生成 Harness 优化建议 |
+| `AO-09` | 统一 `/waiting` 挂起队列与 Park-and-Resume SHA-256 参数锁 | `Usable` | `waiting-queue.ts`、`approval-lock.ts`、`GET /v1/ops/waiting`、`POST /v1/ops/waiting/cancel`、Stage-0 `/waiting`（Web/Telegram 共用）与 `ComposerBar.tsx` 斜杠补全已打通；挂起审批落盘规范化 SHA-256 摘要至 `kv_state`、`run_audit_entries` 与 `progress.md`，审批放行时强校验防参数漂移（漂移返回 `409 approval_payload_drift`） | `test/waiting-and-approval-lock.test.ts`、`test/router-stage0.test.ts` | 后续在前端顶部胶囊增加 `/waiting` 一键抽屉视图 |
 
 ---
 

@@ -38,6 +38,12 @@ export function runStage0Router(
       decision: { action: 'manage_meta', operation: 'list_active_tasks', taskId: null, targetProjectId: null, confidence: 1 },
     };
   }
+  if (clean === '/waiting') {
+    return {
+      handled: true,
+      decision: { action: 'manage_meta', operation: 'list_waiting', taskId: null, targetProjectId: null, confidence: 1 },
+    };
+  }
   if (clean === '/stop') {
     return {
       handled: true,

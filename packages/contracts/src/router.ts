@@ -50,7 +50,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
   }),
   z.object({
     action: z.literal('manage_meta'),
-    operation: z.enum(['reassign_project', 'cancel_task', 'list_active_tasks', 'stop_all']),
+    operation: z.enum(['reassign_project', 'cancel_task', 'list_active_tasks', 'list_waiting', 'stop_all']),
     taskId: z.string().nullable(),
     targetProjectId: z.string().nullable(),
     confidence: z.number().min(0).max(1),

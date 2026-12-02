@@ -11,6 +11,7 @@ export interface ProgressCheckpoint {
   keyDecisions: string[];
   blockedReason: string | null;
   pendingApprovalId: string | null;
+  approvalDigest?: string | null;
   executorSessionRef: string | null;
   updatedAt: string;
 }
@@ -32,6 +33,7 @@ export function writeProgressCheckpoint(artifactsDir: string, cp: ProgressCheckp
     `- **Updated At**: ${cp.updatedAt}`,
     cp.executorSessionRef ? `- **Executor Session Ref**: \`${cp.executorSessionRef}\`` : '',
     cp.pendingApprovalId ? `- **Pending Approval**: \`${cp.pendingApprovalId}\`` : '',
+    cp.approvalDigest ? `- **Approval Lock SHA-256**: \`${cp.approvalDigest}\`` : '',
     cp.blockedReason ? `- **Blocked Reason**: ${cp.blockedReason}` : '',
     '',
     '## Completed',

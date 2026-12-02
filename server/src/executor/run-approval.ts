@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import { recordApprovalLock } from '../domain/approval-lock.js';
 import { writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
@@ -31,13 +32,30 @@ export function recordWorkerApproval(
     status: 'pending',
     createdAt: nowIso,
   });
-  deps.ops.appendAudit({ taskId: task.id, runId, entryType: 'approval_requested', summary: ev.summary.slice(0, 300), detail: { approvalId: ev.approvalId, actionKind: ev.actionKind, circuitTripped: Boolean(ev.circuitTripped) } });
+  const lock = recordApprovalLock(deps.ops, ev.approvalId, {
+    actionKind: ev.actionKind,
+    summary: ev.summary,
+    payloadPreview: ev.payloadPreview,
+  });
+  deps.ops.appendAudit({
+    taskId: task.id,
+    runId,
+    entryType: 'approval_requested',
+    summary: ev.summary.slice(0, 300),
+    detail: {
+      approvalId: ev.approvalId,
+      actionKind: ev.actionKind,
+      circuitTripped: Boolean(ev.circuitTripped),
+      payloadSha256: lock.sha256,
+    },
+  });
   deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
   deps.tasks.updateTaskStatus(task.id, 'waiting_approval');
   writeProgressCheckpoint(deps.artifactsDir, {
     taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
     completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
-    blockedReason: ev.summary, pendingApprovalId: ev.approvalId, executorSessionRef: null, updatedAt: nowIso,
+    blockedReason: ev.summary, pendingApprovalId: ev.approvalId, approvalDigest: lock.sha256,
+    executorSessionRef: null, updatedAt: nowIso,
   });
   if (ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断')) {
     const cgEvId = `ev-${randomUUID().slice(0, 8)}`;
