@@ -13,8 +13,11 @@ export interface LiveSlotState {
 
 function formatRunningTool(toolName: string, argsPreview?: string): string {
   const cleanArgs = (argsPreview ?? '').replace(/\s+/g, ' ').trim();
-  if (cleanArgs) return `正在运行 ${cleanArgs}`;
-  return `正在运行 ${toolName}`;
+  if (!cleanArgs) return `正在运行 ${toolName}`;
+  if (cleanArgs.startsWith('{') || cleanArgs.startsWith('[')) {
+    return `正在运行 ${toolName} · ${cleanArgs}`;
+  }
+  return `正在运行 ${cleanArgs}`;
 }
 
 export function deriveLiveSlotState(params: {

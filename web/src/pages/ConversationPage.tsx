@@ -19,7 +19,7 @@ import {
   StandaloneProgressCard,
   UserMessageBubble,
 } from '../components/studio/ConversationMessageCards.js';
-import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
+import { buildConversationFeed, getFeedItemKey, shouldShowSteerReceipt } from '../components/studio/conversation-feed.js';
 import { TaskFocusPane } from '../components/studio/TaskFocusPane.js';
 import type { ActivityEntry } from '../components/studio/run-activity-grouping.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
@@ -195,7 +195,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feed.map((item) => {
+            {feed.map((item, idx) => {
               const itemKey = getFeedItemKey(item);
               const isHighlighted = highlightedKey === itemKey;
               const wrapClass = isHighlighted ? 'rounded-[16px] ring-2 ring-[var(--brand)] p-1 -m-1 tr-fast' : '';
@@ -260,9 +260,16 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
               if (ev.kind === 'user_message') {
                 const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+                const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
                 return (
                   <div key={groupId} data-feed-key={itemKey} className={wrapClass}>
-                    <UserMessageBubble versions={userVersionsByGroup.get(groupId) ?? [ev]} onRefresh={onRefresh} />
+                    <UserMessageBubble
+                      versions={userVersionsByGroup.get(groupId) ?? [ev]}
+                      linkedTask={linked}
+                      showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev))}
+                      onOpenTask={focusTask}
+                      onRefresh={onRefresh}
+                    />
                   </div>
                 );
               }

@@ -46,6 +46,14 @@ function makePreview(raw: string, maxLen = 44): string {
   return `${singleLine.slice(0, maxLen)}…`;
 }
 
+export function shouldShowSteerReceipt(feed: FeedItem[], idx: number, ev: TimelineEvent): boolean {
+  if (!ev.taskId || ev.metadata?.routedTo !== 'continue_task') return false;
+  const next = feed[idx + 1];
+  if (!next) return true;
+  if (next.kind === 'task') return next.task.id !== ev.taskId;
+  return next.ev.taskId !== ev.taskId || next.ev.kind === 'user_message';
+}
+
 function getItemTaskId(item: FeedItem): string | null {
   return item.kind === 'task' ? item.task.id : (item.ev.taskId ?? null);
 }

@@ -14,20 +14,90 @@ export interface RouterTraceData {
   latencyMs?: number;
 }
 
-export interface RouterTracePanelProps {
+type TraceSectionId = 'system' | 'user' | 'raw';
+
+const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
+  const [full, setFull] = useState(false);
+  const isLong = text.length > 500 || text.split('\n').length > 8;
+  return (
+    <div className="space-y-1.5 min-w-0">
+      <pre
+        className={`p-2.5 rounded-[10px] bg-black/35 t-xs t-mono whitespace-pre-wrap break-all m-0 clean-scroll ${
+          full ? 'max-h-[420px] overflow-y-auto' : 'max-h-36 overflow-y-auto'
+        }`}
+      >
+        {text}
+      </pre>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setFull((v) => !v)}
+          className="t-xs opacity-75 hover:opacity-100 underline"
+          style={{ color: '#93C5FD' }}
+        >
+          {full ? '收起为预览高度' : '展开更多内容'}
+        </button>
+      )}
+    </div>
+  );
+};
+
+export interface RouterTraceTriggerProps {
   trace: RouterTraceData;
   routedTo?: string;
+  open: boolean;
+  onToggle: () => void;
   compact?: boolean;
 }
 
-export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, routedTo, compact = true }) => {
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-
+export const RouterTraceTrigger: React.FC<RouterTraceTriggerProps> = ({
+  trace,
+  routedTo,
+  open,
+  onToggle,
+  compact = true,
+}) => {
   const rawAction = trace.decision?.action ?? 'unknown';
   const finalAction = trace.finalAction ?? (routedTo === 'continue_task' ? 'continue_task' : routedTo === 'task' ? 'create_task' : rawAction);
   const conf = typeof trace.decision?.confidence === 'number' ? `${Math.round(trace.decision.confidence * 100)}%` : null;
   const hasNotice = Boolean(trace.parseError || trace.overriddenBy);
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full t-xs whitespace-nowrap shrink-0 hover-soft tr-fast ${
+        compact && !open && !hasNotice ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : ''
+      }`}
+      style={{ color: trace.parseError ? 'var(--danger)' : trace.overriddenBy ? 'var(--warn)' : 'var(--ink-3)' }}
+      title={`Router 透视 · Stage ${String(trace.stage)} · ${finalAction}${conf ? ` (${conf})` : ''}`}
+    >
+      {open ? <ChevronDown size={12} strokeWidth={1.6} /> : <ChevronRight size={12} strokeWidth={1.6} />}
+      <span>{open ? '收起路由' : trace.parseError ? '路由异常' : trace.overriddenBy ? '路由覆写' : '路由'}</span>
+    </button>
+  );
+};
+
+export interface RouterTracePanelProps {
+  trace: RouterTraceData;
+  routedTo?: string;
+}
+
+export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, routedTo }) => {
+  const [copied, setCopied] = useState(false);
+  const [openSections, setOpenSections] = useState<Record<TraceSectionId, boolean>>({
+    system: false,
+    user: false,
+    raw: false,
+  });
+
+  const rawAction = trace.decision?.action ?? 'unknown';
+  const finalAction = trace.finalAction ?? (routedTo === 'continue_task' ? 'continue_task' : routedTo === 'task' ? 'create_task' : rawAction);
+  const conf = typeof trace.decision?.confidence === 'number' ? `${Math.round(trace.decision.confidence * 100)}%` : null;
+
+  const toggleSection = (id: TraceSectionId) => {
+    setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const copyFullLog = () => {
     const dump = [
@@ -50,86 +120,75 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
     });
   };
 
+  const sections: Array<{ id: TraceSectionId; label: string; content: string }> = [
+    { id: 'raw', label: '模型响应与解析决策', content: `${trace.rawResponse || '(empty)'}\n\n${JSON.stringify(trace.decision ?? {}, null, 2)}` },
+    { id: 'user', label: 'User Prompt（上下文与任务列表）', content: trace.userPrompt },
+    { id: 'system', label: 'System Prompt', content: trace.systemPrompt },
+  ];
+
   return (
-    <div className={open ? 'max-w-[94%] w-full flex flex-col items-end' : 'inline-flex flex-col items-end'}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full t-sm whitespace-nowrap hover-soft tr-fast ${
-          compact && !open && !hasNotice ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : ''
-        }`}
-        style={{ color: trace.parseError ? 'var(--danger)' : trace.overriddenBy ? 'var(--warn)' : 'var(--ink-3)' }}
-        title={`Router 透视 · Stage ${String(trace.stage)} · ${finalAction}${conf ? ` (${conf})` : ''}`}
-      >
-        {open ? <ChevronDown size={12} strokeWidth={1.6} /> : <ChevronRight size={12} strokeWidth={1.6} />}
-        <span>{compact && !open ? (trace.parseError ? '路由异常' : trace.overriddenBy ? '路由覆写' : '路由') : `Router 透视 · Stage ${String(trace.stage)} · ${finalAction}`}</span>
-        {(!compact || open) && conf && <span className="t-num opacity-75">（{conf}）</span>}
-      </button>
-
-      {open && (
-        <div
-          className="w-full mt-2 rounded-[16px] p-4 space-y-3 t-sm text-left"
-          style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', boxShadow: 'var(--shadow-card)' }}
+    <div
+      className="w-full min-w-0 overflow-hidden rounded-[14px] p-3 space-y-2.5 t-xs text-left"
+      style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', boxShadow: 'var(--shadow-card)' }}
+      data-testid="router-trace-panel"
+    >
+      {/* Compact Level-1 summary bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 t-mono min-w-0 break-all">
+          <span style={{ color: '#93C5FD' }}>Stage {String(trace.stage)}</span>
+          {trace.model && <span className="opacity-80">{trace.model}</span>}
+          {trace.latencyMs !== undefined && <span className="t-num opacity-75">{trace.latencyMs}ms</span>}
+          <span className="opacity-85">
+            {rawAction === finalAction ? finalAction : `${rawAction} → ${finalAction}`}
+            {conf ? ` (${conf})` : ''}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={copyFullLog}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/15 tr-fast shrink-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-            <div className="flex flex-wrap items-center gap-2 t-mono">
-              <span style={{ color: '#93C5FD' }}>Stage {String(trace.stage)}</span>
-              {trace.model && <span className="opacity-75">· {trace.model}</span>}
-              {trace.latencyMs !== undefined && <span className="t-num opacity-75">· {trace.latencyMs}ms</span>}
-              <span className="opacity-75">· raw={rawAction} → final={finalAction}</span>
-            </div>
-            <button
-              type="button"
-              onClick={copyFullLog}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 tr-fast"
-            >
-              {copied ? <Check size={13} strokeWidth={1.8} /> : <Copy size={13} strokeWidth={1.6} />}
-              <span>{copied ? '已复制完整日志' : '复制完整日志'}</span>
-            </button>
-          </div>
+          {copied ? <Check size={12} strokeWidth={1.8} /> : <Copy size={12} strokeWidth={1.6} />}
+          <span>{copied ? '已复制' : '复制日志'}</span>
+        </button>
+      </div>
 
-          {trace.parseError && (
-            <div className="px-3 py-2 rounded-[10px] flex items-start gap-2" style={{ background: 'rgba(229, 72, 77, 0.2)', color: '#FCA5A5' }}>
-              <AlertTriangle size={14} strokeWidth={1.7} className="shrink-0 mt-0.5" />
-              <span className="t-mono break-all">Parse/Schema Error: {trace.parseError}</span>
-            </div>
-          )}
-
-          {trace.overriddenBy && (
-            <div className="px-3 py-1.5 rounded-[10px] t-mono" style={{ background: 'rgba(194, 120, 3, 0.22)', color: '#FDE68A' }}>
-              Overridden By: {trace.overriddenBy} (LLM returned {rawAction}, final routed to {finalAction})
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <div className="opacity-65 font-medium">System Prompt</div>
-            <pre className="p-2.5 rounded-[10px] bg-black/35 t-mono whitespace-pre-wrap break-words m-0 max-h-48 overflow-y-auto clean-scroll">
-              {trace.systemPrompt}
-            </pre>
-          </div>
-
-          <div className="space-y-1">
-            <div className="opacity-65 font-medium">User Prompt（含用户记忆、项目路径、活跃与最近任务、时间线）</div>
-            <pre className="p-2.5 rounded-[10px] bg-black/35 t-mono whitespace-pre-wrap break-words m-0 max-h-72 overflow-y-auto clean-scroll">
-              {trace.userPrompt}
-            </pre>
-          </div>
-
-          <div className="space-y-1">
-            <div className="opacity-65 font-medium">Raw LLM Response（模型原始返回）</div>
-            <pre className="p-2.5 rounded-[10px] bg-black/35 t-mono whitespace-pre-wrap break-words m-0 max-h-44 overflow-y-auto clean-scroll" style={{ color: '#86EFAC' }}>
-              {trace.rawResponse}
-            </pre>
-          </div>
-
-          <div className="space-y-1">
-            <div className="opacity-65 font-medium">Parsed Decision JSON</div>
-            <pre className="p-2.5 rounded-[10px] bg-black/35 t-mono whitespace-pre-wrap break-words m-0 max-h-40 overflow-y-auto clean-scroll">
-              {JSON.stringify(trace.decision ?? {}, null, 2)}
-            </pre>
-          </div>
+      {trace.parseError && (
+        <div className="px-2.5 py-1.5 rounded-[8px] flex items-start gap-2" style={{ background: 'rgba(229, 72, 77, 0.2)', color: '#FCA5A5' }}>
+          <AlertTriangle size={13} strokeWidth={1.7} className="shrink-0 mt-0.5" />
+          <span className="t-mono break-all">Parse Error: {trace.parseError}</span>
         </div>
       )}
+
+      {trace.overriddenBy && (
+        <div className="px-2.5 py-1.5 rounded-[8px] t-mono break-all" style={{ background: 'rgba(194, 120, 3, 0.22)', color: '#FDE68A' }}>
+          Overridden By: {trace.overriddenBy} ({rawAction} → {finalAction})
+        </div>
+      )}
+
+      {/* Level-2 progressive disclosure sections (all collapsed by default) */}
+      <div className="space-y-1.5 min-w-0">
+        {sections.map((sec) => {
+          const isOpen = openSections[sec.id];
+          return (
+            <div key={sec.id} className="min-w-0">
+              <button
+                type="button"
+                onClick={() => toggleSection(sec.id)}
+                className="inline-flex items-center gap-1 opacity-80 hover:opacity-100 font-medium tr-fast"
+              >
+                {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
+                <span>{sec.label}</span>
+              </button>
+              {isOpen && (
+                <div className="mt-1.5">
+                  <ProgressivePre text={sec.content} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 };
