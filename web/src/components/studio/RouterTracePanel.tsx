@@ -28,7 +28,10 @@ const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
 
   return (
     <div className="space-y-1.5 min-w-0">
-      <pre className="p-2.5 rounded-[10px] bg-black/35 t-xs t-mono whitespace-pre-wrap break-all m-0">
+      <pre
+        className="p-2.5 rounded-[10px] t-xs t-mono whitespace-pre-wrap break-all m-0"
+        style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)', border: '1px solid var(--border)' }}
+      >
         {shownText}
         {hasMore ? '\n…' : ''}
       </pre>
@@ -38,8 +41,8 @@ const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
             <button
               type="button"
               onClick={() => setVisibleLines((n) => n + STEP_LINES)}
-              className="opacity-85 hover:opacity-100 underline"
-              style={{ color: '#93C5FD' }}
+              className="hover:underline"
+              style={{ color: 'var(--brand)' }}
             >
               展开更多（剩余 {remaining} 行）
             </button>
@@ -48,8 +51,8 @@ const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
             <button
               type="button"
               onClick={() => setVisibleLines(lines.length)}
-              className="opacity-70 hover:opacity-100 underline"
-              style={{ color: '#93C5FD' }}
+              className="hover:underline"
+              style={{ color: 'var(--ink-3)' }}
             >
               全部展开
             </button>
@@ -58,8 +61,8 @@ const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
             <button
               type="button"
               onClick={() => setVisibleLines(PREVIEW_LINES)}
-              className="opacity-70 hover:opacity-100 underline"
-              style={{ color: '#93C5FD' }}
+              className="hover:underline"
+              style={{ color: 'var(--ink-3)' }}
             >
               收起
             </button>
@@ -156,17 +159,22 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
 
   return (
     <div
-      className="w-full min-w-0 overflow-hidden rounded-[14px] p-3 space-y-2.5 t-xs text-left"
-      style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', boxShadow: 'var(--shadow-card)' }}
+      className="w-full min-w-0 overflow-hidden rounded-[14px] p-3 space-y-2.5 t-xs text-left border"
+      style={{
+        background: 'var(--bg-surface)',
+        color: 'var(--ink)',
+        borderColor: 'var(--border)',
+        boxShadow: 'var(--shadow-card)',
+      }}
       data-testid="router-trace-panel"
     >
       {/* Compact Level-1 summary bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b min-w-0" style={{ borderColor: 'var(--border)' }}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 t-mono min-w-0 break-all">
-          <span style={{ color: '#93C5FD' }}>Stage {String(trace.stage)}</span>
-          {trace.model && <span className="opacity-80">{trace.model}</span>}
-          {trace.latencyMs !== undefined && <span className="t-num opacity-75">{trace.latencyMs}ms</span>}
-          <span className="opacity-85">
+          <span className="font-medium" style={{ color: 'var(--brand)' }}>Stage {String(trace.stage)}</span>
+          {trace.model && <span style={{ color: 'var(--ink-2)' }}>{trace.model}</span>}
+          {trace.latencyMs !== undefined && <span className="t-num" style={{ color: 'var(--ink-3)' }}>{trace.latencyMs}ms</span>}
+          <span style={{ color: 'var(--ink-2)' }}>
             {rawAction === finalAction ? finalAction : `${rawAction} → ${finalAction}`}
             {conf ? ` (${conf})` : ''}
           </span>
@@ -174,22 +182,22 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
         <button
           type="button"
           onClick={copyFullLog}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/15 tr-fast shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full btn-sec tr-fast shrink-0"
         >
-          {copied ? <Check size={12} strokeWidth={1.8} /> : <Copy size={12} strokeWidth={1.6} />}
+          {copied ? <Check size={12} strokeWidth={1.8} style={{ color: 'var(--ok)' }} /> : <Copy size={12} strokeWidth={1.6} />}
           <span>{copied ? '已复制' : '复制日志'}</span>
         </button>
       </div>
 
       {trace.parseError && (
-        <div className="px-2.5 py-1.5 rounded-[8px] flex items-start gap-2" style={{ background: 'rgba(229, 72, 77, 0.2)', color: '#FCA5A5' }}>
+        <div className="px-2.5 py-1.5 rounded-[8px] flex items-start gap-2" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}>
           <AlertTriangle size={13} strokeWidth={1.7} className="shrink-0 mt-0.5" />
           <span className="t-mono break-all">Parse Error: {trace.parseError}</span>
         </div>
       )}
 
       {trace.overriddenBy && (
-        <div className="px-2.5 py-1.5 rounded-[8px] t-mono break-all" style={{ background: 'rgba(194, 120, 3, 0.22)', color: '#FDE68A' }}>
+        <div className="px-2.5 py-1.5 rounded-[8px] t-mono break-all" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
           Overridden By: {trace.overriddenBy} ({rawAction} → {finalAction})
         </div>
       )}
@@ -203,7 +211,8 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
               <button
                 type="button"
                 onClick={() => toggleSection(sec.id)}
-                className="inline-flex items-center gap-1 opacity-80 hover:opacity-100 font-medium tr-fast"
+                className="inline-flex items-center gap-1 font-medium tr-fast hover:underline"
+                style={{ color: isOpen ? 'var(--ink)' : 'var(--ink-2)' }}
               >
                 {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
                 <span>{sec.label}</span>
