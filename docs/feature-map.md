@@ -20,7 +20,7 @@
 | `RT-03` | Router Prompt 透明透视（完整 System/User Prompt、原始响应、解析异常与覆写诊断） | `Usable` | 落库完整 `metadata.routerTrace`（含 `finalAction`/`overriddenBy`/`parseError`/`model`/`latencyMs`），对话页 `RouterTracePanel` 展开可查看并一键复制完整日志 | `test/router-followup-and-trace.test.ts`、`test/api-server-and-sse.test.ts` | — |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
 | `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
-| `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Partial` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端完整附件/拖拽/`Cmd+V` 体验待补齐 | `test/audit-regressions.test.ts` | 完善输入框附件按钮/拖拽/粘贴全链路验证 |
+| `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Usable` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端 `ComposerBar.tsx` 已实现附件按钮、拖拽与剪贴板粘贴上传 | `test/audit-regressions.test.ts`、`pnpm --filter @pegas/web build` | 补充多模态图片视觉直传测试与预览优化 |
 | `RT-07` | Router 决策到 Web/Telegram 控制与 Worker 执行闭环 | `Usable` | Web 与 Telegram 共用 `/v1/messages`；入站消息保留原始 `external_message_id` 去重、机器人回执独立登记防覆盖；Telegram 通道先于调度器/Outbox 启动；`reassign_project` 补齐工作区更新、`project_reassigned` 事件与运行中重启 | `test/router-dispatch.test.ts`、`test/architecture-guard.test.ts`、`pnpm check` | 补齐真实 Telegram Bot 端到端运行态验证与异步合批治理 |
 
 ---
@@ -33,8 +33,8 @@
 | `EX-02` | 标准协议模型透传（直连 & Magpie 网关同构）与多 CLI 流式解析 | `Usable` | 统一映射标准 `openai` / `anthropic` / `google` 与标准环境变量，`dsh`、`pi`、`claude_code`（`stream-json`）与 `codex`（`exec --json`）均已实现结构化 JSONL 流式事件解析与隔离环境变量注入 | `test/cli-adapters.test.ts`、`test/llm-multi-protocol.test.ts` | 后续在装有真实 `claude` / `codex` CLI 的环境补充实机回归 |
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
-| `EX-05` | 对话页快捷切换执行器（全局持久化） | `Partial` | 当前仅能在「模型与设置」页切换，对话页输入框缺少快捷入口 | `test/settings-and-messages.test.ts` | 在输入框工具栏增加执行器快捷下拉胶囊 |
-| `EX-06` | 外部 CLI 交付、权限策略与人工介入桥接 | `Partial` | `dsh-delivery.ts` 保存本轮助手正文，流截断时从同一私有会话恢复。支持 `read_only` / `ask` / `workspace_auto` 映射，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑。非权限 `BLOCKED` 转 `human_intervention` 等待人工补充说明并续跑 | `test/dsh-delivery.test.ts`、`test/cli-adapters.test.ts` | 在输入框工具栏增加权限预设胶囊（只读 / 常规审批 / 工作区自动） |
+| `EX-05` | 对话页快捷切换执行器（全局持久化） | `Usable` | 「模型与设置」页与对话页 `ComposerBar.tsx` 快捷菜单均已支持切换执行器并持久化 | `test/settings-and-messages.test.ts`、`pnpm --filter @pegas/web build` | 展示更多执行器版本与诊断提示 |
+| `EX-06` | 外部 CLI 交付、权限策略与人工介入桥接 | `Usable` | `dsh-delivery.ts` 保存本轮助手正文，流截断时从同一私有会话恢复。支持 `read_only` / `ask` / `workspace_auto` 映射与 `ComposerBar.tsx` 权限预设快捷切换，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑。非权限 `BLOCKED` 转 `human_intervention` 等待人工补充说明并续跑 | `test/dsh-delivery.test.ts`、`test/cli-adapters.test.ts`、`pnpm --filter @pegas/web build` | 持续扩展到更多外部 CLI 的沙箱拦截桥接 |
 | `EX-07` | 临时 Agent Team 黑盒 Run（`/team` + Team Bus MCP） | `Usable` | `server/src/mcp/team-bus-mcp.ts`、Watchdog 已落地 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 增加团队协作进度视图卡片 |
 
 ---
@@ -58,7 +58,7 @@
 | `GW-01` | 四协议统一客户端（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | `Usable` | 支持 Magpie 一键预设、草稿直测连通性、实时拉取 `/models` | `test/llm-multi-protocol.test.ts` | — |
 | `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程 | `test/worker-budget-continuation.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
 | `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式 | `test/architecture-guard.test.ts`、`test/audit-regressions.test.ts` | 设置页增加脱敏开关与规则查看 |
-| `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 设置页展示已挂载 MCP Server 与工具数 |
+| `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | Phase 3 TODO（见 `docs/engineering-todo.md` `ENG-07`）：补齐外部 MCP Client 传输层、per-server OAuth 刷新锁与连接失败静默降级 |
 
 ---
 
@@ -83,10 +83,12 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Partial` | 后端 `TelegramBotChannel` 已实现，但目前仅支持 `.env` 配置，无设置页 UI | `test/m2-telegram-and-ops.test.ts` | 设置页新增「Telegram 接入」卡片与热启停 |
+| `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Usable` | 后端 `TelegramBotChannel` 与设置页 `TelegramSettingsCard.tsx`（含 Token、代理、测试发送与热启停）均已打通 | `test/m2-telegram-and-ops.test.ts`、`pnpm --filter @pegas/web build` | 补充真实 Bot 长连接稳定性观测 |
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
-| `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 后续补齐 `pnpm smoke` 与 CI 工作流（见 `docs/engineering-todo.md`） |
+| `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
+| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出 | `pnpm smoke` | — |
+| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke` | `.github/workflows/ci.yml` | 推送至远程启用分支保护门禁 |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁 | `test/ratchets.test.ts`、`test/architecture-guard.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
 
 ---
