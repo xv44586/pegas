@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   parseMemoryUntil,
@@ -17,6 +17,71 @@ export interface SweepExpiredResult {
   archivedCount: number;
   refreshedFiles: string[];
   affectedScopes: AffectedMemoryScope[];
+}
+
+const OPS_STATE_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
+  {
+    label: 'run_lifecycle_status',
+    pattern: /\b(?:run-[a-z0-9]{6,}|task-[a-z0-9]{6,})\b[^\n]*\b(?:started|running|succeeded|completed|failed|exited|cancelled)\b/i,
+  },
+  {
+    label: 'process_or_port_state',
+    pattern: /\b(?:pid\s*[:=]?\s*\d+|listening on (?:https?:\/\/)?(?:127\.0\.0\.1|localhost):\d+|exit(?:ed with)? code \d+)\b/i,
+  },
+  {
+    label: 'transient_progress_state',
+    pattern: /^(?:currently|now)\s+(?:running|building|compiling|testing|waiting|idle)\b|^(?:当前正在|正在运行|运行成功|进程\s*PID|监听端口)/i,
+  },
+];
+
+export function isOpsStateNoise(content: string): { noisy: boolean; label?: string } {
+  const trimmed = content.trim();
+  for (const rule of OPS_STATE_PATTERNS) {
+    if (rule.pattern.test(trimmed)) {
+      return { noisy: true, label: rule.label };
+    }
+  }
+  return { noisy: false };
+}
+
+function normalizeForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/^[-*•\d.)\s]+/, '')
+    .replace(/[`'".,!?;:()[\]{}，。！？；：（）【】《》、]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isRestatementOfExisting(content: string, existingTexts: string[]): boolean {
+  const normCandidate = normalizeForDedup(content);
+  if (!normCandidate) return false;
+  const candTokens = new Set(normCandidate.split(' ').filter(Boolean));
+
+  for (const raw of existingTexts) {
+    const normExisting = normalizeForDedup(raw);
+    if (!normExisting) continue;
+    if (normCandidate === normExisting) return true;
+
+    const minLen = Math.min(normCandidate.length, normExisting.length);
+    const maxLen = Math.max(normCandidate.length, normExisting.length);
+    if (minLen >= 10 && minLen / maxLen >= 0.8 && (normCandidate.includes(normExisting) || normExisting.includes(normCandidate))) {
+      return true;
+    }
+
+    if (candTokens.size >= 3) {
+      const exTokens = new Set(normExisting.split(' ').filter(Boolean));
+      if (exTokens.size >= 3) {
+        let intersection = 0;
+        for (const tok of candTokens) {
+          if (exTokens.has(tok)) intersection += 1;
+        }
+        const union = candTokens.size + exTokens.size - intersection;
+        if (union > 0 && intersection / union >= 0.85) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function resolveOptionalExpiry(input: {
@@ -57,6 +122,24 @@ export class MemoryService {
     // Guard: external_obs can never be promoted directly to preference/instruction
     if (item.sourceType === 'external_obs' && item.category === 'preference') {
       return { accepted: false, reason: 'External observations cannot be promoted to user preferences.' };
+    }
+
+    // Guard: filter transient operational state noise for inferred/external candidates
+    if (item.sourceType !== 'user_explicit') {
+      const opsCheck = isOpsStateNoise(item.content);
+      if (opsCheck.noisy) {
+        return { accepted: false, reason: `Filtered transient ops state noise (${opsCheck.label}).` };
+      }
+    }
+
+    // Guard: filter restatements of already-active/candidate memories or manual.md
+    const existingTexts = [
+      ...this.repo.listByStatus(item.scope, item.projectId, 'active').map((m) => m.content),
+      ...this.repo.listByStatus(item.scope, item.projectId, 'candidate').map((m) => m.content),
+      ...this.#readManualLines(item.scope, item.projectId),
+    ];
+    if (isRestatementOfExisting(item.content, existingTexts)) {
+      return { accepted: false, reason: 'Filtered duplicate restatement of existing active memory or manual.md.' };
     }
 
     const contentHash = item.contentHash || computeContentHash(item.content);
@@ -155,5 +238,15 @@ export class MemoryService {
     writeFileSync(tmp, `${header}\n${body}\n`, { mode: 0o600 });
     renameSync(tmp, target);
     return target;
+  }
+
+  #readManualLines(scope: MemoryScope, projectId: string | null): string[] {
+    const dir = scope === 'user' ? this.memoryDir : join(this.projectsDir, projectId ?? 'default');
+    const manualPath = join(dir, 'manual.md');
+    if (!existsSync(manualPath)) return [];
+    return readFileSync(manualPath, 'utf-8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('<!--'));
   }
 }

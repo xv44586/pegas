@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -402,6 +402,131 @@ describe('MEM-05: Timed Memories (until / expires_at) & Auto-Archive', () => {
       const confirmPayload = confirmRes.json as { item: { status: string; expiresAt: string | null } };
       expect(confirmPayload.item.status).toBe('active');
       expect(confirmPayload.item.expiresAt).toBe('2026-12-12T23:59:59.999Z');
+    } finally {
+      tx.close();
+    }
+  });
+
+  it('filters transient ops_state noise and restatements of active memories or manual.md in proposeCandidate', () => {
+    const { dir, tx, service } = setup();
+    try {
+      const now = '2026-12-01T10:00:00.000Z';
+      mkdirSync(join(dir, 'memory'), { recursive: true });
+      writeFileSync(join(dir, 'memory', 'manual.md'), '# Manual\n- Always reply in concise Chinese.\n');
+
+      service.createMemory({
+        id: 'm-active-1',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'preference',
+        sourceType: 'user_explicit',
+        content: 'Use pnpm instead of npm in all repositories',
+        keywords: 'pnpm',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'active',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // 1. Rejects transient ops state noise
+      const opsNoise1 = service.proposeCandidate({
+        id: 'm-ops-1',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'fact',
+        sourceType: 'model_inferred',
+        content: 'Server listening on http://127.0.0.1:4310 with PID 98231',
+        keywords: 'server',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'candidate',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(opsNoise1.accepted).toBe(false);
+      expect(opsNoise1.reason).toContain('ops state noise');
+
+      const opsNoise2 = service.proposeCandidate({
+        id: 'm-ops-2',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'fact',
+        sourceType: 'model_inferred',
+        content: 'run-a1b2c3d4 completed with exit code 0',
+        keywords: 'run',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'candidate',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(opsNoise2.accepted).toBe(false);
+
+      // 2. Rejects restatement of manual.md
+      const manualDup = service.proposeCandidate({
+        id: 'm-dup-manual',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'preference',
+        sourceType: 'model_inferred',
+        content: 'Always reply in concise Chinese!',
+        keywords: 'chinese',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'candidate',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(manualDup.accepted).toBe(false);
+      expect(manualDup.reason).toContain('restatement');
+
+      // 3. Rejects restatement of existing active memory
+      const activeDup = service.proposeCandidate({
+        id: 'm-dup-active',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'preference',
+        sourceType: 'model_inferred',
+        content: 'Use pnpm instead of npm in all repositories.',
+        keywords: 'pnpm',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'candidate',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(activeDup.accepted).toBe(false);
+      expect(activeDup.reason).toContain('restatement');
+
+      // 4. Accepts legitimate novel durable candidate
+      const valid = service.proposeCandidate({
+        id: 'm-valid-1',
+        scope: 'user',
+        projectId: null,
+        tier: 'pinned',
+        category: 'fact',
+        sourceType: 'model_inferred',
+        content: 'Primary deployment region is ap-northeast-1',
+        keywords: 'deploy region',
+        sourceTaskId: null,
+        supersededBy: null,
+        status: 'candidate',
+        lastRecalledAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(valid.accepted).toBe(true);
     } finally {
       tx.close();
     }
