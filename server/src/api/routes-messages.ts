@@ -156,10 +156,11 @@ export async function handlePostMessage(
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const suppliedDir = extractExistingDirFromText(rawText);
       const matchedByPath = suppliedDir ? findProjectByPath(suppliedDir, activeProjects) : null;
+      const baseTitle = target.title.replace(/(?:\s*·\s*续)+$/g, '').trim() || target.title;
       const derived: Task = {
         id: newTaskId,
         projectId: matchedByPath?.id ?? target.projectId,
-        title: `${target.title.slice(0, 42)} · 续`,
+        title: `${baseTitle.slice(0, 42)} · 续`,
         intent: text,
         clarifiedGoal: `${target.clarifiedGoal ?? target.intent}\n\n[后续跟进] ${instruction}`,
         workspaceMode: suppliedDir && !matchedByPath ? { kind: 'directory', targetPath: suppliedDir } : target.workspaceMode,

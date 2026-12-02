@@ -222,6 +222,7 @@ dialog.studio-dialog::backdrop {
   0%, 100% { opacity: 0.4; }
   50% { opacity: 0.85; }
 }
+.pulse-subtle { animation: skel-shimmer 1.8s ease-in-out infinite; }
 .skel-bar {
   height: 10px;
   border-radius: 999px;
@@ -309,7 +310,7 @@ dialog.studio-dialog::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin-subtle, .dot-matrix span, .skel-bar, .edge-flow, .cursor-blink { animation: none !important; }
+  .spin-subtle, .pulse-subtle, .dot-matrix span, .skel-bar, .edge-flow, .cursor-blink { animation: none !important; }
   .tr-fast, .tr-rail, .disclosure-row, .disclosure-chevron, .disclosure-chevron svg { transition: none !important; }
 }
 

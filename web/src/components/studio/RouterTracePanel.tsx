@@ -17,15 +17,17 @@ export interface RouterTraceData {
 export interface RouterTracePanelProps {
   trace: RouterTraceData;
   routedTo?: string;
+  compact?: boolean;
 }
 
-export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, routedTo }) => {
+export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, routedTo, compact = true }) => {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const rawAction = trace.decision?.action ?? 'unknown';
   const finalAction = trace.finalAction ?? (routedTo === 'continue_task' ? 'continue_task' : routedTo === 'task' ? 'create_task' : rawAction);
   const conf = typeof trace.decision?.confidence === 'number' ? `${Math.round(trace.decision.confidence * 100)}%` : null;
+  const hasNotice = Boolean(trace.parseError || trace.overriddenBy);
 
   const copyFullLog = () => {
     const dump = [
@@ -49,26 +51,19 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
   };
 
   return (
-    <div className="max-w-[94%] w-full flex flex-col items-end">
+    <div className={open ? 'max-w-[94%] w-full flex flex-col items-end' : 'inline-flex flex-col items-end'}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex flex-wrap items-center gap-1.5 t-sm hover:underline"
-        style={{ color: 'var(--ink-3)' }}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full t-sm whitespace-nowrap hover-soft tr-fast ${
+          compact && !open && !hasNotice ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : ''
+        }`}
+        style={{ color: trace.parseError ? 'var(--danger)' : trace.overriddenBy ? 'var(--warn)' : 'var(--ink-3)' }}
+        title={`Router 透视 · Stage ${String(trace.stage)} · ${finalAction}${conf ? ` (${conf})` : ''}`}
       >
-        {open ? <ChevronDown size={13} strokeWidth={1.6} /> : <ChevronRight size={13} strokeWidth={1.6} />}
-        <span>Router 透视 · Stage {String(trace.stage)} · {finalAction}</span>
-        {conf && <span className="t-num opacity-75">（置信度 {conf}）</span>}
-        {trace.overriddenBy && (
-          <span className="px-1.5 py-0.5 rounded-full t-sm" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
-            覆写:{trace.overriddenBy}
-          </span>
-        )}
-        {trace.parseError && (
-          <span className="px-1.5 py-0.5 rounded-full t-sm" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}>
-            解析异常
-          </span>
-        )}
+        {open ? <ChevronDown size={12} strokeWidth={1.6} /> : <ChevronRight size={12} strokeWidth={1.6} />}
+        <span>{compact && !open ? (trace.parseError ? '路由异常' : trace.overriddenBy ? '路由覆写' : '路由') : `Router 透视 · Stage ${String(trace.stage)} · ${finalAction}`}</span>
+        {(!compact || open) && conf && <span className="t-num opacity-75">（{conf}）</span>}
       </button>
 
       {open && (

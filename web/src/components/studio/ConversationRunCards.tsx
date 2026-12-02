@@ -4,7 +4,9 @@ import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts
 import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import type { ActivityEntry } from './run-activity-grouping.js';
+import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
 import { DecisionCard } from './DecisionCard.js';
+import { ReplyQuoteBar } from './ReplyQuoteBar.js';
 import { RunPlanCard } from './RunPlanCard.js';
 import { describeWatchdogNotice } from './watchdog-notice.js';
 
@@ -14,34 +16,53 @@ interface LiveRunCardProps {
   started: boolean;
   tools: ToolCallItem[];
   activity?: ActivityEntry[];
+  progressEvents?: TimelineEvent[];
   liveness?: TaskLivenessSnapshot;
+  replyTo?: FeedReplyRef;
+  focused?: boolean;
+  onJumpToKey?: (targetKey: string) => void;
   onOpenTask: (task: Task) => void;
   onRefresh: () => void;
 }
 
 export const LiveRunCard: React.FC<LiveRunCardProps> = ({
-  task, projectName, started, tools, activity = [], liveness, onOpenTask, onRefresh,
+  task,
+  projectName,
+  started,
+  tools,
+  activity = [],
+  progressEvents = [],
+  liveness,
+  replyTo,
+  focused = false,
+  onJumpToKey,
+  onOpenTask,
+  onRefresh,
 }) => {
   const openArchive = () => onOpenTask(task);
   const currentLiveness = liveness?.runId === task.activeRunId ? liveness : undefined;
+  const displayTitle = cleanTaskTitle(task.title);
 
   if (started && currentLiveness?.health === 'stalled') {
     return (
-      <DecisionCard
-        badge="Watchdog 告警"
-        title={task.title}
-        meta={`${projectName ?? '独立事项'} · ${task.executorId} · 已静默 ${currentLiveness.lastActivityAgoSec}s`}
-        fallbackBackground={`任务已运行 ${Math.floor(currentLiveness.elapsedSec / 60)} 分钟，卡在「${currentLiveness.currentPhase}」，进程${currentLiveness.processAlive ? '存活但无输出' : '已失联'}。`}
-        fallbackDecision="请选择如何恢复该后台任务"
-        fallbackImpact="可从单事档案查看本次运行和历史审计日志。"
-        rawCommand={currentLiveness.tailPreview || undefined}
-        actions={[
-          { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(task.id); } },
-          { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(task.id); onRefresh(); } },
-          { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(task.id, undefined, 'builtin'); onRefresh(); } },
-        ]}
-        onOpenArchive={openArchive}
-      />
+      <div className="space-y-1.5">
+        {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
+        <DecisionCard
+          badge="Watchdog 告警"
+          title={displayTitle}
+          meta={`${projectName ?? '独立事项'} · ${task.executorId} · 已静默 ${currentLiveness.lastActivityAgoSec}s`}
+          fallbackBackground={`任务已运行 ${Math.floor(currentLiveness.elapsedSec / 60)} 分钟，卡在「${currentLiveness.currentPhase}」，进程${currentLiveness.processAlive ? '存活但无输出' : '已失联'}。`}
+          fallbackDecision="请选择如何恢复该后台任务"
+          fallbackImpact="可从右侧单事面板查看本次运行和历史审计日志。"
+          rawCommand={currentLiveness.tailPreview || undefined}
+          actions={[
+            { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(task.id); } },
+            { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(task.id); onRefresh(); } },
+            { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(task.id, undefined, 'builtin'); onRefresh(); } },
+          ]}
+          onOpenArchive={openArchive}
+        />
+      </div>
     );
   }
 
@@ -52,7 +73,11 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
       started={started}
       tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}
       activity={started ? activity : []}
+      progressEvents={progressEvents}
       liveness={currentLiveness}
+      replyTo={replyTo}
+      focused={focused}
+      onJumpToKey={onJumpToKey}
       onOpenArchive={openArchive}
       onProbeNow={started ? () => void pegasApi.probeTask(task.id) : undefined}
     />
@@ -62,12 +87,15 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
 interface RunHistoryCardProps {
   event: TimelineEvent;
   task?: Task;
+  replyTo?: FeedReplyRef;
+  onJumpToKey?: (targetKey: string) => void;
   onOpenTask: (task: Task) => void;
   onRefresh: () => void;
 }
 
-export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, onOpenTask, onRefresh }) => {
-  const title = typeof event.metadata.title === 'string' ? event.metadata.title : task?.title ?? '后台任务';
+export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, replyTo, onJumpToKey, onOpenTask, onRefresh }) => {
+  const rawTitle = typeof event.metadata.title === 'string' ? event.metadata.title : task?.title ?? '后台任务';
+  const title = cleanTaskTitle(rawTitle);
   const executor = typeof event.metadata.executorId === 'string' ? event.metadata.executorId : task?.executorId;
   const openArchive = task ? () => onOpenTask(task) : undefined;
 
@@ -81,20 +109,23 @@ export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, onO
       }
     };
     return (
-      <DecisionCard
-        badge="需要人工介入"
-        title={title}
-        meta={executor}
-        fallbackBackground={event.content}
-        fallbackDecision="补充指令后重跑，或查看失败详情。"
-        fallbackImpact="重跑会启动新的 Worker，本次失败记录可在对话和档案中查看。"
-        notePlaceholder="补充指令（可选）"
-        actions={[
-          { id: 'retry', label: '重跑', variant: 'primary', onClick: retry },
-          ...(executor !== 'builtin' ? [{ id: 'builtin', label: '改用 builtin 重跑', variant: 'secondary' as const, onClick: (note?: string) => retry(note, 'builtin') }] : []),
-        ]}
-        onOpenArchive={openArchive}
-      />
+      <div className="space-y-1.5">
+        {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
+        <DecisionCard
+          badge="需要人工介入"
+          title={title}
+          meta={executor}
+          fallbackBackground={event.content}
+          fallbackDecision="补充指令后重跑，或查看失败详情。"
+          fallbackImpact="重跑会启动新的 Worker，本次失败记录可在右侧单事面板中查看。"
+          notePlaceholder="补充指令（可选）"
+          actions={[
+            { id: 'retry', label: '重跑', variant: 'primary', onClick: retry },
+            ...(executor !== 'builtin' ? [{ id: 'builtin', label: '改用 builtin 重跑', variant: 'secondary' as const, onClick: (note?: string) => retry(note, 'builtin') }] : []),
+          ]}
+          onOpenArchive={openArchive}
+        />
+      </div>
     );
   }
 

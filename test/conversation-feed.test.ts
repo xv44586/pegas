@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Task, TimelineEvent } from '@pegas/contracts';
-import { buildConversationFeed } from '../web/src/components/studio/conversation-feed.js';
+import {
+  buildConversationFeed,
+  cleanTaskTitle,
+  getFeedItemKey,
+} from '../web/src/components/studio/conversation-feed.js';
+import { deriveLiveSlotState } from '../web/src/components/studio/live-slot-state.js';
 
 function makeTask(overrides: Partial<Task> & Pick<Task, 'id' | 'title' | 'status'>): Task {
   const now = '2026-12-02T00:00:00.000Z';
@@ -100,5 +105,114 @@ describe('buildConversationFeed card consolidation', () => {
       [recoveredTask],
     );
     expect(recoveredFeed.feed.map((i) => (i.kind === 'event' ? i.ev.kind : 'task'))).toEqual(['delivery_card']);
+  });
+
+  it('attaches causal reply-to quote when another task intervenes between prompt and delivery', () => {
+    const taskA = makeTask({ id: 'task-a', title: '排查图片输入 · 续 · 续 · 续', status: 'completed', activeRunId: 'run-a2' });
+    const taskB = makeTask({ id: 'task-b', title: 'Mac 防休眠小工具', status: 'running', activeRunId: 'run-b1' });
+    const timeline: TimelineEvent[] = [
+      makeEvent({ id: 'u-a', taskId: 'task-a', kind: 'user_message', content: '再开个 subagent 做一下 code review', createdAt: '2026-12-02T00:01:00Z' }),
+      makeEvent({ id: 'u-b', taskId: 'task-b', kind: 'user_message', content: '我想做个新项目：防休眠小工具', createdAt: '2026-12-02T00:01:10Z' }),
+      makeEvent({ id: 'rs-b', taskId: 'task-b', runId: 'run-b1', kind: 'run_started', content: 'Worker 已启动', createdAt: '2026-12-02T00:01:12Z' }),
+      makeEvent({ id: 'd-a', taskId: 'task-a', runId: 'run-a2', kind: 'delivery_card', content: 'Code Review 完成', createdAt: '2026-12-02T00:02:00Z' }),
+    ];
+
+    const model = buildConversationFeed(timeline, [taskA, taskB]);
+    const taskBCard = model.feed.find((i) => i.kind === 'event' && i.ev.id === 'rs-b')!;
+    const taskADelivery = model.feed.find((i) => i.kind === 'event' && i.ev.id === 'd-a')!;
+
+    // Task B card sits directly after Task B prompt -> no redundant quote.
+    expect(model.replyToByKey.get(getFeedItemKey(taskBCard))).toBeUndefined();
+
+    // Task A delivery was interleaved by Task B -> explicit reply-to quote pointing to u-a with cleaned title.
+    const ref = model.replyToByKey.get(getFeedItemKey(taskADelivery));
+    expect(ref).toEqual({
+      targetKey: 'user:u-a',
+      targetKind: 'user',
+      label: '回复你',
+      preview: '再开个 subagent 做一下 code review',
+      taskTitle: '排查图片输入 · 续',
+    });
+    expect(model.latestKeyByTask.get('task-a')).toBe('ev:d-a');
+    expect(model.latestKeyByTask.get('task-b')).toBe('ev:rs-b');
+  });
+
+  it('chains multi-step updates on the same task and deduplicates repeated continuation suffixes', () => {
+    expect(cleanTaskTitle('排查 pegas 图片输入 · 续 · 续 · 续 · 续')).toBe('排查 pegas 图片输入 · 续');
+    expect(cleanTaskTitle('Mac 防休眠小工具')).toBe('Mac 防休眠小工具');
+
+    const task = makeTask({ id: 'task-1', title: '排查图片输入', status: 'completed', activeRunId: 'run-1' });
+    const timeline: TimelineEvent[] = [
+      makeEvent({ id: 'u1', taskId: 'task-1', kind: 'user_message', content: '查一下授权入口', createdAt: '2026-12-02T00:01:00Z' }),
+      makeEvent({ id: 'tc1', taskId: 'task-1', runId: 'run-1', kind: 'task_card', content: '巡检中：正在检索数据库', createdAt: '2026-12-02T00:02:00Z' }),
+      makeEvent({ id: 'd1', taskId: 'task-1', runId: 'run-1', kind: 'delivery_card', content: '已完成定位', createdAt: '2026-12-02T00:03:00Z' }),
+    ];
+
+    const model = buildConversationFeed(timeline, [task]);
+    const deliveryRef = model.replyToByKey.get('ev:d1');
+    expect(deliveryRef?.targetKey).toBe('ev:tc1');
+    expect(deliveryRef?.targetKind).toBe('task_update');
+    expect(deliveryRef?.label).toBe('接续');
+    expect(model.latestKeyByTask.get('task-1')).toBe('ev:d1');
+  });
+});
+
+describe('deriveLiveSlotState 2-slot progressive lifecycle', () => {
+  const baseTask = makeTask({ id: 'task-live', title: '授权入口排查', status: 'running', activeRunId: 'run-1' });
+
+  it('transitions creating -> thinking -> narrative + thinking -> narrative + running tool in-place', () => {
+    const creating = deriveLiveSlotState({
+      task: { ...baseTask, status: 'queued' },
+      started: false,
+      tools: [],
+      activity: [],
+    });
+    expect(creating).toMatchObject({ stage: 'creating', placeholder: '正在创建任务…', footerKind: 'none' });
+
+    const thinking = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [],
+    });
+    expect(thinking).toMatchObject({ stage: 'thinking', placeholder: '正在思考…', footerKind: 'none' });
+
+    const narrativeThinking = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [{ kind: 'note', id: 'n1', runId: 'run-1', text: '我先查 Pegas 里授权请求的界面入口和触发条件。' }],
+    });
+    expect(narrativeThinking).toMatchObject({
+      stage: 'narrating',
+      narrative: '我先查 Pegas 里授权请求的界面入口和触发条件。',
+      footerKind: 'thinking',
+      footerText: '正在思考',
+    });
+
+    const narrativeTool = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [
+        { kind: 'note', id: 'n1', runId: 'run-1', text: '我先查 Pegas 里授权请求的界面入口和触发条件。' },
+        {
+          kind: 'tool',
+          id: 't1',
+          runId: 'run-1',
+          toolName: 'bash',
+          category: 'terminal',
+          argsPreview: 'sqlite3 -readonly ~/.pegas/pegas.sqlite "SELECT * FROM approvals"',
+          status: 'running',
+        },
+      ],
+    });
+    expect(narrativeTool).toMatchObject({
+      stage: 'narrating',
+      narrative: '我先查 Pegas 里授权请求的界面入口和触发条件。',
+      footerKind: 'tool',
+      footerText: '正在运行 sqlite3 -readonly ~/.pegas/pegas.sqlite "SELECT * FROM approvals"',
+      toolCount: 1,
+    });
   });
 });

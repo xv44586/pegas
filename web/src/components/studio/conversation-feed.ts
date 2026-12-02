@@ -4,14 +4,51 @@ export type FeedItem =
   | { kind: 'event'; at: string; ev: TimelineEvent }
   | { kind: 'task'; at: string; task: Task };
 
+export interface FeedReplyRef {
+  targetKey: string;
+  targetKind: 'user' | 'task_update';
+  label: string;
+  preview: string;
+  taskTitle?: string;
+}
+
 export interface ConversationFeedModel {
   feed: FeedItem[];
   deliveriesByTask: Map<string, TimelineEvent[]>;
   progressByTask: Map<string, TimelineEvent[]>;
   userVersionsByGroup: Map<string, TimelineEvent[]>;
+  replyToByKey: Map<string, FeedReplyRef>;
+  latestKeyByTask: Map<string, string>;
 }
 
 const ACTIVE_OR_PAUSED = new Set<Task['status']>(['running', 'queued', 'waiting_approval', 'waiting_continue']);
+
+export function cleanTaskTitle(title: string): string {
+  const trimmed = title.trim();
+  const stripped = trimmed.replace(/(?:\s*·\s*续)+$/g, '').trim();
+  if (!stripped) return trimmed;
+  return stripped !== trimmed ? `${stripped} · 续` : stripped;
+}
+
+export function getFeedItemKey(item: FeedItem): string {
+  if (item.kind === 'task') return `task:${item.task.id}`;
+  const ev = item.ev;
+  if (ev.kind === 'user_message') {
+    const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+    return `user:${groupId}`;
+  }
+  return `ev:${ev.id}`;
+}
+
+function makePreview(raw: string, maxLen = 44): string {
+  const singleLine = raw.replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen)}…`;
+}
+
+function getItemTaskId(item: FeedItem): string | null {
+  return item.kind === 'task' ? item.task.id : (item.ev.taskId ?? null);
+}
 
 export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]): ConversationFeedModel {
   const taskById = new Map(tasks.map((t) => [t.id, t]));
@@ -61,8 +98,7 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
       if (!isLiveActive) continue;
     }
 
-    // Consolidate run_failed: show interactive recovery card only when the task is currently failed on this run
-    // (or as fallback if there is no delivery and no active/paused state).
+    // Consolidate run_failed: show interactive recovery card only when the task is currently failed on this run.
     if (ev.kind === 'run_failed') {
       if (linked) {
         const isCurrentFailure = linked.status === 'failed' && linked.activeRunId === ev.runId;
@@ -98,10 +134,63 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
     }
   }
 
+  const sorted = items.sort((a, b) => a.at.localeCompare(b.at));
+
+  // Build causal reply-to references and single-active-state tracking per task.
+  const replyToByKey = new Map<string, FeedReplyRef>();
+  const latestKeyByTask = new Map<string, string>();
+  const lastUserByTask = new Map<string, { index: number; key: string; preview: string }>();
+  const lastUpdateByTask = new Map<string, { index: number; key: string; preview: string }>();
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const item = sorted[i]!;
+    const key = getFeedItemKey(item);
+    const taskId = getItemTaskId(item);
+    if (!taskId) continue;
+
+    if (item.kind === 'event' && item.ev.kind === 'user_message') {
+      lastUserByTask.set(taskId, { index: i, key, preview: makePreview(item.ev.content) });
+      continue;
+    }
+
+    latestKeyByTask.set(taskId, key);
+    const linked = taskById.get(taskId);
+    const taskTitle = linked ? cleanTaskTitle(linked.title) : undefined;
+    const prevUser = lastUserByTask.get(taskId);
+    const prevUpdate = lastUpdateByTask.get(taskId);
+
+    // Prefer chaining from a previous agent milestone on the same task if it occurred after the last user message.
+    if (prevUpdate && (!prevUser || prevUpdate.index > prevUser.index)) {
+      replyToByKey.set(key, {
+        targetKey: prevUpdate.key,
+        targetKind: 'task_update',
+        label: '接续',
+        preview: prevUpdate.preview,
+        taskTitle,
+      });
+    } else if (prevUser && i - prevUser.index > 1) {
+      // Intervening message/task exists between user prompt and this card -> show explicit reply-to quote.
+      replyToByKey.set(key, {
+        targetKey: prevUser.key,
+        targetKind: 'user',
+        label: '回复你',
+        preview: prevUser.preview,
+        taskTitle,
+      });
+    }
+
+    const updatePreview = item.kind === 'task'
+      ? cleanTaskTitle(item.task.title)
+      : makePreview(item.ev.content || taskTitle || '任务更新');
+    lastUpdateByTask.set(taskId, { index: i, key, preview: updatePreview });
+  }
+
   return {
-    feed: items.sort((a, b) => a.at.localeCompare(b.at)),
+    feed: sorted,
     deliveriesByTask: delivGroups,
     progressByTask: progressGroups,
     userVersionsByGroup: userGroups,
+    replyToByKey,
+    latestKeyByTask,
   };
 }

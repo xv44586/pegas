@@ -1,0 +1,326 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, RefreshCw, Send, CheckCircle2, RotateCcw, OctagonX, Maximize2 } from 'lucide-react';
+import type { Project, RunFeedback, Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import { pegasApi, type TaskDetailPayload } from '../../api/client.js';
+import { ContextInspector } from '../ContextInspector.js';
+import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
+import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
+import { cleanTaskTitle } from './conversation-feed.js';
+import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
+import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
+import { ArchiveHistoryView } from './ArchiveHistoryView.js';
+import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
+
+export interface TaskDetailWorkspaceProps {
+  task: Task;
+  projects: Project[];
+  tools: ToolCallItem[];
+  liveDelta: string;
+  liveness?: TaskLivenessSnapshot;
+  compact?: boolean;
+  onClose: () => void;
+  onExpandModal?: () => void;
+  onRefresh: () => void;
+}
+
+type ArchiveTab = 'history' | 'map' | 'artifacts' | 'audit';
+
+export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
+  task,
+  projects,
+  tools,
+  liveDelta,
+  liveness,
+  compact = false,
+  onClose,
+  onExpandModal,
+  onRefresh,
+}) => {
+  const [tab, setTab] = useState<ArchiveTab>('history');
+  const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
+  const [feedbacks, setFeedbacks] = useState<RunFeedback[]>([]);
+  const [probedSnap, setProbedSnap] = useState<TaskLivenessSnapshot | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [inputText, setInputText] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
+  const [tickSec, setTickSec] = useState(0);
+
+  const loadAll = (id: string) => {
+    pegasApi.getTaskDetail(id).then(setDetail).catch(() => setDetail(null));
+    pegasApi.listTaskFeedback(id).then((r) => setFeedbacks(r.items ?? [])).catch(() => setFeedbacks([]));
+  };
+
+  useEffect(() => {
+    setTab('history');
+    setActionMsg('');
+    setProbedSnap(null);
+    setTickSec(0);
+    loadAll(task.id);
+  }, [task.id, task.status]);
+
+  useEffect(() => {
+    if (task.status !== 'running') return;
+    const timer = setInterval(() => setTickSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [task.id, task.status]);
+
+  const activeSnap = probedSnap ?? liveness;
+  const activeTask = detail?.task ?? task;
+  const displayTitle = cleanTaskTitle(activeTask.title);
+  const projectLabel = useMemo(
+    () => projects.find((p) => p.id === activeTask.projectId)?.name ?? '独立事项',
+    [projects, activeTask.projectId],
+  );
+  const hMeta = healthMeta(activeSnap?.health);
+
+  const artifacts: ArtifactCardData[] = (detail?.artifacts ?? []).map((a) => ({
+    id: a.id,
+    kind: a.kind as ArtifactCardData['kind'],
+    title: a.title,
+    path: a.filePath,
+    meta: a.diff?.branch,
+    files: a.diff?.files,
+    snippet: a.diff?.lines.length ? a.diff.lines.join('\n') : undefined,
+  }));
+
+  const visualItems: VisualEvidenceItem[] = (detail?.artifacts ?? [])
+    .filter((a) => a.kind === 'diff' || a.kind === 'screenshot' || a.kind === 'video' || a.kind === 'diagram' || a.kind === 'doc_diff')
+    .map((a) => {
+      if (a.kind === 'diff') {
+        const diffMeta = [a.diff?.branch, a.diff?.worktreePath].filter(Boolean).join(' · ');
+        const lines = a.diff?.lines.length ? a.diff.lines : [`+ 产物路径: ${a.filePath}`];
+        return { id: a.id, kind: 'diff', title: a.title, filePath: diffMeta || a.filePath, lines };
+      }
+      if (a.kind === 'screenshot') return { id: a.id, kind: 'screenshot', title: a.title, caption: a.filePath };
+      if (a.kind === 'video') return { id: a.id, kind: 'video', title: a.title, summary: a.filePath };
+      if (a.kind === 'diagram') return { id: a.id, kind: 'diagram', title: a.title };
+      return { id: a.id, kind: 'doc_diff', title: a.title, segments: [{ type: 'same', text: `文档变更产物：${a.filePath}` }] };
+    });
+
+  const handleProbeNow = async () => {
+    setProbing(true);
+    try {
+      const r = await pegasApi.probeTask(activeTask.id);
+      if (r.snapshot) {
+        setProbedSnap(r.snapshot);
+        setActionMsg(`Watchdog 巡检完成：${healthMeta(r.snapshot.health).label} · ${r.snapshot.lastActivityAgoSec}s 前活跃`);
+      } else {
+        setActionMsg('当前任务未处于活跃运行状态');
+      }
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleAction = async (kind: 'cancel' | 'reopen' | 'merge' | 'builtin') => {
+    if (kind === 'cancel') await pegasApi.cancelTask(activeTask.id);
+    if (kind === 'reopen') await pegasApi.reopenTask(activeTask.id);
+    if (kind === 'builtin') await pegasApi.reopenTask(activeTask.id, undefined, 'builtin');
+    if (kind === 'merge') await pegasApi.mergeTask(activeTask.id);
+    setActionMsg(
+      kind === 'cancel' ? '已中止当前任务' : kind === 'merge' ? '已验收并标记合并' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run',
+    );
+    loadAll(activeTask.id);
+    onRefresh();
+  };
+
+  const handleBottomSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = inputText.trim();
+    if (!text) return;
+    setInputText('');
+    if (activeTask.status === 'running') {
+      await pegasApi.steerTask(activeTask.id, text);
+      setActionMsg('已发送实时纠偏插话 (steer)');
+    } else if (!activeTask.mergedAt) {
+      await pegasApi.reopenTask(activeTask.id, text);
+      setActionMsg('已带要求退回并拉起新一轮 Run');
+    } else {
+      await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
+      setActionMsg('已派生继承上下文的新 Task');
+    }
+    loadAll(activeTask.id);
+    onRefresh();
+  };
+
+  const bottomPlaceholder =
+    activeTask.status === 'running'
+      ? '任务进行中：直接输入实时纠偏指令 (steer)…'
+      : !activeTask.mergedAt
+        ? '针对此任务继续追问或退回修改…'
+        : '已合并归档：输入要求将派生继承上下文的新任务…';
+
+  const padX = compact ? 'px-4' : 'px-5';
+
+  return (
+    <div className="flex flex-col h-full min-h-0 overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+      {/* Live Status Header */}
+      <header className={`${padX} py-3.5 border-b flex flex-wrap items-center justify-between gap-2.5 shrink-0`} style={{ borderColor: 'var(--border)' }}>
+        <div className="min-w-0 flex items-center gap-2.5 flex-1">
+          <TaskStatusDot status={activeTask.status} health={activeSnap?.health} />
+          <div className="min-w-0">
+            <div className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{displayTitle}</div>
+            <div className="t-xs t-num truncate" style={{ color: 'var(--ink-3)' }}>
+              {projectLabel} · {activeTask.executorId} · {taskStatusLabel(activeTask.status)}
+              {activeTask.status === 'running' && (
+                <> · 已运行 {formatElapsed((activeSnap?.elapsedSec ?? 0) + tickSec)} · <span style={{ color: hMeta.color }}>{hMeta.label}</span></>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {activeTask.status === 'running' && (
+            <>
+              <button type="button" disabled={probing} onClick={() => void handleProbeNow()} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
+                <RefreshCw size={12} strokeWidth={1.6} className={probing ? 'spin-subtle' : ''} />
+                <span>巡检</span>
+              </button>
+              <button type="button" onClick={() => void handleAction('cancel')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1" style={{ color: 'var(--danger)' }}>
+                <OctagonX size={12} strokeWidth={1.6} />
+                <span>中止</span>
+              </button>
+            </>
+          )}
+          {activeTask.status === 'completed' && !activeTask.mergedAt && (
+            <button type="button" onClick={() => void handleAction('merge')} className="px-3 py-1 btn-brand t-xs font-medium inline-flex items-center gap-1">
+              <CheckCircle2 size={13} strokeWidth={1.7} />
+              <span>验收合并</span>
+            </button>
+          )}
+          {activeTask.status !== 'running' && activeTask.status !== 'waiting_continue' && (
+            <button type="button" onClick={() => void handleAction('reopen')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
+              <RotateCcw size={12} strokeWidth={1.6} />
+              <span>重跑</span>
+            </button>
+          )}
+          {activeTask.status === 'failed' && activeTask.executorId !== 'builtin' && (
+            <button type="button" onClick={() => void handleAction('builtin')} className="px-2.5 py-1 btn-sec t-xs font-medium">
+              builtin
+            </button>
+          )}
+          {onExpandModal && (
+            <button type="button" onClick={onExpandModal} title="全屏打开完整档案" aria-label="全屏打开完整档案" className="p-1.5 rounded-full hover-soft tr-fast" style={{ color: 'var(--ink-2)' }}>
+              <Maximize2 size={14} strokeWidth={1.6} />
+            </button>
+          )}
+          <button type="button" onClick={onClose} title="收起面板" aria-label="关闭档案" className="p-1.5 rounded-full hover-soft tr-fast" style={{ color: 'var(--ink-2)' }}>
+            <X size={16} strokeWidth={1.6} />
+          </button>
+        </div>
+      </header>
+
+      {/* 4 Views Segmented Tabs */}
+      <div className={`${padX} py-2 border-b flex items-center justify-between gap-2 shrink-0 overflow-x-auto`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
+        <div className="inline-flex rounded-full p-0.5" style={{ background: 'var(--bg-soft)' }}>
+          {([
+            ['history', '完整历程'],
+            ['map', '单事图谱'],
+            ['artifacts', `产物 (${artifacts.length})`],
+            ['audit', `审计 (${detail?.runs.length ?? 0})`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className="px-3 py-1 rounded-full t-xs whitespace-nowrap tr-fast"
+              style={
+                tab === id
+                  ? { background: 'var(--bg-surface)', color: 'var(--ink)', fontWeight: 500, boxShadow: 'var(--shadow-btn-secondary)' }
+                  : { color: 'var(--ink-2)' }
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {actionMsg && <span className="t-xs shrink-0" style={{ color: 'var(--ok)' }}>{actionMsg}</span>}
+      </div>
+
+      {/* Main Scrollable Content */}
+      <div className={`flex-1 overflow-y-auto clean-scroll ${compact ? 'p-4' : 'p-5'} space-y-4`}>
+        {tab === 'history' && (
+          <ArchiveHistoryView
+            task={activeTask}
+            detail={detail}
+            tools={tools}
+            liveDelta={liveDelta}
+            activeSnap={activeSnap}
+            feedbacks={feedbacks}
+            onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
+          />
+        )}
+
+        {tab === 'map' && (
+          <SingleTaskCausalMap
+            task={activeTask}
+            detail={detail}
+            tools={tools}
+            liveness={activeSnap}
+            onJumpTab={(next) => setTab(next)}
+          />
+        )}
+
+        {tab === 'artifacts' && (
+          <div className="space-y-4">
+            {visualItems.map((v) => (
+              <VisualEvidence key={v.id} item={v} />
+            ))}
+            {artifacts.length > 0 ? (
+              <div className="space-y-3">
+                {artifacts.map((art) => <ArtifactCard key={art.id} artifact={art} />)}
+              </div>
+            ) : (
+              <div className="studio-well py-10 text-center t-sm" style={{ color: 'var(--ink-3)' }}>
+                暂无已落盘产物；交付后将在此展示代码 Diff、UI 对比图、流程图与文档修订。
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'audit' && (
+          <div className="space-y-4">
+            <ContextInspector snapshot={detail?.contextSnapshot} audit={detail?.audit ?? []} />
+            <div className="space-y-2">
+              <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>多轮 Run 历史（{detail?.runs.length ?? 0}）</div>
+              {(detail?.runs ?? []).map((r) => (
+                <div key={r.id} className="studio-well p-3 space-y-1 t-sm">
+                  <div className="flex items-center justify-between gap-2 t-mono">
+                    <span style={{ color: 'var(--ink)' }}>{r.id} · {r.executorId}</span>
+                    <span style={{ color: r.status === 'failed' ? 'var(--danger)' : 'var(--ok)' }}>{r.status}</span>
+                  </div>
+                  {r.summary && <div style={{ color: 'var(--ink-2)' }}>{r.summary}</div>}
+                  {r.errorMessage && <div className="t-mono" style={{ color: 'var(--danger)' }}>{r.errorMessage}</div>}
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>审计日志（{detail?.audit.length ?? 0}）</div>
+              {(detail?.audit ?? []).map((a) => (
+                <div key={a.id} className="studio-well px-3 py-2 flex items-center justify-between gap-2 t-xs t-mono">
+                  <span className="truncate" style={{ color: 'var(--ink-2)' }}>[{a.entryType}] {a.summary}</span>
+                  <span className="shrink-0" style={{ color: 'var(--ink-3)' }}>{a.createdAt.slice(11, 19)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Single-Task Dedicated Input */}
+      <form onSubmit={(e) => void handleBottomSubmit(e)} className={`${padX} py-3 border-t flex items-center gap-2 shrink-0`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
+        <input
+          value={inputText}
+          onChange={(e) => setInputText(e.target.value)}
+          placeholder={bottomPlaceholder}
+          className="flex-1 min-w-0 px-3.5 py-2 rounded-full t-sm focus:outline-none"
+          style={{ background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
+        />
+        <button type="submit" disabled={!inputText.trim()} className="px-3.5 py-2 btn-ink t-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0">
+          <Send size={13} strokeWidth={1.7} />
+          <span>{activeTask.status === 'running' ? '纠偏' : !activeTask.mergedAt ? '跟进' : '衍生'}</span>
+        </button>
+      </form>
+    </div>
+  );
+};
