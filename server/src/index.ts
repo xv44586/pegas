@@ -5,6 +5,7 @@ import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel } from './channels/telegram/bot.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
+import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
 import { ContextAssembler } from './domain/context-assembler.js';
 import { MemoryService } from './domain/memory-service.js';
@@ -81,7 +82,9 @@ async function main(): Promise<void> {
   }
 
   const executors = new ExecutorRegistry();
-  executors.register(new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn));
+  executors.register(
+    new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),
+  );
   executors.register(new MockExecutorAdapter());
   executors.register(createDshAdapter());
   executors.register(createPiAdapter());

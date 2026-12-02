@@ -263,8 +263,19 @@ export class SettingsService {
   }
 
   async completeChatWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {
+    return this.#completeSlotWithFallback('chat', messages);
+  }
+
+  async completeRouterWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {
+    return this.#completeSlotWithFallback('router', messages);
+  }
+
+  async #completeSlotWithFallback(
+    slot: 'chat' | 'router',
+    messages: ChatCompletionMessage[],
+  ): Promise<LlmCompletionResult> {
     const s = this.getStored();
-    const primary = this.getActiveProvider('chat');
+    const primary = this.getActiveProvider(slot);
     const redactor = new SessionPrivacyRedactor();
     const safeMessages = messages.map((m) => ({ ...m, content: redactor.redact(m.content) }));
     const enrich = (res: LlmCompletionResult): LlmCompletionResult => {
