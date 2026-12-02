@@ -16,27 +16,55 @@ export interface RouterTraceData {
 
 type TraceSectionId = 'system' | 'user' | 'raw';
 
+const PREVIEW_LINES = 10;
+const STEP_LINES = 30;
+
 const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
-  const [full, setFull] = useState(false);
-  const isLong = text.length > 500 || text.split('\n').length > 8;
+  const lines = text.split('\n');
+  const [visibleLines, setVisibleLines] = useState(PREVIEW_LINES);
+  const hasMore = visibleLines < lines.length;
+  const shownText = hasMore ? lines.slice(0, visibleLines).join('\n') : text;
+  const remaining = Math.max(0, lines.length - visibleLines);
+
   return (
     <div className="space-y-1.5 min-w-0">
-      <pre
-        className={`p-2.5 rounded-[10px] bg-black/35 t-xs t-mono whitespace-pre-wrap break-all m-0 clean-scroll ${
-          full ? 'max-h-[420px] overflow-y-auto' : 'max-h-36 overflow-y-auto'
-        }`}
-      >
-        {text}
+      <pre className="p-2.5 rounded-[10px] bg-black/35 t-xs t-mono whitespace-pre-wrap break-all m-0">
+        {shownText}
+        {hasMore ? '\n…' : ''}
       </pre>
-      {isLong && (
-        <button
-          type="button"
-          onClick={() => setFull((v) => !v)}
-          className="t-xs opacity-75 hover:opacity-100 underline"
-          style={{ color: '#93C5FD' }}
-        >
-          {full ? '收起为预览高度' : '展开更多内容'}
-        </button>
+      {lines.length > PREVIEW_LINES && (
+        <div className="flex flex-wrap items-center gap-3 t-xs">
+          {hasMore && (
+            <button
+              type="button"
+              onClick={() => setVisibleLines((n) => n + STEP_LINES)}
+              className="opacity-85 hover:opacity-100 underline"
+              style={{ color: '#93C5FD' }}
+            >
+              展开更多（剩余 {remaining} 行）
+            </button>
+          )}
+          {hasMore && remaining > STEP_LINES && (
+            <button
+              type="button"
+              onClick={() => setVisibleLines(lines.length)}
+              className="opacity-70 hover:opacity-100 underline"
+              style={{ color: '#93C5FD' }}
+            >
+              全部展开
+            </button>
+          )}
+          {visibleLines > PREVIEW_LINES && (
+            <button
+              type="button"
+              onClick={() => setVisibleLines(PREVIEW_LINES)}
+              className="opacity-70 hover:opacity-100 underline"
+              style={{ color: '#93C5FD' }}
+            >
+              收起
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
