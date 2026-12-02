@@ -1,10 +1,12 @@
 import React from 'react';
+import { Activity, AlertTriangle } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import type { ActivityEntry } from './run-activity-grouping.js';
 import { DecisionCard } from './DecisionCard.js';
 import { RunPlanCard } from './RunPlanCard.js';
+import { describeWatchdogNotice } from './watchdog-notice.js';
 
 interface LiveRunCardProps {
   task: Task;
@@ -106,6 +108,67 @@ export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, onO
         {executor && <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{executor}</div>}
       </div>
       {openArchive && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={openArchive} aria-label={`查看「${title}」的完整档案`}>完整档案</button>}
+    </article>
+  );
+};
+
+interface WatchdogNoticeCardProps {
+  event: TimelineEvent;
+  task?: Task;
+  liveness?: TaskLivenessSnapshot;
+  onOpenTask: (task: Task) => void;
+}
+
+export const WatchdogNoticeCard: React.FC<WatchdogNoticeCardProps> = ({ event, task, liveness, onOpenTask }) => {
+  const vm = describeWatchdogNotice(event, task, liveness);
+
+  return (
+    <article
+      className="rounded-[16px] px-4 py-3 flex flex-wrap items-start justify-between gap-3"
+      style={
+        vm.isStalledNotice
+          ? { background: 'var(--warn-soft)', boxShadow: '0 0 0 1px var(--warn-border)' }
+          : { background: 'var(--bg-surface)', boxShadow: 'var(--shadow-card)' }
+      }
+      data-testid="watchdog-notice-card"
+      data-report-mode={vm.reportMode}
+    >
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {vm.isStalledNotice ? (
+            <AlertTriangle size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} className="shrink-0" />
+          ) : (
+            <Activity size={14} strokeWidth={1.8} style={{ color: 'var(--brand)' }} className="shrink-0" />
+          )}
+          <span className="t-sm font-semibold" style={{ color: vm.isStalledNotice ? 'var(--warn)' : 'var(--ink)' }}>
+            {vm.heading}
+          </span>
+          <span className="t-sm truncate" style={{ color: 'var(--ink)' }}>· {vm.title}</span>
+          <span
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+            style={
+              vm.isStillStalled
+                ? { background: 'var(--warn)', color: '#fff' }
+                : { background: 'var(--bg-surface)', color: 'var(--ink-2)' }
+            }
+          >
+            {vm.statusTag}
+          </span>
+        </div>
+        <p className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>
+          {vm.detailText}
+        </p>
+      </div>
+      {task && (
+        <button
+          type="button"
+          className="btn-sec px-3 py-1 t-sm shrink-0"
+          onClick={() => onOpenTask(task)}
+          aria-label={`查看「${vm.title}」的完整档案`}
+        >
+          完整档案
+        </button>
+      )}
     </article>
   );
 };

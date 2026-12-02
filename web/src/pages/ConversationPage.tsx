@@ -13,7 +13,7 @@ import { MarkdownView } from '../components/MarkdownView.js';
 import { BudgetDecisionCard } from '../components/studio/BudgetDecisionCard.js';
 import { DecisionCard } from '../components/studio/DecisionCard.js';
 import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
-import { LiveRunCard, RunHistoryCard } from '../components/studio/ConversationRunCards.js';
+import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from '../components/studio/ConversationRunCards.js';
 import {
   DeliveryVersionCard,
   LiveProgressPanel,
@@ -179,6 +179,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 return liveRunCard(task, true);
               }
               return <RunHistoryCard key={ev.id} event={ev} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />;
+            }
+            if (ev.kind === 'task_card') {
+              const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+              return (
+                <WatchdogNoticeCard
+                  key={ev.id}
+                  event={ev}
+                  task={linked}
+                  liveness={ev.taskId ? livenessByTask[ev.taskId] : undefined}
+                  onOpenTask={onOpenTask}
+                />
+              );
             }
             const meta = (ev.metadata ?? {}) as { sourceUserText?: string };
 
