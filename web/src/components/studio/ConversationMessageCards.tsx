@@ -202,6 +202,23 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
       )}
       <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
         <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
+        <div className="flex flex-wrap items-center gap-2">
+          {(() => {
+            const tc = ev.metadata?.turnChecks as { status?: string; flaggedCount?: number; checks?: Array<{ message: string }> } | undefined;
+            if (!tc || tc.status === 'pass' || !tc.flaggedCount) return null;
+            const tip = (tc.checks ?? []).map((c) => c.message).join(' | ');
+            return (
+              <span title={tip} className="px-2 py-0.5 rounded-full t-xs font-medium" style={{ background: 'var(--amber-bg, rgba(245,158,11,0.12))', color: 'var(--amber, #b45309)' }}>
+                ⚠ {tc.flaggedCount} 项自检提醒
+              </span>
+            );
+          })()}
+          {(() => {
+            const receipt = ev.metadata?.usageReceipt as { line?: string } | undefined;
+            if (!receipt?.line) return null;
+            return <span className="t-xs t-mono" style={{ color: 'var(--ink-3)' }}>{receipt.line}</span>;
+          })()}
+        </div>
       </div>
     </article>
   );

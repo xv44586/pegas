@@ -2,6 +2,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import type { TurnCheckReport, UsageReceipt } from './turn-checks.js';
 
 interface ConversationDeliveryDeps {
   tasks: TaskRepository;
@@ -13,7 +14,19 @@ interface ConversationDeliveryDeps {
 
 export function publishWorkerDelivery(
   { tasks, ops, sse, alwaysOn, notify }: ConversationDeliveryDeps,
-  { taskId, runId, markdown }: { taskId: string; runId: string; markdown: string },
+  {
+    taskId,
+    runId,
+    markdown,
+    turnChecks,
+    usageReceipt,
+  }: {
+    taskId: string;
+    runId: string;
+    markdown: string;
+    turnChecks?: TurnCheckReport;
+    usageReceipt?: UsageReceipt;
+  },
 ): string | null {
   const eventId = `delivery:${runId}`;
   const createdAt = new Date().toISOString();
@@ -30,6 +43,8 @@ export function publishWorkerDelivery(
         originEventId: origin?.id ?? null,
         durationMs: metrics.durationMs,
         toolCount: metrics.toolCount,
+        ...(turnChecks ? { turnChecks } : {}),
+        ...(usageReceipt ? { usageReceipt } : {}),
       },
       createdAt,
     });
