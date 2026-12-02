@@ -3,6 +3,7 @@ import { SseMessageSchema, type SseMessage, type TaskLivenessSnapshot } from '@p
 import { inferToolCategory, type ActivityEntry } from '../components/studio/run-activity-grouping.js';
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 import { getApiBaseUrl, getApiToken, getDesktopBridge, pegasApi } from './client.js';
+import { createSseNotificationTracker } from './notifications.js';
 
 export interface LiveRunState {
   connected: boolean;
@@ -29,14 +30,17 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
     let controller: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const notifier = createSseNotificationTracker();
 
     const hydrateLiveness = () => {
       pegasApi
         .getOpsLiveness()
         .then((res) => {
           if (!active) return;
+          const snapshots = res.snapshots ?? [];
+          notifier.seedLiveness(snapshots);
           const next: Record<string, TaskLivenessSnapshot> = {};
-          for (const snap of res.snapshots ?? []) {
+          for (const snap of snapshots) {
             next[snap.taskId] = snap;
           }
           setLivenessByTask((prev) => ({ ...prev, ...next }));
@@ -116,6 +120,7 @@ export function usePegasSse(onTaskUpdated?: () => void): LiveRunState {
 
     function handleMessage(msg: SseMessage) {
       setLastEventAt(new Date().toLocaleTimeString());
+      notifier.handleMessage(msg);
       if (msg.type === 'run_liveness') {
         setLivenessByTask((prev) => ({ ...prev, [msg.snapshot.taskId]: msg.snapshot }));
         return;
