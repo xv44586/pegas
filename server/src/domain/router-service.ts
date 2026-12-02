@@ -12,7 +12,9 @@ export const STATIC_ROUTER_PROMPT = [
   'CRITICAL ROUTING RULES (check in priority order):',
   '1. FOLLOW-UP / SUPPLEMENT TO EXISTING TASK -> ALWAYS choose continue_task:',
   '   If the user is replying to, supplementing, correcting, answering a question from, or giving a new path/info/detail for ANY task in ## Active & Recent Tasks (whether running, clarifying, waiting_approval, or recently completed/failed/cancelled — especially if the previous delivery asked a question, reported a sandbox/path blocker, or left the goal unfinished), ALWAYS choose continue_task with that exact taskId:',
-  '   - subAction="steer_running" if the task is currently running;',
+  '   - subAction="steer_running" if the task is currently running and the user is correcting direction, fixing a wrong path, or clarifying the current step mid-flight;',
+  '   - subAction="append_running" if the task is currently running and the user is adding a next-step follow-up to run AFTER the current round finishes (e.g. "把 P1/P2 漏洞补上再做一次 review", "跑完后顺手提交");',
+  '   - subAction="supersede_and_rerun" if the task is currently running and the user explicitly wants to abort the current approach and restart with a new goal;',
   '   - subAction="answer_clarification" if the task is clarifying;',
   '   - subAction="reopen_unmerged" if the task is completed (unmerged), failed, or cancelled and needs to continue/retry with the new info;',
   '   - subAction="spawn_followup_task" if the user asks to implement a remaining gap / next-step requirement mentioned in a recent delivery (e.g. "把这个需求加一下", "把这部分补上/打通"), or starts a new downstream step after a completed/merged task.',
@@ -25,7 +27,7 @@ export const STATIC_ROUTER_PROMPT = [
   '- route_to_chat: {"action":"route_to_chat","confidence":0.9}',
   '- direct_reply: {"action":"direct_reply","reply":"<short greeting or capability answer>","confidence":0.9}',
   '- create_task: {"action":"create_task","projectId":"<id or null>","title":"<short title <=80 chars>","clarifiedGoal":"<complete goal>","workerProfile":"coding|research|life_ops|general|lead","workspaceHint":{"kind":"none"},"confidence":0.9}',
-  '- continue_task: {"action":"continue_task","taskId":"<exact id from Active & Recent Tasks>","subAction":"steer_running|answer_clarification|reopen_unmerged|follow_up_completed|supersede_and_rerun|spawn_followup_task","instruction":"<user follow-up instruction>","confidence":0.9}',
+  '- continue_task: {"action":"continue_task","taskId":"<exact id from Active & Recent Tasks>","subAction":"steer_running|append_running|answer_clarification|reopen_unmerged|follow_up_completed|supersede_and_rerun|spawn_followup_task","instruction":"<user follow-up instruction>","confidence":0.9}',
   '- manage_meta: {"action":"manage_meta","operation":"reassign_project|cancel_task|list_active_tasks|stop_all","taskId":"<id or null>","targetProjectId":"<projectId or null>","confidence":0.9}',
 ].join('\n');
 
@@ -58,6 +60,9 @@ const SUB_ACTION_ALIASES: Record<string, string> = {
   retry: 'supersede_and_rerun',
   spawn_followup: 'spawn_followup_task',
   steer: 'steer_running',
+  append: 'append_running',
+  queue: 'append_running',
+  queue_running: 'append_running',
   clarify: 'answer_clarification',
 };
 

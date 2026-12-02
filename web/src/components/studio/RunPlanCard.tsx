@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, RefreshCw, Terminal } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { DotMatrixLoader, formatElapsed, healthMeta } from './DotMatrixLoader.js';
-import type { ActivityEntry } from './run-activity-grouping.js';
+import { auditRowsToActivity, type ActivityEntry } from './run-activity-grouping.js';
 import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
 import { deriveLiveSlotState } from './live-slot-state.js';
 import { ReplyQuoteBar } from './ReplyQuoteBar.js';
@@ -15,6 +16,7 @@ export interface RunPlanCardProps {
   tools: ToolCallItem[];
   activity?: ActivityEntry[];
   progressEvents?: TimelineEvent[];
+  liveDelta?: string;
   liveness?: TaskLivenessSnapshot;
   replyTo?: FeedReplyRef;
   focused?: boolean;
@@ -30,6 +32,7 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   tools,
   activity = [],
   progressEvents = [],
+  liveDelta,
   liveness,
   replyTo,
   focused = false,
@@ -37,7 +40,32 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   onOpenArchive,
   onProbeNow,
 }) => {
-  const slot = deriveLiveSlotState({ task, started, tools, activity, progressEvents, liveness });
+  const [hydratedNote, setHydratedNote] = useState<string | null>(null);
+  const hasLiveNote = activity.some((e) => e.kind === 'note' && e.text.trim().length > 0);
+
+  // Hydrate latest persisted progress_note on page reload / mid-run mount so narrative is never blank.
+  useEffect(() => {
+    if (!started || !task.activeRunId || hasLiveNote) return;
+    let cancelled = false;
+    pegasApi.getTaskDetail(task.id).then((detail) => {
+      if (cancelled) return;
+      const entries = auditRowsToActivity(detail.audit ?? [], task.activeRunId);
+      const latest = [...entries].reverse().find((e) => e.kind === 'note' && e.text.trim().length > 0);
+      if (latest && latest.kind === 'note') setHydratedNote(latest.text.trim());
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [task.id, task.activeRunId, started, hasLiveNote]);
+
+  const slot = deriveLiveSlotState({
+    task,
+    started,
+    tools,
+    activity,
+    progressEvents,
+    hydratedNote,
+    liveDelta,
+    liveness,
+  });
   const workerStatus = task.status === 'queued' ? '排队中' : started ? '执行中' : '启动中';
   const hMeta = healthMeta(liveness?.health);
   const displayTitle = cleanTaskTitle(task.title);
@@ -89,7 +117,7 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
         </div>
       </div>
 
-      {/* Slot 1: Narrative text (replaces creating/thinking placeholder in-place) */}
+      {/* Slot 1: Narrative text (replaces creating/thinking placeholder; hidden when only tool is active) */}
       {slot.stage === 'narrating' && slot.narrative ? (
         <div
           className="t-body whitespace-pre-wrap break-words line-clamp-4"
@@ -97,11 +125,11 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
         >
           {slot.narrative}
         </div>
-      ) : (
+      ) : slot.placeholder ? (
         <div className="t-body pulse-subtle" style={{ color: 'var(--ink-3)' }}>
           {slot.placeholder}
         </div>
-      )}
+      ) : null}
 
       {/* Slot 2: Ephemeral single-line live footer (in-place tool call or quiet "正在思考") */}
       {slot.footerKind === 'tool' && slot.footerText && (

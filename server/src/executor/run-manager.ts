@@ -22,6 +22,7 @@ import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import { recordWorkerApproval } from './run-approval.js';
+import { drainQueuedFollowUps, supersedeAndRerunTask } from './run-followups.js';
 import {
   buildFallbackAssembledContext,
   collectUpstreamDeliveries,
@@ -65,17 +66,9 @@ export class RunManager {
     this.#slots = new WorkerSlotScheduler(config.maxConcurrentWorkers, 1);
   }
 
-  activeCount(): number {
-    return this.#activeHandles.size;
-  }
-
-  getSlotStatus(): WorkerSlotStatus {
-    return this.#slots.status();
-  }
-
-  hasActiveHandle(taskId: string): boolean {
-    return this.#activeHandles.has(taskId);
-  }
+  activeCount(): number { return this.#activeHandles.size; }
+  getSlotStatus(): WorkerSlotStatus { return this.#slots.status(); }
+  hasActiveHandle(taskId: string): boolean { return this.#activeHandles.has(taskId); }
 
   async startRun(
     task: Task,
@@ -231,6 +224,9 @@ export class RunManager {
         pgid: handle.pgid, leaseExpiresAt: null, branchName, worktreePath: workDir, worktreeCleanedAt: null,
         executorSessionRef: null, contextSnapshotPath: assembled.snapshotPath, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
       });
+      if (runOpts?.consumedFollowUpEventIds?.length) {
+        this.tasks.markFollowUpsConsumed(runOpts.consumedFollowUpEventIds, runId, 'consumed_by_next_run');
+      }
 
       this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
       this.sse.broadcast({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
@@ -277,6 +273,18 @@ export class RunManager {
     return true;
   }
 
+  #followUpDeps() {
+    return {
+      tasks: this.tasks, ops: this.ops, sse: this.sse,
+      cancelTask: (id: string, status?: 'cancelled' | 'superseded') => this.cancel(id, status),
+      startRun: (t: Task, rid: string, instr?: string, att?: undefined, prio?: 'human', opts?: RunOptions) => this.startRun(t, rid, instr, att, prio, opts),
+    };
+  }
+  async supersedeAndRerun(taskId: string, instruction: string, followUpEventIds: string[] = []): Promise<{ task: Task; runId: string } | null> {
+    return supersedeAndRerunTask(this.#followUpDeps(), taskId, instruction, followUpEventIds);
+  }
+  #drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }
+
   async resolveApproval(taskId: string, approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<boolean> {
     const handle = this.#activeHandles.get(taskId);
     if (!handle) return false;
@@ -308,6 +316,7 @@ export class RunManager {
     const completedSteps: string[] = [];
     const telemetry = new RunTelemetryTracker();
     let runUsd = 0;
+    let completedNormally = false;
     const parkBudget = () => parkWorkerAtToolBudget(
       { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir, alwaysOn: this.alwaysOn }, task, runId, budget,
     );
@@ -402,22 +411,13 @@ export class RunManager {
           if (completedSteps.length < 20) {
             completedSteps.push(`${started?.toolName ?? 'tool'} (${ev.ok ? 'ok' : 'err'}): ${(started?.argsPreview ?? '').slice(0, 80)}`);
           }
-          this.sse.broadcast(
-            toRunToolSseMessage({
-              taskId: task.id,
-              runId,
-              callId: ev.callId,
-              phase: 'end',
-              toolName: started?.toolName ?? 'tool',
-              argsPreview: started?.argsPreview ?? '',
-              outputPreview: ev.outputPreview,
-              exitCode: ev.exitCode ?? (ev.ok ? 0 : 1),
-            }),
-          );
+          this.sse.broadcast(toRunToolSseMessage({
+            taskId: task.id, runId, callId: ev.callId, phase: 'end',
+            toolName: started?.toolName ?? 'tool', argsPreview: started?.argsPreview ?? '',
+            outputPreview: ev.outputPreview, exitCode: ev.exitCode ?? (ev.ok ? 0 : 1),
+          }));
           this.ops.appendAudit({
-            taskId: task.id,
-            runId,
-            entryType: 'tool_call',
+            taskId: task.id, runId, entryType: 'tool_call',
             summary: `${started?.toolName ?? 'tool'} ${started?.argsPreview ?? ''}`,
             detail: { ok: ev.ok, exitCode: ev.exitCode ?? (ev.ok ? 0 : 1), outputPreview: ev.outputPreview.slice(0, 400) },
           });
@@ -437,18 +437,9 @@ export class RunManager {
           runUsd += ev.estimatedCostUsd ?? 0;
           telemetry.recordUsage(ev);
           this.ops.recordUsage({
-            source: 'executor',
-            projectId: task.projectId,
-            taskId: task.id,
-            runId,
-            executorId: task.executorId,
-            provider: ev.provider,
-            model: ev.model,
-            inputTokens: ev.inputTokens,
-            outputTokens: ev.outputTokens,
-            cacheReadTokens: ev.cacheReadTokens,
-            cacheWriteTokens: ev.cacheWriteTokens,
-            estimatedCostUsd: ev.estimatedCostUsd ?? 0,
+            source: 'executor', projectId: task.projectId, taskId: task.id, runId, executorId: task.executorId,
+            provider: ev.provider, model: ev.model, inputTokens: ev.inputTokens, outputTokens: ev.outputTokens,
+            cacheReadTokens: ev.cacheReadTokens, cacheWriteTokens: ev.cacheWriteTokens, estimatedCostUsd: ev.estimatedCostUsd ?? 0,
           });
         } else if (ev.type === 'completed') {
           const report = parseWorkerBudgetProgress(ev.summary, true);
@@ -468,6 +459,7 @@ export class RunManager {
             { taskId: task.id, runId, markdown: ev.summary, turnChecks, usageReceipt },
           );
           if (!nowIso) continue;
+          completedNormally = true;
           writeProgressCheckpoint(this.config.artifactsDir, {
             taskId: task.id, runId, executorId: task.executorId, status: 'completed',
             completedSteps, remainingSteps: [], keyDecisions: [],
@@ -484,6 +476,7 @@ export class RunManager {
       flushOpenCallsAsFailed(msg);
       this.#recordFailure(task, runId, task.executorId, msg);
     } finally {
+      const wasCancelled = this.#cancelledRuns.has(runId);
       if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
       if (this.#activeRunIds.get(task.id) === runId) this.#activeRunIds.delete(task.id);
       this.watchdog?.recordRunEnded(task.id, runId);
@@ -492,6 +485,9 @@ export class RunManager {
       releasePorts();
       this.#slots.release(task.id, runId);
       this.#cancelledRuns.delete(runId);
+      if (completedNormally && !wasCancelled) {
+        this.#drainQueuedFollowUps(task.id, runId);
+      }
     }
   }
 }

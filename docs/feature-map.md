@@ -22,6 +22,7 @@
 | `RT-05` | 闲聊与后台任务上下文隔离 | `Usable` | `listTimelineEvents` 使用 `DESC + reverse`，Chat 仅读纯对话历史 | `test/settings-and-messages.test.ts` | 完善自然时间隔断与滑动窗口自动收口（不引入伪「新话题」概念） |
 | `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Usable` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端 `ComposerBar.tsx` 已实现附件按钮、拖拽与剪贴板粘贴上传 | `test/audit-regressions.test.ts`、`pnpm --filter @pegas/web build` | 补充多模态图片视觉直传测试与预览优化 |
 | `RT-07` | Router 决策到 Web/Telegram 控制与 Worker 执行闭环 | `Usable` | Web 与 Telegram 共用 `/v1/messages`；入站消息保留原始 `external_message_id` 去重、机器人回执独立登记防覆盖；Telegram 通道先于调度器/Outbox 启动；`reassign_project` 补齐工作区更新、`project_reassigned` 事件与运行中重启 | `test/router-dispatch.test.ts`、`test/architecture-guard.test.ts`、`pnpm check` | 补齐真实 Telegram Bot 端到端运行态验证与异步合批治理 |
+| `RT-08` | 运行中插话 `append` 自动接续队列、未消费 `steer` 兜底与主频道按轮次归位 | `Usable` | `packages/contracts/src/router.ts` 新增 `append_running`；`router-service.ts` 引导区分 `steer_running`/`append_running`/`supersede_and_rerun`；`task-followup-repo.ts` + `run-followups.ts` + `RunManager` 复用 `steer_consumed_by_run_id` 实现当前 Run 完成后自动消耗排队/未消费插话拉起下一轮；`routes-tasks.ts` 提供 `POST /v1/tasks/:id/followups/:eventId`（取消/立刻中止改跑/切排队）与 `steer` 模式参数；前端 `conversation-feed.ts`、`ConversationMessageCards.tsx`、`UserMessageBubble.tsx` 与 `TaskDetailWorkspace.tsx` 实现按轮次归位展示、交互回执与单事输入模式切换 | `test/followup-append-queue.test.ts`（3 用例）、`test/conversation-feed.test.ts`（7 用例）、`pnpm check`（40 文件 164 用例）、`pnpm ratchets:check`、`pnpm --filter @pegas/web build` | 后续在 Telegram 通道补充排队回执内联按钮 |
 
 ---
 

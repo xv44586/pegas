@@ -52,16 +52,8 @@ interface OptimisticMsg {
 }
 
 const CONVERSATION_DRAFT_KEY = 'pegas:conversation-draft:v1';
-
-function loadDraft(): string {
-  try { return localStorage.getItem(CONVERSATION_DRAFT_KEY) ?? ''; } catch { return ''; }
-}
-function saveDraft(val: string): void {
-  try {
-    if (val) localStorage.setItem(CONVERSATION_DRAFT_KEY, val);
-    else localStorage.removeItem(CONVERSATION_DRAFT_KEY);
-  } catch { /* Keep draft in memory if storage is unavailable. */ }
-}
+const loadDraft = (): string => { try { return localStorage.getItem(CONVERSATION_DRAFT_KEY) ?? ''; } catch { return ''; } };
+const saveDraft = (val: string): void => { try { if (val) localStorage.setItem(CONVERSATION_DRAFT_KEY, val); else localStorage.removeItem(CONVERSATION_DRAFT_KEY); } catch { /* ignore */ } };
 
 export const ConversationPage: React.FC<ConversationPageProps> = ({
   timeline,
@@ -99,7 +91,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     [focusedTaskId, tasks],
   );
 
-  const { feed, deliveriesByTask, progressByTask, userVersionsByGroup, replyToByKey, latestKeyByTask } = useMemo(
+  const { feed, deliveriesByTask, progressByTask, userVersionsByGroup, replyToByKey, latestKeyByTask, roundInfoByEventId, visibleDeliveryTaskIds } = useMemo(
     () => buildConversationFeed(timeline, tasks),
     [timeline, tasks],
   );
@@ -155,6 +147,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         tools={toolsByTask[task.id] ?? []}
         activity={(activityByTask[task.id] ?? []).filter((a) => !task.activeRunId || a.runId === task.activeRunId)}
         progressEvents={progressByTask.get(task.id) ?? []}
+        liveDelta={deltasByTask[task.id]}
         liveness={livenessByTask[task.id]}
         replyTo={replyToByKey.get(itemKey)}
         focused={focusedTaskId === task.id}
@@ -162,7 +155,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         onOpenTask={focusTask}
         onRefresh={onRefresh}
       />
-      <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
+      {!visibleDeliveryTaskIds.has(task.id) && (
+        <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
+      )}
     </div>
   );
 
@@ -278,9 +273,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
                 const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
                 return (
-                  <div key={ev.taskId ?? ev.id} data-feed-key={itemKey} className={wrapClass}>
+                  <div key={itemKey} data-feed-key={itemKey} className={wrapClass}>
                     <DeliveryVersionCard
                       deliveries={group}
+                      pinnedEvent={ev}
+                      roundInfo={roundInfoByEventId.get(ev.id)}
                       progressEvents={ev.taskId ? (progressByTask.get(ev.taskId) ?? []) : []}
                       task={linked}
                       projectName={linked ? projectName(linked.projectId) : undefined}

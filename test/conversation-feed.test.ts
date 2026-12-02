@@ -155,6 +155,32 @@ describe('buildConversationFeed card consolidation', () => {
     expect(deliveryRef?.label).toBe('接续');
     expect(model.latestKeyByTask.get('task-1')).toBe('ev:d1');
   });
+
+  it('keeps Round 1 delivery in place above a follow-up user turn when Round 2 starts or delivers', () => {
+    const taskRunningR2 = makeTask({ id: 'task-1', title: '排查图片输入', status: 'running', activeRunId: 'run-2' });
+    const timelineRunning: TimelineEvent[] = [
+      makeEvent({ id: 'u1', taskId: 'task-1', kind: 'user_message', content: '做一次 code review', createdAt: '2026-12-02T00:01:00Z' }),
+      makeEvent({ id: 'd1', taskId: 'task-1', runId: 'run-1', kind: 'delivery_card', content: '发现 1 个 P2', createdAt: '2026-12-02T00:02:00Z' }),
+      makeEvent({ id: 'u2', taskId: 'task-1', kind: 'user_message', content: '把 P2 补上再 review', createdAt: '2026-12-02T00:03:00Z', metadata: { routedTo: 'continue_task' } }),
+      makeEvent({ id: 'rs2', taskId: 'task-1', runId: 'run-2', kind: 'run_started', content: 'Worker 已启动', createdAt: '2026-12-02T00:03:05Z' }),
+    ];
+
+    const runningModel = buildConversationFeed(timelineRunning, [taskRunningR2]);
+    expect(runningModel.feed.map((i) => (i.kind === 'event' ? i.ev.id : 'task'))).toEqual(['u1', 'd1', 'u2', 'rs2']);
+    expect(runningModel.latestKeyByTask.get('task-1')).toBe('ev:rs2');
+    expect(runningModel.roundInfoByEventId.get('d1')).toEqual({ index: 1, total: 1 });
+
+    const taskDoneR2 = { ...taskRunningR2, status: 'completed' as const };
+    const timelineDone = [
+      ...timelineRunning,
+      makeEvent({ id: 'd2', taskId: 'task-1', runId: 'run-2', kind: 'delivery_card', content: '已修复 P2 并复核通过', createdAt: '2026-12-02T00:04:00Z' }),
+    ];
+    const doneModel = buildConversationFeed(timelineDone, [taskDoneR2]);
+    expect(doneModel.feed.map((i) => (i.kind === 'event' ? i.ev.id : 'task'))).toEqual(['u1', 'd1', 'u2', 'd2']);
+    expect(doneModel.latestKeyByTask.get('task-1')).toBe('ev:d2');
+    expect(doneModel.roundInfoByEventId.get('d1')).toEqual({ index: 1, total: 2 });
+    expect(doneModel.roundInfoByEventId.get('d2')).toEqual({ index: 2, total: 2 });
+  });
 });
 
 describe('deriveLiveSlotState 2-slot progressive lifecycle', () => {
@@ -213,6 +239,45 @@ describe('deriveLiveSlotState 2-slot progressive lifecycle', () => {
       footerKind: 'tool',
       footerText: '正在运行 sqlite3 -readonly ~/.pegas/pegas.sqlite "SELECT * FROM approvals"',
       toolCount: 1,
+    });
+
+    // When a tool is already running without prior narrative, clear "正在思考…" immediately.
+    const toolOnly = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [
+        {
+          kind: 'tool',
+          id: 't2',
+          runId: 'run-1',
+          toolName: 'bash',
+          category: 'terminal',
+          argsPreview: '{"command":"pnpm test"}',
+          status: 'running',
+        },
+      ],
+    });
+    expect(toolOnly).toMatchObject({
+      stage: 'tool_only',
+      placeholder: '',
+      footerKind: 'tool',
+      footerText: '正在运行 bash · {"command":"pnpm test"}',
+    });
+
+    // Hydrated audit progress_note restores narrative after page reload mid-run.
+    const hydrated = deriveLiveSlotState({
+      task: baseTask,
+      started: true,
+      tools: [],
+      activity: [],
+      hydratedNote: '两个 review subagent 已并行启动，正在复核 P2。',
+    });
+    expect(hydrated).toMatchObject({
+      stage: 'narrating',
+      narrative: '两个 review subagent 已并行启动，正在复核 P2。',
+      footerKind: 'thinking',
+      footerText: '正在思考',
     });
   });
 });
