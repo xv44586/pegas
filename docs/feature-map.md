@@ -44,7 +44,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `MEM-01` | L1 `manual.md`（人写只读）+ L2 `pinned.md`（原子重渲染） | `Hardened` | `server/src/domain/memory-service.ts` 使用 `fs.rename` 原子替换 | `test/memory-and-fts.test.ts` | 设置页支持直接预览/编辑 `manual.md` |
-| `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）与安全扫描 | `Usable` | 已入库并接入主链路 | `test/memory-and-fts.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
+| `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）、安全扫描与候选去噪 | `Usable` | `MemoryService.proposeCandidate()` 已入库并接入主链路，内置敏感信息扫描、`external_obs` 防提权、`isOpsStateNoise` 运行态噪音过滤与 `manual.md`/已生效记忆 `restates` 去重 | `test/memory-and-fts.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
 | `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Usable` | `006_memory_expiry.sql`、`parseMemoryUntil`、`MemoryRepository.archiveExpired` + 双重时间门禁、`MemoryService.sweepExpiredAndRefresh`、`SingleProcessScheduler` / 启动清扫、`memory_save` 与 `/v1/memories` 全链路已接线 | `test/memory-and-fts.test.ts`、`test/storage-and-migrations.test.ts` | Web 设置页补充时效记忆日期选择器与 `archived` 历史视图切换 |
