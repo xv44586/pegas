@@ -9,9 +9,8 @@ import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
 import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
 import { RunFeedbackBar } from './RunFeedbackBar.js';
-import { RunLineageList } from './RunLineageList.js';
+import { ArchiveHistoryView } from './ArchiveHistoryView.js';
 import { StudioDialog } from './StudioDialog.js';
-import { ToolCallAccordion } from './ToolCallAccordion.js';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
 
 export interface TaskArchiveModalProps {
@@ -237,73 +236,15 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
       {/* Main Scrollable Content */}
       <div className="flex-1 overflow-y-auto clean-scroll p-5 space-y-5">
         {tab === 'history' && (
-          <>
-            <div className="studio-well p-4 space-y-1">
-              <div className="t-sm font-medium" style={{ color: 'var(--ink-3)' }}>原始委托目标</div>
-              <div className="t-body" style={{ color: 'var(--ink)' }}>{activeTask.clarifiedGoal || activeTask.intent}</div>
-            </div>
-
-            {(detail?.runs ?? []).length > 0 && (
-              <RunLineageList
-                task={activeTask}
-                runs={detail?.runs ?? []}
-                feedbacks={feedbacks}
-                onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
-              />
-            )}
-
-            {/* Chronological Single-Task Events */}
-            {(detail?.events ?? []).length > 0 && (
-              <div className="rounded-[16px] border divide-y overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-                {(detail?.events ?? []).map((ev) => (
-                  <div key={ev.id} className="px-4 py-3 flex items-start gap-3">
-                    <span className="t-sm t-num shrink-0 w-12" style={{ color: 'var(--ink-3)' }}>{ev.createdAt.slice(11, 16)}</span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="t-sm font-semibold" style={{ color: ev.kind === 'user_message' ? 'var(--brand)' : ev.kind === 'delivery_card' ? 'var(--ok)' : 'var(--ink-2)' }}>
-                        {ev.kind === 'user_message' ? '你的委托 / 纠偏' : ev.kind === 'delivery_card' ? '交付结论' : ev.kind}
-                      </div>
-                      <MarkdownView text={ev.content} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Watchdog Live Probe & Output Stream */}
-            {(activeSnap || liveDelta) && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between t-sm">
-                  <span className="font-semibold inline-flex items-center gap-1.5" style={{ color: 'var(--ink-2)' }}>
-                    <Activity size={14} strokeWidth={1.6} style={{ color: hMeta.color }} />
-                    Watchdog 实时探针与输出尾流
-                  </span>
-                  {activeSnap && (
-                    <span className="t-num" style={{ color: hMeta.color }}>
-                      {activeSnap.processAlive ? '进程存活' : '槽位已释放'} · 最近巡检 {activeSnap.lastCheckedAt.slice(11, 19)}
-                    </span>
-                  )}
-                </div>
-                <pre className="p-3.5 rounded-[12px] t-mono t-sm overflow-x-auto whitespace-pre-wrap max-h-44 overflow-y-auto" style={{ background: 'var(--code-bg)', color: 'var(--code-fg)' }}>
-                  {liveDelta || activeSnap?.tailPreview || activeSnap?.currentPhase || '等待实时输出…'}
-                </pre>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>结构化工具调用（点击展开 Input / Output）</div>
-              <ToolCallAccordion tools={tools} />
-            </div>
-
-            <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
-              <span className="t-sm" style={{ color: 'var(--ink-3)' }}>此次 Run 人工评测（沉淀至简报复盘）</span>
-              <RunFeedbackBar
-                runId={latestRunId}
-                taskId={activeTask.id}
-                initialFeedback={latestFeedback}
-                onSaved={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
-              />
-            </div>
-          </>
+          <ArchiveHistoryView
+            task={activeTask}
+            detail={detail}
+            tools={tools}
+            liveDelta={liveDelta}
+            activeSnap={activeSnap}
+            feedbacks={feedbacks}
+            onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
+          />
         )}
 
         {tab === 'map' && (
