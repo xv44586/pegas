@@ -16,59 +16,48 @@ export interface RouterTraceData {
 
 type TraceSectionId = 'system' | 'user' | 'raw';
 
-const PREVIEW_LINES = 10;
-const STEP_LINES = 30;
-
-const ProgressivePre: React.FC<{ text: string }> = ({ text }) => {
-  const lines = text.split('\n');
-  const [visibleLines, setVisibleLines] = useState(PREVIEW_LINES);
-  const hasMore = visibleLines < lines.length;
-  const shownText = hasMore ? lines.slice(0, visibleLines).join('\n') : text;
-  const remaining = Math.max(0, lines.length - visibleLines);
+const ProgressivePre: React.FC<{ text: string; onCollapse: () => void }> = ({ text, onCollapse }) => {
+  const [tall, setTall] = useState(false);
+  const isLong = text.length > 500 || text.split('\n').length > 10;
 
   return (
-    <div className="space-y-1.5 min-w-0">
+    <div
+      className={`rounded-[10px] border overflow-y-auto clean-scroll overscroll-auto min-w-0 ${
+        tall ? 'max-h-[65vh]' : 'max-h-56'
+      }`}
+      style={{ background: 'var(--bg-soft)', borderColor: 'var(--border)' }}
+    >
       <pre
-        className="p-2.5 rounded-[10px] t-xs t-mono whitespace-pre-wrap break-all m-0"
-        style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)', border: '1px solid var(--border)' }}
+        className="p-2.5 t-xs t-mono whitespace-pre-wrap break-all m-0"
+        style={{ color: 'var(--ink-2)' }}
       >
-        {shownText}
-        {hasMore ? '\n…' : ''}
+        {text}
       </pre>
-      {lines.length > PREVIEW_LINES && (
-        <div className="flex flex-wrap items-center gap-3 t-xs">
-          {hasMore && (
-            <button
-              type="button"
-              onClick={() => setVisibleLines((n) => n + STEP_LINES)}
-              className="hover:underline"
-              style={{ color: 'var(--brand)' }}
-            >
-              展开更多（剩余 {remaining} 行）
-            </button>
-          )}
-          {hasMore && remaining > STEP_LINES && (
-            <button
-              type="button"
-              onClick={() => setVisibleLines(lines.length)}
-              className="hover:underline"
-              style={{ color: 'var(--ink-3)' }}
-            >
-              全部展开
-            </button>
-          )}
-          {visibleLines > PREVIEW_LINES && (
-            <button
-              type="button"
-              onClick={() => setVisibleLines(PREVIEW_LINES)}
-              className="hover:underline"
-              style={{ color: 'var(--ink-3)' }}
-            >
-              收起
-            </button>
-          )}
-        </div>
-      )}
+      <div
+        className="sticky bottom-0 px-2.5 py-1.5 border-t flex items-center justify-between gap-2 t-xs"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      >
+        {isLong ? (
+          <button
+            type="button"
+            onClick={() => setTall((v) => !v)}
+            className="hover:underline"
+            style={{ color: 'var(--brand)' }}
+          >
+            {tall ? '恢复紧凑高度' : '拉高查看区域'}
+          </button>
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          onClick={onCollapse}
+          className="hover:underline"
+          style={{ color: 'var(--ink-2)' }}
+        >
+          收起
+        </button>
+      </div>
     </div>
   );
 };
@@ -219,7 +208,7 @@ export const RouterTracePanel: React.FC<RouterTracePanelProps> = ({ trace, route
               </button>
               {isOpen && (
                 <div className="mt-1.5">
-                  <ProgressivePre text={sec.content} />
+                  <ProgressivePre text={sec.content} onCollapse={() => toggleSection(sec.id)} />
                 </div>
               )}
             </div>
