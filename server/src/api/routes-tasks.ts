@@ -72,6 +72,44 @@ export async function handleExtendedRoutes(
     return true;
   }
 
+  // POST /v1/tasks/:id/followups/:eventId (cancel | supersede_now | switch_to_append)
+  const followUpAction = /^\/v1\/tasks\/([^/]+)\/followups\/([^/]+)$/.exec(path);
+  if (method === 'POST' && followUpAction?.[1] && followUpAction[2]) {
+    const taskId = followUpAction[1];
+    const eventId = followUpAction[2];
+    const task = deps.tasks.getTask(taskId);
+    if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
+    const ev = deps.tasks.getTimelineEventById(eventId);
+    if (!ev || ev.taskId !== taskId) throw new HttpError(404, 'not_found', 'Follow-up event not found.');
+    const body = (await readJson(req)) as { action?: 'cancel' | 'supersede_now' | 'switch_to_append' };
+    if (body.action === 'cancel') {
+      deps.tasks.updateTimelineEventMetadata(eventId, { followUpStatus: 'cancelled' });
+      deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'cancelled' }));
+      return true;
+    }
+    if (body.action === 'switch_to_append') {
+      deps.tasks.updateTimelineEventMetadata(eventId, { followUpMode: 'append', followUpStatus: 'queued' });
+      deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'queued' }));
+      return true;
+    }
+    if (body.action === 'supersede_now') {
+      if (!deps.runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
+      const meta = ev.metadata as { followUpInstruction?: string };
+      const instr = (typeof meta.followUpInstruction === 'string' && meta.followUpInstruction.trim())
+        ? meta.followUpInstruction.trim()
+        : ev.content;
+      const rerun = await deps.runManager.supersedeAndRerun(taskId, instr, [eventId]);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, runId: rerun?.runId ?? null, task: rerun?.task ?? task }));
+      return true;
+    }
+    throw new HttpError(400, 'validation_error', 'action must be cancel, supersede_now, or switch_to_append.');
+  }
+
   // POST /v1/tasks/:id/:action (steer | cancel | reopen | merge)
   const taskAction = /^\/v1\/tasks\/([^/]+)\/(steer|cancel|reopen|merge)$/.exec(path);
   if (method === 'POST' && taskAction?.[1] && taskAction[2]) {
@@ -84,11 +122,42 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'steer') {
-      const body = (await readJson(req)) as { instruction?: string };
+      const body = (await readJson(req)) as { instruction?: string; mode?: 'append' | 'steer' | 'supersede' };
       const instruction = (body.instruction ?? '').trim();
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
-      const steered = (await deps.runManager?.steer(taskId, instruction)) ?? false;
+      const mode = body.mode ?? 'steer';
       const evId = `ev-${randomUUID().slice(0, 8)}`;
+
+      if (mode === 'supersede' && deps.runManager) {
+        deps.tasks.insertTimelineEvent({
+          id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+          kind: 'user_message', content: instruction, steerConsumedByRunId: null,
+          metadata: { routedTo: 'continue_task', followUpMode: 'supersede', followUpStatus: 'queued', followUpInstruction: instruction },
+          createdAt: new Date().toISOString(),
+        });
+        const rerun = await deps.runManager.supersedeAndRerun(taskId, instruction, [evId]);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, mode: 'supersede', runId: rerun?.runId ?? null, eventId: evId }));
+        return true;
+      }
+
+      if (mode === 'append') {
+        deps.tasks.insertTimelineEvent({
+          id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+          kind: 'user_message', content: instruction, steerConsumedByRunId: null,
+          metadata: {
+            routedTo: 'continue_task', followUpMode: 'append', followUpStatus: 'queued',
+            followUpInstruction: instruction, queuedForAfterRunId: task.activeRunId,
+          },
+          createdAt: new Date().toISOString(),
+        });
+        deps.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, mode: 'append', queued: true, eventId: evId }));
+        return true;
+      }
+
+      const steered = (await deps.runManager?.steer(taskId, instruction)) ?? false;
       deps.tasks.insertTimelineEvent({
         id: evId,
         taskId,
@@ -96,14 +165,17 @@ export async function handleExtendedRoutes(
         sourceChannel: 'web',
         externalMessageId: null,
         kind: 'user_message',
-        content: `[插话] ${instruction}`,
-        steerConsumedByRunId: steered ? task.activeRunId : null,
-        metadata: { steered },
+        content: instruction,
+        steerConsumedByRunId: null,
+        metadata: {
+          routedTo: 'continue_task', steered, followUpMode: 'steer', followUpStatus: 'steered',
+          followUpInstruction: instruction, queuedForAfterRunId: task.activeRunId,
+        },
         createdAt: new Date().toISOString(),
       });
       deps.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, steered }));
+      res.end(JSON.stringify({ ok: true, mode: 'steer', steered, eventId: evId }));
       return true;
     }
 

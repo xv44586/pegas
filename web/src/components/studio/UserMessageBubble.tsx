@@ -25,11 +25,29 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
   const [traceOpen, setTraceOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [acting, setActing] = useState(false);
   const [error, setError] = useState('');
 
   const activeIdx = idxOffset === null ? versions.length - 1 : Math.max(0, Math.min(idxOffset, versions.length - 1));
   const ev = versions[activeIdx]!;
-  const meta = (ev.metadata ?? {}) as { routerTrace?: RouterTraceData; routedTo?: string; attachments?: UploadedAttachment[] };
+  const meta = (ev.metadata ?? {}) as {
+    routerTrace?: RouterTraceData;
+    routedTo?: string;
+    attachments?: UploadedAttachment[];
+    followUpMode?: 'append' | 'steer' | 'supersede';
+    followUpStatus?: 'queued' | 'steered' | 'consumed_by_next_run' | 'consumed_by_steer' | 'cancelled' | 'superseded';
+  };
+
+  const handleFollowUpAction = async (action: 'cancel' | 'supersede_now') => {
+    if (!linkedTask || acting) return;
+    setActing(true);
+    try {
+      await pegasApi.resolveFollowUp(linkedTask.id, ev.id, action);
+      onRefresh();
+    } finally {
+      setActing(false);
+    }
+  };
 
   const startEdit = () => {
     setDraft(ev.content);
@@ -137,23 +155,75 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
         </div>
       )}
 
-      {showSteerReceipt && linkedTask && (
-        <button
-          type="button"
-          onClick={() => onOpenTask?.(linkedTask)}
-          className="max-w-full inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full t-xs hover-soft tr-fast"
-          style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
-          title="查看正在执行的任务详情"
-        >
-          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: linkedTask.status === 'running' ? 'var(--brand)' : 'var(--ok)' }} />
-          <span className="truncate">
-            {linkedTask.status === 'running'
-              ? `↳ 已插话至运行中的「${cleanTaskTitle(linkedTask.title)}」（将在当前步骤后接入）`
-              : `↳ 已追加至「${cleanTaskTitle(linkedTask.title)}」`}
-          </span>
-          <ArrowRight size={11} strokeWidth={1.7} className="shrink-0 opacity-70" />
-        </button>
-      )}
+      {showSteerReceipt && linkedTask && (() => {
+        const status = meta.followUpStatus;
+        const isRunning = linkedTask.status === 'running';
+        const isPending = (status === 'queued' || status === 'steered') && !ev.steerConsumedByRunId;
+        if (status === 'cancelled') {
+          return (
+            <div className="px-2.5 py-0.5 rounded-full t-xs" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
+              已取消排队 · 「{cleanTaskTitle(linkedTask.title)}」
+            </div>
+          );
+        }
+        if (isRunning && isPending) {
+          const isQueued = status === 'queued' || meta.followUpMode === 'append';
+          return (
+            <div
+              className="max-w-full flex flex-wrap items-center justify-end gap-1.5 px-2.5 py-1 rounded-full t-xs"
+              style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
+            >
+              <button
+                type="button"
+                onClick={() => onOpenTask?.(linkedTask)}
+                className="inline-flex items-center gap-1.5 min-w-0 hover:underline"
+              >
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isQueued ? 'var(--warn)' : 'var(--brand)' }} />
+                <span className="truncate">
+                  {isQueued
+                    ? `⏳ 已排队，等「${cleanTaskTitle(linkedTask.title)}」本轮完成后自动执行`
+                    : `↳ 已插话至「${cleanTaskTitle(linkedTask.title)}」（若本轮未消费将自动接续下轮）`}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleFollowUpAction('supersede_now')}
+                className="px-2 py-0.5 rounded-full btn-sec t-xs shrink-0"
+                style={{ color: 'var(--brand)' }}
+              >
+                立刻中止并改跑
+              </button>
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleFollowUpAction('cancel')}
+                className="px-2 py-0.5 rounded-full hover-soft t-xs shrink-0"
+                style={{ color: 'var(--ink-3)' }}
+              >
+                取消
+              </button>
+            </div>
+          );
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => onOpenTask?.(linkedTask)}
+            className="max-w-full inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full t-xs hover-soft tr-fast"
+            style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
+            title="查看任务详情"
+          >
+            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isRunning ? 'var(--brand)' : 'var(--ok)' }} />
+            <span className="truncate">
+              {isRunning
+                ? `↳ 已插话至运行中的「${cleanTaskTitle(linkedTask.title)}」`
+                : `↳ 已追加至「${cleanTaskTitle(linkedTask.title)}」`}
+            </span>
+            <ArrowRight size={11} strokeWidth={1.7} className="shrink-0 opacity-70" />
+          </button>
+        );
+      })()}
     </div>
   );
 };

@@ -17,6 +17,7 @@ import {
 } from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
+import { handleRunningTaskContinue } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { recordAssistantReply } from './routes-message-replies.js';
 
@@ -109,13 +110,13 @@ export async function handlePostMessage(
     trace: RouterTrace,
   ): Promise<void> => {
     const finalTrace: RouterTrace = { ...trace, finalAction: 'continue_task' };
-    const recordContinue = (derived?: Task) => {
+    const recordContinue = (derived?: Task, extraMeta?: Record<string, unknown>) => {
       const eventId = `ev-${randomUUID().slice(0, 8)}`;
       recordIncoming({
       id: eventId, taskId: derived?.id ?? target.id,
       runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null,
       kind: 'user_message', content: text, steerConsumedByRunId: null,
-      metadata: { routerTrace: finalTrace, routedTo: 'continue_task', taskOrigin: Boolean(derived), attachments },
+      metadata: { routerTrace: finalTrace, routedTo: 'continue_task', taskOrigin: Boolean(derived), attachments, ...(extraMeta ?? {}) },
       createdAt: now,
       }, derived);
       return eventId;
@@ -138,12 +139,9 @@ export async function handlePostMessage(
       return;
     }
 
-    // 1. Currently live running task -> steer in-place
+    // 1. Currently live running task -> supersede, append (queue for next run), or steer with auto-drain fallback
     if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
-      const originEventId = recordContinue();
-      await deps.runManager.steer(target.id, instruction);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: true, task: deps.tasks.getTask(target.id), reply: null, originEventId, routerTrace: finalTrace }));
+      await handleRunningTaskContinue({ deps, res, target, subAction, instruction, finalTrace, recordContinue });
       return;
     }
 

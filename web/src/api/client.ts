@@ -254,7 +254,16 @@ export const pegasApi = {
   archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
-  steerTask: (id: string, instruction: string) => apiFetch<{ ok: boolean; steered: boolean }>(`/v1/tasks/${id}/steer`, { method: 'POST', body: JSON.stringify({ instruction }) }),
+  steerTask: (id: string, instruction: string, mode?: 'append' | 'steer' | 'supersede') =>
+    apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${id}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ instruction, ...(mode ? { mode } : {}) }),
+    }),
+  resolveFollowUp: (taskId: string, eventId: string, action: 'cancel' | 'supersede_now' | 'switch_to_append') =>
+    apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${taskId}/followups/${eventId}`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
   cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
   reopenTask: (
     id: string,

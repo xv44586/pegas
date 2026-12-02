@@ -40,6 +40,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
     subAction: z.enum([
       'answer_clarification',
       'steer_running',
+      'append_running',
       'supersede_and_rerun',
       'reopen_unmerged',
       'follow_up_completed',

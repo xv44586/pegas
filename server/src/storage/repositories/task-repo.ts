@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
+import { listPendingFollowUpRows, updateTimelineEventMetadataRow } from './task-followup-repo.js';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
 
 export interface ArtifactRow {
@@ -370,6 +371,26 @@ export class TaskRepository {
     if (!ev) return;
     const nextMeta = { ...(ev.metadata ?? {}), supersededByEventId };
     this.tx.db.prepare('UPDATE timeline_events SET metadata_json = ? WHERE id = ?').run(JSON.stringify(nextMeta), eventId);
+  }
+
+  updateTimelineEventMetadata(eventId: string, patch: Record<string, unknown>, steerConsumedByRunId?: string | null): TimelineEvent | null {
+    return updateTimelineEventMetadataRow(this.tx, (id) => this.getTimelineEventById(id), eventId, patch, steerConsumedByRunId);
+  }
+
+  listPendingFollowUps(taskId: string): TimelineEvent[] {
+    return listPendingFollowUpRows(this.tx, taskId);
+  }
+
+  markFollowUpsConsumed(
+    eventIds: string[],
+    consumedByRunId: string,
+    followUpStatus: 'consumed_by_next_run' | 'consumed_by_steer' | 'superseded' = 'consumed_by_next_run',
+  ): void {
+    this.tx.run(() => {
+      for (const id of eventIds) {
+        this.updateTimelineEventMetadata(id, { followUpStatus }, consumedByRunId);
+      }
+    });
   }
 
   findReplyForUserEvent(userEventId: string, createdAt: string): TimelineEvent | null {

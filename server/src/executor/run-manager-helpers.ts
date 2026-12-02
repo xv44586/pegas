@@ -13,6 +13,7 @@ export interface RunOptions {
   parentRunId?: string | null;
   triggerKind?: RunTriggerKind;
   triggerInstruction?: string | null;
+  consumedFollowUpEventIds?: string[];
 }
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';

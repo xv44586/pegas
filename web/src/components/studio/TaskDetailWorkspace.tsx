@@ -42,6 +42,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   const [probedSnap, setProbedSnap] = useState<TaskLivenessSnapshot | null>(null);
   const [probing, setProbing] = useState(false);
   const [inputText, setInputText] = useState('');
+  const [runningMode, setRunningMode] = useState<'append' | 'steer' | 'supersede'>('append');
   const [actionMsg, setActionMsg] = useState('');
   const [tickSec, setTickSec] = useState(0);
 
@@ -130,8 +131,14 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     if (!text) return;
     setInputText('');
     if (activeTask.status === 'running') {
-      await pegasApi.steerTask(activeTask.id, text);
-      setActionMsg('已发送实时纠偏插话 (steer)');
+      await pegasApi.steerTask(activeTask.id, text, runningMode);
+      setActionMsg(
+        runningMode === 'append'
+          ? '已排入下一轮，等本轮完成后自动执行'
+          : runningMode === 'supersede'
+            ? '已中止当前运行并启动新一轮'
+            : '已发送实时纠偏插话 (steer)',
+      );
     } else if (!activeTask.mergedAt) {
       await pegasApi.reopenTask(activeTask.id, text);
       setActionMsg('已带要求退回并拉起新一轮 Run');
@@ -145,7 +152,11 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
 
   const bottomPlaceholder =
     activeTask.status === 'running'
-      ? '任务进行中：直接输入实时纠偏指令 (steer)…'
+      ? runningMode === 'append'
+        ? '本轮完成后自动执行下一步指令…'
+        : runningMode === 'supersede'
+          ? '立刻中止当前轮次并按新指令重跑…'
+          : '任务进行中：向当前轮次发送实时纠偏…'
       : !activeTask.mergedAt
         ? '针对此任务继续追问或退回修改…'
         : '已合并归档：输入要求将派生继承上下文的新任务…';
@@ -308,18 +319,47 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
       </div>
 
       {/* Bottom Single-Task Dedicated Input */}
-      <form onSubmit={(e) => void handleBottomSubmit(e)} className={`${padX} py-3 border-t flex items-center gap-2 shrink-0`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
-        <input
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          placeholder={bottomPlaceholder}
-          className="flex-1 min-w-0 px-3.5 py-2 rounded-full t-sm focus:outline-none"
-          style={{ background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
-        />
-        <button type="submit" disabled={!inputText.trim()} className="px-3.5 py-2 btn-ink t-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0">
-          <Send size={13} strokeWidth={1.7} />
-          <span>{activeTask.status === 'running' ? '纠偏' : !activeTask.mergedAt ? '跟进' : '衍生'}</span>
-        </button>
+      <form onSubmit={(e) => void handleBottomSubmit(e)} className={`${padX} py-3 border-t space-y-2 shrink-0`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
+        {activeTask.status === 'running' && (
+          <div className="flex items-center gap-1.5 t-xs">
+            {([
+              ['append', '本轮完接续'],
+              ['steer', '实时插话'],
+              ['supersede', '中止重跑'],
+            ] as const).map(([modeId, label]) => (
+              <button
+                key={modeId}
+                type="button"
+                onClick={() => setRunningMode(modeId)}
+                className="px-2.5 py-0.5 rounded-full tr-fast"
+                style={
+                  runningMode === modeId
+                    ? { background: 'var(--bg-surface)', color: 'var(--ink)', fontWeight: 500, boxShadow: 'var(--shadow-btn-secondary)' }
+                    : { color: 'var(--ink-3)' }
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <input
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder={bottomPlaceholder}
+            className="flex-1 min-w-0 px-3.5 py-2 rounded-full t-sm focus:outline-none"
+            style={{ background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
+          />
+          <button type="submit" disabled={!inputText.trim()} className="px-3.5 py-2 btn-ink t-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0">
+            <Send size={13} strokeWidth={1.7} />
+            <span>
+              {activeTask.status === 'running'
+                ? runningMode === 'append' ? '排队' : runningMode === 'supersede' ? '重跑' : '插话'
+                : !activeTask.mergedAt ? '跟进' : '衍生'}
+            </span>
+          </button>
+        </div>
       </form>
     </div>
   );

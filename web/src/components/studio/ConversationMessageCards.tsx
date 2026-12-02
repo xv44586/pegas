@@ -12,6 +12,8 @@ export { UserMessageBubble } from './UserMessageBubble.js';
 
 interface DeliveryVersionCardProps {
   deliveries: TimelineEvent[];
+  pinnedEvent?: TimelineEvent;
+  roundInfo?: { index: number; total: number };
   progressEvents?: TimelineEvent[];
   task?: Task;
   projectName?: string;
@@ -25,6 +27,8 @@ interface DeliveryVersionCardProps {
 
 export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   deliveries,
+  pinnedEvent,
+  roundInfo,
   progressEvents = [],
   task,
   projectName,
@@ -39,13 +43,50 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   const activeIdx = idxOffset === null ? deliveries.length - 1 : Math.max(0, Math.min(idxOffset, deliveries.length - 1));
-  const ev = deliveries[activeIdx]!;
+  const ev = pinnedEvent && muted ? pinnedEvent : deliveries[activeIdx]!;
   const long = ev.content.length > 260 || ev.content.split('\n').length > 6;
   const runIdForFeedback = ev.runId ?? task?.activeRunId ?? `evt:${ev.id}`;
   const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
   const roundProgress = progressEvents.filter((p) => !ev.runId || !p.runId || p.runId === ev.runId);
   const evMeta = (ev.metadata ?? {}) as { durationMs?: number | null; toolCount?: number | null };
   const displayTitle = task ? cleanTaskTitle(task.title) : '任务交付完成';
+
+  // Prior completed round in a multi-turn task: render compact 1-2 line completed summary in place.
+  if (muted) {
+    const summaryLine = ev.content.replace(/\s+/g, ' ').trim().slice(0, 110);
+    return (
+      <article
+        onClick={task ? () => onOpenTask(task) : undefined}
+        className={`pl-3 pr-2.5 py-2 rounded-r-[12px] border-l-2 space-y-1 tr-fast ${task ? 'cursor-pointer hover-soft' : ''}`}
+        style={{ borderColor: 'var(--border)', background: focused ? 'var(--bg-soft)' : 'transparent' }}
+        data-testid="historical-delivery-card"
+      >
+        <div className="flex items-center justify-between gap-2 t-xs">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span style={{ color: 'var(--ok)' }}>✓</span>
+            <span className="font-medium truncate" style={{ color: 'var(--ink-2)' }}>{displayTitle}</span>
+            {roundInfo && (
+              <span className="shrink-0" style={{ color: 'var(--ink-3)' }}>· 第 {roundInfo.index} 轮已完成</span>
+            )}
+          </div>
+          {task && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onOpenTask(task); }}
+              className="inline-flex items-center gap-0.5 shrink-0 hover:underline"
+              style={{ color: 'var(--ink-3)' }}
+            >
+              <span>查看报告</span>
+              <ArrowRight size={11} strokeWidth={1.6} />
+            </button>
+          )}
+        </div>
+        <div className="t-xs truncate" style={{ color: 'var(--ink-3)' }}>
+          {summaryLine}{ev.content.length > 110 ? '…' : ''}
+        </div>
+      </article>
+    );
+  }
 
   return (
     <article

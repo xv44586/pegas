@@ -19,6 +19,8 @@ export interface ConversationFeedModel {
   userVersionsByGroup: Map<string, TimelineEvent[]>;
   replyToByKey: Map<string, FeedReplyRef>;
   latestKeyByTask: Map<string, string>;
+  roundInfoByEventId: Map<string, { index: number; total: number }>;
+  visibleDeliveryTaskIds: Set<string>;
 }
 
 const ACTIVE_OR_PAUSED = new Set<Task['status']>(['running', 'queued', 'waiting_approval', 'waiting_continue']);
@@ -89,6 +91,29 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
     }
   }
 
+  const roundInfoByEventId = new Map<string, { index: number; total: number }>();
+  for (const [, list] of delivGroups.entries()) {
+    list.forEach((ev, idx) => {
+      roundInfoByEventId.set(ev.id, { index: idx + 1, total: list.length });
+    });
+  }
+
+  // Track user messages per task by timestamp so we keep prior deliveries that were followed by a new user turn.
+  const userTimesByTask = new Map<string, string[]>();
+  for (const ev of timeline) {
+    if (ev.kind === 'user_message' && ev.taskId) {
+      const list = userTimesByTask.get(ev.taskId) ?? [];
+      list.push(ev.createdAt);
+      userTimesByTask.set(ev.taskId, list);
+    }
+  }
+
+  const hasUserMessageBetween = (taskId: string, afterIso: string, beforeIso?: string): boolean => {
+    const times = userTimesByTask.get(taskId);
+    if (!times || times.length === 0) return false;
+    return times.some((t) => t > afterIso && (!beforeIso || t < beforeIso));
+  };
+
   const items: FeedItem[] = [];
   for (const ev of timeline) {
     if (ev.kind === 'user_message') {
@@ -129,8 +154,16 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
 
     if (ev.kind === 'delivery_card' && ev.taskId) {
       const group = delivGroups.get(ev.taskId) ?? [];
-      if (group[group.length - 1]?.id !== ev.id) continue;
-      if (linked && ACTIVE_OR_PAUSED.has(linked.status)) continue;
+      const pos = group.findIndex((d) => d.id === ev.id);
+      const nextDeliv = pos >= 0 ? group[pos + 1] : undefined;
+      if (nextDeliv) {
+        // Keep prior round in place if a user follow-up occurred between this delivery and the next round;
+        // otherwise collapse button-only retries into the latest delivery card.
+        if (!hasUserMessageBetween(ev.taskId, ev.createdAt, nextDeliv.createdAt)) continue;
+      } else if (linked && ACTIVE_OR_PAUSED.has(linked.status)) {
+        // Task is currently running a new round: keep this completed round visible in place if a user follow-up triggered it.
+        if (!hasUserMessageBetween(ev.taskId, ev.createdAt)) continue;
+      }
     }
 
     items.push({ kind: 'event', at: ev.createdAt, ev });
@@ -193,6 +226,13 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
     lastUpdateByTask.set(taskId, { index: i, key, preview: updatePreview });
   }
 
+  const visibleDeliveryTaskIds = new Set<string>();
+  for (const item of sorted) {
+    if (item.kind === 'event' && item.ev.kind === 'delivery_card' && item.ev.taskId) {
+      visibleDeliveryTaskIds.add(item.ev.taskId);
+    }
+  }
+
   return {
     feed: sorted,
     deliveriesByTask: delivGroups,
@@ -200,5 +240,7 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
     userVersionsByGroup: userGroups,
     replyToByKey,
     latestKeyByTask,
+    roundInfoByEventId,
+    visibleDeliveryTaskIds,
   };
 }
