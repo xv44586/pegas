@@ -221,3 +221,16 @@ export function filterInboxThreads(
     );
   });
 }
+
+export function inboxPreview(message: OutboxMessageRecord): string {
+  const text = message.payload.markdown?.trim() || message.summaryText;
+  const preview = text
+    .replace(/^```[^\r\n]*$/gm, '')
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+    .replace(/\[([^\]\n]+)\]\([^\n)]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*|`([^`]+)`/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim() || message.summaryText;
+  const limit = 180;
+  return preview.length > limit ? preview.slice(0, limit).trimEnd() + '…' : preview;
+}

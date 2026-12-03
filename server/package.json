@@ -11,6 +11,8 @@
   "dependencies": {
     "@pegas/contracts": "workspace:*",
     "cron-parser": "5.10.7",
+    "mdast-util-from-markdown": "2.1.0",
+    "unist-util-visit": "5.2.0",
     "zod": "^3.24.2"
   }
 }

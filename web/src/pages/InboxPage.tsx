@@ -16,6 +16,7 @@ import {
   buildInboxModel,
   filterInboxThreads,
   formatInboxTime,
+  inboxPreview,
   INBOX_KIND_FILTERS,
   outboxKindLabel,
   type InboxActionEntry,
@@ -195,10 +196,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => switchTab(t.id)}
+                aria-pressed={active}
                 className="px-3.5 py-1.5 rounded-full t-sm font-medium inline-flex items-center gap-1.5 tr-fast"
                 style={
                   active
-                    ? { background: 'var(--ink)', color: 'var(--bg-canvas)' }
+                    ? { background: 'var(--ink)', color: 'var(--bg-surface)' }
                     : { background: 'var(--bg-surface)', color: 'var(--ink-2)', boxShadow: 'var(--shadow-pill)' }
                 }
               >
@@ -209,10 +211,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     className="px-1.5 py-0.2 rounded-full text-[11px] t-num font-semibold"
                     style={
                       active
-                        ? { background: 'rgba(255,255,255,0.2)', color: 'var(--bg-canvas)' }
+                        ? { background: 'color-mix(in srgb, currentColor 18%, transparent)', color: 'var(--bg-surface)' }
                         : t.warn
                           ? { background: 'var(--warn-soft)', color: 'var(--warn)' }
-                          : { background: 'var(--bg-canvas)', color: 'var(--ink-2)' }
+                          : { background: 'var(--bg-soft)', color: 'var(--ink-2)' }
                     }
                   >
                     {t.count}
@@ -230,7 +232,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-hidden">
-          <div className="h-full max-w-[1120px] mx-auto grid grid-cols-1 md:grid-cols-[340px_1fr]">
+          <div className="h-full max-w-[1120px] mx-auto grid grid-cols-1 md:grid-cols-[340px_minmax(0,1fr)]">
             <section
               className={`h-full min-h-0 overflow-y-auto clean-scroll p-3 space-y-2.5 md:border-r ${mobileDetailOpen ? 'hidden md:block' : 'block'}`}
               style={{ borderColor: 'var(--border)' }}
@@ -349,7 +351,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         </span>
                       </div>
                       <div className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{thread.title}</div>
-                      <div className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>{thread.latest.summaryText}</div>
+                      <div className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>{inboxPreview(thread.latest)}</div>
                     </button>
                   );
                 })
@@ -357,7 +359,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             </section>
 
             <section
-              className={`h-full min-h-0 overflow-y-auto clean-scroll p-4 sm:p-6 ${mobileDetailOpen ? 'block' : 'hidden md:block'}`}
+              className={`h-full min-h-0 min-w-0 overflow-y-auto clean-scroll p-4 sm:p-6 ${mobileDetailOpen ? 'block' : 'hidden md:block'}`}
               aria-label="收件箱详情"
             >
               <InboxDetailPane

@@ -187,7 +187,7 @@ export function setApiToken(token: string): void {
   localStorage.setItem(TOKEN_KEY, token.trim());
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
   const token = getApiToken();
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
@@ -203,7 +203,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     try { cause = JSON.parse(text); } catch { /* Plain text response. */ }
     throw new Error(`HTTP ${res.status}: ${text || res.statusText}`, { cause });
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await apiRequest(path, init)).json() as Promise<T>;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -262,6 +266,8 @@ export const pegasApi = {
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
   archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
+  readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
+    (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
   getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
   projectArtifactPath: (taskId: string) => `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/project`,
   registerProjectArtifact: (taskId: string, path: string) =>
