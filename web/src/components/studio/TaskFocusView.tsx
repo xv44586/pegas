@@ -51,20 +51,36 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   // Defense-in-depth: never render a previous task's detail while loading a new task
   const activeDetail = detail?.task.id === task.id ? detail : null;
 
-  // Fetch authoritative task detail with race-cancellation guard
+  // Fetch authoritative task detail and preserve any already-loaded older event pages
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    setLoading((prevLoading) => (detail?.task.id === task.id ? prevLoading : true));
     pegasApi.getTaskDetail(task.id)
       .then((res) => {
-        if (!cancelled) setDetail(res);
+        if (cancelled) return;
+        setDetail((prev) => {
+          if (!prev || prev.task.id !== task.id || prev.events.length <= res.events.length) return res;
+          const byId = new Map(prev.events.map((e) => [e.id, e]));
+          for (const ev of res.events) byId.set(ev.id, ev);
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+          );
+          const keepOlderCursor = Boolean(prev.oldestEventAt && res.oldestEventAt && prev.oldestEventAt < res.oldestEventAt);
+          return {
+            ...res,
+            events: merged,
+            hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
+            oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
+            oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
+          };
+        });
       })
       .catch(() => { /* Retain previous detail on transient error. */ })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [task.id, task.updatedAt, task.status]);
+  }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq]);
 
   // Esc closes cumulative drawer first, or returns to Global View (never while a <dialog> is open)
   useEffect(() => {
@@ -151,6 +167,13 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           setDraft('');
         }
       }
+      pegasApi.getTaskDetail(task.id).then((res) => setDetail((prev) => {
+        if (!prev || prev.task.id !== task.id) return res;
+        const byId = new Map(prev.events.map((e) => [e.id, e]));
+        for (const ev of res.events) byId.set(ev.id, ev);
+        const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+        return { ...res, events: merged, hasMoreEvents: prev.hasMoreEvents ?? res.hasMoreEvents, oldestEventAt: prev.oldestEventAt ?? res.oldestEventAt, oldestEventId: prev.oldestEventId ?? res.oldestEventId };
+      })).catch(() => undefined);
       onRefresh();
     } catch (err) {
       setSendFeedback(err instanceof Error ? err.message : '发送失败，请重试。');

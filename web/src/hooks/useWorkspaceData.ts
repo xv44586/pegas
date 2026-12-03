@@ -25,8 +25,10 @@ export interface TimelinePageResult {
 }
 
 /**
- * Fetches the latest timeline page and, when reconnecting after a disconnect with >80 new events,
- * automatically pages backward until the fetched window overlaps `prevNewest` so no gap is left.
+ * Fetches the latest timeline page and pages backward until reaching `prevNewest`.
+ * If `prevNewest` is still older than the fetched window after `maxExtraPages`,
+ * `didReachPrevNewest` is `false` so the caller replaces the stale window rather
+ * than merging two disconnected windows with a silent gap in between.
  */
 export async function fetchTimelineWithBackfill(
   fetchPage: (opts: { limit: number; before?: string; beforeId?: string }) => Promise<TimelinePageResult>,
@@ -37,6 +39,7 @@ export async function fetchTimelineWithBackfill(
   hasMore: boolean;
   oldestAt: string | null;
   oldestId: string | null;
+  didReachPrevNewest: boolean;
 }> {
   const first = await fetchPage({ limit: 80 });
   let collected = first.events;
@@ -65,7 +68,13 @@ export async function fetchTimelineWithBackfill(
     oldestId = page.oldestId ?? oldestId;
   }
 
-  return { events: collected, hasMore, oldestAt, oldestId };
+  const didReachPrevNewest = !prevNewest
+    || !hasMore
+    || !oldestAt
+    || !oldestId
+    || !isAfterCursor({ at: oldestAt, id: oldestId }, prevNewest);
+
+  return { events: collected, hasMore, oldestAt, oldestId, didReachPrevNewest };
 }
 
 export function useWorkspaceData() {
@@ -102,6 +111,17 @@ export function useWorkspaceData() {
     const prevNewest = newestKnownRef.current;
     fetchTimelineWithBackfill((opts) => pegasApi.listTimeline(opts), prevNewest).then((r) => {
       if (seq !== refreshSeqRef.current) return;
+      if (!r.didReachPrevNewest) {
+        hasLoadedOlderRef.current = false;
+        setTimeline(r.events);
+        const latest = r.events[r.events.length - 1];
+        if (latest) newestKnownRef.current = { at: latest.createdAt, id: latest.id };
+        setHasMoreTimeline(r.hasMore);
+        if (r.oldestAt && r.oldestId) {
+          setOldestCursor({ at: r.oldestAt, id: r.oldestId });
+        }
+        return;
+      }
       setTimeline((prev) => {
         const merged = mergeTimelineEvents(prev, r.events);
         const latest = merged[merged.length - 1];

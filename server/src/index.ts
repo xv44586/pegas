@@ -69,8 +69,10 @@ async function main(): Promise<void> {
   await bridge.start();
 
   const outstandingRuns = tasks.listZombieRuns();
+  const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
     if (isQueuedScheduledRun(zombie)) continue;
+    if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
@@ -160,6 +162,26 @@ async function main(): Promise<void> {
   const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
   for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
     void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
+  }
+  for (const run of queuedResumedRuns) {
+    if (!run.taskId) continue;
+    const task = tasks.getTask(run.taskId);
+    if (!task) continue;
+    const payload = ops.getKv<{
+      resumeNote?: string;
+      grantedDirs?: string[];
+      resumeSessionRef?: string | null;
+      parentRunId?: string | null;
+      triggerInstruction?: string | null;
+    }>(`resume.payload.${run.id}`);
+    void runManager.startRun(task, run.id, payload?.resumeNote ?? run.triggerInstruction ?? undefined, undefined, 'human', {
+      durableQueue: true,
+      grantedDirs: payload?.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
+      resumeSessionRef: payload?.resumeSessionRef ?? run.executorSessionRef,
+      parentRunId: payload?.parentRunId ?? run.parentRunId,
+      triggerKind: 'resume_child',
+      triggerInstruction: payload?.triggerInstruction ?? run.triggerInstruction,
+    }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
   }
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {

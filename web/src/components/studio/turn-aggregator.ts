@@ -197,26 +197,29 @@ export function buildTaskTurns(
     }];
   }
 
-  // Group runs: prefer authoritative backend `turnId`; fall back to `resume_child` merging for legacy rows
+  // Group runs: merge by authoritative turnId OR parentRunId for resume_child (handles pre-v2.7 null turnId)
   const runGroups: Run[][] = [];
   const groupByTurnId = new Map<string, Run[]>();
+  const groupByRunId = new Map<string, Run[]>();
   for (const run of runs) {
-    if (run.turnId) {
-      const existing = groupByTurnId.get(run.turnId);
-      if (existing) {
-        existing.push(run);
-      } else {
-        const bucket = [run];
-        groupByTurnId.set(run.turnId, bucket);
-        runGroups.push(bucket);
+    let targetGroup: Run[] | undefined;
+    if (run.turnId && groupByTurnId.has(run.turnId)) {
+      targetGroup = groupByTurnId.get(run.turnId);
+    } else if (run.triggerKind === 'resume_child') {
+      if (run.parentRunId && groupByRunId.has(run.parentRunId)) {
+        targetGroup = groupByRunId.get(run.parentRunId);
+      } else if (runGroups.length > 0) {
+        targetGroup = runGroups[runGroups.length - 1];
       }
-      continue;
     }
-    if (run.triggerKind === 'resume_child' && runGroups.length > 0) {
-      runGroups[runGroups.length - 1]!.push(run);
+    if (targetGroup) {
+      targetGroup.push(run);
     } else {
-      runGroups.push([run]);
+      targetGroup = [run];
+      runGroups.push(targetGroup);
     }
+    groupByRunId.set(run.id, targetGroup);
+    if (run.turnId) groupByTurnId.set(run.turnId, targetGroup);
   }
 
   const artifactBuckets = attributeArtifactsToTurns(runGroups, allArtifacts);

@@ -152,28 +152,43 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'steer') {
-      if (task.status === 'waiting_approval') {
-        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
-      }
-      if (task.status !== 'running' && task.status !== 'queued') {
-        throw new HttpError(409, 'task_not_running', '任务已不在运行中，请刷新后直接发送新消息。');
-      }
       const body = (await readJson(req)) as { instruction?: string; mode?: 'append' | 'steer' | 'supersede'; expectedRunId?: string | null };
-      if (body.expectedRunId !== undefined && task.activeRunId !== body.expectedRunId) {
-        throw new HttpError(409, 'run_changed', '任务运行轮次已变化，请刷新后重试。');
-      }
       const instruction = (body.instruction ?? '').trim();
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
       const mode = body.mode ?? 'steer';
       const evId = `ev-${randomUUID().slice(0, 8)}`;
 
+      // Validate latest task snapshot & activeRunId AFTER await readJson(req) inside atomic tx
+      const checkedTask = (deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn())(() => {
+        const latest = deps.tasks.getTask(taskId);
+        if (!latest) throw new HttpError(404, 'not_found', 'Task not found.');
+        if (latest.status === 'waiting_approval') {
+          throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+        }
+        if (latest.status === 'waiting_continue') {
+          throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
+        }
+        if (latest.status !== 'running' && latest.status !== 'queued') {
+          throw new HttpError(409, 'task_not_running', '任务已不在运行中，请刷新后直接发送新消息。');
+        }
+        if (body.expectedRunId !== undefined && latest.activeRunId !== body.expectedRunId) {
+          throw new HttpError(409, 'run_changed', '任务运行轮次已变化，请刷新后重试。');
+        }
+        if (mode === 'supersede' || mode === 'append') {
+          deps.tasks.insertTimelineEvent({
+            id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+            kind: 'user_message', content: instruction, steerConsumedByRunId: null,
+            metadata: {
+              routedTo: 'continue_task', followUpMode: mode, followUpStatus: 'queued',
+              followUpInstruction: instruction, queuedForAfterRunId: latest.activeRunId,
+            },
+            createdAt: new Date().toISOString(),
+          });
+        }
+        return latest;
+      });
+
       if (mode === 'supersede' && deps.runManager) {
-        deps.tasks.insertTimelineEvent({
-          id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
-          kind: 'user_message', content: instruction, steerConsumedByRunId: null,
-          metadata: { routedTo: 'continue_task', followUpMode: 'supersede', followUpStatus: 'queued', followUpInstruction: instruction },
-          createdAt: new Date().toISOString(),
-        });
         const rerun = await deps.runManager.supersedeAndRerun(taskId, instruction, [evId]);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, mode: 'supersede', runId: rerun?.runId ?? null, eventId: evId }));
@@ -181,15 +196,6 @@ export async function handleExtendedRoutes(
       }
 
       if (mode === 'append') {
-        deps.tasks.insertTimelineEvent({
-          id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
-          kind: 'user_message', content: instruction, steerConsumedByRunId: null,
-          metadata: {
-            routedTo: 'continue_task', followUpMode: 'append', followUpStatus: 'queued',
-            followUpInstruction: instruction, queuedForAfterRunId: task.activeRunId,
-          },
-          createdAt: new Date().toISOString(),
-        });
         deps.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, mode: 'append', queued: true, eventId: evId }));
@@ -198,17 +204,11 @@ export async function handleExtendedRoutes(
 
       const steered = (await deps.runManager?.steer(taskId, instruction)) ?? false;
       deps.tasks.insertTimelineEvent({
-        id: evId,
-        taskId,
-        runId: task.activeRunId,
-        sourceChannel: 'web',
-        externalMessageId: null,
-        kind: 'user_message',
-        content: instruction,
-        steerConsumedByRunId: null,
+        id: evId, taskId, runId: checkedTask.activeRunId, sourceChannel: 'web', externalMessageId: null,
+        kind: 'user_message', content: instruction, steerConsumedByRunId: null,
         metadata: {
           routedTo: 'continue_task', steered, followUpMode: 'steer', followUpStatus: 'steered',
-          followUpInstruction: instruction, queuedForAfterRunId: task.activeRunId,
+          followUpInstruction: instruction, queuedForAfterRunId: checkedTask.activeRunId,
         },
         createdAt: new Date().toISOString(),
       });
@@ -228,12 +228,6 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'reopen') {
-      if (task.status === 'waiting_approval') {
-        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
-      }
-      if (task.status === 'waiting_continue') {
-        throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
-      }
       const body = (await readJson(req)) as {
         instruction?: string;
         executorId?: string;
@@ -241,9 +235,16 @@ export async function handleExtendedRoutes(
         mode?: 'retry_sibling' | 'rework_child';
         baseRunId?: string;
       };
+      const current = deps.tasks.getTask(taskId);
+      if (!current) throw new HttpError(404, 'not_found', 'Task not found.');
+      if (current.status === 'waiting_approval') {
+        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+      }
+      if (current.status === 'waiting_continue') {
+        throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
+      }
       if (body.expectedFailedRunId !== undefined) {
-        const current = deps.tasks.getTask(taskId);
-        if (!body.expectedFailedRunId || current?.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
+        if (!body.expectedFailedRunId || current.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
           throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
         }
       }

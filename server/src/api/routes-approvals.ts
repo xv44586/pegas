@@ -67,8 +67,9 @@ export async function handleApprovalRoutes(
     let resumedRunId: string | null = null;
     let grantedDirs: string[] = [];
     let prevSessionRef: string | null = null;
+    let persistedResumeNote: string | null = null;
 
-    const resolved = deps.tx.run(() => {
+    const resolved = (deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn())(() => {
       const appr = deps.ops!.resolveApproval(approvalId, decision, body.note ?? null);
       if (!appr) return null;
       deps.deskRepo?.resolveApprovalSnapshot(appr.runId, decision, body.note ?? null);
@@ -92,6 +93,19 @@ export async function handleApprovalRoutes(
           prevSessionRef = priorRuns.find((r) => Boolean(r.executorSessionRef))?.executorSessionRef ?? null;
           grantedDirs = parseApprovalGrantPayload(appr.payloadPreview).grantedDirs;
           const turnId = parentRun?.turnId ?? parentRun?.id ?? appr.runId;
+          const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
+          const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
+          persistedResumeNote =
+            appr.actionKind === 'human_intervention'
+              ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
+              : `审批已通过 (${appr.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+          deps.ops!.setKv(`resume.payload.${resumedRunId}`, {
+            resumeNote: persistedResumeNote,
+            grantedDirs,
+            resumeSessionRef: prevSessionRef,
+            parentRunId: appr.runId,
+            triggerInstruction: body.note?.trim() || appr.summary,
+          });
           deps.tasks.incrementReopened(task.id, resumedRunId);
           deps.tasks.updateTaskStatus(task.id, 'queued', resumedRunId);
           deps.tasks.insertRun({
@@ -132,12 +146,7 @@ export async function handleApprovalRoutes(
     if (decision === 'approved') {
       if (resumedRunId && resolvedTask && deps.runManager) {
         deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'queued' });
-        const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
-        const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-        const resumeNote =
-          resolved.actionKind === 'human_intervention'
-            ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
-            : `审批已通过 (${resolved.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+        const resumeNote = persistedResumeNote ?? resolved.summary;
         void deps.runManager.startRun(resolvedTask, resumedRunId, resumeNote, undefined, 'human', {
           durableQueue: true,
           grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,

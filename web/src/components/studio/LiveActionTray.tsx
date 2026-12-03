@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, ShieldAlert } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
-import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
+import type { PendingApprovalItem } from '../../api/client.js';
 import { cleanTaskTitle } from './conversation-feed.js';
+import { useApprovalAction } from './useApprovalAction.js';
 
 export interface LiveActionTrayProps {
   approvals: PendingApprovalItem[];
@@ -28,8 +29,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
   // Bind expansion to an exact approvalId so another approval can never silently replace an expanded card
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
   const [snoozedIds, setSnoozedIds] = useState<Set<string>>(() => new Set());
-  const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [statusNotice, setStatusNotice] = useState('');
+  const { submittingId, notice: statusNotice, setNotice: setStatusNotice, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const prevFocusedRef = useRef(composerFocused);
 
   // Prune stale snoozedIds when approvals resolve or expire elsewhere.
@@ -53,7 +53,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
 
   // Reset notice cleanly whenever the active approval changes or clears.
   useEffect(() => {
-    setStatusNotice('');
+    setStatusNotice(null);
     if (!currentId || (expandedApprovalId && expandedApprovalId !== currentId)) {
       setExpandedApprovalId(null);
     }
@@ -83,26 +83,10 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
 
   const handleResolve = async (approvalId: string, decision: 'approved' | 'rejected', payloadDigest?: string) => {
     if (busy || isBudget || expandedApprovalId !== approvalId) return;
-    setSubmittingId(approvalId);
-    setStatusNotice('');
-    try {
-      await pegasApi.resolveApproval(approvalId, decision, undefined, payloadDigest);
-      setExpandedApprovalId(null);
-      onRefresh();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/approval_payload_drift/i.test(msg)) {
-        setStatusNotice('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
-        onRefresh();
-      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
-        setStatusNotice('该审批已在其他端处理，正在同步最新状态…');
-        onRefresh();
-      } else {
-        setStatusNotice(`处理失败：${msg}`);
-      }
-    } finally {
-      setSubmittingId(null);
-    }
+    await resolveApprovalAction(approvalId, decision, {
+      payloadDigest,
+      onSuccess: () => setExpandedApprovalId(null),
+    });
   };
 
   const handleSnooze = () => {

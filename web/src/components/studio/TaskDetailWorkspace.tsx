@@ -164,7 +164,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         await pegasApi.steerTask(activeTask.id, text, runningMode, activeTask.activeRunId);
         setActionMsg(runningMode === 'append' ? '已排入下一轮，等本轮完成后自动执行' : runningMode === 'supersede' ? '已中止当前运行并启动新一轮' : '已发送实时纠偏插话 (steer)');
       } else if (!activeTask.mergedAt) {
-        await pegasApi.reopenTask(activeTask.id, text);
+        await pegasApi.reopenTask(activeTask.id, text, undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
         setActionMsg('已带要求退回并拉起新一轮 Run');
       } else {
         await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');

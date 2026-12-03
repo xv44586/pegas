@@ -146,6 +146,7 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         return;
       }
       if (msg.type === 'timeline_updated') {
+        if (msg.taskId) liveTaskStore.bumpEventSeq(msg.taskId);
         scheduleTimeline();
         scheduleApprovals();
         return;

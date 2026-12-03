@@ -141,7 +141,8 @@ export async function handlePostMessage(
 
     // 1. Currently live running task -> supersede, append (queue for next run), or steer with auto-drain fallback
     if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
-      await handleRunningTaskContinue({ deps, res, target, subAction, instruction, finalTrace, recordContinue });
+      const effectiveSubAction = attachments.length > 0 && subAction !== 'supersede_and_rerun' ? 'append_running' : subAction;
+      await handleRunningTaskContinue({ deps, res, target, subAction: effectiveSubAction, instruction, finalTrace, recordContinue });
       return;
     }
 

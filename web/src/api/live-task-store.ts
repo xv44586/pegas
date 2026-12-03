@@ -8,6 +8,7 @@ export interface TaskLiveSlice {
   activity: ActivityEntry[];
   liveDelta: string;
   liveness?: TaskLivenessSnapshot;
+  eventSeq: number;
 }
 
 const EMPTY_SLICE: TaskLiveSlice = Object.freeze({
@@ -15,6 +16,7 @@ const EMPTY_SLICE: TaskLiveSlice = Object.freeze({
   activity: [],
   liveDelta: '',
   liveness: undefined,
+  eventSeq: 0,
 });
 
 type Listener = () => void;
@@ -24,6 +26,7 @@ class LiveTaskStore {
   private toolsByTask = new Map<string, ToolCallItem[]>();
   private activityByTask = new Map<string, ActivityEntry[]>();
   private deltasByTask = new Map<string, string>();
+  private eventSeqByTask = new Map<string, number>();
   private livenessByTask: Record<string, TaskLivenessSnapshot> = {};
   private sliceCache = new Map<string, TaskLiveSlice>();
 
@@ -91,7 +94,8 @@ class LiveTaskStore {
     const activity = this.activityByTask.get(taskId);
     const liveDelta = this.deltasByTask.get(taskId);
     const liveness = this.livenessByTask[taskId];
-    if (!tools && !activity && !liveDelta && !liveness) {
+    const eventSeq = this.eventSeqByTask.get(taskId) ?? 0;
+    if (!tools && !activity && !liveDelta && !liveness && eventSeq === 0) {
       return EMPTY_SLICE;
     }
     const slice: TaskLiveSlice = {
@@ -99,9 +103,15 @@ class LiveTaskStore {
       activity: activity ?? EMPTY_SLICE.activity,
       liveDelta: liveDelta ?? '',
       liveness,
+      eventSeq,
     };
     this.sliceCache.set(taskId, slice);
     return slice;
+  }
+
+  bumpEventSeq(taskId: string): void {
+    this.eventSeqByTask.set(taskId, (this.eventSeqByTask.get(taskId) ?? 0) + 1);
+    this.emitTask(taskId);
   }
 
   setConnected(next: boolean) {

@@ -3,6 +3,7 @@ import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, I
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
+import { useApprovalAction } from './useApprovalAction.js';
 
 export interface DynamicCapsuleProps {
   tasks: Task[];
@@ -32,7 +33,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   const [open, setOpen] = useState(false);
   const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
-  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+  const { submittingId, notice: approvalNotice, setNotice: setApprovalNotice, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const approvalTaskIds = new Set(approvals.map((a) => a.taskId));
@@ -69,23 +70,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
     }
   };
 
-  const handleCapsuleApproval = async (approvalId: string, decision: 'approved' | 'rejected', payloadDigest?: string) => {
-    setApprovalNotice(null);
-    try {
-      await pegasApi.resolveApproval(approvalId, decision, undefined, payloadDigest);
-      onRefresh();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/approval_payload_drift/i.test(msg)) {
-        setApprovalNotice('审批内容已变化（参数漂移），已刷新最新内容，请核对后再决定。');
-      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
-        setApprovalNotice('该审批已在其他端处理，正在同步…');
-      } else {
-        setApprovalNotice(`处理失败：${msg}`);
-      }
-      onRefresh();
-    }
-  };
+
 
   const capsuleStyle: React.CSSProperties =
     needHumanCount > 0
@@ -189,9 +174,17 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                     <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>
                       {linked?.title ?? a.actionKind}
                     </div>
-                    <div className="t-sm" style={{ color: 'var(--ink-2)' }}>
+                    <div className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>
                       {a.decisionContext?.decision || a.summary}
                     </div>
+                    {(a.decisionContext?.rawDetail || a.payloadPreview) && (
+                      <pre
+                        className="t-xs t-mono whitespace-pre-wrap break-all rounded-[8px] px-2.5 py-2 max-h-36 overflow-y-auto clean-scroll border"
+                        style={{ background: 'var(--bg-surface)', color: 'var(--ink)', borderColor: 'var(--border)' }}
+                      >
+                        {(a.decisionContext?.rawDetail || a.payloadPreview).trim()}
+                      </pre>
+                    )}
                     {a.decisionContext?.impact && (
                       <div className="t-sm" style={{ color: 'var(--ink-3)' }}>影响：{a.decisionContext.impact}</div>
                     )}
@@ -203,14 +196,16 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                       ) : <>
                       <button
                         type="button"
-                        onClick={() => void handleCapsuleApproval(a.id, 'approved', a.payloadDigest)}
+                        disabled={submittingId === a.id}
+                        onClick={() => void resolveApprovalAction(a.id, 'approved', { payloadDigest: a.payloadDigest })}
                         className="px-3.5 py-1 btn-ink t-sm font-medium"
                       >
                         {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleCapsuleApproval(a.id, 'rejected', a.payloadDigest)}
+                        disabled={submittingId === a.id}
+                        onClick={() => void resolveApprovalAction(a.id, 'rejected', { payloadDigest: a.payloadDigest })}
                         className="px-3.5 py-1 btn-sec t-sm font-medium"
                         style={{ color: 'var(--danger)' }}
                       >
