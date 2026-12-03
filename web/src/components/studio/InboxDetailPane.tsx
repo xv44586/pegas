@@ -2,12 +2,13 @@ import React from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
-import { MarkdownView } from '../MarkdownView.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { DecisionCard } from './DecisionCard.js';
+import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
 import {
   outboxKindLabel,
+  inboxPreview,
   type InboxActionEntry,
   type InboxOutboxThread,
 } from './inbox-model.js';
@@ -147,7 +148,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 style={
                   activeItem.category === 'alert'
                     ? { background: 'var(--warn-soft)', color: 'var(--warn)' }
-                    : { background: 'var(--bg-canvas)', color: 'var(--brand)' }
+                    : { background: 'var(--bg-soft)', color: 'var(--brand)' }
                 }
               >
                 {outboxKindLabel(activeItem.latest.kind)}
@@ -214,7 +215,11 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
         </div>
 
         <div className="t-body pt-1" style={{ color: 'var(--ink)' }}>
-          <MarkdownView text={activeItem.latest.payload.markdown || activeItem.latest.summaryText} />
+          <InboxDeliveryContent
+            key={activeItem.latest.id}
+            text={activeItem.latest.payload.markdown || activeItem.latest.summaryText}
+            eventId={activeItem.latest.kind === 'delivery_card' ? activeItem.latest.timelineEventId ?? undefined : undefined}
+          />
         </div>
       </div>
 
@@ -232,9 +237,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                   </span>
                   <span className="t-num" style={{ color: 'var(--ink-3)' }}>{formatTime(m.createdAt)}</span>
                 </div>
-                <div className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>
-                  {m.summaryText}
-                </div>
+                <p className="t-sm line-clamp-3">{inboxPreview(m)}</p>
               </div>
             ))}
           </div>
