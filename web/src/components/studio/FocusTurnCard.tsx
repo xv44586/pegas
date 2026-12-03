@@ -1,0 +1,130 @@
+import React, { useState } from 'react';
+import { AlertCircle, ChevronRight, Cpu, Loader2, Send } from 'lucide-react';
+import { MarkdownView } from '../MarkdownView.js';
+import { formatDurationChinese } from './run-activity-grouping.js';
+import { LiveActivityStream } from './RunActivityStream.js';
+import type { ThreadTurn } from './turn-aggregator.js';
+import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
+
+export interface FocusTurnCardProps {
+  turn: ThreadTurn;
+  liveDelta?: string;
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+
+export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, liveDelta }) => {
+  const [processOpen, setProcessOpen] = useState(false);
+  const isRunning = turn.status === 'running';
+  const durationLabel = formatDurationChinese(turn.durationMs);
+  const stepCount = turn.activity.length;
+  const triggerLabel = durationLabel
+    ? `${durationLabel}${stepCount > 0 ? ` · ${stepCount} 步过程` : ''}`
+    : stepCount > 0
+      ? `查看过程 (${stepCount} 步)`
+      : null;
+
+  return (
+    <article className="space-y-4">
+      {/* User Prompt Row (Right-aligned) */}
+      <div className="flex flex-col items-end gap-1">
+        <div
+          className="max-w-[85%] rounded-[18px] px-4 py-2.5 t-body whitespace-pre-wrap break-words"
+          style={{ background: 'var(--user-bubble)', color: 'var(--ink)' }}
+        >
+          {turn.userText}
+        </div>
+        <div className="flex items-center gap-2 px-1 t-xs" style={{ color: 'var(--ink-3)' }}>
+          <span>第 {turn.index} 轮</span>
+          {turn.sourceChannel === 'telegram' && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full font-medium"
+              style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+            >
+              <Send size={10} strokeWidth={2} />
+              <span>Telegram</span>
+            </span>
+          )}
+          {turn.createdAt && <span className="t-num">{formatTime(turn.createdAt)}</span>}
+        </div>
+      </div>
+
+      {/* Assistant / Execution Block (Left-aligned pure Codex style) */}
+      <div className="space-y-3 pl-0.5">
+        {/* Dynamic Executor + Profile Metadata */}
+        {turn.dispatchMeta && (
+          <div className="flex items-center gap-1.5 t-xs t-mono" style={{ color: 'var(--ink-3)' }}>
+            <Cpu size={12} strokeWidth={1.7} />
+            <span>{turn.dispatchMeta}</span>
+            {turn.runs.length > 1 && (
+              <span className="px-1.5 py-0.5 rounded-full" style={{ background: 'var(--bg-soft)' }}>
+                含审批续跑 ({turn.runs.length} 次运行)
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Execution Process: Running stays visible inline; Completed folds at L0 -> L3 in-place */}
+        {isRunning ? (
+          <div className="space-y-2.5">
+            <div className="inline-flex items-center gap-2 t-sm font-medium" style={{ color: 'var(--brand)' }}>
+              <Loader2 size={14} strokeWidth={1.8} className="animate-spin shrink-0" />
+              <span>正在执行中…</span>
+            </div>
+            {turn.activity.length > 0 && <LiveActivityStream entries={turn.activity} />}
+            {liveDelta && liveDelta.trim() && (
+              <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
+                <MarkdownView text={liveDelta} />
+              </div>
+            )}
+          </div>
+        ) : triggerLabel && stepCount > 0 ? (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setProcessOpen((v) => !v)}
+              data-open={String(processOpen)}
+              className="disclosure-row inline-flex items-center gap-1.5 t-sm py-0.5"
+              aria-expanded={processOpen}
+            >
+              <span>{triggerLabel}</span>
+              <span className="disclosure-chevron inline-flex items-center shrink-0">
+                <ChevronRight size={14} strokeWidth={1.7} />
+              </span>
+            </button>
+            {processOpen && (
+              <div className="pb-1">
+                <LiveActivityStream entries={turn.activity} />
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {/* Error Banner if Failed */}
+        {turn.status === 'failed' && turn.errorMessage && (
+          <div
+            className="rounded-[12px] border px-3.5 py-2.5 flex items-start gap-2 t-sm"
+            style={{ background: 'var(--danger-soft)', borderColor: 'var(--danger-line)', color: 'var(--danger)' }}
+          >
+            <AlertCircle size={15} strokeWidth={1.8} className="shrink-0 mt-0.5" />
+            <div className="min-w-0 break-words">{turn.errorMessage}</div>
+          </div>
+        )}
+
+        {/* Delivery Summary */}
+        {turn.summary && (
+          <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
+            <MarkdownView text={turn.summary} />
+          </div>
+        )}
+
+        {/* Per-Turn Artifacts / Diffs (L0 -> L1 -> L2) */}
+        <TurnArtifactDisclosure artifacts={turn.artifacts} />
+      </div>
+    </article>
+  );
+});

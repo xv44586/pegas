@@ -38,7 +38,7 @@ export const SingleTaskCausalMap: React.FC<SingleTaskCausalMapProps> = ({
 
     { id: 'out-diff', col: 2, row: 0, title: '工作区变更与产物', sub: `${artifactCount} 份已登记产物`, kind: '交付产物', status: artifactCount > 0 ? 'completed' : 'idle', desc: '汇总代码 Diff、截图、流程图、录屏与测试报告供全宽验收。', jumpTab: 'artifacts' },
     { id: 'out-audit', col: 2, row: 1, title: '结构化工具与审计', sub: `${detail?.audit.length ?? 0} 条审计轨迹`, kind: '技术审计', status: 'completed', desc: '完整记录每次工具输入/输出、AutoGuard 判定与上下文快照。', jumpTab: 'audit' },
-    { id: 'out-eval', col: 2, row: 2, title: '验收与 Harness 反馈', sub: task.mergedAt ? '已验收合并' : '支持赞/踩归因', kind: '闭环评测', status: task.mergedAt ? 'completed' : 'idle', desc: '一键验收合并并标记正向/负向评测，沉淀至简报复盘优化 Router 与 Profile。', jumpTab: 'history' },
+    { id: 'out-eval', col: 2, row: 2, title: '验收与 Harness 反馈', sub: task.mergedAt ? '已验收' : '支持赞/踩归因', kind: '闭环评测', status: task.mergedAt ? 'completed' : 'idle', desc: '标记已验收并记录正向/负向评测，沉淀至简报复盘优化 Router 与 Profile。', jumpTab: 'history' },
   ], [task, detail, tools.length, liveness, isRun, isStalled, runCount, artifactCount, tokTotal]);
 
   const edges: CausalMapEdge[] = useMemo(() => [

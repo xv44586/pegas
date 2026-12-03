@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { PEGAS_VERSION } from '../packages/contracts/src/index.js';
 import { resolveTelegramApiOrigin, resolveTelegramProxy, telegramJsonRequest } from '../server/src/channels/telegram/telegram-http.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,8 +55,9 @@ describe('M2 Telegram Quiet Hours, SSRF Guard, Approvals & Capabilities', () => 
     tx.close();
   });
 
-  it('supports Telegram proxy resolution, custom API mirror, and exports PEGAS_VERSION 2.5.0', async () => {
-    expect(PEGAS_VERSION).toBe('2.5.0');
+  it('supports Telegram proxy resolution, custom API mirror, and matches the workspace version', async () => {
+    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(PEGAS_VERSION).toBe(manifest.version);
     expect(resolveTelegramProxy(' http://127.0.0.1:7890 ', {})).toBe('http://127.0.0.1:7890');
     expect(resolveTelegramProxy('', { HTTPS_PROXY: 'socks5://127.0.0.1:7891' })).toBe('socks5://127.0.0.1:7891');
     expect(resolveTelegramApiOrigin('https://tg.example.com/')).toBe('https://tg.example.com');

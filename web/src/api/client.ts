@@ -137,6 +137,7 @@ export interface TaskArtifactDiffPayload {
 
 export interface TaskArtifactPayload {
   id: string;
+  runId?: string | null;
   kind: string;
   title: string;
   filePath: string;
@@ -246,7 +247,14 @@ export const pegasApi = {
       '/v1/settings/fetch-models',
       { method: 'POST', body: JSON.stringify(draft ?? {}) },
     ),
-  listTimeline: () => apiFetch<{ events: TimelineEvent[] }>('/v1/timeline'),
+  listTimeline: (opts?: { limit?: number; before?: string; beforeId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.before) qs.set('before', opts.before);
+    if (opts?.beforeId) qs.set('beforeId', opts.beforeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ events: TimelineEvent[]; hasMore?: boolean; oldestAt?: string | null; oldestId?: string | null }>(`/v1/timeline${suffix}`);
+  },
   sendMessage: (
     text: string,
     mode: 'auto' | 'chat' | 'task' = 'auto',

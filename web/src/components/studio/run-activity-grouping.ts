@@ -21,7 +21,16 @@ export interface ActivityNoteEntry {
   createdAt?: string;
 }
 
-export type ActivityEntry = ActivityToolEntry | ActivityNoteEntry;
+export interface ActivityDispatchEntry {
+  kind: 'dispatch' | 'skill';
+  id: string;
+  runId: string;
+  label: string;
+  detail?: string;
+  createdAt?: string;
+}
+
+export type ActivityEntry = ActivityToolEntry | ActivityNoteEntry | ActivityDispatchEntry;
 
 export interface ToolBatchSegment {
   kind: 'tool_batch';
@@ -38,7 +47,14 @@ export interface NoteSegment {
   text: string;
 }
 
-export type ActivitySegment = ToolBatchSegment | NoteSegment;
+export interface DispatchSegment {
+  kind: 'dispatch' | 'skill';
+  id: string;
+  label: string;
+  detail?: string;
+}
+
+export type ActivitySegment = ToolBatchSegment | NoteSegment | DispatchSegment;
 
 export interface RawAuditRow {
   id: number;
@@ -108,7 +124,17 @@ export function groupActivityEntries(entries: ActivityEntry[]): ActivitySegment[
   for (const entry of entries) {
     if (entry.kind === 'tool') {
       currentTools.push(entry);
-    } else if (entry.text.trim()) {
+    } else if (entry.kind === 'dispatch' || entry.kind === 'skill') {
+      if (entry.label.trim()) {
+        flushTools();
+        segments.push({
+          kind: entry.kind,
+          id: entry.id,
+          label: entry.label.trim(),
+          detail: entry.detail,
+        });
+      }
+    } else if (entry.kind === 'note' && entry.text.trim()) {
       flushTools();
       segments.push({ kind: 'note', id: entry.id, text: entry.text.trim() });
     }
@@ -117,9 +143,18 @@ export function groupActivityEntries(entries: ActivityEntry[]): ActivitySegment[
   return segments;
 }
 
+const AUDIT_INCLUDED_TYPES = new Set([
+  'tool_call',
+  'progress_note',
+  'dispatch',
+  'executor_dispatch',
+  'skill_loaded',
+  'profile_selected',
+]);
+
 export function auditRowsToActivity(rows: RawAuditRow[], runId?: string | null): ActivityEntry[] {
   const filtered = rows
-    .filter((r) => (!runId || r.runId === runId) && (r.entryType === 'tool_call' || r.entryType === 'progress_note'))
+    .filter((r) => (!runId || r.runId === runId) && AUDIT_INCLUDED_TYPES.has(r.entryType))
     .sort((a, b) => a.id - b.id);
 
   const entries: ActivityEntry[] = [];
@@ -134,6 +169,25 @@ export function auditRowsToActivity(rows: RawAuditRow[], runId?: string | null):
       const text = typeof detail.text === 'string' && detail.text.trim() ? detail.text : row.summary;
       if (text.trim()) {
         entries.push({ kind: 'note', id: `audit-note:${row.id}`, runId: row.runId, text, createdAt: row.createdAt });
+      }
+      continue;
+    }
+    if (
+      row.entryType === 'dispatch'
+      || row.entryType === 'executor_dispatch'
+      || row.entryType === 'skill_loaded'
+      || row.entryType === 'profile_selected'
+    ) {
+      const label = typeof detail.label === 'string' && detail.label.trim() ? detail.label : row.summary;
+      if (label.trim()) {
+        entries.push({
+          kind: row.entryType === 'skill_loaded' ? 'skill' : 'dispatch',
+          id: `audit-dispatch:${row.id}`,
+          runId: row.runId,
+          label,
+          detail: typeof detail.reason === 'string' ? detail.reason : undefined,
+          createdAt: row.createdAt,
+        });
       }
       continue;
     }

@@ -20,7 +20,7 @@ export function describeWatchdogNotice(
     decisionContext?: DecisionContext;
     snapshot?: TaskLivenessSnapshot;
   };
-  const isStalledNotice = meta.reportMode === 'escalate_stalled' || event.content.includes('疑似卡死');
+  const isStalledNotice = meta.reportMode === 'escalate_stalled' || meta.snapshot?.health === 'stalled' || event.content.includes('疑似卡死');
   const title = meta.snapshot?.taskTitle || task?.title || '后台任务';
   const detailText = meta.decisionContext?.background || event.content;
   const isStillStalled = Boolean(

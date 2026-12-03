@@ -1,3 +1,4 @@
+import { queryConversationTimeline, queryConversationTimelinePage, queryTimelineEvents } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
@@ -251,22 +252,8 @@ export class TaskRepository {
     return { durationMs, toolCount: Number(toolRow?.cnt ?? 0) };
   }
 
-  listTimelineEvents(limit = 100, taskId?: string): TimelineEvent[] {
-    const rows = taskId
-      ? (this.tx.db.prepare('SELECT * FROM timeline_events WHERE task_id = ? ORDER BY created_at DESC LIMIT ?').all(taskId, Math.min(limit, 300)) as Array<Record<string, unknown>>)
-      : (this.tx.db.prepare('SELECT * FROM timeline_events ORDER BY created_at DESC LIMIT ?').all(Math.min(limit, 300)) as Array<Record<string, unknown>>);
-    return rows.reverse().map((r) => ({
-      id: String(r.id),
-      taskId: r.task_id ? String(r.task_id) : null,
-      runId: r.run_id ? String(r.run_id) : null,
-      sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
-      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
-      kind: String(r.kind) as TimelineEvent['kind'],
-      content: String(r.content),
-      steerConsumedByRunId: r.steer_consumed_by_run_id ? String(r.steer_consumed_by_run_id) : null,
-      metadata: JSON.parse(String(r.metadata_json ?? '{}')),
-      createdAt: String(r.created_at),
-    }));
+  listTimelineEvents(limit = 100, taskId?: string, before?: string, beforeId?: string): TimelineEvent[] {
+    return queryTimelineEvents(this.tx, limit, taskId, before, beforeId);
   }
 
   findTaskOriginMessage(taskId: string): Pick<TimelineEvent, 'id' | 'sourceChannel'> | null {
@@ -279,34 +266,14 @@ export class TaskRepository {
     return row ? { id: row.id, sourceChannel: row.source_channel } : null;
   }
 
-  listConversationTimeline(limit = 100): TimelineEvent[] {
-    const rows = this.tx.db.prepare(`
-      WITH activity AS (
-        SELECT id AS run_id, task_id, executor_id, 'run_started' AS kind, started_at AS at, '' AS reason
-        FROM runs WHERE task_id IS NOT NULL AND started_at IS NOT NULL
-        UNION ALL
-        SELECT id, task_id, executor_id, 'run_failed', COALESCE(finished_at, created_at), error_message
-        FROM runs WHERE task_id IS NOT NULL AND status = 'failed'
-      )
-      SELECT activity.*, tasks.title FROM activity JOIN tasks ON tasks.id = activity.task_id
-      ORDER BY at DESC, run_id DESC, kind DESC LIMIT ?
-    `).all(Math.min(limit, 300)) as Array<{
-      run_id: string; task_id: string; executor_id: string; title: string;
-      kind: 'run_started' | 'run_failed'; at: string; reason: string | null;
-    }>;
-    const runEvents = rows.reverse().map((row): TimelineEvent => ({
-      id: `${row.kind === 'run_started' ? 'run-started' : 'run-failed'}:${row.run_id}`,
-      taskId: row.task_id,
-      runId: row.run_id,
-      kind: row.kind,
-      content: row.kind === 'run_started' ? 'Worker 已启动' : this.masker.mask(row.reason || 'Worker 执行失败。'),
-      sourceChannel: 'web',
-      externalMessageId: null,
-      steerConsumedByRunId: null,
-      metadata: { title: row.title, executorId: row.executor_id },
-      createdAt: row.at,
-    }));
-    return [...this.listTimelineEvents(limit), ...runEvents].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  listConversationTimeline(limit = 100, before?: string, beforeId?: string): TimelineEvent[] {
+    return queryConversationTimeline(this.tx, this.masker, limit, before, beforeId);
+  }
+
+  listConversationTimelinePage(limit = 60, before?: string, beforeId?: string): {
+    events: TimelineEvent[]; hasMore: boolean; oldestAt: string | null; oldestId: string | null;
+  } {
+    return queryConversationTimelinePage(this.tx, this.masker, limit, before, beforeId);
   }
 
   insertTimelineEvent(event: TimelineEvent): boolean {
