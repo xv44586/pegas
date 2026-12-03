@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import { Map, List, ChevronRight, RotateCcw } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import { pegasApi } from '../api/client.js';
@@ -24,6 +25,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
   const [filter, setFilter] = useState<TaskFilter>('all');
+  const reduceMotion = useReducedMotion();
 
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? '独立事项';
 
@@ -59,15 +61,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setViewMode(id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full t-sm tr-fast"
-                style={
-                  viewMode === id
-                    ? { background: 'var(--bg-surface)', color: 'var(--ink)', fontWeight: 500, boxShadow: 'var(--shadow-btn-secondary)' }
-                    : { color: 'var(--ink-2)' }
-                }
+                aria-pressed={viewMode === id}
+                className="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full t-sm tr-fast"
+                style={{ color: viewMode === id ? 'var(--ink)' : 'var(--ink-2)', fontWeight: viewMode === id ? 500 : undefined }}
               >
-                <Icon size={14} strokeWidth={1.6} />
-                <span>{label}</span>
+                {viewMode === id && <motion.span layoutId={reduceMotion ? undefined : 'task-view-selection'} transition={{ type: 'spring', stiffness: 500, damping: 40 }} className="absolute inset-0 rounded-full" style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-btn-secondary)' }} />}
+                <Icon size={14} strokeWidth={1.6} className="relative" />
+                <span className="relative">{label}</span>
               </button>
             ))}
           </div>
@@ -94,14 +94,12 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setFilter(id)}
-                  className="px-3.5 py-1 rounded-full t-sm t-num tr-fast"
-                  style={
-                    filter === id
-                      ? { background: 'var(--bg-surface)', color: 'var(--ink)', fontWeight: 500, boxShadow: 'var(--shadow-btn-secondary)' }
-                      : { color: 'var(--ink-2)' }
-                  }
+                  aria-pressed={filter === id}
+                  className="relative px-3.5 py-1 rounded-full t-sm t-num tr-fast"
+                  style={{ color: filter === id ? 'var(--ink)' : 'var(--ink-2)', fontWeight: filter === id ? 500 : undefined }}
                 >
-                  {label}
+                  {filter === id && <motion.span layoutId={reduceMotion ? undefined : 'task-filter-selection'} transition={{ type: 'spring', stiffness: 500, damping: 40 }} className="absolute inset-0 rounded-full" style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-btn-secondary)' }} />}
+                  <span className="relative">{label}</span>
                 </button>
               ))}
             </div>
@@ -116,8 +114,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   const snap = livenessByTask[t.id];
                   const hm = healthMeta(snap?.health);
                   return (
-                    <div
+                    <motion.div
                       key={t.id}
+                      layout={!reduceMotion}
+                      transition={{ type: 'spring', stiffness: 500, damping: 40 }}
                       className="studio-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <button
@@ -169,7 +169,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                           <ChevronRight size={14} strokeWidth={1.6} />
                         </button>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })
               )}

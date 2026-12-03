@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, Inbox, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
@@ -30,6 +31,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   onRefresh,
 }) => {
   const [open, setOpen] = useState(false);
+  const reduceMotion = useReducedMotion();
   const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -109,9 +111,17 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
         <ChevronDown size={14} strokeWidth={1.6} className="shrink-0 opacity-70" />
       </button>
 
+      <AnimatePresence initial={false}>
       {open && (
         <div
-          className="fixed sm:absolute left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-14 sm:top-full sm:mt-2 sm:w-[440px] max-h-[76vh] overflow-y-auto clean-scroll rounded-[20px] p-4 space-y-3.5 z-40"
+          className="fixed sm:absolute left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-14 sm:top-full sm:mt-2 sm:w-[440px] z-40"
+        >
+        <motion.div
+          initial={{ opacity: 0, scale: reduceMotion ? 1 : 0.96, y: reduceMotion ? 0 : -8 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: reduceMotion ? 1 : 0.98, y: reduceMotion ? 0 : -4 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="max-h-[76vh] overflow-y-auto clean-scroll rounded-[20px] p-4 space-y-3.5 origin-top"
           style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -278,8 +288,10 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               </span>
             </button>
           )}
+        </motion.div>
         </div>
       )}
+      </AnimatePresence>
     </div>
   );
 };
