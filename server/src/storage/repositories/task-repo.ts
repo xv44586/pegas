@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import type { ArtifactKind, Run, Task, TimelineEvent } from '@pegas/contracts';
+import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 import { listPendingFollowUpRows, updateTimelineEventMetadataRow } from './task-followup-repo.js';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
@@ -14,6 +14,7 @@ export interface ArtifactRow {
   filePath: string;
   mimeType: string;
   createdAt: string;
+  project?: ProjectArtifactMetadata;
 }
 
 export interface AuditEntryRow {
@@ -190,7 +191,7 @@ export class TaskRepository {
   insertArtifact(a: ArtifactRow): void {
     let byteSize = 0;
     let sha256 = createHash('sha256').update(`${a.id}:${a.filePath}`).digest('hex');
-    if (a.filePath && existsSync(a.filePath)) {
+    if (a.kind !== 'project' && a.filePath && existsSync(a.filePath)) {
       try {
         byteSize = statSync(a.filePath).size;
         sha256 = createHash('sha256').update(readFileSync(a.filePath)).digest('hex');
@@ -199,13 +200,13 @@ export class TaskRepository {
       }
     }
     this.tx.db
-      .prepare('INSERT OR REPLACE INTO artifacts (id, task_id, run_id, direction, kind, title, file_path, mime_type, byte_size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(a.id, a.taskId, a.runId, 'outbound', a.kind, a.title, a.filePath, a.mimeType, byteSize, sha256, a.createdAt);
+      .prepare('INSERT OR REPLACE INTO artifacts (id, task_id, run_id, direction, kind, title, file_path, mime_type, byte_size, sha256, created_at, project_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.taskId, a.runId, 'outbound', a.kind, a.title, a.filePath, a.mimeType, byteSize, sha256, a.createdAt, a.project ? JSON.stringify(a.project) : null);
   }
 
   listArtifactsByTask(taskId: string): ArtifactRow[] {
     const rows = this.tx.db
-      .prepare('SELECT id, task_id, run_id, kind, title, file_path, mime_type, created_at FROM artifacts WHERE task_id = ? ORDER BY created_at DESC')
+      .prepare('SELECT id, task_id, run_id, kind, title, file_path, mime_type, created_at, project_json FROM artifacts WHERE task_id = ? ORDER BY created_at DESC')
       .all(taskId) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
@@ -216,6 +217,7 @@ export class TaskRepository {
       filePath: String(r.file_path),
       mimeType: String(r.mime_type),
       createdAt: String(r.created_at),
+      ...(typeof r.project_json === 'string' ? { project: JSON.parse(r.project_json) as ProjectArtifactMetadata } : {}),
     }));
   }
 

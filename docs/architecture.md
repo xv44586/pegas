@@ -175,8 +175,10 @@ export type ApprovalActionKind =
   | 'system_change';
 
 export type ArtifactDirection = 'inbound' | 'outbound';
-export type ArtifactKind = 'screenshot' | 'diff' | 'test_output' | 'file' | 'report' | 'audio' | 'image';
+export type ArtifactKind = 'screenshot' | 'diff' | 'test_output' | 'file' | 'report' | 'audio' | 'image' | 'diagram' | 'video' | 'doc_diff' | 'project';
 ```
+
+* **项目引用（`project`）**：Worker 可发出 `artifact_produced`，或者在交付正文末附上 `pegas-project-artifacts` JSON 数组，便于只支持文本交付的 CLI 接入。RunManager 只核验本轮工作目录或显式授权目录内的真实 Git 根目录，并在成功交付事务中登记。任务完成后，认证用户可经 `POST /v1/tasks/:id/artifacts/project` 补登记本机 Git 根目录。卡片显示目录和登记时核验的分支、提交及来源；历史登记的提交按补登记时点记录。项目引用只读取 Git 元数据，与自动 Diff、工作区绑定和写权限独立。SQLite `010_project_artifacts.sql` 用可空 `project_json` 保存元数据，原有记录仍可读。
 
 # **3\. 跨进程 ExecutorAdapter、异构 TeamWorker 与 Local Bridge 协议**
 
@@ -348,7 +350,7 @@ pegas-v2/
 | **M3：隔离记忆闭环、Follow-up 与异构多核** | `manual.md` \+ `pinned.md` 物理隔离 \+ `trigram` FTS5 \+ `source_type`/Tombstone 防复活 \+ `schedule_followup` \+ Past Messages 防重复播报 \+ `progress.md` 跨核断点 \+ `Cmd+K` 全局检索 \+ 接入 `claude_code` / `codex` 适配器 | 个人记忆长期运行不竞态不漂移、删掉不复活；Worker 自主设跟进定时器查 CI、无变化静默结束；同一 Project 无缝切换 `builtin` / `claude_code` / `codex` 并凭 `progress.md` 续跑。 |
 | **M4：按需异构 TeamWorker 与自迭代** | `team-worker.ts` \+ Team Bus MCP \+ `escalate_to_team` 审批 \+ Watchdog 轮次/Token 熔断 \+ `pegas-upgrade.mjs` 含库回滚 | 复杂任务按需拉起 Codex \+ Claude Code 跨模型互审；用 Pegas 推进「智能玩具服务端」开发，并用 Pegas 安全迭代升级 Pegas 自身。 |
 
-# **9\. UI 交互规范：8 类工具轨迹、结构化调用结果与 7 种 Artifact 卡片**
+# **9\. UI 交互规范：8 类工具轨迹、结构化调用结果与 Artifact 卡片**
 
 为解决单次 Run 高频调用工具（10–30 次）时「看不清进度、找不到结果、满屏纯文本」的问题，前端（web/src/components/tool-trace/）与 SSE 契约（packages/contracts/src/sse.ts）统一采用以下三级信息架构：
 
@@ -371,9 +373,9 @@ pegas-v2/
 * **高频调用自动折叠**：当单次 Run 超过 4–5 次调用且未筛选分类时，自动折叠更早的成功步骤（`已折叠更早的 N 个工具调用`），始终保留最新步骤、运行中步骤与失败步骤可见。  
 * **分类筛选与一键展开**：支持按 8 类工具即时过滤，每行折叠态均带单行 `resultSummary` 结果徽章，点击任意行即可展开结构化结果。
 
-## **9.3 7 种 ArtifactKind 可视化交付卡片**
+## **9.3 ArtifactKind 可视化交付卡片**
 
-与 `packages/contracts/src/domain.ts` 中的 `ArtifactKindSchema` 严格 1:1 对齐：`screenshot`（灯箱放大 \+ 明暗双图对比）、diff（红绿比例条 \+ 可展开 Diff）、test\_output（通过率进度条 \+ 可展开日志）、report（字数徽章 \+ 摘要要点 \+ 落盘路径）、`file`（大小 \+ SHA-256 \+ 路径）、audio（交互播放/暂停波形 \+ 转写引文）、image（来源标签 \+ 分辨率）。
+`packages/contracts/src/domain.ts` 的 `ArtifactKindSchema` 定义可登记类型。当前主要卡片包括 `screenshot`（灯箱放大 \+ 明暗双图对比）、diff（红绿比例条 \+ 可展开 Diff）、test\_output（通过率进度条 \+ 可展开日志）、report（字数徽章 \+ 摘要要点 \+ 落盘路径）、`file`（大小 \+ SHA-256 \+ 路径）、audio（交互播放/暂停波形 \+ 转写引文）、image（来源标签 \+ 分辨率）、`project`（目录、登记来源及 Git 提交）。
 
 # **10\. 书桌（Desk）机制与 P2 单进程 Electron 桌面端**
 

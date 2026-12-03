@@ -196,5 +196,19 @@ export const ArtifactKindSchema = z.enum([
   'diagram',
   'video',
   'doc_diff',
+  'project',
 ]);
 export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
+
+export const ProjectArtifactInputSchema = z.object({
+  path: z.string().trim().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/),
+  title: z.string().trim().min(1).max(160).optional(),
+}).strict();
+export type ProjectArtifactInput = z.infer<typeof ProjectArtifactInputSchema>;
+
+export const ProjectArtifactMetadataSchema = z.object({
+  source: z.enum(['delivery', 'backfill']),
+  branch: z.string().nullable(),
+  commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable(),
+});
+export type ProjectArtifactMetadata = z.infer<typeof ProjectArtifactMetadataSchema>;

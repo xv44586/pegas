@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, RefreshCw, Send, CheckCircle2, RotateCcw, OctagonX, Maximize2 } from 'lucide-react';
 import type { Project, RunFeedback, Task, TaskLivenessSnapshot } from '@pegas/contracts';
-import { pegasApi, type TaskDetailPayload } from '../../api/client.js';
+import { pegasApi, type TaskArtifactPayload, type TaskDetailPayload } from '../../api/client.js';
 import { ContextInspector } from '../ContextInspector.js';
 import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
@@ -9,6 +9,7 @@ import { cleanTaskTitle } from './conversation-feed.js';
 import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
 import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
 import { ArchiveHistoryView } from './ArchiveHistoryView.js';
+import { ProjectArtifactRegistration } from './ProjectArtifactRegistration.js';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
 
 export interface TaskDetailWorkspaceProps {
@@ -74,17 +75,26 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   );
   const hMeta = healthMeta(activeSnap?.health);
 
-  const artifacts: ArtifactCardData[] = (detail?.artifacts ?? []).map((a) => ({
+  const registeredArtifacts = detail?.task.id === task.id ? detail.artifacts : [];
+  const artifacts: ArtifactCardData[] = registeredArtifacts.map((a) => ({
     id: a.id,
     kind: a.kind as ArtifactCardData['kind'],
     title: a.title,
     path: a.filePath,
+    project: a.project,
+    createdAt: a.createdAt,
     meta: a.diff?.branch,
     files: a.diff?.files,
     snippet: a.diff?.lines.length ? a.diff.lines.join('\n') : undefined,
   }));
 
-  const visualItems: VisualEvidenceItem[] = (detail?.artifacts ?? [])
+  const onProjectRegistered = (artifact: TaskArtifactPayload) => {
+    setDetail((prev) => prev?.task.id === task.id
+      ? { ...prev, artifacts: [artifact, ...prev.artifacts.filter((item) => item.id !== artifact.id)] }
+      : prev);
+  };
+
+  const visualItems: VisualEvidenceItem[] = registeredArtifacts
     .filter((a) => a.kind === 'diff' || a.kind === 'screenshot' || a.kind === 'video' || a.kind === 'diagram' || a.kind === 'doc_diff')
     .map((a) => {
       if (a.kind === 'diff') {
@@ -283,8 +293,11 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
               </div>
             ) : (
               <div className="studio-well py-10 text-center t-sm" style={{ color: 'var(--ink-3)' }}>
-                暂无已落盘产物；交付后将在此展示代码 Diff、UI 对比图、流程图与文档修订。
+                {detail ? '暂无已登记产物。' : '暂无法显示产物。'}
               </div>
+            )}
+            {detail?.task.id === task.id && task.status === 'completed' && (
+              <ProjectArtifactRegistration key={task.id} taskId={task.id} onRegistered={onProjectRegistered} />
             )}
           </div>
         )}

@@ -4,7 +4,7 @@ import { computeCausalLineage } from '../web/src/components/studio/causal-map-ty
 import { formatElapsed, healthMeta, taskStatusLabel } from '../web/src/components/studio/DotMatrixLoader.js';
 import { classifyTool } from '../web/src/components/tool-trace/tool-meta.js';
 
-describe('UI Tool Categories, Structured Tool Results & 10 ArtifactKind Contracts', () => {
+describe('UI Tool Categories, Structured Tool Results & 11 ArtifactKind Contracts', () => {
   it('classifies all 8 tool categories deterministically', () => {
     expect(classifyTool('read_file').cat).toBe('read');
     expect(classifyTool('grep').cat).toBe('read');
@@ -47,7 +47,7 @@ describe('UI Tool Categories, Structured Tool Results & 10 ArtifactKind Contract
     }
   });
 
-  it('validates all 10 ArtifactKind variants', () => {
+  it('validates all 11 ArtifactKind variants', () => {
     expect(ArtifactKindSchema.options).toEqual([
       'screenshot',
       'diff',
@@ -59,6 +59,7 @@ describe('UI Tool Categories, Structured Tool Results & 10 ArtifactKind Contract
       'diagram',
       'video',
       'doc_diff',
+      'project',
     ]);
   });
 

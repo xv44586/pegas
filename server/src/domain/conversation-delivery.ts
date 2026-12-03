@@ -1,7 +1,7 @@
 import type { SseHub } from '../api/sse-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
-import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import type { ArtifactRow, TaskRepository } from '../storage/repositories/task-repo.js';
 import type { TurnCheckReport, UsageReceipt } from './turn-checks.js';
 
 interface ConversationDeliveryDeps {
@@ -20,18 +20,21 @@ export function publishWorkerDelivery(
     markdown,
     turnChecks,
     usageReceipt,
+    projectArtifacts = [],
   }: {
     taskId: string;
     runId: string;
     markdown: string;
     turnChecks?: TurnCheckReport;
     usageReceipt?: UsageReceipt;
+    projectArtifacts?: ArtifactRow[];
   },
 ): string | null {
   const eventId = `delivery:${runId}`;
   const createdAt = new Date().toISOString();
   const summaryText = ops.inTransaction(() => {
     if (!tasks.completeActiveRun(taskId, runId, markdown, createdAt)) return null;
+    for (const artifact of projectArtifacts) tasks.insertArtifact(artifact);
     const task = tasks.getTask(taskId)!;
     const origin = tasks.findTaskOriginMessage(taskId);
     const metrics = tasks.getRunDeliveryMetrics(runId, createdAt);
