@@ -180,6 +180,8 @@ export type ArtifactKind = 'screenshot' | 'diff' | 'test_output' | 'file' | 'rep
 
 * **项目引用（`project`）**：Worker 可发出 `artifact_produced`，或者在交付正文末附上 `pegas-project-artifacts` JSON 数组，便于只支持文本交付的 CLI 接入。RunManager 只核验本轮工作目录或显式授权目录内的真实 Git 根目录，并在成功交付事务中登记。任务完成后，认证用户可经 `POST /v1/tasks/:id/artifacts/project` 补登记本机 Git 根目录。卡片显示目录和登记时核验的分支、提交及来源；历史登记的提交按补登记时点记录。项目引用只读取 Git 元数据，与自动 Diff、工作区绑定和写权限独立。SQLite `010_project_artifacts.sql` 用可空 `project_json` 保存元数据，原有记录仍可读。
 
+* **收件箱交付文件预览（UI-11）**：通过认证 API 读取成功 Run 的交付正文明确引用的文本文件。可预览的路径限于 Run 工作目录，经真实路径再次校验；Pegas 数据根仅允许传统的顶层报告和当前 Run 的受管 worktree 内文件。接口限 1 MiB，以纯文本响应，禁止读取隐藏文件、越界链接及非普通文件。前端 Markdown 使用 GFM，表格可横向滚动，关闭原始 HTML 和远程图片自动加载。
+
 # **3\. 跨进程 ExecutorAdapter、异构 TeamWorker 与 Local Bridge 协议**
 
 Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、codex、dsh、pi）之间通过 **Unix Domain Socket（Local Bridge）+ 本地 Streamable HTTP MCP** 通信：

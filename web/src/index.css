@@ -325,3 +325,29 @@ dialog.studio-dialog::backdrop {
   .studio-rail { position: fixed; inset: 0 auto 0 0; z-index: 40; width: 236px; box-shadow: var(--shadow-sheet); }
   .studio-rail.collapsed { transform: translateX(-100%); width: 236px; }
 }
+
+.pegas-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 650;
+  line-height: 1.4;
+  margin-block: 0.85em 0.3em;
+}
+.pegas-markdown :is(h1, h2) { font-size: 1.15em; }
+.pegas-markdown :is(ol, ul) { padding-inline-start: 1.6em; }
+.pegas-markdown ul { list-style: disc; }
+.pegas-markdown ol { list-style: decimal; }
+.pegas-markdown ul.contains-task-list { list-style: none; }
+.pegas-markdown li > :is(ol, ul) { margin-block: 0.2em; }
+.pegas-markdown blockquote {
+  border-inline-start: 2px solid var(--border-strong);
+  padding-inline-start: 0.8em;
+  color: var(--ink-2);
+}
+.pegas-markdown pre {
+  overflow-x: auto;
+  white-space: pre;
+  padding: 0.75em;
+  border-radius: 0.6em;
+  font-size: 0.9em;
+  background: var(--code-bg);
+  color: var(--code-fg);
+}
