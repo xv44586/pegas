@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { deliveryTextPath } from '@pegas/contracts';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { EXIT, visit } from 'unist-util-visit';
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
 import type { ServerDeps } from './server.js';
@@ -14,11 +16,19 @@ function unavailable(): HttpError {
 }
 
 function hasReference(markdown: string, path: string): boolean {
-  for (const match of markdown.matchAll(/`([^`\r\n]+)`|\]\((?:<([^>\r\n]+)>|([^\s)]+))(?:[ \t]+"[^"\r\n]*")?[ \t]*\)/g)) {
-    const target = match[1] ?? match[2] ?? match[3] ?? '';
-    if (deliveryTextPath(target) === path) return true;
-  }
-  return false;
+  const definitions = new Map<string, string>();
+  const references = new Set<string>();
+  let direct = false;
+  visit(fromMarkdown(markdown), (node) => {
+    if (node.type === 'inlineCode' && deliveryTextPath(node.value, 'literal') === path ||
+        node.type === 'link' && deliveryTextPath(node.url) === path) {
+      direct = true;
+      return EXIT;
+    }
+    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+    if (node.type === 'linkReference') references.add(node.identifier);
+  });
+  return direct || [...references].some((id) => deliveryTextPath(definitions.get(id) ?? '') === path);
 }
 
 function isVisibleChild(base: string, path: string): boolean {
@@ -30,7 +40,7 @@ async function readDeliveryFile(workDir: string, config: PegasConfig, path: stri
   try {
     const requested = path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(workDir, path);
     const [base, home, actual] = await Promise.all([realpath(workDir), realpath(config.homeDir), realpath(requested)]);
-    if (!isVisibleChild(workDir, requested) || !isVisibleChild(base, actual) || !deliveryTextPath(actual)) throw unavailable();
+    if (!isVisibleChild(workDir, requested) || !isVisibleChild(base, actual) || !deliveryTextPath(actual, 'literal')) throw unavailable();
     const underHome = relative(home, actual);
     if (!isAbsolute(underHome) && !underHome.startsWith('..' + sep)) {
       // Legacy general runs write reports directly into PEGAS_HOME. The only
@@ -73,7 +83,7 @@ export async function tryHandleDeliveryFile(
 
   let eventId: string;
   try { eventId = decodeURIComponent(match[1]); } catch { throw unavailable(); }
-  const path = deliveryTextPath(url.searchParams.get('path') ?? '');
+  const path = deliveryTextPath(url.searchParams.get('path') ?? '', 'literal');
   const event = deps.tasks.getTimelineEventById(eventId);
   if (!path || event?.kind !== 'delivery_card' || !event.taskId || !event.runId || !hasReference(event.content, path)) {
     throw unavailable();

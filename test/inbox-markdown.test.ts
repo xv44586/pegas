@@ -19,6 +19,10 @@ describe('Inbox delivery Markdown', () => {
       '',
       '[`本地文件.md`](./本地文件.md)',
       '',
+      '[引用报告][report]',
+      '',
+      '[report]: ./完整%2520报告.md',
+      '',
       '<script>doNotRun()</script>',
       '',
       '![remote](https://example.com/hidden.png)',
@@ -29,7 +33,7 @@ describe('Inbox delivery Markdown', () => {
     expect(html).toContain('<table');
     expect(html).toContain('<th scope="col"');
     expect(html).toContain('<strong>佣金</strong>');
-    expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(2);
+    expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(3);
     expect(html).toContain('装修博主_头部拆解.md');
     expect(html).toContain('href="https://example.com"');
     expect(html).not.toMatch(/<img|<script|javascript:/);

@@ -38,6 +38,12 @@ importers:
       cron-parser:
         specifier: 5.10.7
         version: 5.10.7
+      mdast-util-from-markdown:
+        specifier: 2.1.0
+        version: 2.1.0
+      unist-util-visit:
+        specifier: 5.2.0
+        version: 5.2.0
       zod:
         specifier: ^3.24.2
         version: 3.25.76

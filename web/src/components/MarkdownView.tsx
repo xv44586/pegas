@@ -29,7 +29,7 @@ const components: Components = {
     const onOpenFile = useContext(OpenFileContext);
     // Fenced blocks include a terminating newline; only inline paths are interactive.
     const inline = typeof children === 'string' && !children.includes('\n');
-    const path = inline ? deliveryTextPath(children) : null;
+    const path = inline ? deliveryTextPath(children, 'literal') : null;
     const code = <code className={className}>{children}</code>;
     const label = inline ? <span className={codeClass}>{code}</span> : code;
     return path && onOpenFile ? fileButton(path, label, onOpenFile) : label;

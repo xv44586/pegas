@@ -24,10 +24,12 @@ it('opens a referenced historical report through the authenticated API and rejec
   const runId = 'historical-run';
   const eventId = `delivery:${runId}`;
   const report = '装修博主_头部拆解.md';
+  const linkedReport = '完整%20报告.md';
   const body = '# 报告\n\n| 原型 | 收入 |\n| --- | --- |\n| 内容 | 交付 |\n';
   const now = new Date().toISOString();
   try {
     writeFileSync(join(config.homeDir, report), body);
+    writeFileSync(join(config.homeDir, linkedReport), 'linked historical report');
     writeFileSync(join(config.homeDir, '未引用.md'), 'unreferenced');
     writeFileSync(join(config.homeDir, '.hidden.md'), 'hidden');
     writeFileSync(join(root, 'outside.md'), 'outside the workspace');
@@ -50,7 +52,14 @@ it('opens a referenced historical report through the authenticated API and rejec
     const refs = [report, 'alias.md', '../outside.md', '.hidden.md', 'memory/private.md', 'directory.md', 'big.md', 'missing.md'];
     tasks.insertTimelineEvent({
       id: eventId, taskId, runId, kind: 'delivery_card', sourceChannel: 'web',
-      content: refs.map((path) => '`' + path + '`').join('、'), externalMessageId: null,
+      content: [
+        refs.map((path) => '`' + path + '`').join('、'),
+        '',
+        '[完整报告][report]',
+        '',
+        '[report]: ./完整%2520报告.md',
+        '[unreferenced]: ./未引用.md',
+      ].join('\n'), externalMessageId: null,
       steerConsumedByRunId: null, metadata: {}, createdAt: now,
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -65,6 +74,9 @@ it('opens a referenced historical report through the authenticated API and rejec
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
     expect(await response.text()).toBe(body);
+    const linked = await get(`./${linkedReport}`);
+    expect(linked.status).toBe(200);
+    expect(await linked.text()).toBe('linked historical report');
     for (const path of ['未引用.md', ...refs.slice(1), '/etc/passwd', 'https://example.com/file.md']) {
       expect((await get(path)).status, path).toBe(404);
     }
