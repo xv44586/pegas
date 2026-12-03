@@ -1,6 +1,6 @@
 # Pegas v2
 
-极简、单进程、可长期自迭代的个人主力 Agent（v2.5.0）。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、异构执行器编排、Always-On 后台原语、书桌（Desk）自动化、v2.5 调度演化机制与多端入口。
+极简、单进程、可长期自迭代的个人主力 Agent（v2.6.0）。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、异构执行器编排、Always-On 后台原语、书桌（Desk）自动化、v2.5 调度演化机制与多端入口。
 
 ## 核心能力
 
@@ -101,5 +101,6 @@ pnpm upgrade          # 执行安全升级（drain + 构建 + SQLite 备份 + �
 - [docs/always-on-primitives.md](./docs/always-on-primitives.md) — Always-On 原语与 Park-and-Resume 设计
 - [docs/desk-mechanism-design.md](./docs/desk-mechanism-design.md) — 书桌（Desk）机制设计
 - [docs/worker-profile-mcp.md](./docs/worker-profile-mcp.md) — 文件化 Role Profile 与 MCP Hub 设计
-- [docs/ui-ux-design.md](./docs/ui-ux-design.md) — Web UI/UX 交互规范
+- [docs/ui-ux-design.md](./docs/ui-ux-design.md) — Web UI/UX 基础交互规范
+- [docs/ui-ux-v5-unified-thread-architecture.md](./docs/ui-ux-v5-unified-thread-architecture.md) — V5 统一对话与单事聚焦设计
 - [docs/desktop-client-guide.md](./docs/desktop-client-guide.md) — 桌面客户端架构选型与落地指南
