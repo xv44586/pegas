@@ -32,6 +32,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   const [open, setOpen] = useState(false);
   const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const approvalTaskIds = new Set(approvals.map((a) => a.taskId));
@@ -41,7 +42,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   const needHumanCount = approvals.length + stalledCount + failedOrClarifyingCount;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) { setApprovalNotice(null); return; }
     pegasApi.getWorkerSlots().then((r) => setSlots(r.slots)).catch(() => undefined);
     const onDocClick = (ev: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
@@ -65,6 +66,24 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
       await pegasApi.probeTask(taskId);
     } finally {
       setProbingId(null);
+    }
+  };
+
+  const handleCapsuleApproval = async (approvalId: string, decision: 'approved' | 'rejected', payloadDigest?: string) => {
+    setApprovalNotice(null);
+    try {
+      await pegasApi.resolveApproval(approvalId, decision, undefined, payloadDigest);
+      onRefresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/approval_payload_drift/i.test(msg)) {
+        setApprovalNotice('审批内容已变化（参数漂移），已刷新最新内容，请核对后再决定。');
+      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
+        setApprovalNotice('该审批已在其他端处理，正在同步…');
+      } else {
+        setApprovalNotice(`处理失败：${msg}`);
+      }
+      onRefresh();
     }
   };
 
@@ -158,6 +177,11 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               <div className="t-sm font-semibold" style={{ color: 'var(--warn)' }}>
                 待你拍板（{approvals.length}）
               </div>
+              {approvalNotice && (
+                <div className="t-xs font-medium px-1" style={{ color: 'var(--danger)' }}>
+                  {approvalNotice}
+                </div>
+              )}
               {approvals.map((a) => {
                 const linked = tasks.find((t) => t.id === a.taskId);
                 return (
@@ -179,14 +203,14 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                       ) : <>
                       <button
                         type="button"
-                        onClick={() => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh)}
+                        onClick={() => void handleCapsuleApproval(a.id, 'approved', a.payloadDigest)}
                         className="px-3.5 py-1 btn-ink t-sm font-medium"
                       >
                         {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => void pegasApi.resolveApproval(a.id, 'rejected').then(onRefresh)}
+                        onClick={() => void handleCapsuleApproval(a.id, 'rejected', a.payloadDigest)}
                         className="px-3.5 py-1 btn-sec t-sm font-medium"
                         style={{ color: 'var(--danger)' }}
                       >

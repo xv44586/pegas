@@ -148,7 +148,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     try {
       if (kind === 'cancel') await pegasApi.cancelTask(activeTask.id);
       else if (kind === 'merge') await pegasApi.mergeTask(activeTask.id);
-      else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined);
+      else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
       setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'merge' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
       loadAll(activeTask.id); onRefresh();
     } catch (err) { setActionMsg(err instanceof Error ? err.message : '操作失败，请重试'); } finally { setProbing(false); }
@@ -157,26 +157,25 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   const handleBottomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text) return;
-    setInputText('');
-    if (activeTask.status === 'running') {
-      await pegasApi.steerTask(activeTask.id, text, runningMode);
-      setActionMsg(
-        runningMode === 'append'
-          ? '已排入下一轮，等本轮完成后自动执行'
-          : runningMode === 'supersede'
-            ? '已中止当前运行并启动新一轮'
-            : '已发送实时纠偏插话 (steer)',
-      );
-    } else if (!activeTask.mergedAt) {
-      await pegasApi.reopenTask(activeTask.id, text);
-      setActionMsg('已带要求退回并拉起新一轮 Run');
-    } else {
-      await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
-      setActionMsg('已派生继承上下文的新 Task');
-    }
-    loadAll(activeTask.id);
-    onRefresh();
+    if (!text || probing) return;
+    setProbing(true);
+    try {
+      if (activeTask.status === 'running') {
+        await pegasApi.steerTask(activeTask.id, text, runningMode, activeTask.activeRunId);
+        setActionMsg(runningMode === 'append' ? '已排入下一轮，等本轮完成后自动执行' : runningMode === 'supersede' ? '已中止当前运行并启动新一轮' : '已发送实时纠偏插话 (steer)');
+      } else if (!activeTask.mergedAt) {
+        await pegasApi.reopenTask(activeTask.id, text);
+        setActionMsg('已带要求退回并拉起新一轮 Run');
+      } else {
+        await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
+        setActionMsg('已派生继承上下文的新 Task');
+      }
+      setInputText('');
+      loadAll(activeTask.id); onRefresh();
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : '发送失败，请重试');
+      loadAll(activeTask.id); onRefresh();
+    } finally { setProbing(false); }
   };
 
   const bottomPlaceholder =

@@ -25,7 +25,8 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
   onFocusTask,
   onRefresh,
 }) => {
-  const [expanded, setExpanded] = useState(false);
+  // Bind expansion to an exact approvalId so another approval can never silently replace an expanded card
+  const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
   const [snoozedIds, setSnoozedIds] = useState<Set<string>>(() => new Set());
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState('');
@@ -48,17 +49,20 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
   const visibleApprovals = approvals.filter((a) => !snoozedIds.has(a.id));
   const current = visibleApprovals[0] ?? null;
   const currentId = current?.id ?? null;
+  const expanded = Boolean(currentId && expandedApprovalId === currentId);
 
-  // Reset expanded & notice cleanly whenever the active approval changes or clears.
+  // Reset notice cleanly whenever the active approval changes or clears.
   useEffect(() => {
     setStatusNotice('');
-    if (!currentId) setExpanded(false);
-  }, [currentId]);
+    if (!currentId || (expandedApprovalId && expandedApprovalId !== currentId)) {
+      setExpandedApprovalId(null);
+    }
+  }, [currentId, expandedApprovalId]);
 
   // Collapse tray to 1-line bar only on false -> true composer focus transition.
   useEffect(() => {
     if (!prevFocusedRef.current && composerFocused) {
-      setExpanded(false);
+      setExpandedApprovalId(null);
     }
     prevFocusedRef.current = composerFocused;
   }, [composerFocused]);
@@ -71,18 +75,26 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
   const isHumanIntervention = current.actionKind === 'human_intervention';
   const busy = submittingId === current.id;
   const impactText = current.decisionContext?.impact || defaultImpactText(current.actionKind);
+  const rawOperation = (current.decisionContext?.rawDetail || current.payloadPreview || '').trim();
 
-  const handleResolve = async (decision: 'approved' | 'rejected') => {
-    if (busy || isBudget) return;
-    setSubmittingId(current.id);
+  const toggleExpand = () => {
+    setExpandedApprovalId((prev) => (prev === current.id ? null : current.id));
+  };
+
+  const handleResolve = async (approvalId: string, decision: 'approved' | 'rejected', payloadDigest?: string) => {
+    if (busy || isBudget || expandedApprovalId !== approvalId) return;
+    setSubmittingId(approvalId);
     setStatusNotice('');
     try {
-      await pegasApi.resolveApproval(current.id, decision);
-      setExpanded(false);
+      await pegasApi.resolveApproval(approvalId, decision, undefined, payloadDigest);
+      setExpandedApprovalId(null);
       onRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/404|409|already|expired/i.test(msg)) {
+      if (/approval_payload_drift/i.test(msg)) {
+        setStatusNotice('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+        onRefresh();
+      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
         setStatusNotice('该审批已在其他端处理，正在同步最新状态…');
         onRefresh();
       } else {
@@ -99,7 +111,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
       next.add(current.id);
       return next;
     });
-    setExpanded(false);
+    setExpandedApprovalId(null);
   };
 
   return (
@@ -115,7 +127,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setExpanded((v) => !v)}
+            onClick={toggleExpand}
             className="flex items-center gap-2 min-w-0 flex-1 text-left"
           >
             <ShieldAlert size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} className="shrink-0" />
@@ -155,7 +167,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setExpanded((v) => !v)}
+              onClick={toggleExpand}
               className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full btn-sec font-medium"
               aria-expanded={expanded}
             >
@@ -167,14 +179,22 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
 
         {expanded && (
           <div className="mt-2.5 pt-2.5 border-t space-y-2" style={{ borderColor: 'var(--warn-border)' }}>
-            <div className="t-sm font-medium" style={{ color: 'var(--ink)' }}>
+            <div className="t-sm font-medium whitespace-pre-wrap break-words" style={{ color: 'var(--ink)' }}>
               {current.decisionContext?.decision || current.summary}
             </div>
+            {rawOperation && (
+              <pre
+                className="t-xs t-mono whitespace-pre-wrap break-all rounded-[8px] px-2.5 py-2 max-h-40 overflow-y-auto clean-scroll border"
+                style={{ background: 'var(--bg-surface)', color: 'var(--ink)', borderColor: 'var(--border)' }}
+              >
+                {rawOperation}
+              </pre>
+            )}
             <div className="t-xs" style={{ color: 'var(--ink-2)' }}>
               影响说明：{impactText}
             </div>
             {statusNotice && (
-              <div className="t-xs font-medium" style={{ color: 'var(--warn)' }}>{statusNotice}</div>
+              <div className="t-xs font-medium" style={{ color: 'var(--danger)' }}>{statusNotice}</div>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               {isBudget ? (
@@ -190,7 +210,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleResolve('approved')}
+                    onClick={() => void handleResolve(current.id, 'approved', current.payloadDigest)}
                     className="px-3.5 py-1 btn-ink t-xs font-medium disabled:opacity-50"
                   >
                     {busy ? '处理中…' : isHumanIntervention ? '继续执行' : '批准并继续'}
@@ -198,7 +218,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleResolve('rejected')}
+                    onClick={() => void handleResolve(current.id, 'rejected', current.payloadDigest)}
                     className="px-3 py-1 btn-sec t-xs font-medium disabled:opacity-50"
                     style={{ color: 'var(--danger)' }}
                   >

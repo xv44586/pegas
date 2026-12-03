@@ -3,6 +3,15 @@ import type { TaskArtifactPayload, TaskDetailPayload } from '../../api/client.js
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { auditRowsToActivity, inferToolCategory, type ActivityEntry } from './run-activity-grouping.js';
 
+export interface TurnFollowUpMessage {
+  id: string;
+  content: string;
+  mode: 'steer' | 'append';
+  status: string;
+  sourceChannel: TimelineEvent['sourceChannel'];
+  createdAt: string;
+}
+
 export interface ThreadTurn {
   id: string;
   index: number;
@@ -15,6 +24,7 @@ export interface ThreadTurn {
   dispatchMeta: string;
   activity: ActivityEntry[];
   artifacts: TaskArtifactPayload[];
+  followUpMessages: TurnFollowUpMessage[];
   durationMs: number | null;
   summary: string | null;
   errorMessage: string | null;
@@ -121,10 +131,32 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
   return buckets;
 }
 
+function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
+  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string };
+  const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
+  const status = typeof meta.followUpStatus === 'string'
+    ? meta.followUpStatus
+    : ev.steerConsumedByRunId
+      ? 'consumed'
+      : mode === 'append'
+        ? 'queued'
+        : 'steered';
+  return {
+    id: ev.id,
+    content: ev.content,
+    mode,
+    status,
+    sourceChannel: ev.sourceChannel,
+    createdAt: ev.createdAt,
+  };
+}
+
 /**
  * Aggregates backend Task + Run[] + TimelineEvent[] into logical user-facing Turns.
- * Crucial V5 rule: approval-resumed Runs (`triggerKind === 'resume_child'`) merge into
- * the SAME logical Turn rather than splitting into a spurious extra round.
+ * - `resume_child` merges into the SAME logical Turn.
+ * - Turn 1 only binds a user_message if its timestamp precedes/matches Turn 1 (preventing
+ *   the backend 100-event cap from putting a recent follow-up onto Turn 1).
+ * - Preserves live steers (`runId`/`steerConsumedByRunId`) and unconsumed queued appends.
  */
 export function buildTaskTurns(
   task: Task,
@@ -158,15 +190,28 @@ export function buildTaskTurns(
       dispatchMeta: formatDispatchMeta([], task.workerProfile),
       activity: liveActivity,
       artifacts: allArtifacts,
+      followUpMessages: userMsgs.slice(1).map(toFollowUpMessage),
       durationMs: null,
       summary: null,
       errorMessage: null,
     }];
   }
 
-  // Group runs: `resume_child` merges into the previous logical turn!
+  // Group runs: prefer authoritative backend `turnId`; fall back to `resume_child` merging for legacy rows
   const runGroups: Run[][] = [];
+  const groupByTurnId = new Map<string, Run[]>();
   for (const run of runs) {
+    if (run.turnId) {
+      const existing = groupByTurnId.get(run.turnId);
+      if (existing) {
+        existing.push(run);
+      } else {
+        const bucket = [run];
+        groupByTurnId.set(run.turnId, bucket);
+        runGroups.push(bucket);
+      }
+      continue;
+    }
     if (run.triggerKind === 'resume_child' && runGroups.length > 0) {
       runGroups[runGroups.length - 1]!.push(run);
     } else {
@@ -175,20 +220,67 @@ export function buildTaskTurns(
   }
 
   const artifactBuckets = attributeArtifactsToTurns(runGroups, allArtifacts);
-  const usedMsgIds = new Set<string>();
+  const usedAsPrimaryIds = new Set<string>();
+  const runToTurnIdx = new Map<string, number>();
+  runGroups.forEach((group, idx) => {
+    for (const r of group) runToTurnIdx.set(r.id, idx);
+  });
+
+  const isFollowUpEvent = (m: TimelineEvent): boolean => {
+    const meta = (m.metadata ?? {}) as { followUpMode?: string };
+    return meta.followUpMode === 'steer' || meta.followUpMode === 'append';
+  };
+
+  // First pass: pick each turn's primary opening user_message safely
+  const primaryMsgByTurn: Array<TimelineEvent | undefined> = runGroups.map((group, idx) => {
+    const firstRun = group[0]!;
+    const prevGroupStart = idx > 0 ? runGroups[idx - 1]![0]!.createdAt : null;
+
+    if (idx === 0) {
+      // Guard against 100-event cap: only bind a pre-turn opening message, never a live steer/append
+      const candidate = userMsgs.find(
+        (m) => !usedAsPrimaryIds.has(m.id) && !isFollowUpEvent(m) && m.createdAt <= firstRun.createdAt,
+      );
+      if (candidate) usedAsPrimaryIds.add(candidate.id);
+      return candidate;
+    }
+
+    const byRun = userMsgs.find(
+      (m) => !usedAsPrimaryIds.has(m.id) && m.steerConsumedByRunId === firstRun.id,
+    );
+    const byWindow = [...userMsgs].reverse().find((m) => {
+      if (usedAsPrimaryIds.has(m.id)) return false;
+      const meta = (m.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string };
+      if (meta.followUpMode === 'steer' || meta.followUpStatus === 'cancelled') return false;
+      if (m.runId && runToTurnIdx.has(m.runId) && runToTurnIdx.get(m.runId)! < idx) return false;
+      return m.createdAt <= firstRun.createdAt && (!prevGroupStart || m.createdAt > prevGroupStart);
+    });
+    const matched = byRun ?? byWindow;
+    if (matched) usedAsPrimaryIds.add(matched.id);
+    return matched;
+  });
+
+  // Second pass: attach all remaining user_messages (live steers & queued appends) to their owning turn
+  const followUpsByTurn: TurnFollowUpMessage[][] = runGroups.map(() => []);
+  for (const m of userMsgs) {
+    if (usedAsPrimaryIds.has(m.id)) continue;
+    const meta = (m.metadata ?? {}) as { queuedForAfterRunId?: string; followUpStatus?: string };
+    const turnIdxByTurnId = m.turnId
+      ? runGroups.findIndex((g) => g.some((r) => r.turnId === m.turnId))
+      : -1;
+    const targetIdx =
+      (turnIdxByTurnId >= 0 ? turnIdxByTurnId : undefined)
+      ?? (m.steerConsumedByRunId && runToTurnIdx.has(m.steerConsumedByRunId) ? runToTurnIdx.get(m.steerConsumedByRunId)! : undefined)
+      ?? (m.runId && runToTurnIdx.has(m.runId) ? runToTurnIdx.get(m.runId)! : undefined)
+      ?? (meta.queuedForAfterRunId && runToTurnIdx.has(meta.queuedForAfterRunId) ? runToTurnIdx.get(meta.queuedForAfterRunId)! : undefined)
+      ?? runGroups.length - 1;
+    followUpsByTurn[targetIdx]!.push(toFollowUpMessage(m));
+  }
 
   return runGroups.map((group, idx) => {
     const firstRun = group[0]!;
     const primaryRun = group[group.length - 1]!;
-    const prevGroupStart = idx > 0 ? runGroups[idx - 1]![0]!.createdAt : null;
-
-    // Match user prompt without reusing a previous turn's message or channel badge
-    const matchedMsg = idx === 0
-      ? userMsgs[0]
-      : [...userMsgs].reverse().find(
-          (m) => !usedMsgIds.has(m.id) && m.createdAt <= firstRun.createdAt && (!prevGroupStart || m.createdAt > prevGroupStart),
-        );
-    if (matchedMsg) usedMsgIds.add(matchedMsg.id);
+    const matchedMsg = primaryMsgByTurn[idx];
 
     const userText = firstRun.triggerInstruction?.trim()
       || matchedMsg?.content
@@ -224,6 +316,7 @@ export function buildTaskTurns(
       dispatchMeta: formatDispatchMeta(group, task.workerProfile),
       activity: combinedActivity,
       artifacts: artifactBuckets[idx] ?? [],
+      followUpMessages: followUpsByTurn[idx] ?? [],
       durationMs,
       summary: primaryRun.summary ?? null,
       errorMessage: primaryRun.errorMessage ?? null,
@@ -232,7 +325,6 @@ export function buildTaskTurns(
 }
 
 export function collectCumulativeFiles(artifacts: TaskArtifactPayload[]): CumulativeFileItem[] {
-  // Backend returns artifacts DESC; sort ASC so newer turns win when deduplicating by path.
   const ordered = [...artifacts].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const byPath = new Map<string, CumulativeFileItem>();
   for (const art of ordered) {

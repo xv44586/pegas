@@ -124,6 +124,44 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
 
         {/* Per-Turn Artifacts / Diffs (L0 -> L1 -> L2) */}
         <TurnArtifactDisclosure artifacts={turn.artifacts} />
+
+        {/* Live Steers & Queued Append Instructions attached to this Turn */}
+        {turn.followUpMessages.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {turn.followUpMessages.map((fu) => (
+              <div key={fu.id} className="flex flex-col items-end gap-1">
+                <div
+                  className="max-w-[80%] rounded-[14px] px-3.5 py-2 t-sm whitespace-pre-wrap break-words border"
+                  style={{ background: 'var(--bg-soft)', borderColor: 'var(--border)', color: 'var(--ink)' }}
+                >
+                  {fu.content}
+                </div>
+                <div className="flex items-center gap-1.5 px-1 t-xs" style={{ color: 'var(--ink-3)' }}>
+                  <span
+                    className="px-1.5 py-0.5 rounded-full font-medium"
+                    style={
+                      fu.status === 'cancelled'
+                        ? { background: 'var(--bg-soft)', color: 'var(--ink-3)' }
+                        : fu.status === 'queued'
+                          ? { background: 'var(--warn-soft)', color: 'var(--warn)' }
+                          : { background: 'var(--brand-soft)', color: 'var(--brand)' }
+                    }
+                  >
+                    {fu.status === 'cancelled'
+                      ? '已取消'
+                      : fu.status === 'queued'
+                        ? '排队中（本轮完接续）'
+                        : fu.mode === 'append'
+                          ? '已接续追加'
+                          : '实时插话'}
+                  </span>
+                  {fu.sourceChannel === 'telegram' && <span>Telegram</span>}
+                  {fu.createdAt && <span className="t-num">{formatTime(fu.createdAt)}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </article>
   );

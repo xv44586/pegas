@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
@@ -8,11 +9,29 @@ import { ProjectRepository } from '../server/src/storage/repositories/project-re
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const dirs: string[] = [];
-function makeDb(): { tx: TransactionManager; dbPath: string } {
+function makeDbPath(): string {
   const dir = mkdtempSync(join(tmpdir(), 'pegas-v2-db-'));
   dirs.push(dir);
-  const dbPath = join(dir, 'pegas.sqlite');
+  return join(dir, 'pegas.sqlite');
+}
+
+function makeDb(): { tx: TransactionManager; dbPath: string } {
+  const dbPath = makeDbPath();
   return { tx: new TransactionManager(dbPath), dbPath };
+}
+
+function makeLegacyDb(version: number): { db: DatabaseSync; dbPath: string } {
+  const dbPath = makeDbPath();
+  const db = new DatabaseSync(dbPath);
+  const migrations = new URL('../server/src/storage/migrations/', import.meta.url);
+  for (const file of readdirSync(migrations).filter((name) => name.endsWith('.sql')).sort()) {
+    const migrationVersion = Number(file.split('_')[0]);
+    if (migrationVersion > version) break;
+    db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+    db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+      .run(migrationVersion, new Date().toISOString());
+  }
+  return { db, dbPath };
 }
 
 afterEach(() => {
@@ -20,9 +39,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 010_project_artifacts.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 011_v5_turns_and_archive.sql and reopens the database', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(10);
+    expect(tx.currentSchemaVersion()).toBe(11);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -101,28 +120,57 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(10);
+    expect(tx2.currentSchemaVersion()).toBe(11);
     tx2.close();
   });
 
   it('preserves old artifact rows on upgrade and lets old code write without project metadata', () => {
-    const { tx, dbPath } = makeDb();
-    tx.db.exec('ALTER TABLE artifacts DROP COLUMN project_json; DELETE FROM schema_migrations WHERE version = 10;');
+    const { db, dbPath } = makeLegacyDb(9);
     const legacyInsert = `
       INSERT INTO artifacts (id, direction, kind, title, file_path, mime_type, sha256, created_at)
       VALUES (?, 'outbound', 'diff', 'existing diff', 'old.diff', 'text/x-diff', 'old-hash', '2026-12-02')
     `;
-    tx.db.prepare(legacyInsert).run('pre-upgrade');
-    tx.close();
+    db.prepare(legacyInsert).run('pre-upgrade');
+    db.close();
 
     const upgraded = new TransactionManager(dbPath);
-    expect(upgraded.currentSchemaVersion()).toBe(10);
+    expect(upgraded.currentSchemaVersion()).toBe(11);
     upgraded.db.prepare(legacyInsert).run('legacy-writer');
     expect(upgraded.db.prepare('SELECT id, project_json FROM artifacts ORDER BY id').all()).toEqual([
       { id: 'legacy-writer', project_json: null },
       { id: 'pre-upgrade', project_json: null },
     ]);
     upgraded.close();
+  });
+
+  it('preserves existing tasks, runs and messages when upgrading schema 010 to 011', () => {
+    const { db, dbPath } = makeLegacyDb(10);
+    db.exec(`
+      INSERT INTO tasks (id, title, intent, workspace_mode_json, executor_id, status, active_run_id, created_at, updated_at)
+        VALUES ('legacy-task', 'Existing task', 'Existing request', '{"kind":"none"}', 'mock', 'completed', 'legacy-run', '2026-12-02', '2026-12-02');
+      INSERT INTO runs (id, task_id, executor_id, status, created_at)
+        VALUES ('legacy-run', 'legacy-task', 'mock', 'completed', '2026-12-02');
+      INSERT INTO timeline_events (id, task_id, run_id, source_channel, kind, content, created_at)
+        VALUES ('legacy-event', 'legacy-task', 'legacy-run', 'web', 'user_message', 'Existing request', '2026-12-02');
+    `);
+    db.close();
+
+    const upgraded = new TransactionManager(dbPath);
+    const tasks = new TaskRepository(upgraded, new PrivacyMasker());
+    expect(upgraded.currentSchemaVersion()).toBe(11);
+    expect(tasks.getTask('legacy-task')).toMatchObject({ status: 'completed', uiArchivedAt: null });
+    expect(tasks.listRunsByTask('legacy-task')).toEqual([expect.objectContaining({ id: 'legacy-run', turnId: null })]);
+    expect(tasks.getTimelineEventById('legacy-event')).toMatchObject({ runId: 'legacy-run', content: 'Existing request' });
+    const archivedAt = tasks.setTaskUiArchived('legacy-task', true)?.uiArchivedAt;
+    expect(archivedAt).toEqual(expect.any(String));
+    upgraded.close();
+
+    const reopened = new TransactionManager(dbPath);
+    const reopenedTasks = new TaskRepository(reopened, new PrivacyMasker());
+    expect(reopened.currentSchemaVersion()).toBe(11);
+    expect(reopenedTasks.getTask('legacy-task')?.uiArchivedAt).toBe(archivedAt);
+    expect(reopenedTasks.setTaskUiArchived('legacy-task', false)?.uiArchivedAt).toBeNull();
+    reopened.close();
   });
 
   it('supports nested SAVEPOINT partial rollback without losing outer transaction', () => {

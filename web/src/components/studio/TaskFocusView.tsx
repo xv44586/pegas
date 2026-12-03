@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, Loader2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
@@ -15,6 +15,7 @@ export interface TaskFocusViewProps {
   archived: boolean;
   onBack: () => void;
   onOpenOtherTask: (taskId: string) => void;
+  onOpenArchive?: (task: Task) => void;
   onToggleArchive: (taskId: string) => void;
   onUnarchive: (taskId: string) => void;
   onRefresh: () => void;
@@ -27,12 +28,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   archived,
   onBack,
   onOpenOtherTask,
+  onOpenArchive,
   onToggleArchive,
   onUnarchive,
   onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>('append');
@@ -81,6 +84,33 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onBack, drawerOpen]);
 
+  const handleLoadOlderEvents = async () => {
+    if (loadingOlder || !activeDetail?.hasMoreEvents || !activeDetail.oldestEventAt || !activeDetail.oldestEventId) return;
+    setLoadingOlder(true);
+    try {
+      const page = await pegasApi.listTaskEvents(task.id, {
+        limit: 100,
+        before: activeDetail.oldestEventAt,
+        beforeId: activeDetail.oldestEventId,
+      });
+      setDetail((prev) => {
+        if (!prev || prev.task.id !== task.id) return prev;
+        const byId = new Map(prev.events.map((e) => [e.id, e]));
+        for (const ev of page.events) byId.set(ev.id, ev);
+        const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+        return {
+          ...prev,
+          events: merged,
+          hasMoreEvents: page.hasMore,
+          oldestEventAt: page.oldestAt,
+          oldestEventId: page.oldestId,
+        };
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const turns = useMemo(
     () => buildTaskTurns(task, activeDetail, liveSlice.activity, liveSlice.tools),
     [task, activeDetail, liveSlice.activity, liveSlice.tools],
@@ -102,7 +132,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     setSendFeedback(null);
     try {
       if (isRunning) {
-        const res = await pegasApi.steerTask(task.id, text, steerMode);
+        const res = await pegasApi.steerTask(task.id, text, steerMode, task.activeRunId);
         if (archived) onUnarchive(task.id);
         setSendFeedback(
           steerMode === 'supersede'
@@ -124,6 +154,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       onRefresh();
     } catch (err) {
       setSendFeedback(err instanceof Error ? err.message : '发送失败，请重试。');
+      onRefresh();
     } finally {
       setSending(false);
     }
@@ -181,6 +212,17 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             <FileDiff size={13} strokeWidth={1.7} />
             <span>累计改动 ({cumulativeFiles.length})</span>
           </button>
+          {onOpenArchive && (
+            <button
+              type="button"
+              onClick={() => onOpenArchive(task)}
+              title="查看冻结上下文、审计日志、Run 谱系与项目产物登记"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
+            >
+              <FolderOpen size={13} strokeWidth={1.7} />
+              <span>完整档案</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onToggleArchive(task.id)}
@@ -215,6 +257,18 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             </div>
           ) : (
             <div className="space-y-8 pb-4">
+              {activeDetail?.hasMoreEvents && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingOlder}
+                    onClick={() => void handleLoadOlderEvents()}
+                    className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium disabled:opacity-50"
+                  >
+                    {loadingOlder ? '正在加载更早轮次指令…' : '加载更早轮次指令'}
+                  </button>
+                </div>
+              )}
               {turns.map((turn, i) => (
                 <FocusTurnCard
                   key={turn.id}

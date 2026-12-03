@@ -2,12 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
-import { computeApprovalDigest, getApprovalLock, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
-import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
+import { handleApprovalRoutes } from './routes-approvals.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
-import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import type { ServerDeps } from './server.js';
 
 export async function handleExtendedRoutes(
@@ -59,17 +57,46 @@ export async function handleExtendedRoutes(
       const diff = readParsedDiffArtifact(artifact.filePath, deps.config.artifactsDir);
       return diff ? { ...artifact, diff } : artifact;
     });
+    const eventPage = deps.tasks.listTaskEventsPage(task.id, 100);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
         task,
         runs,
-        events: deps.tasks.listTimelineEvents(100, task.id),
+        events: eventPage.events,
+        hasMoreEvents: eventPage.hasMore,
+        oldestEventAt: eventPage.oldestAt,
+        oldestEventId: eventPage.oldestId,
         artifacts,
         audit: deps.tasks.listAuditByTask(task.id, 100),
         contextSnapshot,
       }),
     );
+    return true;
+  }
+
+  const taskEventsRoute = /^\/v1\/tasks\/([^/]+)\/events$/.exec(path);
+  if (method === 'GET' && taskEventsRoute?.[1]) {
+    const task = deps.tasks.getTask(taskEventsRoute[1]);
+    if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
+    const limitParam = Number(url.searchParams.get('limit') ?? 100);
+    const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(Math.floor(limitParam), 200) : 100;
+    const before = url.searchParams.get('before') ?? undefined;
+    const beforeId = url.searchParams.get('beforeId') ?? undefined;
+    const page = deps.tasks.listTaskEventsPage(task.id, limit, before, beforeId);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(page));
+    return true;
+  }
+
+  const taskArchiveRoute = /^\/v1\/tasks\/([^/]+)\/archive$/.exec(path);
+  if (method === 'POST' && taskArchiveRoute?.[1]) {
+    const body = (await readJson(req)) as { archived?: boolean };
+    const updated = deps.tasks.setTaskUiArchived(taskArchiveRoute[1], Boolean(body.archived));
+    if (!updated) throw new HttpError(404, 'not_found', 'Task not found.');
+    deps.sse.broadcast({ type: 'task_updated', taskId: updated.id, status: updated.status });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, task: updated }));
     return true;
   }
 
@@ -125,7 +152,16 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'steer') {
-      const body = (await readJson(req)) as { instruction?: string; mode?: 'append' | 'steer' | 'supersede' };
+      if (task.status === 'waiting_approval') {
+        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+      }
+      if (task.status !== 'running' && task.status !== 'queued') {
+        throw new HttpError(409, 'task_not_running', '任务已不在运行中，请刷新后直接发送新消息。');
+      }
+      const body = (await readJson(req)) as { instruction?: string; mode?: 'append' | 'steer' | 'supersede'; expectedRunId?: string | null };
+      if (body.expectedRunId !== undefined && task.activeRunId !== body.expectedRunId) {
+        throw new HttpError(409, 'run_changed', '任务运行轮次已变化，请刷新后重试。');
+      }
       const instruction = (body.instruction ?? '').trim();
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
       const mode = body.mode ?? 'steer';
@@ -246,98 +282,7 @@ export async function handleExtendedRoutes(
     }
   }
 
-  // Approvals: GET /v1/approvals & POST /v1/approvals/:id/resolve
-  if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
-    const approvals = deps.ops.listPendingApprovals().map((a) => ({
-      ...a,
-      payloadDigest: getApprovalLock(deps.ops!, a.id)?.sha256 ?? computeApprovalDigest(a),
-    }));
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ approvals }));
-    return true;
-  }
-
-  const apprResolve = /^\/v1\/approvals\/([^/]+)\/resolve$/.exec(path);
-  const budgetResolve = /^\/v1\/approvals\/([^/]+)\/budget$/.exec(path);
-  if (method === 'POST' && budgetResolve?.[1]) {
-    const result = resolveBudgetContinuation(deps, budgetResolve[1], await readJson(req));
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(result));
-    return true;
-  }
-  if (method === 'POST' && apprResolve?.[1] && deps.ops) {
-    const body = (await readJson(req)) as {
-      decision?: 'approved' | 'rejected';
-      note?: string;
-      expectedPayloadSha256?: string;
-      expectedPayloadDigest?: string;
-    };
-    if (body.decision !== 'approved' && body.decision !== 'rejected') {
-      throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
-    }
-    if (apprResolve[1].startsWith('budget:') && deps.ops.getPendingApprovalKind(apprResolve[1]) === 'budget_override') {
-      throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
-    }
-    const pendingBefore = deps.ops.listPendingApprovals().find((a) => a.id === apprResolve[1]);
-    let verifiedDigest: string | null = null;
-    if (pendingBefore && body.decision === 'approved') {
-      const lockCheck = verifyApprovalLock(deps.ops, pendingBefore, {
-        expectedDigest: body.expectedPayloadDigest ?? body.expectedPayloadSha256 ?? null,
-      });
-      if (!lockCheck.ok) {
-        throw new HttpError(409, 'approval_payload_drift', lockCheck.reason ?? 'Approval payload SHA-256 mismatch.');
-      }
-      verifiedDigest = lockCheck.actualDigest;
-    }
-    const resolved = deps.ops.resolveApproval(apprResolve[1], body.decision, body.note ?? null);
-    if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
-    deps.deskRepo?.resolveApprovalSnapshot(resolved.runId, body.decision, body.note ?? null);
-    const inboxEv = deps.alwaysOn?.enqueueInbox({
-      sourceChannel: 'web',
-      eventType: 'approval_reply',
-      batchKey: `task:${resolved.taskId}`,
-      dedupeKey: `approval:${resolved.id}:${body.decision}`,
-      taskId: resolved.taskId,
-      payload: { kind: 'approval_reply', approvalId: resolved.id, decision: body.decision, note: body.note ?? null },
-    });
-    if (inboxEv) deps.alwaysOn?.ackInboxBatch([inboxEv.id]);
-    const deliveredLive = (await deps.runManager?.resolveApproval(resolved.taskId, resolved.id, body.decision, body.note)) ?? false;
-    let resumedRunId: string | null = null;
-    if (body.decision === 'approved') {
-      deps.tasks.updateTaskStatus(resolved.taskId, 'running');
-      deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'running' });
-      // If the previous Run parked and released its slot, spawn a fresh Run resuming from progress.md
-      if (!deliveredLive && deps.runManager) {
-        const task = deps.tasks.getTask(resolved.taskId);
-        if (task) {
-          resumedRunId = `run-${randomUUID().slice(0, 8)}`;
-          const { grantedDirs } = parseApprovalGrantPayload(resolved.payloadPreview);
-          const prevSessionRef = deps.tasks.listRunsByTask(task.id).find((r) => Boolean(r.executorSessionRef))?.executorSessionRef ?? null;
-          deps.tasks.incrementReopened(task.id, resumedRunId);
-          const refreshed = deps.tasks.getTask(task.id)!;
-          const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
-          const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-          const resumeNote =
-            resolved.actionKind === 'human_intervention'
-              ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
-              : `审批已通过 (${resolved.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
-          void deps.runManager.startRun(refreshed, resumedRunId, resumeNote, undefined, 'human', {
-            grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
-            resumeSessionRef: prevSessionRef,
-            parentRunId: resolved.runId,
-            triggerKind: 'resume_child',
-            triggerInstruction: body.note?.trim() || resolved.summary,
-          });
-        }
-      }
-    } else if (!deliveredLive) {
-      deps.tasks.updateTaskStatus(resolved.taskId, 'cancelled');
-      deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'cancelled' });
-    }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ approval: resolved, resumedRunId }));
-    return true;
-  }
+  if (await handleApprovalRoutes(req, res, path, deps, readJson)) return true;
 
   // Memories: GET /v1/memories, POST /v1/memories, POST /v1/memories/:id/confirm, DELETE /v1/memories/:id
   if (method === 'GET' && path === '/v1/memories' && deps.memories) {

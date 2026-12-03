@@ -142,10 +142,12 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
       if (msg.type === 'task_updated') {
         scheduleTasks();
         scheduleTimeline();
+        scheduleApprovals();
         return;
       }
       if (msg.type === 'timeline_updated') {
         scheduleTimeline();
+        scheduleApprovals();
         return;
       }
       if (msg.type === 'approval_requested') {

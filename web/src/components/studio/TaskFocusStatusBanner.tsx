@@ -109,12 +109,14 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     setResolving(true);
     setApprovalFeedback(null);
     try {
-      await pegasApi.resolveApproval(taskApproval.id, decision);
+      await pegasApi.resolveApproval(taskApproval.id, decision, undefined, taskApproval.payloadDigest);
       onRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      const isAlreadyHandled = /404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg));
-      if (isAlreadyHandled) {
+      if (/approval_payload_drift/i.test(msg)) {
+        setApprovalFeedback('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+        onRefresh();
+      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
         setApprovalFeedback('该审批已在其他终端处理完成，状态已同步。');
         onRefresh();
       } else {

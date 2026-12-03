@@ -44,12 +44,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     [tasks, filter, livenessByTask, archivedTaskIds],
   );
 
-  const handleReopen = async (taskId: string) => {
+  const handleReopen = async (task: Task) => {
     if (reopeningId) return;
-    setReopeningId(taskId);
+    setReopeningId(task.id);
     setReopenError(null);
     try {
-      await pegasApi.reopenTask(taskId);
+      const expectedFailedRunId = task.status === 'failed' ? (task.activeRunId ?? '') : undefined;
+      await pegasApi.reopenTask(task.id, undefined, undefined, expectedFailedRunId);
       onRefresh();
     } catch (err) {
       setReopenError(err instanceof Error ? err.message : '重跑请求失败，请稍后重试。');
@@ -212,7 +213,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                           <button
                             type="button"
                             disabled={reopeningId !== null}
-                            onClick={() => void handleReopen(t.id)}
+                            onClick={() => void handleReopen(t)}
                             className="px-3 py-1.5 btn-sec t-sm inline-flex items-center gap-1 disabled:opacity-50"
                           >
                             {reopeningId === t.id ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} strokeWidth={1.6} />}

@@ -87,10 +87,14 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 variant: 'primary',
                 onClick: async (note) => {
                   try {
-                    await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note);
+                    await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note, activeItem.approval.payloadDigest);
                     onRefresh();
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : '';
+                    if (/approval_payload_drift/i.test(msg)) {
+                      onRefresh();
+                      throw new Error('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+                    }
                     if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) { onRefresh(); return; }
                     throw err;
                   }
@@ -102,10 +106,14 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 variant: 'danger',
                 onClick: async (note) => {
                   try {
-                    await pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note);
+                    await pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note, activeItem.approval.payloadDigest);
                     onRefresh();
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : '';
+                    if (/approval_payload_drift/i.test(msg)) {
+                      onRefresh();
+                      throw new Error('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+                    }
                     if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) { onRefresh(); return; }
                     throw err;
                   }
@@ -139,7 +147,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
               variant: 'primary',
               onClick: async () => {
                 try {
-                  await pegasApi.reopenTask(activeItem.task.id);
+                  await pegasApi.reopenTask(activeItem.task.id, undefined, undefined, activeItem.task.activeRunId ?? '');
                   onRefresh();
                 } catch (err) {
                   if (err instanceof Error && /404|409/.test(err.message)) { onRefresh(); return; }

@@ -8,7 +8,12 @@ export interface TurnArtifactDisclosureProps {
 
 const MAX_VISIBLE_DIFF_LINES = 120;
 
-function extractFileDiffLines(lines: string[], filePath: string): string[] {
+/**
+ * Extracts unified diff lines belonging to `filePath`.
+ * When `lines` contains `diff --git` headers and `filePath` is absent (e.g. beyond the
+ * backend's 400-line preview cap), returns `null` rather than misleadingly showing another file's diff.
+ */
+export function extractFileDiffLines(lines: string[], filePath: string): string[] | null {
   const hasGitHeaders = lines.some((l) => l.startsWith('diff --git '));
   if (!hasGitHeaders) return lines;
 
@@ -21,10 +26,13 @@ function extractFileDiffLines(lines: string[], filePath: string): string[] {
     }
   }
   const normalized = filePath.replace(/^\.?\//, '');
-  const matched = sections.find(
-    (s) => s.header.includes(`a/${normalized} `) || s.header.endsWith(`b/${normalized}`),
-  ) ?? sections.find((s) => s.header.includes(normalized));
-  return matched ? matched.body : lines;
+  const matched = sections.find((s) =>
+    s.header.includes(` a/${normalized} `)
+    || s.header.endsWith(` b/${normalized}`)
+    || s.header.includes(` "a/${normalized}" `)
+    || s.header.endsWith(` "b/${normalized}"`),
+  );
+  return matched ? matched.body : null;
 }
 
 export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ artifacts }) => {
@@ -46,6 +54,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
         add: file.add,
         del: file.del,
         meta: art.diff?.branch || 'diff',
+        truncatedArtifact: Boolean(art.diff?.truncated),
         lines: extractFileDiffLines(allLines, file.path),
       }));
     }
@@ -55,6 +64,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
       add: 0,
       del: 0,
       meta: art.kind,
+      truncatedArtifact: false,
       lines: art.diff?.lines ?? [],
     }];
   });
@@ -89,8 +99,8 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
         <div className="divide-y border-t" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
           {fileEntries.map((entry) => {
             const isOpen = Boolean(openKeys[entry.key]);
-            const visibleLines = entry.lines.slice(0, MAX_VISIBLE_DIFF_LINES);
-            const truncatedCount = Math.max(0, entry.lines.length - MAX_VISIBLE_DIFF_LINES);
+            const visibleLines = entry.lines ? entry.lines.slice(0, MAX_VISIBLE_DIFF_LINES) : null;
+            const truncatedCount = entry.lines ? Math.max(0, entry.lines.length - MAX_VISIBLE_DIFF_LINES) : 0;
             return (
               <div key={entry.key}>
                 <button
@@ -118,7 +128,11 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
                     className="py-2 px-3 t-xs t-mono overflow-x-auto max-h-64 overflow-y-auto clean-scroll border-t space-y-0.5"
                     style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', borderColor: 'var(--border)' }}
                   >
-                    {visibleLines.length > 0 ? (
+                    {visibleLines === null ? (
+                      <div style={{ color: 'var(--warn)' }}>
+                        该文件的补丁预览不可用{entry.truncatedArtifact ? '（超出前 400 行预览截断范围）' : ''}，请前往完整档案或本地分支查看净改动。
+                      </div>
+                    ) : visibleLines.length > 0 ? (
                       <>
                         {visibleLines.map((line, i) => {
                           const isAdd = line.startsWith('+');
@@ -137,7 +151,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
                         })}
                         {truncatedCount > 0 && (
                           <div className="pt-1" style={{ color: 'var(--ink-3)' }}>
-                            … 已截断其余 {truncatedCount} 行（共 {entry.lines.length} 行）
+                            … 已截断其余 {truncatedCount} 行（共 {entry.lines!.length} 行）
                           </div>
                         )}
                       </>

@@ -1,4 +1,4 @@
-import { queryConversationTimeline, queryConversationTimelinePage, queryTimelineEvents } from './task-timeline-queries.js';
+import { mapTimelineEventRow, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
@@ -103,6 +103,12 @@ export class TaskRepository {
     this.tx.db.prepare('UPDATE tasks SET merged_at = ?, updated_at = ? WHERE id = ?').run(now, now, taskId);
   }
 
+  setTaskUiArchived(taskId: string, archived: boolean): Task | null {
+    const val = archived ? new Date().toISOString() : null;
+    this.tx.db.prepare('UPDATE tasks SET ui_archived_at = ? WHERE id = ?').run(val, taskId);
+    return this.getTask(taskId);
+  }
+
   incrementReopened(taskId: string, runId: string, executorId?: string): void {
     const now = new Date().toISOString();
     if (executorId) {
@@ -121,14 +127,24 @@ export class TaskRepository {
   }
 
   insertRun(run: Run): void {
+    let resolvedTurnId = run.turnId ?? null;
+    if (!resolvedTurnId) {
+      if (run.triggerKind === 'resume_child' && run.parentRunId) {
+        const parent = this.tx.db.prepare('SELECT turn_id, id FROM runs WHERE id = ?').get(run.parentRunId) as { turn_id: string | null; id: string } | undefined;
+        resolvedTurnId = parent?.turn_id ?? parent?.id ?? run.parentRunId;
+      } else {
+        resolvedTurnId = run.id;
+      }
+    }
     this.tx.db
       .prepare(`
         INSERT INTO runs (
-          id, task_id, executor_id, execution_mode, status, parent_run_id, trigger_kind, trigger_instruction,
+          id, task_id, turn_id, executor_id, execution_mode, status, parent_run_id, trigger_kind, trigger_instruction,
           pgid, lease_expires_at, branch_name, worktree_path, worktree_cleaned_at, executor_session_ref,
           context_snapshot_path, summary, error_message, started_at, finished_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET status = excluded.status, executor_id = excluded.executor_id,
+          turn_id = COALESCE(runs.turn_id, excluded.turn_id),
           parent_run_id = COALESCE(runs.parent_run_id, excluded.parent_run_id),
           trigger_kind = CASE WHEN runs.trigger_kind = 'initial' THEN excluded.trigger_kind ELSE runs.trigger_kind END,
           trigger_instruction = COALESCE(runs.trigger_instruction, excluded.trigger_instruction),
@@ -138,7 +154,7 @@ export class TaskRepository {
           AND (runs.status = 'queued' OR (runs.status = 'running' AND runs.started_at IS NULL))
       `)
       .run(
-        run.id, run.taskId, run.executorId, run.executionMode, run.status,
+        run.id, run.taskId, resolvedTurnId, run.executorId, run.executionMode, run.status,
         run.parentRunId ?? null, run.triggerKind ?? 'initial', run.triggerInstruction ?? null,
         run.pgid, run.leaseExpiresAt, run.branchName, run.worktreePath, run.worktreeCleanedAt,
         run.executorSessionRef, run.contextSnapshotPath, run.summary, run.errorMessage,
@@ -256,6 +272,10 @@ export class TaskRepository {
     return queryTimelineEvents(this.tx, limit, taskId, before, beforeId);
   }
 
+  listTaskEventsPage(taskId: string, limit = 100, before?: string, beforeId?: string) {
+    return queryTaskEventsPage(this.tx, taskId, limit, before, beforeId);
+  }
+
   findTaskOriginMessage(taskId: string): Pick<TimelineEvent, 'id' | 'sourceChannel'> | null {
     const row = this.tx.db.prepare(`
       SELECT id, source_channel FROM timeline_events
@@ -281,12 +301,12 @@ export class TaskRepository {
       const info = this.tx.db
         .prepare(`
           INSERT OR IGNORE INTO timeline_events (
-            id, task_id, run_id, source_channel, external_message_id,
+            id, task_id, run_id, turn_id, source_channel, external_message_id,
             kind, content, steer_consumed_by_run_id, metadata_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
-          event.id, event.taskId, event.runId, event.sourceChannel, event.externalMessageId,
+          event.id, event.taskId, event.runId, event.turnId ?? null, event.sourceChannel, event.externalMessageId,
           event.kind, event.content, event.steerConsumedByRunId, JSON.stringify(event.metadata), event.createdAt,
         );
       if (info.changes === 0) return false;
@@ -320,19 +340,7 @@ export class TaskRepository {
 
   getTimelineEventById(eventId: string): TimelineEvent | null {
     const r = this.tx.db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(eventId) as Record<string, unknown> | undefined;
-    if (!r) return null;
-    return {
-      id: String(r.id),
-      taskId: r.task_id ? String(r.task_id) : null,
-      runId: r.run_id ? String(r.run_id) : null,
-      sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
-      externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
-      kind: String(r.kind) as TimelineEvent['kind'],
-      content: String(r.content),
-      steerConsumedByRunId: r.steer_consumed_by_run_id ? String(r.steer_consumed_by_run_id) : null,
-      metadata: JSON.parse(String(r.metadata_json ?? '{}')),
-      createdAt: String(r.created_at),
-    };
+    return r ? mapTimelineEventRow(r) : null;
   }
 
   markTimelineEventSuperseded(eventId: string, supersededByEventId: string): void {
@@ -424,6 +432,7 @@ function mapTask(row: Record<string, unknown>): Task {
     executorId: String(row.executor_id),
     status: String(row.status) as Task['status'],
     mergedAt: row.merged_at ? String(row.merged_at) : null,
+    uiArchivedAt: row.ui_archived_at ? String(row.ui_archived_at) : null,
     reopenedCount: Number(row.reopened_count ?? 0),
     upstreamTaskIds: JSON.parse(String(row.upstream_task_ids_json ?? '[]')),
     activeRunId: row.active_run_id ? String(row.active_run_id) : null,
@@ -439,6 +448,7 @@ function mapRun(row: Record<string, unknown>): Run {
     executorId: String(row.executor_id),
     executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Run['executionMode'],
     status: String(row.status) as Run['status'],
+    turnId: row.turn_id ? String(row.turn_id) : null,
     parentRunId: row.parent_run_id ? String(row.parent_run_id) : null,
     triggerKind: (row.trigger_kind ? String(row.trigger_kind) : 'initial') as NonNullable<Run['triggerKind']>,
     triggerInstruction: row.trigger_instruction ? String(row.trigger_instruction) : null,

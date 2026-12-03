@@ -157,9 +157,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     ]);
     try {
       if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
-        await pegasApi.steerTask(activeTarget.id, text, modeToUse);
-      } else if (activeTarget) {
-        await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: activeTarget.id });
+        await pegasApi.steerTask(activeTarget.id, text, modeToUse, activeTarget.activeRunId);
+      } else if (resolvedTargetId) {
+        await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: resolvedTargetId });
       } else {
         await pegasApi.sendMessage(text, overrideMode, attachments);
       }
@@ -168,6 +168,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setOptimistic((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'error', error: msg } : m)));
+      onRefresh();
     }
   };
 
@@ -278,10 +279,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                             explicitSteerMode: m.steerMode,
                           });
                         } else {
-                          if (m.targetTaskId) {
-                            setTargetTaskId(m.targetTaskId);
-                            setSteerMode(m.steerMode);
-                          }
+                          setTargetTaskId(m.targetTaskId);
+                          setSteerMode(m.targetTaskId ? m.steerMode : 'append');
                           setDraft(m.rawText);
                         }
                       }}

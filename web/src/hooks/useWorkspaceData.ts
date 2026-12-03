@@ -3,7 +3,7 @@ import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/c
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from '../api/client.js';
 import { usePegasSse } from '../api/useSse.js';
 
-function mergeTimelineEvents(existing: TimelineEvent[], incoming: TimelineEvent[]): TimelineEvent[] {
+export function mergeTimelineEvents(existing: TimelineEvent[], incoming: TimelineEvent[]): TimelineEvent[] {
   const byId = new Map<string, TimelineEvent>();
   for (const ev of existing) byId.set(ev.id, ev);
   for (const ev of incoming) byId.set(ev.id, ev);
@@ -11,6 +11,61 @@ function mergeTimelineEvents(existing: TimelineEvent[], incoming: TimelineEvent[
   return Array.from(byId.values()).sort(
     (a, b) => cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id),
   );
+}
+
+function isAfterCursor(a: { at: string; id: string }, b: { at: string; id: string }): boolean {
+  return a.at > b.at || (a.at === b.at && a.id > b.id);
+}
+
+export interface TimelinePageResult {
+  events: TimelineEvent[];
+  hasMore?: boolean;
+  oldestAt?: string | null;
+  oldestId?: string | null;
+}
+
+/**
+ * Fetches the latest timeline page and, when reconnecting after a disconnect with >80 new events,
+ * automatically pages backward until the fetched window overlaps `prevNewest` so no gap is left.
+ */
+export async function fetchTimelineWithBackfill(
+  fetchPage: (opts: { limit: number; before?: string; beforeId?: string }) => Promise<TimelinePageResult>,
+  prevNewest: { at: string; id: string } | null,
+  maxExtraPages = 10,
+): Promise<{
+  events: TimelineEvent[];
+  hasMore: boolean;
+  oldestAt: string | null;
+  oldestId: string | null;
+}> {
+  const first = await fetchPage({ limit: 80 });
+  let collected = first.events;
+  let hasMore = Boolean(first.hasMore);
+  let oldestAt = first.oldestAt ?? null;
+  let oldestId = first.oldestId ?? null;
+
+  let extra = 0;
+  while (
+    prevNewest
+    && hasMore
+    && oldestAt
+    && oldestId
+    && extra < maxExtraPages
+    && isAfterCursor({ at: oldestAt, id: oldestId }, prevNewest)
+  ) {
+    extra += 1;
+    const page = await fetchPage({ limit: 80, before: oldestAt, beforeId: oldestId });
+    if (page.events.length === 0) {
+      hasMore = false;
+      break;
+    }
+    collected = mergeTimelineEvents(page.events, collected);
+    hasMore = Boolean(page.hasMore);
+    oldestAt = page.oldestAt ?? oldestAt;
+    oldestId = page.oldestId ?? oldestId;
+  }
+
+  return { events: collected, hasMore, oldestAt, oldestId };
 }
 
 export function useWorkspaceData() {
@@ -30,6 +85,7 @@ export function useWorkspaceData() {
   const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
 
   const hasLoadedOlderRef = useRef(false);
+  const newestKnownRef = useRef<{ at: string; id: string } | null>(null);
   const refreshSeqRef = useRef(0);
   const loadingOlderRef = useRef(false);
 
@@ -43,14 +99,20 @@ export function useWorkspaceData() {
 
   const refreshTimelineOnly = useCallback(() => {
     const seq = ++refreshSeqRef.current;
-    pegasApi.listTimeline({ limit: 80 }).then((r) => {
+    const prevNewest = newestKnownRef.current;
+    fetchTimelineWithBackfill((opts) => pegasApi.listTimeline(opts), prevNewest).then((r) => {
       if (seq !== refreshSeqRef.current) return;
-      setTimeline((prev) => mergeTimelineEvents(prev, r.events));
-      if (!hasLoadedOlderRef.current && r.hasMore !== undefined) {
-        setHasMoreTimeline(Boolean(r.hasMore));
-      }
-      if (!hasLoadedOlderRef.current && r.oldestAt && r.oldestId) {
-        setOldestCursor({ at: r.oldestAt, id: r.oldestId });
+      setTimeline((prev) => {
+        const merged = mergeTimelineEvents(prev, r.events);
+        const latest = merged[merged.length - 1];
+        if (latest) newestKnownRef.current = { at: latest.createdAt, id: latest.id };
+        return merged;
+      });
+      if (!hasLoadedOlderRef.current) {
+        setHasMoreTimeline(r.hasMore);
+        if (r.oldestAt && r.oldestId) {
+          setOldestCursor({ at: r.oldestAt, id: r.oldestId });
+        }
       }
     }).catch(() => undefined);
   }, []);
