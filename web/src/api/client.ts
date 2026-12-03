@@ -6,6 +6,7 @@ import type {
   ObserveAuditLog,
   OutboxMessageRecord,
   Project,
+  ProjectArtifactMetadata,
   RoleProfileSummaryV25,
   Run,
   RunFeedback,
@@ -134,19 +135,22 @@ export interface TaskArtifactDiffPayload {
   truncated: boolean;
 }
 
+export interface TaskArtifactPayload {
+  id: string;
+  kind: string;
+  title: string;
+  filePath: string;
+  mimeType: string;
+  createdAt: string;
+  diff?: TaskArtifactDiffPayload;
+  project?: ProjectArtifactMetadata;
+}
+
 export interface TaskDetailPayload {
   task: Task;
   runs: Run[];
   events: TimelineEvent[];
-  artifacts: Array<{
-    id: string;
-    kind: string;
-    title: string;
-    filePath: string;
-    mimeType: string;
-    createdAt: string;
-    diff?: TaskArtifactDiffPayload;
-  }>;
+  artifacts: TaskArtifactPayload[];
   audit: Array<{ id: number; runId: string; entryType: string; summary: string; createdAt: string }>;
   contextSnapshot?: {
     userPreferences?: string;
@@ -195,7 +199,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    let cause: unknown;
+    try { cause = JSON.parse(text); } catch { /* Plain text response. */ }
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`, { cause });
   }
   return res.json() as Promise<T>;
 }
@@ -257,6 +263,11 @@ export const pegasApi = {
   archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
+  projectArtifactPath: (taskId: string) => `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/project`,
+  registerProjectArtifact: (taskId: string, path: string) =>
+    apiFetch<{ artifact: TaskArtifactPayload }>(pegasApi.projectArtifactPath(taskId), {
+      method: 'POST', body: JSON.stringify({ path }),
+    }),
   steerTask: (id: string, instruction: string, mode?: 'append' | 'steer' | 'supersede') =>
     apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${id}/steer`, {
       method: 'POST',

@@ -9,6 +9,7 @@ import { checkBudget } from '../domain/budget-guard.js';
 import { publishWorkerDelivery } from '../domain/conversation-delivery.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
+import { parseProjectDelivery, PROJECT_ARTIFACT_INSTRUCTION, projectArtifactRoots } from '../domain/project-artifacts.js';
 import { readProgressCheckpoint, writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
@@ -21,6 +22,7 @@ import type { AssembledContext, ExecutorHandle } from './adapter.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
+import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, supersedeAndRerunTask } from './run-followups.js';
 import {
@@ -156,12 +158,13 @@ export class RunManager {
         resumeRun,
       });
       const gitBaseline = captureGitBaseline(workDir);
+      const projectRoots = projectArtifactRoots(workDir, runOpts?.grantedDirs);
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
       const mergedGoal = instruction
         ? (task.clarifiedGoal ? `${task.clarifiedGoal}\n\n[继续指令] ${instruction}` : instruction)
         : task.clarifiedGoal;
-      const effectiveTask: Task = { ...task, clarifiedGoal: `${mergedGoal ?? task.intent}\n\n${budget.instruction}` };
+      const effectiveTask: Task = { ...task, clarifiedGoal: `${mergedGoal ?? task.intent}\n\n${PROJECT_ARTIFACT_INSTRUCTION}\n\n${budget.instruction}` };
       const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
       const progressMarkdown = readProgressCheckpoint(this.config.artifactsDir, task.id);
       const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
@@ -238,7 +241,7 @@ export class RunManager {
         pgid: handle.pgid,
         phase: `执行中 (${execId})`,
       });
-      void this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline);
+      void this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (startedHandle) await startedHandle.cancel().catch(() => undefined);
@@ -310,7 +313,8 @@ export class RunManager {
     this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
   }
 
-  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null): Promise<void> {
+  async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null, projectRoots: string[]): Promise<void> {
+    const projectDeclarations: unknown[] = [];
     const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
     const openCalls = new Map<string, { toolName: string; argsPreview: string }>();
     const completedSteps: string[] = [];
@@ -429,10 +433,7 @@ export class RunManager {
           await handle.cancel();
           break;
         } else if (ev.type === 'artifact_produced') {
-          this.tasks.insertArtifact({
-            id: `art-${randomUUID().slice(0, 8)}`, taskId: task.id, runId,
-            kind: ev.kind, title: ev.title, filePath: ev.filePath, mimeType: ev.mimeType, createdAt: new Date().toISOString(),
-          });
+          recordRunArtifact(this.tasks, task.id, runId, ev, projectDeclarations);
         } else if (ev.type === 'usage') {
           runUsd += ev.estimatedCostUsd ?? 0;
           telemetry.recordUsage(ev);
@@ -442,7 +443,8 @@ export class RunManager {
             cacheReadTokens: ev.cacheReadTokens, cacheWriteTokens: ev.cacheWriteTokens, estimatedCostUsd: ev.estimatedCostUsd ?? 0,
           });
         } else if (ev.type === 'completed') {
-          const report = parseWorkerBudgetProgress(ev.summary, true);
+          const { markdown, projects } = parseProjectDelivery(ev.summary);
+          const report = parseWorkerBudgetProgress(markdown, true);
           if (report && budget.steps > 0 && budget.steps >= budget.warningAt) {
             budget.captureReport(report);
             publishProgress();
@@ -450,13 +452,14 @@ export class RunManager {
             return;
           }
           persistRunGitDiffArtifacts({ baseline: gitBaseline, workDir, artifactsDir: this.config.artifactsDir, taskId: task.id, runId, insertArtifact: (a) => this.tasks.insertArtifact(a) });
-          const { turnChecks, usageReceipt } = telemetry.finalize({ executorId: task.executorId, summary: ev.summary, toolSteps: budget.steps, budgetLimit: budget.limit });
+          const { turnChecks, usageReceipt } = telemetry.finalize({ executorId: task.executorId, summary: markdown, toolSteps: budget.steps, budgetLimit: budget.limit });
           if (turnChecks.status !== 'pass') {
             this.ops.appendAudit({ taskId: task.id, runId, entryType: 'turn_checks', summary: `Turn checks ${turnChecks.status}: ${turnChecks.checks.map((c) => c.code).join(', ')}`, detail: { turnChecks } });
           }
+          const projectArtifacts = prepareRunProjects(this.ops, task.id, runId, [...projectDeclarations, ...projects], projectRoots);
           const nowIso = publishWorkerDelivery(
             { tasks: this.tasks, ops: this.ops, sse: this.sse, alwaysOn: this.alwaysOn, notify: (text) => this.onNotify?.('delivery', text) },
-            { taskId: task.id, runId, markdown: ev.summary, turnChecks, usageReceipt },
+            { taskId: task.id, runId, markdown, turnChecks, usageReceipt, projectArtifacts },
           );
           if (!nowIso) continue;
           completedNormally = true;
