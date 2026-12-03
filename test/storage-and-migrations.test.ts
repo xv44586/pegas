@@ -20,9 +20,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 009_outbox_read_state.sql cleanly and skips write-lock on subsequent boots', () => {
+  it('applies all migrations up to 010_project_artifacts.sql cleanly and skips write-lock on subsequent boots', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(9);
+    expect(tx.currentSchemaVersion()).toBe(10);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -81,6 +81,9 @@ describe('Storage, Migrations & Transactions', () => {
       .get() as { name: string } | undefined;
     expect(outboxIdx?.name).toBe('idx_outbox_inbox_feed');
 
+    const artifactCols = tx.db.prepare('PRAGMA table_info(artifacts)').all() as Array<{ name: string; notnull: number }>;
+    expect(artifactCols).toContainEqual(expect.objectContaining({ name: 'project_json', notnull: 0 }));
+
     const now = new Date().toISOString();
     tx.run(() => {
       tx.db
@@ -98,8 +101,28 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(9);
+    expect(tx2.currentSchemaVersion()).toBe(10);
     tx2.close();
+  });
+
+  it('preserves old artifact rows on upgrade and lets old code write without project metadata', () => {
+    const { tx, dbPath } = makeDb();
+    tx.db.exec('ALTER TABLE artifacts DROP COLUMN project_json; DELETE FROM schema_migrations WHERE version = 10;');
+    const legacyInsert = `
+      INSERT INTO artifacts (id, direction, kind, title, file_path, mime_type, sha256, created_at)
+      VALUES (?, 'outbound', 'diff', 'existing diff', 'old.diff', 'text/x-diff', 'old-hash', '2026-12-02')
+    `;
+    tx.db.prepare(legacyInsert).run('pre-upgrade');
+    tx.close();
+
+    const upgraded = new TransactionManager(dbPath);
+    expect(upgraded.currentSchemaVersion()).toBe(10);
+    upgraded.db.prepare(legacyInsert).run('legacy-writer');
+    expect(upgraded.db.prepare('SELECT id, project_json FROM artifacts ORDER BY id').all()).toEqual([
+      { id: 'legacy-writer', project_json: null },
+      { id: 'pre-upgrade', project_json: null },
+    ]);
+    upgraded.close();
   });
 
   it('supports nested SAVEPOINT partial rollback without losing outer transaction', () => {

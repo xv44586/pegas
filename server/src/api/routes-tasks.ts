@@ -6,6 +6,7 @@ import { computeApprovalDigest, getApprovalLock, verifyApprovalLock } from '../d
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
+import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import type { ServerDeps } from './server.js';
 
@@ -71,6 +72,8 @@ export async function handleExtendedRoutes(
     );
     return true;
   }
+
+  if (await handleProjectArtifactRoute(req, res, url, deps.tasks, readJson)) return true;
 
   // POST /v1/tasks/:id/followups/:eventId (cancel | supersede_now | switch_to_append)
   const followUpAction = /^\/v1\/tasks\/([^/]+)\/followups\/([^/]+)$/.exec(path);

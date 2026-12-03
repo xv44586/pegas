@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { ArtifactKind } from '@pegas/contracts';
+import type { ArtifactKind, ProjectArtifactMetadata } from '@pegas/contracts';
 
 export interface ArtifactCardData {
   id: string;
@@ -21,6 +21,8 @@ export interface ArtifactCardData {
   source?: string;
   dims?: string;
   imageUrl?: string;
+  project?: ProjectArtifactMetadata;
+  createdAt?: string;
 }
 
 export const ArtifactCard: React.FC<{ artifact: ArtifactCardData; onZoom?: (id: string) => void }> = ({ artifact, onZoom }) => {
@@ -28,6 +30,21 @@ export const ArtifactCard: React.FC<{ artifact: ArtifactCardData; onZoom?: (id: 
   const [playing, setPlaying] = useState(false);
 
   switch (artifact.kind) {
+    case 'project':
+      return (
+        <article className="studio-well space-y-2 p-3 text-sm">
+          <h3 className="font-semibold">{artifact.title}</h3>
+          <dl className="space-y-1 text-xs">
+            <div><dt className="inline font-medium">项目目录 </dt><dd className="inline select-text break-all font-mono">{artifact.path}</dd></div>
+            {artifact.project?.branch && <div><dt className="inline font-medium">分支 </dt><dd className="inline break-all font-mono">{artifact.project.branch}</dd></div>}
+            <div><dt className="inline font-medium">登记时提交 </dt><dd className="inline select-text break-all font-mono">{artifact.project?.commit ?? '暂无可核验提交'}</dd></div>
+            <div>
+              <dt className="inline font-medium">{artifact.project?.source === 'backfill' ? '历史补登记 ' : '运行交付登记 '}</dt>
+              <dd className="inline">{artifact.createdAt && <time dateTime={artifact.createdAt}>{new Date(artifact.createdAt).toLocaleString('zh-CN')}</time>}</dd>
+            </div>
+          </dl>
+        </article>
+      );
     case 'screenshot':
       return (
         <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-2 text-xs">
