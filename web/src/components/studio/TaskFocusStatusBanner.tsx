@@ -4,7 +4,7 @@ import type { Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
-import { useApprovalAction } from './useApprovalAction.js';
+import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 import type { CumulativeFileItem } from './turn-aggregator.js';
 
 const STATUS_META: Record<Task['status'], { label: string; color: string; bg: string; owner: string }> = {
@@ -178,7 +178,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
                 </pre>
               )}
               <div className="t-xs" style={{ color: 'var(--ink-3)' }}>
-                {taskApproval.decisionContext?.impact || '批准后将在当前轮次继续执行；拒绝后本次操作不会执行并暂停当前事项。'}
+                {taskApproval.approvalLockMissing ? UNVERIFIED_APPROVAL_NOTICE : taskApproval.decisionContext?.impact || '批准后将在当前轮次继续执行；拒绝后本次操作不会执行并暂停当前事项。'}
               </div>
             </div>
           </div>
@@ -186,16 +186,18 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             <div className="t-xs font-medium" style={{ color: 'var(--warn)' }}>{approvalFeedback}</div>
           )}
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={resolving}
-              onClick={() => void handleResolveApproval('approved')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] t-xs font-semibold text-white tr-fast disabled:opacity-50"
-              style={{ background: 'var(--brand)' }}
-            >
-              {resolving ? <Loader2 size={12} className="animate-spin" /> : <Check size={13} strokeWidth={2.2} />}
-              <span>{taskApproval.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}</span>
-            </button>
+            {!taskApproval.approvalLockMissing && (
+              <button
+                type="button"
+                disabled={resolving}
+                onClick={() => void handleResolveApproval('approved')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] t-xs font-semibold text-white tr-fast disabled:opacity-50"
+                style={{ background: 'var(--brand)' }}
+              >
+                {resolving ? <Loader2 size={12} className="animate-spin" /> : <Check size={13} strokeWidth={2.2} />}
+                <span>{taskApproval.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={resolving}

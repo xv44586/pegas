@@ -324,17 +324,25 @@ Worker 端口成对申请，失败撤销已占用端口。Git 工作区隔离初
 
 ## **7.4 可配置权限策略与轻量 Auto Mode 风控（`server/src/security/auto-guard.ts`）**
 
+风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
+
+书桌挂起审批的事项、Run、摘要锁、等待快照及通知在同一事务提交，旧巡检退出时保留人工已提交的决定。审批放行时校验持久化摘要和当前挂起轮次。启动时让无法核验的旧审批过期并隐藏陈旧通知，原事项回到可重试状态，书桌按当前规则重新检查。
+
 参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，在 `config.json` 与项目级配置中通过 PermissionPolicyConfigSchema（packages/contracts/src/security.ts）支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
 
 * **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
 * **四层判定流水线**：L0 硬规则与策略层（0ms）→ L1 工作区内读写与只读工具快通（0ms）→ L2 轻量分类器（复用 `models.yaml` `fast` 槽位，**严格剥离 Agent 推理独白与外部工具返回值**，仅输入「Task 原始意图 \+ `manual.md` \+ 待审调用参数」，输出 `allow / block_and_redirect / escalate_to_human`）→ L3 熔断与 Fail-Closed（单 Run 连续拦截 3 次或累计 10 次、或分类器不可用时强制转 `park_for_approval` 释放槽位）。  
 * **异构 Core 防双层审查**：`builtin` 全量走 `auto-guard.ts`；已自带 Auto Mode 的 `claude_code` 由 Pegas 守住 MCP Hub、Credential Proxy、主进程 Git 与宿主机沙箱（`sandbox-exec` / `bwrap`）外围边界。  
-* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
+* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批。操作参数超出扫描上限时拦截并提示拆分，外部观测扫描不完整时写操作须经人工确认（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 
-* **Fail-Closed 鉴权 \+ 宿主机沙箱**：清洗 `SSH_AUTH_SOCK/GH_TOKEN/GITHUB_TOKEN` 等环境，macOS `sandbox-exec` / Linux `bwrap` 硬阻断子进程读写 `pegas.sqlite` 与 `config.json`；下载接口 `fs.realpath` 校验 \+ `nosniff`；出站请求做 SSRF 防护与公网 IP Pinning。  
-* **`pegas-upgrade.mjs`（\~120 行外部脚本）**：`~/.pegas/runtime/.upgrade.lock` 互斥锁 → `POST /internal/drain` 优雅排空 → `releases/<sha>` 独立实体化构建 → `VACUUM INTO` 备份与 `schema_version` 记录 → 切 `current` 软链并探测 `/healthz` → 15 秒失败自动停进程并原子回滚库与 `previous`。
+升级器先构建独立候选、安装冻结的生产依赖，再暂停旧服务。排空状态包含正在启动及排队的 Worker、已进入的 HTTP 写入和后台工作。排空中断且旧进程仍存活时，恢复同一实例的读写。
+
+* **停机与备份**：由部署方配置 `PEGAS_STOP_CMD` 与 `PEGAS_RESTART_CMD`。启动或回退命令通过 `PEGAS_RELEASE_DIR` 获得目标目录。确认旧实例和 HTTP 监听均已退出后，升级器短暂占用该数据目录的 Bridge socket，再做 SQLite 备份和切换。服务必须在打开 SQLite 之前持有同一个 socket。
+* **候选验证**：候选由编译产物旁的发布 ID 标识。验证期间关闭写入和后台调度。就绪后更新 `previous` 并按进程身份开放候选写入。
+* **失败恢复**：只在确认候选已停止且处于验证期间时替换数据库。保留失败候选的 SQLite 与 WAL，保留原备份。无法确定数据库所有权或激活结果时保留恢复状态和升级锁。旧版服务可用 `--skip-drain` 显式走停机路径，同样执行停机确认。通过独立方式启动的旧服务需要配置 `PEGAS_ROLLBACK_CMD` 恢复原实例。
+* **Fail-Closed 鉴权与宿主机沙箱**：清洗 Worker 环境中的宿主凭据，限制 SQLite 与配置的访问范围。出站请求受目标和网络策略约束。
 
 # **8\. 目录结构与 4 阶段落地里程碑**
 
@@ -402,7 +410,7 @@ pegas-v2/
 
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
-在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入零外部依赖的纯 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
+在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
 
 * **新文件零容忍、旧文件只降不升**：未登记在基线中的新文件默认上限为 `0`；历史存量文件通过 `--freeze <rule>` 冻结基线，清理后通过 `--tighten [rule]` 只降不升收紧并自动移除归零条目。
-* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；详单见 `docs/tasks/eng-06-ratchets-governance.md`。
+* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；桌面主进程与 preload 纳入 `no-explicit-any` 和 `no-ts-suppress`，复用仓库的 TypeScript 解析器区分类型关键字与同名值。详单见 `docs/tasks/eng-06-ratchets-governance.md`。

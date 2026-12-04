@@ -58,11 +58,16 @@ export class LocalBridgeServer {
   constructor(
     private readonly socketPath: string,
     private readonly tmpDir: string,
-    private readonly memories: MemoryRepository,
-    private readonly tasks: TaskRepository,
+    private memories?: MemoryRepository,
+    private tasks?: TaskRepository,
     handlers?: LocalBridgeHandlers,
   ) {
     if (handlers) this.#handlers = handlers;
+  }
+
+  setRepositories(memories: MemoryRepository, tasks: TaskRepository): void {
+    this.memories = memories;
+    this.tasks = tasks;
   }
 
   setHandlers(handlers: LocalBridgeHandlers): void {
@@ -99,7 +104,7 @@ export class LocalBridgeServer {
       }
     }
     for (const taskId of affectedTaskIds) {
-      const task = this.tasks.getTask(taskId);
+      const task = this.tasks?.getTask(taskId);
       const replacing = task?.activeRunId && task.activeRunId !== runId
         && (task.status === 'running' || task.status === 'queued');
       if (!replacing && ![...this.#caps.values()].some((cap) => cap.taskId === taskId)) {
@@ -141,6 +146,11 @@ export class LocalBridgeServer {
           res.end(JSON.stringify({ error: 'unauthorized' }));
           return;
         }
+        const { memories, tasks } = this;
+        if (!memories || !tasks) {
+          res.writeHead(503).end();
+          return;
+        }
         const chunks: Buffer[] = [];
         let total = 0;
         for await (const chunk of req) {
@@ -172,7 +182,7 @@ export class LocalBridgeServer {
         if (this.#caps.get(secret) !== cap) throw new HttpError(401, 'unauthorized', 'Run capability was revoked.');
         const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
         const pollingSteer = req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer';
-        const task = cap.taskId ? this.tasks.getTask(cap.taskId) : null;
+        const task = cap.taskId ? tasks.getTask(cap.taskId) : null;
         if (!pollingSteer && cap.taskId && task?.projectId !== cap.projectId) {
           throw new HttpError(403, 'forbidden_project_scope', 'Run capability no longer matches the project.');
         }
@@ -183,13 +193,13 @@ export class LocalBridgeServer {
         };
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
-          const items = this.memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
+          const items = memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
         }
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-tasks') {
-          const items = this.tasks.listCompletedTasksByProject(cap.projectId, cap.taskId, 20);
+          const items = tasks.listCompletedTasksByProject(cap.projectId, cap.taskId, 20);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
