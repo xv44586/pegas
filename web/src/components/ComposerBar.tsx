@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Plus, ArrowUp, SlidersHorizontal, X, Check, Paperclip } from 'lucide-react';
+import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type UploadedAttachment } from '../api/client.js';
 
@@ -13,6 +14,11 @@ export interface ComposerBarProps {
   onDraftChange: (v: string) => void;
   projects: Project[];
   tasks: Task[];
+  targetTask?: Task | null;
+  steerMode?: 'append' | 'steer' | 'supersede';
+  onSteerModeChange?: (mode: 'append' | 'steer' | 'supersede') => void;
+  onClearTarget?: () => void;
+  onFocusChange?: (focused: boolean) => void;
   defaultExecutor: string;
   executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
@@ -41,6 +47,11 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   onDraftChange,
   projects,
   tasks,
+  targetTask = null,
+  steerMode = 'append',
+  onSteerModeChange,
+  onClearTarget,
+  onFocusChange,
   defaultExecutor,
   executors,
   approvalPolicy,
@@ -133,7 +144,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       triggerSend();
     }
@@ -257,6 +268,15 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             boxShadow: dragOver ? '0 0 0 2px var(--brand), var(--shadow-composer)' : 'var(--shadow-composer)',
           }}
         >
+          {targetTask && (
+            <ComposerTargetChip
+              targetTask={targetTask}
+              steerMode={steerMode}
+              hasAttachments={attachments.length > 0}
+              onSteerModeChange={onSteerModeChange}
+              onClearTarget={onClearTarget}
+            />
+          )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1.5 pt-0.5">
               {attachments.map((item) => (
@@ -292,6 +312,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
+            onFocus={() => onFocusChange?.(true)}
+            onBlur={() => onFocusChange?.(false)}
             placeholder={dragOver ? '松开即可上传附件（图片 / PDF / Office / 代码）...' : '随便说点什么，或者直接交给 Pegas 处理...'}
             className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body focus:outline-none"
             style={{ color: 'var(--ink)' }}

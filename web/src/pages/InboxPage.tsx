@@ -306,9 +306,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                       }
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--warn)' }}>
-                          {item.kind === 'stalled' ? <AlertTriangle size={12} /> : <ShieldAlert size={12} />}
-                          {item.kind === 'stalled' ? '疑似卡死' : '待你拍板'}
+                        <span
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold"
+                          style={{ color: item.kind === 'failed' ? 'var(--danger)' : 'var(--warn)' }}
+                        >
+                          {item.kind === 'approval' ? <ShieldAlert size={12} /> : <AlertTriangle size={12} />}
+                          {item.kind === 'failed' ? '执行失败' : item.kind === 'stalled' ? '疑似卡死' : item.kind === 'clarifying' ? '待补充说明' : '待你拍板'}
                         </span>
                         <span className="text-[11px] t-num" style={{ color: 'var(--ink-3)' }}>
                           {formatInboxTime(item.at)}

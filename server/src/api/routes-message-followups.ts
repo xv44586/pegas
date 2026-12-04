@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
+import type { AssembledContext } from '../executor/adapter.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import type { ServerDeps } from './server.js';
 
@@ -10,9 +11,10 @@ export async function handleRunningTaskContinue(params: {
   subAction: string;
   instruction: string;
   finalTrace: RouterTrace;
+  attachments?: AssembledContext['attachments'];
   recordContinue: (derived?: Task, extraMeta?: Record<string, unknown>) => string;
 }): Promise<void> {
-  const { deps, res, target, subAction, instruction, finalTrace, recordContinue } = params;
+  const { deps, res, target, subAction, instruction, finalTrace, attachments, recordContinue } = params;
 
   if (subAction === 'supersede_and_rerun' && deps.runManager) {
     const originEventId = recordContinue(undefined, {
@@ -21,7 +23,7 @@ export async function handleRunningTaskContinue(params: {
       followUpInstruction: instruction,
       queuedForAfterRunId: target.activeRunId,
     });
-    const rerun = await deps.runManager.supersedeAndRerun(target.id, instruction, [originEventId]);
+    const rerun = await deps.runManager.supersedeAndRerun(target.id, instruction, [originEventId], target.activeRunId, attachments);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       route: 'task', continued: true, followUpMode: 'supersede',
@@ -59,4 +61,38 @@ export async function handleRunningTaskContinue(params: {
     route: 'task', continued: true, followUpMode: 'steer',
     task: deps.tasks.getTask(target.id), reply: null, originEventId, routerTrace: finalTrace,
   }));
+}
+
+export function loadMessageRoutingSnapshot(
+  deps: Pick<ServerDeps, 'tasks' | 'projects'>,
+  explicitTaskIds: Array<string | null | undefined>,
+) {
+  const priorEvents = deps.tasks.listTimelineEvents(14);
+  const activeProjects = deps.projects.listActive();
+  const taskMap = new Map<string, Task>();
+  const activeTasks = deps.tasks.listActiveTasks();
+  const activeRank = (status: Task['status']) => status === 'waiting_approval' || status === 'waiting_continue' ? 0 : status === 'running' ? 1 : 2;
+  for (const t of activeTasks.sort((a, b) => activeRank(a.status) - activeRank(b.status) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8)) taskMap.set(t.id, t);
+  for (const id of explicitTaskIds) {
+    const explicit = id ? deps.tasks.getTask(id) : null;
+    if (explicit) taskMap.set(explicit.id, explicit);
+  }
+  for (const t of deps.tasks.listTasks(20)) {
+    if (!taskMap.has(t.id)) taskMap.set(t.id, t);
+  }
+  const candidateTasks = Array.from(taskMap.values()).slice(0, 12);
+  const taskSummaries: Record<string, string> = {};
+  for (const t of candidateTasks) {
+    const deliv = [...priorEvents].reverse().find((e) => e.taskId === t.id && e.kind === 'delivery_card');
+    if (deliv) taskSummaries[t.id] = deliv.content.slice(0, 600);
+    else {
+      const lastRun = deps.tasks.listRunsByTask(t.id)[0];
+      if (lastRun?.summary || lastRun?.errorMessage) taskSummaries[t.id] = (lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 600);
+    }
+  }
+  const recentMsgs = priorEvents.map((e) => {
+    const role = e.kind === 'user_message' ? '[用户]' : e.kind === 'delivery_card' ? `[任务交付${e.taskId ? ` task=${e.taskId}` : ''}]` : '[助手]';
+    return `${role} ${e.content.slice(0, 500)}`;
+  });
+  return { priorEvents, activeProjects, candidateTasks, taskSummaries, recentMsgs };
 }

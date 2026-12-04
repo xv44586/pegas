@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
+import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService, type PublicRuntimeSettings } from '../server/src/domain/settings-service.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
@@ -158,6 +159,7 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       expect(taskMsg.status).toBe(201);
       const created = (await taskMsg.json()) as { task: { id: string } };
 
+      tasks.updateTaskStatus(created.task.id, 'running');
       const steerRes = await fetch(`${base}/v1/tasks/${created.task.id}/steer`, {
         method: 'POST',
         headers,
@@ -165,26 +167,51 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       });
       expect(steerRes.status).toBe(200);
 
+      tasks.updateTaskStatus(created.task.id, 'waiting_approval');
+      const blockedSteer = await fetch(`${base}/v1/tasks/${created.task.id}/steer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ instruction: '绕过审批重跑', mode: 'supersede' }),
+      });
+      expect(blockedSteer.status).toBe(409);
+
+      const archiveRes = await fetch(`${base}/v1/tasks/${created.task.id}/archive`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ archived: true }),
+      });
+      expect(archiveRes.status).toBe(200);
+      const archivedTask = { status: 'waiting_approval', uiArchivedAt: expect.any(String) };
+      expect(await archiveRes.json()).toMatchObject({ task: archivedTask });
+
       const detailRes = await fetch(`${base}/v1/tasks/${created.task.id}`, { headers });
       expect(detailRes.status).toBe(200);
       const detail = (await detailRes.json()) as { runs: Array<{ id: string }>; events: unknown[] };
+      expect(detail).toMatchObject({ task: archivedTask });
       expect(detail.runs.length).toBeGreaterThanOrEqual(1);
       expect(detail.events.length).toBeGreaterThanOrEqual(1);
 
+      const blockedMerge = await fetch(`${base}/v1/tasks/${created.task.id}/merge`, { method: 'POST', headers, body: '{}' });
+      expect(blockedMerge.status).toBe(409);
+      tasks.updateTaskStatus(created.task.id, 'completed');
       const mergeRes = await fetch(`${base}/v1/tasks/${created.task.id}/merge`, { method: 'POST', headers, body: '{}' });
       expect(mergeRes.status).toBe(200);
 
       // 4. Approvals list & resolve
+      const parkedRunId = 'run-test-parked';
+      tasks.insertRun({ ...tasks.getRun(detail.runs[0]!.id)!, id: parkedRunId, status: 'waiting_approval', finishedAt: null });
+      tasks.updateTaskStatus(created.task.id, 'waiting_approval', parkedRunId);
       ops.createApproval({
         id: 'appr-test-1',
         taskId: created.task.id,
-        runId: detail.runs[0]!.id,
+        runId: parkedRunId,
         actionKind: 'install_capability',
         summary: 'Install python-docx',
         payloadPreview: 'pip install python-docx',
         status: 'pending',
         createdAt: new Date().toISOString(),
       });
+      recordApprovalLock(ops, 'appr-test-1', { actionKind: 'install_capability', summary: 'Install python-docx', payloadPreview: 'pip install python-docx' });
       const apprs = await fetch(`${base}/v1/approvals`, { headers });
       expect(((await apprs.json()) as { approvals: unknown[] }).approvals).toHaveLength(1);
       const resolveRes = await fetch(`${base}/v1/approvals/appr-test-1/resolve`, {

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight, Pencil, Check, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Pencil, Check, X, Smartphone } from 'lucide-react';
 import type { Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type UploadedAttachment } from '../../api/client.js';
 import { cleanTaskTitle } from './conversation-feed.js';
@@ -111,6 +111,27 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
       )}
 
       <div className="w-full flex flex-wrap items-center justify-end gap-1.5 min-h-[22px]">
+        {ev.sourceChannel === 'telegram' && (
+          <span
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-xs"
+            style={{ color: 'var(--ink-2)' }}
+            title="来自手机 Telegram"
+          >
+            <Smartphone size={11} strokeWidth={1.7} />
+            <span>Telegram</span>
+          </span>
+        )}
+        {linkedTask && onOpenTask && (
+          <button
+            type="button"
+            onClick={() => onOpenTask(linkedTask)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full t-xs hover-soft tr-fast max-w-[220px]"
+            style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+            title="点击进入该事情详情"
+          >
+            <span className="truncate">→ {cleanTaskTitle(linkedTask.title)}</span>
+          </button>
+        )}
         {versions.length > 1 && (
           <div
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-xs t-num whitespace-nowrap"

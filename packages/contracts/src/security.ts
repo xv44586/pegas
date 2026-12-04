@@ -20,6 +20,8 @@ export const GuardedActionCategorySchema = z.enum([
 export const LastingWriteKindSchema = z.enum(['memory', 'schedule', 'desk', 'profile']);
 
 export const ActionTaintContextSchema = z.object({
+  scanTruncated: z.boolean().optional(),
+  actionScanTruncated: z.boolean().optional(),
   observedExternalContent: z.boolean().default(false),
   outsideOnlyTargets: z.array(z.string()).default([]),
   lastingWriteKind: LastingWriteKindSchema.optional(),

@@ -5,6 +5,7 @@ import { pegasApi, type TaskArtifactPayload, type TaskDetailPayload } from '../.
 import { ContextInspector } from '../ContextInspector.js';
 import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
+import type { ActivityEntry } from './run-activity-grouping.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
 import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
@@ -16,6 +17,7 @@ export interface TaskDetailWorkspaceProps {
   task: Task;
   projects: Project[];
   tools: ToolCallItem[];
+  activity?: ActivityEntry[];
   liveDelta: string;
   liveness?: TaskLivenessSnapshot;
   compact?: boolean;
@@ -30,6 +32,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   task,
   projects,
   tools,
+  activity = [],
   liveDelta,
   liveness,
   compact = false,
@@ -57,8 +60,24 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     setActionMsg('');
     setProbedSnap(null);
     setTickSec(0);
-    loadAll(task.id);
-  }, [task.id, task.status]);
+  }, [task.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    pegasApi.getTaskDetail(task.id).then((d) => {
+      if (!cancelled) setDetail(d);
+    }).catch(() => {
+      if (!cancelled) setDetail(null);
+    });
+    pegasApi.listTaskFeedback(task.id).then((r) => {
+      if (!cancelled) setFeedbacks(r.items ?? []);
+    }).catch(() => {
+      if (!cancelled) setFeedbacks([]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id, task.status, task.activeRunId]);
 
   useEffect(() => {
     if (task.status !== 'running') return;
@@ -124,40 +143,39 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   };
 
   const handleAction = async (kind: 'cancel' | 'reopen' | 'merge' | 'builtin') => {
-    if (kind === 'cancel') await pegasApi.cancelTask(activeTask.id);
-    if (kind === 'reopen') await pegasApi.reopenTask(activeTask.id);
-    if (kind === 'builtin') await pegasApi.reopenTask(activeTask.id, undefined, 'builtin');
-    if (kind === 'merge') await pegasApi.mergeTask(activeTask.id);
-    setActionMsg(
-      kind === 'cancel' ? '已中止当前任务' : kind === 'merge' ? '已验收并标记合并' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run',
-    );
-    loadAll(activeTask.id);
-    onRefresh();
+    if (probing) return;
+    setProbing(true);
+    try {
+      if (kind === 'cancel') await pegasApi.cancelTask(activeTask.id);
+      else if (kind === 'merge') await pegasApi.mergeTask(activeTask.id);
+      else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
+      setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'merge' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
+      loadAll(activeTask.id); onRefresh();
+    } catch (err) { setActionMsg(err instanceof Error ? err.message : '操作失败，请重试'); } finally { setProbing(false); }
   };
 
   const handleBottomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text) return;
-    setInputText('');
-    if (activeTask.status === 'running') {
-      await pegasApi.steerTask(activeTask.id, text, runningMode);
-      setActionMsg(
-        runningMode === 'append'
-          ? '已排入下一轮，等本轮完成后自动执行'
-          : runningMode === 'supersede'
-            ? '已中止当前运行并启动新一轮'
-            : '已发送实时纠偏插话 (steer)',
-      );
-    } else if (!activeTask.mergedAt) {
-      await pegasApi.reopenTask(activeTask.id, text);
-      setActionMsg('已带要求退回并拉起新一轮 Run');
-    } else {
-      await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
-      setActionMsg('已派生继承上下文的新 Task');
-    }
-    loadAll(activeTask.id);
-    onRefresh();
+    if (!text || probing) return;
+    setProbing(true);
+    try {
+      if (activeTask.status === 'running') {
+        await pegasApi.steerTask(activeTask.id, text, runningMode, activeTask.activeRunId);
+        setActionMsg(runningMode === 'append' ? '已排入下一轮，等本轮完成后自动执行' : runningMode === 'supersede' ? '已中止当前运行并启动新一轮' : '已发送实时纠偏插话 (steer)');
+      } else if (!activeTask.mergedAt) {
+        await pegasApi.reopenTask(activeTask.id, text, undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
+        setActionMsg('已带要求退回并拉起新一轮 Run');
+      } else {
+        await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
+        setActionMsg('已派生继承上下文的新 Task');
+      }
+      setInputText('');
+      loadAll(activeTask.id); onRefresh();
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : '发送失败，请重试');
+      loadAll(activeTask.id); onRefresh();
+    } finally { setProbing(false); }
   };
 
   const bottomPlaceholder =
@@ -169,7 +187,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
           : '任务进行中：向当前轮次发送实时纠偏…'
       : !activeTask.mergedAt
         ? '针对此任务继续追问或退回修改…'
-        : '已合并归档：输入要求将派生继承上下文的新任务…';
+        : '已验收完结：输入新要求将派生继承上下文的新任务…';
 
   const padX = compact ? 'px-4' : 'px-5';
 
@@ -197,26 +215,26 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
                 <RefreshCw size={12} strokeWidth={1.6} className={probing ? 'spin-subtle' : ''} />
                 <span>巡检</span>
               </button>
-              <button type="button" onClick={() => void handleAction('cancel')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1" style={{ color: 'var(--danger)' }}>
+              <button type="button" disabled={probing} onClick={() => void handleAction('cancel')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1" style={{ color: 'var(--danger)' }}>
                 <OctagonX size={12} strokeWidth={1.6} />
                 <span>中止</span>
               </button>
             </>
           )}
           {activeTask.status === 'completed' && !activeTask.mergedAt && (
-            <button type="button" onClick={() => void handleAction('merge')} className="px-3 py-1 btn-brand t-xs font-medium inline-flex items-center gap-1">
+            <button type="button" disabled={probing} title="仅标记任务已验收完结，不会自动执行 Git 合并" onClick={() => void handleAction('merge')} className="px-3 py-1 btn-brand t-xs font-medium inline-flex items-center gap-1">
               <CheckCircle2 size={13} strokeWidth={1.7} />
-              <span>验收合并</span>
+              <span>标记已验收</span>
             </button>
           )}
-          {activeTask.status !== 'running' && activeTask.status !== 'waiting_continue' && (
-            <button type="button" onClick={() => void handleAction('reopen')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
+          {activeTask.status !== 'running' && activeTask.status !== 'queued' && activeTask.status !== 'waiting_approval' && activeTask.status !== 'waiting_continue' && (
+            <button type="button" disabled={probing} onClick={() => void handleAction('reopen')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
               <RotateCcw size={12} strokeWidth={1.6} />
               <span>重跑</span>
             </button>
           )}
           {activeTask.status === 'failed' && activeTask.executorId !== 'builtin' && (
-            <button type="button" onClick={() => void handleAction('builtin')} className="px-2.5 py-1 btn-sec t-xs font-medium">
+            <button type="button" disabled={probing} onClick={() => void handleAction('builtin')} className="px-2.5 py-1 btn-sec t-xs font-medium">
               builtin
             </button>
           )}
@@ -265,6 +283,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             task={activeTask}
             detail={detail}
             tools={tools}
+            liveActivity={activity}
             liveDelta={liveDelta}
             activeSnap={activeSnap}
             feedbacks={feedbacks}

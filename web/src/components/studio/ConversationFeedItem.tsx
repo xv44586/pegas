@@ -1,0 +1,192 @@
+import React from 'react';
+import { ArrowRight } from 'lucide-react';
+import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import { MarkdownView } from '../MarkdownView.js';
+import { RunFeedbackBar } from './RunFeedbackBar.js';
+import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
+import {
+  DeliveryVersionCard,
+  PriorDeliveryCollapse,
+  StandaloneProgressCard,
+  UserMessageBubble,
+} from './ConversationMessageCards.js';
+import {
+  shouldShowSteerReceipt,
+  type FeedItem,
+  type FeedReplyRef,
+} from './conversation-feed.js';
+import { describeWatchdogNotice } from './watchdog-notice.js';
+
+export interface ConversationFeedItemProps {
+  item: FeedItem;
+  idx: number;
+  itemKey: string;
+  feed: FeedItem[];
+  tasks: Task[];
+  livenessByTask: Record<string, TaskLivenessSnapshot>;
+  deliveriesByTask: Map<string, TimelineEvent[]>;
+  progressByTask: Map<string, TimelineEvent[]>;
+  userVersionsByGroup: Map<string, TimelineEvent[]>;
+  replyTo?: FeedReplyRef;
+  latestKeyByTask: Map<string, string>;
+  roundInfoByEventId: Map<string, { index: number; total: number }>;
+  visibleDeliveryTaskIds: Set<string>;
+  highlighted: boolean;
+  projectName: (id: string | null) => string | undefined;
+  onJumpToKey: (key: string) => void;
+  onOpenTask: (task: Task) => void;
+  onSteerTask: (task: Task) => void;
+  onConvertToTask: (text: string) => void;
+  onRefresh: () => void;
+}
+
+export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
+  item,
+  idx,
+  itemKey,
+  feed,
+  tasks,
+  livenessByTask,
+  deliveriesByTask,
+  progressByTask,
+  userVersionsByGroup,
+  replyTo,
+  latestKeyByTask,
+  roundInfoByEventId,
+  visibleDeliveryTaskIds,
+  highlighted,
+  projectName,
+  onJumpToKey,
+  onOpenTask,
+  onSteerTask,
+  onConvertToTask,
+  onRefresh,
+}) => {
+  const wrapClass = highlighted ? 'rounded-[16px] ring-2 ring-[var(--brand)] p-1 -m-1 tr-fast' : '';
+
+  const renderLive = (task: Task, started: boolean) => (
+    <div data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
+      <LiveRunCard
+        task={task}
+        started={started}
+        projectName={projectName(task.projectId)}
+        progressEvents={progressByTask.get(task.id) ?? []}
+        replyTo={replyTo}
+        onJumpToKey={onJumpToKey}
+        onOpenTask={onOpenTask}
+        onSteerTask={onSteerTask}
+        onRefresh={onRefresh}
+      />
+      {!visibleDeliveryTaskIds.has(task.id) && (
+        <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
+      )}
+    </div>
+  );
+
+  if (item.kind === 'task') return renderLive(item.task, false);
+
+  const ev = item.ev;
+  const isSuperseded = Boolean(ev.taskId && latestKeyByTask.get(ev.taskId) && latestKeyByTask.get(ev.taskId) !== itemKey);
+
+  if (ev.kind === 'budget_progress') {
+    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <StandaloneProgressCard
+          event={ev}
+          task={linked}
+          projectName={linked ? projectName(linked.projectId) : undefined}
+          replyTo={replyTo}
+          muted={isSuperseded}
+          onJumpToKey={onJumpToKey}
+          onOpenTask={onOpenTask}
+        />
+      </div>
+    );
+  }
+
+  if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
+    const task = tasks.find((candidate) => candidate.id === ev.taskId);
+    if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
+      return renderLive(task, true);
+    }
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <RunHistoryCard event={ev} task={task} replyTo={replyTo} onJumpToKey={onJumpToKey} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+      </div>
+    );
+  }
+
+  if (ev.kind === 'task_card') {
+    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+    const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
+    const notice = describeWatchdogNotice(ev, linked, snap);
+    if (!notice.isStalledNotice) return null;
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <WatchdogNoticeCard event={ev} task={linked} liveness={snap} onOpenTask={onOpenTask} />
+      </div>
+    );
+  }
+
+  if (ev.kind === 'user_message') {
+    const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
+    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <UserMessageBubble
+          versions={userVersionsByGroup.get(groupId) ?? [ev]}
+          linkedTask={linked}
+          showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev))}
+          onOpenTask={onOpenTask}
+          onRefresh={onRefresh}
+        />
+      </div>
+    );
+  }
+
+  if (ev.kind === 'delivery_card') {
+    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+    const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <DeliveryVersionCard
+          deliveries={group}
+          pinnedEvent={ev}
+          roundInfo={roundInfoByEventId.get(ev.id)}
+          progressEvents={ev.taskId ? (progressByTask.get(ev.taskId) ?? []) : []}
+          task={linked}
+          projectName={linked ? projectName(linked.projectId) : undefined}
+          replyTo={replyTo}
+          muted={isSuperseded}
+          onJumpToKey={onJumpToKey}
+          onOpenTask={onOpenTask}
+          onRefresh={onRefresh}
+        />
+      </div>
+    );
+  }
+
+  const meta = (ev.metadata ?? {}) as { sourceUserText?: string };
+  return (
+    <div data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
+      <div className="t-body" style={{ color: 'var(--ink)' }}>
+        <MarkdownView text={ev.content} />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <RunFeedbackBar runId={ev.runId ?? `evt:${ev.id}`} taskId={ev.taskId} eventId={ev.id} />
+        {!ev.taskId && meta.sourceUserText && (
+          <button
+            type="button"
+            onClick={() => onConvertToTask(meta.sourceUserText!)}
+            className="inline-flex items-center gap-1 t-sm hover:underline"
+            style={{ color: 'var(--ink-3)' }}
+          >
+            <span>误判？转为后台任务执行</span>
+            <ArrowRight size={13} strokeWidth={1.6} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

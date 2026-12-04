@@ -24,6 +24,20 @@ export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'ge
 export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
 export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  override readonly cause?: unknown;
+
+  constructor(status: number, message: string, opts?: { code?: string; cause?: unknown }) {
+    super(message, opts?.cause !== undefined ? { cause: opts.cause } : undefined);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = opts?.code;
+    this.cause = opts?.cause;
+  }
+}
+
 export interface UploadedAttachment {
   id: string;
   originalName: string;
@@ -97,6 +111,8 @@ export interface PendingApprovalItem {
   summary: string;
   payloadPreview: string;
   decisionContext?: DecisionContext;
+  payloadDigest?: string;
+  approvalLockMissing?: true;
   createdAt?: string;
 }
 
@@ -107,10 +123,7 @@ export interface DailyBriefingPayload {
   runningCount: number;
   byProject: Array<{ project: Project; running: Task[]; waiting: Task[]; completedRecent: Task[] }>;
   feedbackSummary?: RunFeedbackSummary;
-  harnessFeedback?: {
-    markdown: string;
-    recentDown: RunFeedback[];
-  };
+  harnessFeedback?: { markdown: string; recentDown: RunFeedback[] };
 }
 
 export interface UsageBreakdownRow {
@@ -137,6 +150,7 @@ export interface TaskArtifactDiffPayload {
 
 export interface TaskArtifactPayload {
   id: string;
+  runId?: string | null;
   kind: string;
   title: string;
   filePath: string;
@@ -150,8 +164,11 @@ export interface TaskDetailPayload {
   task: Task;
   runs: Run[];
   events: TimelineEvent[];
+  hasMoreEvents?: boolean;
+  oldestEventAt?: string | null;
+  oldestEventId?: string | null;
   artifacts: TaskArtifactPayload[];
-  audit: Array<{ id: number; runId: string; entryType: string; summary: string; createdAt: string }>;
+  audit: Array<{ id: number; runId: string; entryType: string; summary: string; detailJson?: string; createdAt: string }>;
   contextSnapshot?: {
     userPreferences?: string;
     projectSummary?: string | null;
@@ -168,7 +185,7 @@ export interface PegasDesktopBridge {
   apiBaseUrl?: string;
   apiToken?: string;
   notify?: (title: string, body: string) => void;
-  onSystemResume?: (cb: () => void) => void;
+  onSystemResume?: (cb: () => void) => (() => void) | void;
 }
 
 export function getDesktopBridge(): PegasDesktopBridge | undefined {
@@ -201,7 +218,9 @@ async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
     const text = await res.text().catch(() => '');
     let cause: unknown;
     try { cause = JSON.parse(text); } catch { /* Plain text response. */ }
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`, { cause });
+    const rec = cause && typeof cause === 'object' ? (cause as Record<string, unknown>) : null;
+    const code = typeof rec?.code === 'string' ? rec.code : (typeof rec?.error === 'string' ? rec.error : undefined);
+    throw new ApiError(res.status, `HTTP ${res.status}: ${text || res.statusText}`, { code, cause });
   }
   return res;
 }
@@ -238,15 +257,20 @@ export const pegasApi = {
   },
   testLlm: (draft?: ProviderTestDraft) =>
     apiFetch<{ ok: boolean; latencyMs: number; protocol: LlmProtocol; resolvedUrl: string; model: string; reply?: string; error?: string }>(
-      '/v1/settings/test-llm',
-      { method: 'POST', body: JSON.stringify(draft ?? {}) },
+      '/v1/settings/test-llm', { method: 'POST', body: JSON.stringify(draft ?? {}) },
     ),
   fetchModels: (draft?: ProviderTestDraft) =>
     apiFetch<{ ok: boolean; models: string[]; resolvedUrl: string; error?: string }>(
-      '/v1/settings/fetch-models',
-      { method: 'POST', body: JSON.stringify(draft ?? {}) },
+      '/v1/settings/fetch-models', { method: 'POST', body: JSON.stringify(draft ?? {}) },
     ),
-  listTimeline: () => apiFetch<{ events: TimelineEvent[] }>('/v1/timeline'),
+  listTimeline: (opts?: { limit?: number; before?: string; beforeId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.before) qs.set('before', opts.before);
+    if (opts?.beforeId) qs.set('beforeId', opts.beforeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ events: TimelineEvent[]; hasMore?: boolean; oldestAt?: string | null; oldestId?: string | null }>(`/v1/timeline${suffix}`);
+  },
   sendMessage: (
     text: string,
     mode: 'auto' | 'chat' | 'task' = 'auto',
@@ -259,32 +283,36 @@ export const pegasApi = {
     }),
   editMessage: (eventId: string, text: string) =>
     apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
-      method: 'POST',
-      body: JSON.stringify({ text }),
+      method: 'POST', body: JSON.stringify({ text }),
     }),
   listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
-  archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
+  archiveProject: (id: string) => apiFetch<{ ok: boolean; archivedId: string }>(`/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
-  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
+  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`),
+  listTaskEvents: (id: string, opts?: { limit?: number; before?: string; beforeId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.before) qs.set('before', opts.before);
+    if (opts?.beforeId) qs.set('beforeId', opts.beforeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ events: TimelineEvent[]; hasMore: boolean; oldestAt: string | null; oldestId: string | null }>(`/v1/tasks/${encodeURIComponent(id)}/events${suffix}`);
+  },
+  setTaskArchived: (id: string, archived: boolean, legacyMigration = false) =>
+    apiFetch<{ ok: boolean; task: Task }>(`/v1/tasks/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ archived, legacyMigration }) }),
   projectArtifactPath: (taskId: string) => `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/project`,
   registerProjectArtifact: (taskId: string, path: string) =>
-    apiFetch<{ artifact: TaskArtifactPayload }>(pegasApi.projectArtifactPath(taskId), {
-      method: 'POST', body: JSON.stringify({ path }),
-    }),
-  steerTask: (id: string, instruction: string, mode?: 'append' | 'steer' | 'supersede') =>
-    apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${id}/steer`, {
+    apiFetch<{ artifact: TaskArtifactPayload }>(pegasApi.projectArtifactPath(taskId), { method: 'POST', body: JSON.stringify({ path }) }),
+  steerTask: (id: string, instruction: string, mode?: 'append' | 'steer' | 'supersede', expectedRunId?: string | null) =>
+    apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${encodeURIComponent(id)}/steer`, {
       method: 'POST',
-      body: JSON.stringify({ instruction, ...(mode ? { mode } : {}) }),
+      body: JSON.stringify({ instruction, ...(mode ? { mode } : {}), ...(expectedRunId !== undefined ? { expectedRunId } : {}) }),
     }),
   resolveFollowUp: (taskId: string, eventId: string, action: 'cancel' | 'supersede_now' | 'switch_to_append') =>
-    apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${taskId}/followups/${eventId}`, {
-      method: 'POST',
-      body: JSON.stringify({ action }),
-    }),
-  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
+    apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${encodeURIComponent(taskId)}/followups/${encodeURIComponent(eventId)}`, { method: 'POST', body: JSON.stringify({ action }) }),
+  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
   reopenTask: (
     id: string,
     instruction?: string,
@@ -292,15 +320,18 @@ export const pegasApi = {
     expectedFailedRunId?: string,
     opts?: { mode?: 'retry_sibling' | 'rework_child'; baseRunId?: string },
   ) =>
-    apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, {
+    apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId, ...opts }),
     }),
-  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
+  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/merge`, { method: 'POST', body: '{}' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveBudget: (id: string, decision: BudgetDecision) =>
-    apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${id}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
-  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string) =>
-    apiFetch<{ ok?: boolean }>(`/v1/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, note }) }),
+    apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${encodeURIComponent(id)}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
+  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string) =>
+    apiFetch<{ ok?: boolean }>(`/v1/approvals/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
+    }),
   listMemories: (opts?: string | { projectId?: string; status?: string }) => {
     const params = new URLSearchParams();
     if (typeof opts === 'string' && opts) params.set('projectId', opts);
@@ -313,8 +344,7 @@ export const pegasApi = {
   },
   addMemory: (content: string, scope: 'user' | 'project' = 'user', projectId?: string, until?: string) =>
     apiFetch<{ item: MemoryItem }>('/v1/memories', {
-      method: 'POST',
-      body: JSON.stringify({ content, scope, projectId, ...(until ? { until } : {}) }),
+      method: 'POST', body: JSON.stringify({ content, scope, projectId, ...(until ? { until } : {}) }),
     }),
   deleteMemory: (id: string) => apiFetch<{ ok: boolean }>(`/v1/memories/${id}`, { method: 'DELETE' }),
   getLiveReport: () => apiFetch<{ generatedAt: string; activeCount: number; pendingApprovalCount: number; activeTasks: Task[]; recentTasks: Task[]; pendingApprovals: PendingApprovalItem[] }>('/v1/report'),
@@ -337,26 +367,19 @@ export const pegasApi = {
   getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>
-    apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', {
-      method: 'POST',
-      body: JSON.stringify({ action, ids }),
-    }),
+    apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', { method: 'POST', body: JSON.stringify({ action, ids }) }),
   listObserveLogs: (sourceKind?: 'schedule' | 'desk' | 'webhook') =>
     apiFetch<{ logs: ObserveAuditLog[] }>(sourceKind ? `/v1/ops/observe-logs?sourceKind=${encodeURIComponent(sourceKind)}` : '/v1/ops/observe-logs'),
   handbackTask: (id: string, message: string, reason: string) =>
     apiFetch<{ ok: boolean; result: unknown }>(`/v1/tasks/${encodeURIComponent(id)}/handback`, { method: 'POST', body: JSON.stringify({ message, reason }) }),
   probeTask: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
-  getOpsLiveness: () =>
-    apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
+  getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
   submitRunFeedback: (
     runId: string,
     input: { rating: 'up' | 'down'; reasons?: RunFeedbackReason[]; note?: string; taskId?: string | null; eventId?: string | null },
   ) =>
-    apiFetch<{ ok: boolean; feedback: RunFeedback }>(`/v1/runs/${encodeURIComponent(runId)}/feedback`, {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
+    apiFetch<{ ok: boolean; feedback: RunFeedback }>(`/v1/runs/${encodeURIComponent(runId)}/feedback`, { method: 'POST', body: JSON.stringify(input) }),
   listOpsFeedback: (opts?: { rating?: 'up' | 'down'; taskId?: string; limit?: number }) => {
     const params = new URLSearchParams();
     if (opts?.rating) params.set('rating', opts.rating);

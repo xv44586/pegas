@@ -22,53 +22,67 @@ export function recordWorkerApproval(
 ): void {
   const nowIso = new Date().toISOString();
   deps.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
-  deps.ops.createApproval({
-    id: ev.approvalId,
-    taskId: task.id,
-    runId,
-    actionKind: ev.actionKind,
-    summary: ev.summary,
-    payloadPreview: ev.payloadPreview,
-    status: 'pending',
-    createdAt: nowIso,
-  });
-  const lock = recordApprovalLock(deps.ops, ev.approvalId, {
-    actionKind: ev.actionKind,
-    summary: ev.summary,
-    payloadPreview: ev.payloadPreview,
-  });
-  deps.ops.appendAudit({
-    taskId: task.id,
-    runId,
-    entryType: 'approval_requested',
-    summary: ev.summary.slice(0, 300),
-    detail: {
-      approvalId: ev.approvalId,
+  const isCircuitTripped = Boolean(
+    ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断'),
+  );
+  const cgEvId = isCircuitTripped ? `ev-${randomUUID().slice(0, 8)}` : null;
+  const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
+  const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
+
+  const lock = deps.ops.inTransaction(() => {
+    deps.ops.createApproval({
+      id: ev.approvalId,
+      taskId: task.id,
+      runId,
       actionKind: ev.actionKind,
-      circuitTripped: Boolean(ev.circuitTripped),
-      payloadSha256: lock.sha256,
-    },
+      summary: ev.summary,
+      payloadPreview: ev.payloadPreview,
+      status: 'pending',
+      createdAt: nowIso,
+    });
+    const createdLock = recordApprovalLock(deps.ops, ev.approvalId, {
+      actionKind: ev.actionKind,
+      summary: ev.summary,
+      payloadPreview: ev.payloadPreview,
+    });
+    deps.ops.appendAudit({
+      taskId: task.id,
+      runId,
+      entryType: 'approval_requested',
+      summary: ev.summary.slice(0, 300),
+      detail: {
+        approvalId: ev.approvalId,
+        actionKind: ev.actionKind,
+        circuitTripped: Boolean(ev.circuitTripped),
+        payloadSha256: createdLock.sha256,
+      },
+    });
+    deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
+    deps.tasks.updateTaskStatus(task.id, 'waiting_approval');
+    if (cgEvId) {
+      deps.tasks.insertTimelineEvent({
+        id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
+        kind: 'auto_guard_circuit', content: ev.summary, steerConsumedByRunId: null,
+        metadata: { approvalId: ev.approvalId, payloadPreview: ev.payloadPreview }, createdAt: nowIso,
+      });
+    }
+    deps.alwaysOn?.enqueueOutbox({
+      targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId,
+      timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText,
+      payload: { title: task.title, markdown: notifyText, actions: [] },
+    });
+    return createdLock;
   });
-  deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
-  deps.tasks.updateTaskStatus(task.id, 'waiting_approval');
+
   writeProgressCheckpoint(deps.artifactsDir, {
     taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
     completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
     blockedReason: ev.summary, pendingApprovalId: ev.approvalId, approvalDigest: lock.sha256,
     executorSessionRef: null, updatedAt: nowIso,
   });
-  if (ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断')) {
-    const cgEvId = `ev-${randomUUID().slice(0, 8)}`;
-    deps.tasks.insertTimelineEvent({
-      id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
-      kind: 'auto_guard_circuit', content: ev.summary, steerConsumedByRunId: null,
-      metadata: { approvalId: ev.approvalId, payloadPreview: ev.payloadPreview }, createdAt: nowIso,
-    });
+  if (cgEvId) {
     deps.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
   }
-  const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
-  const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
-  deps.alwaysOn?.enqueueOutbox({ targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId, timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText, payload: { title: task.title, markdown: notifyText, actions: [] } });
   deps.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
   deps.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });
   if (!deps.alwaysOn) deps.onNotify?.('approval', notifyText);

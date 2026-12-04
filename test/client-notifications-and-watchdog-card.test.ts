@@ -205,7 +205,7 @@ describe('Client notifications (Desktop bridge & Browser fallback) + Watchdog ta
     expect(ambientVm.statusTag).toBe('长耗时巡检');
 
     // Verify production wiring in ConversationPage and useSse.
-    const convPage = readFileSync(resolve(process.cwd(), 'web/src/pages/ConversationPage.tsx'), 'utf8');
+    const convPage = readFileSync(resolve(process.cwd(), 'web/src/pages/ConversationPage.tsx'), 'utf8') + readFileSync(resolve(process.cwd(), 'web/src/components/studio/ConversationFeedItem.tsx'), 'utf8');
     expect(convPage).toContain("ev.kind === 'task_card'");
     expect(convPage).toContain('<WatchdogNoticeCard');
 

@@ -53,9 +53,22 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
       nextRunId = `run-${randomUUID().slice(0, 8)}`;
       if (choice.action === 'narrow_scope') tasks.updateTaskGoal(task.id, choice.scope);
       tasks.incrementReopened(task.id, nextRunId);
+      tasks.updateTaskStatus(task.id, 'queued', nextRunId);
       const triggerInstruction = choice.action === 'narrow_scope' ? choice.scope : `追加 ${choice.steps} 次工具调用`;
+      const scope = choice.action === 'narrow_scope' ? '只完成用户指定的新范围。' : '延续当前目标。';
+      const source = pause.data.workerReported ? '上轮 Worker 汇报' : '上轮已观察到的工具结果';
+      const resumeNote = `${scope}请从断点继续，避免重复已完成的工作。\n\n${source}\n${formatBudgetProgress(pause.data.progress)}`;
+      const maxToolSteps = choice.action === 'extend' ? choice.steps : undefined;
+      ops.setKv(`resume.payload.${nextRunId}`, {
+        kind: 'budget',
+        resumeNote,
+        maxToolSteps,
+        resumeFromRunId: previous.id,
+        parentRunId: previous.id,
+        triggerInstruction,
+      });
       tasks.insertRun({
-        id: nextRunId, taskId: task.id, executorId: task.executorId, executionMode: task.executionMode,
+        id: nextRunId, taskId: task.id, turnId: previous.turnId ?? previous.id, executorId: task.executorId, executionMode: task.executionMode,
         status: 'queued', parentRunId: previous.id, triggerKind: 'resume_child', triggerInstruction,
         pgid: null, leaseExpiresAt: null, branchName: previous.branchName,
         worktreePath: previous.worktreePath, worktreeCleanedAt: null, executorSessionRef: null,
@@ -69,14 +82,14 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
   sse.broadcast({ type: 'task_updated', taskId: result.task.id, status: result.task.status });
   if (result.eventId) sse.broadcast({ type: 'timeline_updated', eventId: result.eventId, taskId: result.task.id });
   if (result.nextRunId) {
-    const scope = choice.action === 'narrow_scope' ? '只完成用户指定的新范围。' : '延续当前目标。';
-    const source = result.pause.workerReported ? '上轮 Worker 汇报' : '上轮已观察到的工具结果';
-    void runManager?.startRun(result.task, result.nextRunId, `${scope}请从断点继续，避免重复已完成的工作。\n\n${source}\n${formatBudgetProgress(result.pause.progress)}`, undefined, 'human', {
-      maxToolSteps: choice.action === 'extend' ? choice.steps : undefined,
+    const saved = ops.getKv<{ resumeNote?: string; maxToolSteps?: number; triggerInstruction?: string | null }>(`resume.payload.${result.nextRunId}`);
+    void runManager?.startRun(result.task, result.nextRunId, saved?.resumeNote ?? '', undefined, 'human', {
+      durableQueue: true,
+      maxToolSteps: saved?.maxToolSteps,
       resumeFromRunId: result.previous.id,
       parentRunId: result.previous.id,
       triggerKind: 'resume_child',
-      triggerInstruction: choice.action === 'narrow_scope' ? choice.scope : (choice.action === 'extend' ? `追加 ${choice.steps} 次工具调用` : null),
+      triggerInstruction: saved?.triggerInstruction ?? null,
     });
   }
   return { resumedRunId: result.nextRunId };

@@ -4,6 +4,7 @@ import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
@@ -27,6 +28,7 @@ import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
+import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -69,8 +71,10 @@ async function main(): Promise<void> {
   await bridge.start();
 
   const outstandingRuns = tasks.listZombieRuns();
+  const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
-    if (isQueuedScheduledRun(zombie)) continue;
+    if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie)) continue;
+    if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
@@ -79,6 +83,29 @@ async function main(): Promise<void> {
       }
     }
     tasks.markRunFailed(zombie.id, 'Interrupted by server restart or sleep; ready to retry.');
+  }
+
+  for (const orphan of tasks.listOrphanActiveTasks()) {
+    const message = 'Interrupted by server restart before run persisted; ready to retry.';
+    if (!orphan.activeRunId) {
+      tasks.markRunFailed(`run-${randomUUID()}`, message, { ...orphan, taskId: orphan.id, expectedActiveRunId: null });
+      continue;
+    }
+    tx.run(() => {
+      tasks.updateTaskStatus(orphan.id, 'failed');
+      tasks.insertTimelineEvent({
+        id: `ev-orphan-${randomUUID().slice(0, 8)}`,
+        taskId: orphan.id,
+        runId: null,
+        sourceChannel: 'scheduler',
+        externalMessageId: null,
+        kind: 'run_failed',
+        content: message,
+        steerConsumedByRunId: null,
+        metadata: { orphanRecovery: true, interruptedRunId: orphan.activeRunId },
+        createdAt: new Date().toISOString(),
+      });
+    });
   }
 
   const executors = new ExecutorRegistry();
@@ -161,40 +188,48 @@ async function main(): Promise<void> {
   for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
     void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
   }
+  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
+  for (const run of outstandingRuns.filter(isQueuedInboxMessageRun)) {
+    void inboxMessageRuns.recover(run).catch((err: unknown) => console.error(`[pegas-inbox] recovery failed for ${run.id}:`, err));
+  }
+  for (const run of queuedResumedRuns) {
+    if (!run.taskId) continue;
+    const task = tasks.getTask(run.taskId);
+    if (!task) continue;
+    const payload = ops.getKv<{
+      kind?: 'approval' | 'budget';
+      resumeNote?: string;
+      maxToolSteps?: number;
+      resumeFromRunId?: string | null;
+      grantedDirs?: string[];
+      resumeSessionRef?: string | null;
+      parentRunId?: string | null;
+      triggerInstruction?: string | null;
+    }>(`resume.payload.${run.id}`);
+    if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
+      ops.inTransaction(() => {
+        ops.deleteKv(`resume.payload.${run.id}`);
+        tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
+      });
+      continue;
+    }
+    void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
+      durableQueue: true,
+      maxToolSteps: payload.maxToolSteps,
+      resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
+      grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
+      resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
+      parentRunId: payload.parentRunId ?? run.parentRunId,
+      triggerKind: 'resume_child',
+      triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
+    }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
+  }
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
       for (const ev of batch) {
-        if (ev.payload.kind === 'timer_fired') {
-          await scheduledRuns.dispatch(ev);
-          continue;
-        }
-        if (ev.payload.kind !== 'user_message') continue;
-        const prompt = ev.payload.text.trim();
-        if (!prompt) continue;
-        const taskId = `task-${randomUUID().slice(0, 8)}`;
-        const runId = `run-${randomUUID().slice(0, 8)}`;
-        const now = new Date().toISOString();
-        const taskRec = {
-          id: taskId, projectId: null, title: prompt.slice(0, 60),
-          intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
-          workerProfile: 'general' as const, executionMode: 'standard' as const,
-          executorId: settings.getStored().defaultExecutor || 'builtin',
-          status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
-          activeRunId: runId, createdAt: now, updatedAt: now,
-        };
-        const originEventId = `ev-${randomUUID().slice(0, 8)}`;
-        tx.run(() => {
-          tasks.insertTask(taskRec);
-          tasks.insertTimelineEvent({
-            id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
-            externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
-            steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
-          });
-        });
-        sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
-        sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-        void runManager.startRun(taskRec, runId);
+        if (ev.payload.kind === 'timer_fired') await scheduledRuns.dispatch(ev);
+        else await inboxMessageRuns.dispatch(ev);
       }
     },
     onOutboxDeliver: async (msg) => {
@@ -225,6 +260,7 @@ async function main(): Promise<void> {
   }, alwaysOn, memoryService, undefined, () => alwaysOnRuntime.wake());
 
   const deskRepo = new DeskRepository(tx);
+  recoverUnverifiedApprovals(tasks, ops, deskRepo, alwaysOn);
   const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);
   const deskWatcher = new DeskWatcher(
     deskRepo,
@@ -248,21 +284,26 @@ async function main(): Promise<void> {
   alwaysOnRuntime.start();
   scheduler.start();
   deskWatcher.start();
-  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
     tgBot?.stop();
+    sse.closeAll();
     server.close();
+    await runManager.cancelAllActive(3000);
     await bridge.close();
     tx.close();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 
 main().catch((err) => {

@@ -1,8 +1,9 @@
 import React from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
-import { pegasApi } from '../../api/client.js';
+import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
+import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
 import { DecisionCard } from './DecisionCard.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
@@ -74,6 +75,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
             fallbackBackground={activeItem.approval.summary}
             fallbackDecision={activeItem.approval.summary}
             fallbackImpact="批准后将从断点自动续跑；拒绝将拦截或中止当前任务。"
+            fields={activeItem.approval.approvalLockMissing ? <p className="t-sm">{UNVERIFIED_APPROVAL_NOTICE}</p> : undefined}
             rawCommand={activeItem.approval.payloadPreview}
             notePlaceholder={
               activeItem.approval.actionKind === 'human_intervention'
@@ -81,28 +83,114 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 : undefined
             }
             actions={[
-              {
+              ...(activeItem.approval.approvalLockMissing ? [] : [{
                 id: 'approve',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '继续执行' : '批准执行',
-                variant: 'primary',
-                onClick: async (note) => {
-                  await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note);
-                  onRefresh();
+                variant: 'primary' as const,
+                onClick: async (note?: string) => {
+                  try {
+                    await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note, activeItem.approval.payloadDigest);
+                    onRefresh();
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : '';
+                    if (err instanceof ApiError && err.code === 'approval_lock_missing') {
+                      onRefresh();
+                      throw new Error(UNVERIFIED_APPROVAL_NOTICE);
+                    }
+                    if (/approval_payload_drift/i.test(msg)) {
+                      onRefresh();
+                      throw new Error('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+                    }
+                    if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) { onRefresh(); return; }
+                    throw err;
+                  }
                 },
-              },
+              }]),
               {
                 id: 'reject',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '中止任务' : '拒绝',
                 variant: 'danger',
                 onClick: async (note) => {
-                  await pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note);
-                  onRefresh();
+                  try {
+                    await pegasApi.resolveApproval(activeItem.approval.id, 'rejected', note, activeItem.approval.payloadDigest);
+                    onRefresh();
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : '';
+                    if (/approval_payload_drift/i.test(msg)) {
+                      onRefresh();
+                      throw new Error('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
+                    }
+                    if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) { onRefresh(); return; }
+                    throw err;
+                  }
                 },
               },
             ]}
             onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined}
           />
         )}
+      </div>
+    );
+  }
+
+  if ('kind' in activeItem && activeItem.kind === 'failed') {
+    return (
+      <div className="max-w-[680px] space-y-4">
+        {backButton}
+        <DecisionCard
+          key={activeItem.id}
+          badge="执行失败"
+          decisionContext={{ background: activeItem.subtitle, decision: '任务上次运行失败，可重新派发或进入聚焦查看具体报错。', impact: '点击重新运行将启动新一轮执行；也可先进入聚焦补充说明后再继续。', riskLevel: 'high', options: ['重新运行', '进入聚焦查看'] }}
+          title={activeItem.task.title}
+          meta={`${activeItem.task.executorId} · ${taskStatusLabel(activeItem.task.status)}`}
+          fallbackBackground={activeItem.subtitle}
+          fallbackDecision="任务上次运行失败，可重新派发或进入聚焦查看具体报错。"
+          fallbackImpact="点击重新运行将启动新一轮执行；也可先进入聚焦补充说明后再继续。"
+          actions={[
+            {
+              id: 'retry',
+              label: '重新运行',
+              variant: 'primary',
+              onClick: async () => {
+                try {
+                  await pegasApi.reopenTask(activeItem.task.id, undefined, undefined, activeItem.task.activeRunId ?? '');
+                  onRefresh();
+                } catch (err) {
+                  if (err instanceof Error && /404|409/.test(err.message)) { onRefresh(); return; }
+                  throw err;
+                }
+              },
+            },
+          ]}
+          onOpenArchive={() => onOpenTask(activeItem.task)}
+        />
+      </div>
+    );
+  }
+
+  if ('kind' in activeItem && activeItem.kind === 'clarifying') {
+    return (
+      <div className="max-w-[680px] space-y-4">
+        {backButton}
+        <DecisionCard
+          key={activeItem.id}
+          badge="待补充说明"
+          decisionContext={{ background: activeItem.subtitle, decision: '任务需要你补充细节后才能继续推进。', impact: '点击下方进入事项聚焦视图，回复补充说明后任务会自动继续。', riskLevel: 'medium', options: ['进入聚焦回复'] }}
+          title={activeItem.task.title}
+          meta={`${activeItem.task.executorId} · ${taskStatusLabel(activeItem.task.status)}`}
+          fallbackBackground={activeItem.subtitle}
+          fallbackDecision="任务需要你补充细节后才能继续推进。"
+          fallbackImpact="点击下方进入事项聚焦视图，回复补充说明后任务会自动继续。"
+          actions={[
+            {
+              id: 'focus',
+              label: '进入聚焦回复',
+              variant: 'primary',
+              onClick: async () => { onOpenTask(activeItem.task); },
+            },
+          ]}
+          onOpenArchive={() => onOpenTask(activeItem.task)}
+        />
       </div>
     );
   }
@@ -196,7 +284,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => onThreadAction('unread', activeItem.messageIds)}
+                onClick={() => onThreadAction('unread', [activeItem.latest.id])}
                 className="btn-sec px-3 py-1 t-sm inline-flex items-center gap-1"
               >
                 <MailOpen size={13} strokeWidth={1.6} /> 标为未读
