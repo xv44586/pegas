@@ -173,6 +173,13 @@ export class DeskRepository {
     return Number(info.changes);
   }
 
+  interruptUnverifiedApproval(runId: string, note: string): void {
+    this.tx.db.prepare(`
+      UPDATE desk_snapshots SET status = 'interrupted', progress = NULL, last_note = ?, updated_at = ?
+      WHERE last_run_id = ? AND progress = 'waiting_approval'
+    `).run(note, Date.now(), runId);
+  }
+
   resolveApprovalSnapshot(runId: string, decision: 'approved' | 'rejected', note: string | null): boolean {
     const now = Date.now();
     const status = decision === 'approved' ? 'completed' : 'failed';

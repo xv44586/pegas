@@ -1,4 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,11 +12,15 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { recordApprovalLock, verifyApprovalLock } from '../server/src/domain/approval-lock.js';
+import { DeskRunner } from '../server/src/domain/desk-runner.js';
+import { DeskWatcher } from '../server/src/domain/desk-watcher.js';
+import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { DeskRepository } from '../server/src/storage/repositories/desk-repo.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -161,13 +167,6 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       expect(unlockedCheck.expectedDigest).toBeNull();
       expect(unlockedCheck.reason).toBe('missing_approval_lock');
 
-      const optedInCheck = verifyApprovalLock(
-        ops,
-        { id: 'apr-missing-lock', actionKind: 'shell_exec', summary: 'Run migration', payloadPreview: '{"cmd":"db migrate"}' },
-        { allowUnlocked: true },
-      );
-      expect(optedInCheck.ok).toBe(true);
-
       // 2. Malformed URL encoding in approvalId -> 400
       const badEncoded = await fetch(`${base}/v1/approvals/%E0%A4%A/resolve`, {
         method: 'POST',
@@ -195,6 +194,12 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
         body: JSON.stringify({ decision: 'approved' }),
       });
       expect(noLockRes.status).toBe(409);
+      expect(await noLockRes.json()).toMatchObject({ error: 'approval_lock_missing' });
+      const listed = await fetch(`${base}/v1/approvals`, { headers });
+      const { approvals } = (await listed.json()) as { approvals: Array<{ id: string; payloadDigest?: string; approvalLockMissing?: boolean }> };
+      expect(approvals.find((a) => a.id === 'apr-no-lock')).toMatchObject({ approvalLockMissing: true });
+      expect(approvals.find((a) => a.id === 'apr-no-lock')?.payloadDigest).toBeUndefined();
+
 
       // 3b. Spoofed "[书桌:" summary prefix without recorded lock must ALSO be rejected with 409 (no allowUnlocked bypass)
       tasks.insertTask(makeTask({ id: 'task-spoof-desk', activeRunId: 'run-spoof-desk' }));
@@ -316,4 +321,140 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       tx.close();
     }
   });
+
+  it('preserves a Desk approval rejection while the patrol Worker is still exiting', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-desk-approval-race-'));
+    tempDirs.push(home);
+    const dir = join(home, 'desk');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'DESK.md'), 'Review the sample files.');
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'desk-race-fixture' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const projects = new ProjectRepository(tx);
+    const ops = new OpsRepository(tx);
+    const deskRepo = new DeskRepository(tx);
+    const alwaysOn = new AlwaysOnRepository(tx);
+    const sse = new SseHub();
+    const registry = new ExecutorRegistry();
+    const stopping = Promise.withResolvers<void>();
+    const stop = Promise.withResolvers<void>();
+    registry.register({
+      id: 'mock', healthCheck: async () => ({ ok: true }),
+      startRun: async () => ({
+        pgid: process.pid,
+        async *events() {
+          yield { type: 'approval_needed', approvalId: 'apr-desk-race', actionKind: 'shell_exec', summary: 'Read local fixture', payloadPreview: 'Read sample report' };
+        },
+        async steer() {},
+        async resolveApproval() {},
+        async cancel() { stopping.resolve(); await stop.promise; },
+      }),
+    });
+    const desk = deskRepo.createDesk({ name: 'Fixture Desk', dir_path: dir, role_id: 'general', approval_policy: 'ask_human', dispatch_mode: 'auto', enabled: true });
+    const runner = new DeskRunner(config, deskRepo, tasks, registry, new RoleProfileLoader(home), sse, alwaysOn, undefined, 5000, ops);
+    const watcher = new DeskWatcher(deskRepo, async (event) => { await runner.runPatrol(event); });
+    const { server } = createApiServer({ config, tx, projects, tasks, ops, deskRepo, executors: registry, sse });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const patrol = watcher.scanDesk(desk);
+    try {
+      await Promise.race([stopping.promise, patrol.then(() => { throw new Error('Desk never reached the stop barrier.'); })]);
+      const approval = ops.listPendingApprovals().find((a) => a.id === 'apr-desk-race');
+      expect(approval).toBeDefined();
+      expect(deskRepo.listSnapshots(desk.id)).toEqual([
+        expect.objectContaining({ last_run_id: approval?.runId, progress: 'waiting_approval' }),
+      ]);
+      const result = await fetch(`${base}/v1/ops/waiting/cancel`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer desk-race-fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'approval', id: 'apr-desk-race' }),
+      });
+      expect(result.status).toBe(200);
+      stop.resolve();
+      await patrol;
+      expect(deskRepo.listSnapshots(desk.id)).toEqual([
+        expect.objectContaining({ last_run_id: approval?.runId, status: 'failed', progress: null }),
+      ]);
+      expect(tasks.getTask(approval!.taskId)?.status).toBe('cancelled');
+      expect(tasks.getRun(approval!.runId)?.status).toBe('cancelled');
+    } finally {
+      stop.resolve();
+      await patrol;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tx.close();
+    }
+  });
+
+  it('recovers old unverified approvals during real service startup without reissuing their digest', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-apr-recovery-'));
+    tempDirs.push(home);
+    const env = {
+      ...process.env, PEGAS_HOME: home, PEGAS_API_TOKEN: 'legacy-approval-fixture', PEGAS_HOST: '127.0.0.1', PEGAS_PORT: '0',
+      PEGAS_TELEGRAM_BOT_TOKEN: '', PEGAS_TELEGRAM_ALLOWED_USER_ID: '',
+    };
+    const config = loadConfig(env);
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const ops = new OpsRepository(tx);
+    const deskRepo = new DeskRepository(tx);
+    const outbox = new AlwaysOnRepository(tx);
+    const dir = join(home, 'desk');
+    mkdirSync(dir);
+    const desk = deskRepo.createDesk({ name: 'Fixture Desk', dir_path: dir, role_id: 'general', approval_policy: 'ask_human', dispatch_mode: 'off', enabled: true });
+    const now = new Date().toISOString();
+    for (const fixture of ['legacy', 'valid', 'budget']) {
+      const taskId = `task-${fixture}`;
+      const runId = `run-${fixture}`;
+      tasks.insertTask(makeTask({ id: taskId, activeRunId: runId, status: fixture === 'budget' ? 'waiting_continue' : 'waiting_approval' }));
+      seedRun(tasks, runId, taskId, home, now);
+      const approval = {
+        id: `apr-${fixture}`, taskId, runId, actionKind: fixture === 'budget' ? 'budget_override' as const : 'shell_exec' as const,
+        summary: 'Verify local fixture', payloadPreview: 'Read report', status: 'pending' as const, createdAt: now,
+      };
+      ops.createApproval(approval);
+      if (fixture === 'valid') recordApprovalLock(ops, approval.id, approval);
+    }
+    const pendingNotification = outbox.enqueueOutbox({
+      targetChannel: 'web', priority: 'normal', kind: 'approval_request',
+      taskId: 'task-legacy', runId: 'run-legacy', timelineEventId: null,
+      summaryText: 'Old pending approval', payload: { markdown: 'Sample notification', actions: [] },
+    });
+    deskRepo.upsertSnapshot({
+      desk_id: desk.id, subdir: '.', rule_hash: 'rule', rule_snapshot: '', files_hash: 'files',
+      files_manifest_json: '{}', status: 'in_progress', progress: 'waiting_approval', last_note: null,
+      last_run_id: 'run-legacy', last_checked_at: Date.now(), updated_at: Date.now(),
+    });
+
+    try {
+      for (let boot = 0; boot < 2; boot += 1) {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        const exited = once(child, 'exit');
+        let logs = '';
+        child.stdout.on('data', (chunk) => { logs += String(chunk); });
+        child.stderr.on('data', (chunk) => { logs += String(chunk); });
+        try {
+          await vi.waitFor(() => {
+            expect(child.exitCode, logs).toBeNull();
+            expect(logs).toContain('listening');
+          }, { timeout: 3000 });
+          expect(tx.db.prepare("SELECT status, consumed_by_run_id FROM approvals WHERE id = 'apr-legacy'").get())
+            .toMatchObject({ status: 'expired', consumed_by_run_id: null });
+          expect(tx.db.prepare('SELECT status FROM outbox_messages WHERE id = ?').get(pendingNotification.id))
+            .toMatchObject({ status: 'suppressed' });
+          expect(ops.getKv('approval.lock.apr-legacy')).toBeNull();
+          expect(tasks.getTask('task-legacy')).toMatchObject({ status: 'failed', activeRunId: 'run-legacy' });
+          expect(tasks.getRun('run-legacy')).toMatchObject({ status: 'failed' });
+          expect(deskRepo.listSnapshots(desk.id)).toEqual([expect.objectContaining({ status: 'interrupted', progress: null })]);
+          expect(ops.listPendingApprovals().map((a) => a.id).sort()).toEqual(['apr-budget', 'apr-valid']);
+        } finally {
+          child.kill('SIGTERM');
+          expect(await exited).toEqual([0, null]);
+        }
+      }
+    } finally {
+      tx.close();
+    }
+  }, 9000);
+
 });

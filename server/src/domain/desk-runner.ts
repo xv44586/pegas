@@ -135,7 +135,6 @@ export class DeskRunner {
     let finalSummary = '';
     let failedError: string | null = null;
     let parkedApprovalNote: string | null = null;
-    let snapshotRunId = runId;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     try {
@@ -198,6 +197,9 @@ export class DeskRunner {
           const parkTaskId = `task-${randomUUID().slice(0, 8)}`;
           const parkRunId = `run-${randomUUID().slice(0, 8)}`;
           const approvalSummary = `[书桌:${desk.name}] ${item.summary}`;
+          const notifyText = `⚠ 书桌权限审批 [${desk.name}/${scan.subdir}]：${item.summary}`;
+          const approvalNote = `等待人工审批 (${item.approvalId}): ${item.summary}`;
+          const postScan = scanSingleDeskDir(desk.dir_path, scan.subdir, desk.rules_filename, desk.output_dirname) ?? scan;
           this.ops.inTransaction(() => {
             this.tasks.insertTask({
               id: parkTaskId,
@@ -246,41 +248,41 @@ export class DeskRunner {
               status: 'pending',
               createdAt: nowIso,
             });
-            recordApprovalLock(this.ops!, item.approvalId, {
+            const lock = recordApprovalLock(this.ops!, item.approvalId, {
               actionKind: item.actionKind,
               summary: approvalSummary,
               payloadPreview: item.payloadPreview,
             });
+            this.deskRepo.upsertSnapshot({
+              desk_id: desk.id, subdir: scan.subdir, rule_hash: scan.ruleHash, rule_snapshot: scan.ruleText,
+              files_hash: postScan.filesHash, files_manifest_json: JSON.stringify(postScan.manifest),
+              status: 'in_progress', progress: 'waiting_approval', last_note: approvalNote.slice(0, 200),
+              last_run_id: parkRunId, last_checked_at: Date.now(), updated_at: Date.now(),
+            });
+            this.alwaysOn?.enqueueOutbox({
+              targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: parkTaskId,
+              runId: parkRunId, timelineEventId: null, dedupeKey: `desk-apr:${item.approvalId}`,
+              summaryText: notifyText,
+              payload: { title: `书桌审批 · ${desk.name}`, markdown: notifyText, actions: [] },
+            });
+            writeProgressCheckpoint(this.config.artifactsDir, {
+              taskId: parkTaskId,
+              runId: parkRunId,
+              executorId: execId,
+              status: 'parked_for_approval',
+              completedSteps: [`Scanned desk ${desk.name}/${scan.subdir}`],
+              remainingSteps: [item.summary, `Write outputs under ${join(scan.targetDir, desk.output_dirname)} without editing ${desk.rules_filename}`],
+              keyDecisions: [`deskId=${desk.id}`, `subdir=${scan.subdir}`, `targetDir=${scan.targetDir}`],
+              blockedReason: item.summary,
+              pendingApprovalId: item.approvalId,
+              approvalDigest: lock.sha256,
+              executorSessionRef: null,
+              updatedAt: nowIso,
+            });
           });
-          writeProgressCheckpoint(this.config.artifactsDir, {
-            taskId: parkTaskId,
-            runId: parkRunId,
-            executorId: execId,
-            status: 'parked_for_approval',
-            completedSteps: [`Scanned desk ${desk.name}/${scan.subdir}`],
-            remainingSteps: [item.summary, `Write outputs under ${join(scan.targetDir, desk.output_dirname)} without editing ${desk.rules_filename}`],
-            keyDecisions: [`deskId=${desk.id}`, `subdir=${scan.subdir}`, `targetDir=${scan.targetDir}`],
-            blockedReason: item.summary,
-            pendingApprovalId: item.approvalId,
-            executorSessionRef: null,
-            updatedAt: nowIso,
-          });
-          const notifyText = `⚠ 书桌权限审批 [${desk.name}/${scan.subdir}]：${item.summary}`;
-          this.alwaysOn?.enqueueOutbox({
-            targetChannel: 'all',
-            priority: 'urgent',
-            kind: 'approval_request',
-            taskId: parkTaskId,
-            runId: parkRunId,
-            timelineEventId: null,
-            dedupeKey: `desk-apr:${item.approvalId}`,
-            summaryText: notifyText,
-            payload: { title: `书桌审批 · ${desk.name}`, markdown: notifyText, actions: [] },
-          });
+          parkedApprovalNote = approvalNote;
           this.sse.broadcast({ type: 'task_updated', taskId: parkTaskId, status: 'waiting_approval' });
           this.sse.broadcast({ type: 'approval_requested', approvalId: item.approvalId, taskId: parkTaskId, summary: item.summary });
-          snapshotRunId = parkRunId;
-          parkedApprovalNote = `等待人工审批 (${item.approvalId}): ${item.summary}`;
           await handle.cancel();
           break;
         }
@@ -296,11 +298,10 @@ export class DeskRunner {
     this.#reportsByRun.delete(runId);
     this.#reportsByRun.delete('latest');
 
-    const report: DeskReportStatusInput = parkedApprovalNote
-      ? { status: 'in_progress', progress: 'waiting_approval', note: parkedApprovalNote.slice(0, 200) }
-      : failedError
-        ? { status: 'failed', note: failedError.slice(0, 200) }
-        : (reported ?? parseReportFromText(finalSummary));
+    if (parkedApprovalNote) return { runId, status: 'in_progress', note: parkedApprovalNote.slice(0, 200) };
+    const report: DeskReportStatusInput = failedError
+      ? { status: 'failed', note: failedError.slice(0, 200) }
+      : (reported ?? parseReportFromText(finalSummary));
 
     // Post-Run Re-Hash files to prevent self-oscillation, keeping rule_hash aligned to scan.ruleText
     const postScan = scanSingleDeskDir(desk.dir_path, scan.subdir, desk.rules_filename, desk.output_dirname) ?? scan;
@@ -314,12 +315,12 @@ export class DeskRunner {
       status: report.status,
       progress: report.progress ?? null,
       last_note: report.note,
-      last_run_id: snapshotRunId,
+      last_run_id: runId,
       last_checked_at: finishedMs,
       updated_at: finishedMs,
     });
 
-    if (report.status !== 'skipped' && !parkedApprovalNote) {
+    if (report.status !== 'skipped') {
       const durationSec = Math.max(1, Math.round((finishedMs - startedMs) / 1000));
       const cardText = `🗂 书桌巡检 [${desk.name}/${scan.subdir}] (${report.status}, ${durationSec}s)：${report.note}`;
       this.alwaysOn?.enqueueOutbox({

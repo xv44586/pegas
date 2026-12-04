@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+import type { DeskRepository } from '../storage/repositories/desk-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 
 export interface ApprovalPayloadLockInput {
@@ -71,7 +74,13 @@ export function getApprovalLock(
   ops: Pick<OpsRepository, 'getKv'>,
   approvalId: string,
 ): StoredApprovalLock | null {
-  return ops.getKv<StoredApprovalLock>(approvalLockKvKey(approvalId));
+  try {
+    const lock = ops.getKv<StoredApprovalLock>(approvalLockKvKey(approvalId));
+    return typeof lock?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(lock.sha256) ? lock : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
 export function verifyApprovalLock(
@@ -80,7 +89,6 @@ export function verifyApprovalLock(
   options?: {
     expectedDigest?: string | null;
     candidate?: Partial<ApprovalPayloadLockInput>;
-    allowUnlocked?: boolean;
   },
 ): { ok: boolean; expectedDigest: string | null; actualDigest: string; reason?: string } {
   const actualDigest = computeApprovalDigest({
@@ -92,7 +100,7 @@ export function verifyApprovalLock(
   const stored = getApprovalLock(ops, approval.id);
   const lockedDigest = stored?.sha256 ?? null;
 
-  if (lockedDigest === null && !options?.allowUnlocked) {
+  if (lockedDigest === null) {
     return {
       ok: false,
       expectedDigest: null,
@@ -121,4 +129,38 @@ export function verifyApprovalLock(
   }
 
   return { ok: true, expectedDigest: lockedDigest ?? actualDigest, actualDigest };
+}
+
+export function describeApprovalLock(
+  ops: Pick<OpsRepository, 'getKv'>,
+  approval: Pick<ApprovalRecord, 'id' | 'actionKind'>,
+): { payloadDigest?: string; approvalLockMissing?: true } {
+  if (approval.actionKind === 'budget_override') return {};
+  const lock = getApprovalLock(ops, approval.id);
+  return lock ? { payloadDigest: lock.sha256 } : { approvalLockMissing: true };
+}
+
+export function listCurrentApprovalRequests(tasks: TaskRepository, ops: OpsRepository) {
+  return ops.listPendingApprovals()
+    .filter((approval) => tasks.getCurrentParkedRun(
+      tasks.getTask(approval.taskId), approval.runId,
+      approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval',
+    ))
+    .map((approval) => ({ ...approval, ...describeApprovalLock(ops, approval) }));
+}
+
+export function recoverUnverifiedApprovals(
+  tasks: TaskRepository, ops: OpsRepository, deskRepo: DeskRepository, outbox: AlwaysOnRepository,
+): void {
+  const note = '旧审批缺少可验证的原始摘要，已失效。请重新发起事项，确认新审批后继续。';
+  ops.inTransaction(() => {
+    for (const approval of listCurrentApprovalRequests(tasks, ops)) {
+      if (!approval.approvalLockMissing) continue;
+      if (!ops.expireApproval(approval.id, note)) continue;
+      tasks.finishRun(approval.runId, 'failed', null, note);
+      tasks.updateTaskStatusIfActiveRun(approval.taskId, 'failed', approval.runId);
+      deskRepo.interruptUnverifiedApproval(approval.runId, note);
+      outbox.suppressRunApprovalNotifications(approval.runId);
+    }
+  });
 }

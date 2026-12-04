@@ -112,6 +112,7 @@ export interface PendingApprovalItem {
   payloadPreview: string;
   decisionContext?: DecisionContext;
   payloadDigest?: string;
+  approvalLockMissing?: true;
   createdAt?: string;
 }
 

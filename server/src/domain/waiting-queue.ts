@@ -2,10 +2,11 @@ import type { OutboxMessageRecord, Task } from '@pegas/contracts';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import { computeApprovalDigest, getApprovalLock } from './approval-lock.js';
+import { listCurrentApprovalRequests } from './approval-lock.js';
 
 export interface WaitingApprovalItem extends ApprovalRecord {
-  payloadDigest: string;
+  payloadDigest?: string;
+  approvalLockMissing?: true;
 }
 
 export interface WaitingScheduleItem {
@@ -46,15 +47,9 @@ export function buildWaitingQueue(deps: {
   ops?: OpsRepository;
   alwaysOn?: AlwaysOnRepository;
 }): WaitingQueueSnapshot {
-  const pendingApprovals = (deps.ops?.listPendingApprovals() ?? []).filter(
-    (a) => a.actionKind !== 'budget_override'
-      && deps.tasks.getCurrentParkedRun(deps.tasks.getTask(a.taskId), a.runId, 'waiting_approval'),
-  );
-  const approvals: WaitingApprovalItem[] = pendingApprovals.map((a) => {
-    const locked = deps.ops ? getApprovalLock(deps.ops, a.id) : null;
-    const payloadDigest = locked?.sha256 ?? computeApprovalDigest(a);
-    return { ...a, payloadDigest };
-  });
+  const approvals: WaitingApprovalItem[] = deps.ops
+    ? listCurrentApprovalRequests(deps.tasks, deps.ops).filter((approval) => approval.actionKind !== 'budget_override')
+    : [];
 
   const activeTasks: Task[] = deps.tasks.listActiveTasks();
   const continuations = activeTasks
@@ -107,7 +102,8 @@ export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
   if (q.approvals.length > 0) {
     lines.push(`\n**待审批（${q.approvals.length}）**`);
     for (const a of q.approvals) {
-      lines.push(`- \`${a.id}\` [${a.actionKind}] ${a.summary}（lock: \`${a.payloadDigest.slice(0, 12)}\`）`);
+      const lock = a.payloadDigest ? `摘要 ${a.payloadDigest.slice(0, 12)}` : '旧审批缺少可验证摘要';
+      lines.push(`- \`${a.id}\` [${a.actionKind}] ${a.summary}（${lock}）`);
     }
   }
   if (q.continuations.length > 0) {

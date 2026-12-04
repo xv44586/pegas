@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
+import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
@@ -49,7 +50,7 @@ export async function handleExtendedRoutes(
   if (method === 'GET' && path === '/v1/report') {
     const activeTasks = deps.tasks.listActiveTasks();
     const recentTasks = deps.tasks.listTasks(10);
-    const pendingApprovals = deps.ops?.listPendingApprovals() ?? [];
+    const pendingApprovals = deps.ops ? listCurrentApprovalRequests(deps.tasks, deps.ops) : [];
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
