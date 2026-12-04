@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
@@ -70,7 +70,7 @@ function selectedPath(task: Task, project: Project | null): string | undefined {
   return project?.workspacePaths.find((w) => w.isPrimary)?.path;
 }
 
-function getCandidateSource(task: Task, project: Project | null, root: string): WorkspaceSource {
+function getCandidateSource(task: Task, project: Project | null, root: string, homeDir: string): WorkspaceSource {
   if (task.projectId && (!project || project.archivedAt)) throw new Error('事项项目不可用，请重新选择。');
   const selected = selectedPath(task, project);
   if (!selected && task.projectId) throw new Error('事项项目没有主工作目录，请重新选择。');
@@ -83,8 +83,11 @@ function getCandidateSource(task: Task, project: Project | null, root: string): 
     }
     return { path, gitCommonDir: null, identity: directoryIdentity(path) };
   }
+  const denied = () => new HttpError(403, 'workspace_path_denied', '事项工作目录与受保护的路径重叠，请在项目设置中更换目录。');
   try {
-    const canonical = realpathSync(expandHome(selected));
+    const requested = expandHome(selected);
+    const canonical = realpathSync(requested);
+    if (protectedProjectRoot(requested, canonical, homeDir)) throw denied();
     const identity = directoryIdentity(canonical);
     // Recognize a configured Git root via its repository marker, including linked worktrees.
     if (!existsSync(join(canonical, '.git')) && task.workspaceMode.kind !== 'git_worktree') {
@@ -95,10 +98,13 @@ function getCandidateSource(task: Task, project: Project | null, root: string): 
     }
     const top = readLocalGit(canonical, ['rev-parse', '--show-toplevel']).trim();
     if (!top || realpathSync(top) !== canonical) throw new Error('请选择 Git 仓库根目录。');
-    const common = realpathSync(readLocalGit(canonical, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-    return { path: canonical, gitCommonDir: common, identity: directoryIdentity(common) };
+    const common = readLocalGit(canonical, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
+    const gitCommonDir = realpathSync(common);
+    const repositoryRoot = (path: string) => basename(path) === '.git' ? dirname(path) : path;
+    if (protectedProjectRoot(repositoryRoot(common), repositoryRoot(gitCommonDir), homeDir)) throw denied();
+    return { path: canonical, gitCommonDir, identity: directoryIdentity(gitCommonDir) };
   } catch (error) {
-    if (error instanceof Error && error.message === '请选择 Git 仓库根目录。') throw error;
+    if (error instanceof HttpError || (error instanceof Error && error.message === '请选择 Git 仓库根目录。')) throw error;
     throw new Error('事项工作目录不可用，请重新选择。', { cause: error });
   }
 }
@@ -123,11 +129,11 @@ function bindingMatchesDisk(binding: WorkspaceBinding, root: string): boolean {
 }
 
 async function candidateWorkspace(params: {
-  task: Task; project: Project | null; root: string; worktrees?: WorktreeManager; runId: string;
+  task: Task; project: Project | null; root: string; homeDir: string; worktrees?: WorktreeManager; runId: string;
   previous: Run | null; previousBinding: WorkspaceBinding | null; strictResume: boolean;
 }): Promise<WorkspaceBinding> {
-  const { task, project, root, worktrees, runId, previous, previousBinding, strictResume } = params;
-  const source = getCandidateSource(task, project, root);
+  const { task, project, root, homeDir, worktrees, runId, previous, previousBinding, strictResume } = params;
+  const source = getCandidateSource(task, project, root, homeDir);
   if (previous?.taskId === task.id && !previous.worktreeCleanedAt && previousBinding?.taskId === task.id
     && previousBinding.projectId === task.projectId && previousBinding.workDir === previous.worktreePath
     && previousBinding.branchName === previous.branchName && matchesSource(source, previousBinding.source)
@@ -197,7 +203,7 @@ export async function prepareRunWorkspace(params: {
   const previousBinding = previous ? ops.getKv<WorkspaceBinding>(`run.workspace.${previous.id}`) : null;
   const canReuse = previous && previousBinding?.stopped;
   const binding = await candidateWorkspace({
-    task, project, root: candidateRoot, worktrees, runId, strictResume,
+    task, project, root: candidateRoot, homeDir, worktrees, runId, strictResume,
     previous: canReuse ? previous : null,
     previousBinding: canReuse ? previousBinding : null,
   });
@@ -207,9 +213,13 @@ export async function prepareRunWorkspace(params: {
   recordWorkspace(tasks, ops, runId, { ...binding, stopped: !latest });
   if (!latest) return null;
   const latestProject = latest.projectId ? projects.getById(latest.projectId) : null;
-  if (!sameSelection(latest) || !matchesSource(binding.source, getCandidateSource(latest, latestProject, candidateRoot))) {
+  try {
+    if (!sameSelection(latest) || !matchesSource(binding.source, getCandidateSource(latest, latestProject, candidateRoot, homeDir))) {
+      throw new Error('事项工作区在派发前已变化，请重新运行。');
+    }
+  } catch (error) {
     noteWorkspaceStopped(ops, runId);
-    throw new Error('事项工作区在派发前已变化，请重新运行。');
+    throw error;
   }
   const permitted = strictResume ? previousBinding?.externalDirectories ?? [] : null;
   const externalDirectories = (latestProject?.workspacePaths ?? []).flatMap(({ alias, isPrimary }) => {
@@ -236,7 +246,7 @@ export async function prepareRunWorkspace(params: {
       || persisted.workDir !== binding.workDir || persisted.branchName !== binding.branchName) throw changed();
     try {
       const activeProject = current.projectId ? projects.getById(current.projectId) : null;
-      if (matchesSource(binding.source, getCandidateSource(current, activeProject, candidateRoot))
+      if (matchesSource(binding.source, getCandidateSource(current, activeProject, candidateRoot, homeDir))
         && bindingMatchesDisk(binding, candidateRoot)) return binding.workDir;
     } catch {
       // An unavailable project, directory, or Git binding has the same recovery path.
@@ -311,16 +321,20 @@ function projectExternalRoot(project: Project | null, alias: string, homeDir: st
   } catch {
     throw externalDirectoryDenied();
   }
+  if (protectedProjectRoot(raw, root, homeDir)) throw externalDirectoryDenied();
+  return root;
+}
+
+function protectedProjectRoot(raw: string, root: string, homeDir: string): boolean {
   const data = realpathSync(homeDir);
   const contains = (parent: string, path: string) => {
     const child = process.platform === 'linux' ? relative(parent, path) : relative(parent.toLowerCase(), path.toLowerCase());
     return child === '' || (!child.startsWith(`..${sep}`) && child !== '..' && !isAbsolute(child));
   };
   const system = ['/etc', '/private/etc', '/System', '/usr', '/proc', '/sys', '/dev', '/private/var/db'];
-  if (root === dirname(root) || contains(data, root) || contains(root, data)
+  return root === dirname(root) || contains(data, root) || contains(root, data)
     || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
-    || system.some((path) => contains(path, root) || contains(root, path))) throw externalDirectoryDenied();
-  return root;
+    || system.some((path) => contains(path, root) || contains(root, path));
 }
 
 function recordWorkspace(tasks: TaskRepository, ops: OpsRepository, runId: string, binding: WorkspaceBinding): void {

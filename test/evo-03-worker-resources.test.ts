@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import { SleepGuard } from '../server/src/executor/caffeinate.js';
 import { PortAllocator } from '../server/src/executor/port-allocator.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { prepareRunWorkspace } from '../server/src/executor/run-workspace.js';
 import { WorktreeManager } from '../server/src/executor/worktree-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -69,7 +70,7 @@ function makeRun(id: string, taskId: string, overrides: Partial<Run> = {}): Run 
 describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
   it('keeps standalone candidate tasks separate and honors an explicitly selected plain directory', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-v3-private-workdir-'));
-    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: '{{SECRET_evo03_local}}', PEGAS_V3_PI_RPC: '1' });
+    const config = loadConfig({ PEGAS_HOME: join(home, 'data'), PEGAS_API_TOKEN: '{{SECRET_evo03_local}}', PEGAS_V3_PI_RPC: '1' });
     const tx = new TransactionManager(config.dbPath);
     const tasks = new TaskRepository(tx, new PrivacyMasker());
     const projects = new ProjectRepository(tx);
@@ -112,6 +113,44 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
     } finally {
       tx.close();
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a configured protected Git source before creating a candidate worktree', async () => {
+    const area = mkdtempSync(join(tmpdir(), 'pegas-v3-protected-project-'));
+    const config = loadConfig({ PEGAS_HOME: join(area, 'custom-data'), PEGAS_V3_PI_RPC: '1', PEGAS_API_TOKEN: 'fixture' });
+    const tx = new TransactionManager(config.dbPath);
+    try {
+      const tasks = new TaskRepository(tx, new PrivacyMasker());
+      const worktrees = new WorktreeManager(config.worktreesDir);
+      const create = vi.spyOn(worktrees, 'create');
+      const protectedRepo = join(area, '.ssh', 'fixture');
+      const dataRepo = join(config.homeDir, 'fixture');
+      for (const repo of [protectedRepo, dataRepo]) {
+        mkdirSync(repo, { recursive: true });
+        execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+        writeFileSync(join(repo, 'sample.txt'), 'synthetic source');
+        execFileSync('git', ['-C', repo, 'add', 'sample.txt']);
+        execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Initial']);
+      }
+      const link = join(area, 'apparently-normal');
+      symlinkSync(protectedRepo, link);
+      const linked = join(area, 'linked-project');
+      execFileSync('git', ['-C', protectedRepo, 'worktree', 'add', '-qb', 'linked', linked]);
+      for (const [index, repoPath] of [protectedRepo, dataRepo, link, linked].entries()) {
+        const id = `protected-${index}`;
+        const runId = `run-${id}`;
+        const task = { ...makeTask(id, runId), workspaceMode: { kind: 'git_worktree' as const, repoPath, baseBranch: 'main' } };
+        tasks.insertTask(task);
+        await expect(prepareRunWorkspace({
+          task, runId, homeDir: config.homeDir, candidateRoot: config.worktreesDir,
+          tasks, projects: new ProjectRepository(tx), ops: new OpsRepository(tx), worktrees,
+        })).rejects.toThrow('受保护');
+      }
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      tx.close();
+      rmSync(area, { recursive: true, force: true });
     }
   });
 

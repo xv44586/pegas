@@ -10,6 +10,9 @@ export function protectedName(name: string): boolean {
 }
 
 export function protectedWorkspacePath(segments: string[]): boolean {
-  return segments.some((segment, index) => protectedName(segment)
-    || (segment.toLowerCase() === 'gcloud' && segments[index - 1]?.toLowerCase() === '.config'));
+  return segments.some((segment, index) => {
+    const name = segment.toLowerCase();
+    const parent = segments[index - 1]?.toLowerCase();
+    return protectedName(name) || (name === 'gcloud' && parent === '.config') || (name === 'keychains' && parent === 'library');
+  });
 }

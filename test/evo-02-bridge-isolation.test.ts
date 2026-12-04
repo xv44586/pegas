@@ -233,6 +233,11 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     writeFileSync(join(root, '.env'), 'private fixture\n');
     mkdirSync(join(root, '.aws'));
     writeFileSync(join(root, '.aws', 'credentials'), 'private fixture\n');
+    const keychains = join(root, 'Library', 'Keychains');
+    mkdirSync(keychains, { recursive: true });
+    writeFileSync(join(keychains, 'fixture.keychain-db'), 'private fixture\n');
+    writeFileSync(join(root, 'manual.md'), 'Owner instructions\n');
+    symlinkSync(join(keychains, 'fixture.keychain-db'), join(root, 'credential-link.txt'));
     writeFileSync(join(dir, 'outside.txt'), 'outside fixture\n');
     symlinkSync(join(dir, 'outside.txt'), join(root, 'link.txt'));
     linkSync(join(dir, 'outside.txt'), join(root, 'hardlink.txt'));
@@ -253,6 +258,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
         requireLiveRun: true,
         workspaceTools: {
           authorize: () => ({ root: realpathSync(root), canEdit: canEdit && remainingAuthorizationChecks-- > 0 }),
+          authorizeExternal: (alias) => realpathSync(alias === 'library' ? join(root, 'Library') : keychains),
           reserve: () => { reserved += 1; },
         },
       });
@@ -285,6 +291,23 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       expect((await invoke('read-foreign', 'read_file', { path: 'sample.txt', cwd: dir })).status).toBe(400);
       const legacy = await unixRequest(join(dir, 'bridge.sock'), 'POST', '/bridge/schedule-followup', secret, {});
       expect(legacy.status).toBe(403);
+      const library = await invoke('list-library', 'list_dir', { path: '.', root: 'library' });
+      expect(library.json).toMatchObject({ ok: true, data: { entries: [] } });
+      for (const args of [
+        { path: 'Library/Keychains/fixture.keychain-db' },
+        { path: 'Keychains/fixture.keychain-db', root: 'library' },
+        { path: 'fixture.keychain-db', root: 'keychains' },
+        { path: 'credential-link.txt' },
+      ]) {
+        expect((await invoke(`private-${reserved + 1}`, 'read_file', args)).json).toMatchObject({ ok: false, error: 'workspace_path_denied' });
+      }
+      expect((await invoke('list-keychains', 'list_dir', { path: '.', root: 'keychains' })).json)
+        .toMatchObject({ ok: false, error: 'workspace_path_denied' });
+      const manual = await invoke('read-manual', 'read_file', { path: 'manual.md' });
+      const manualVersion = (manual.json.data as { version: string }).version;
+      const editManual = await invoke('edit-manual', 'edit_file', { path: 'manual.md', version: manualVersion, oldText: 'Owner', newText: 'Worker' });
+      expect(editManual.json).toMatchObject({ ok: false, error: 'workspace_path_denied' });
+      expect(readFileSync(join(root, 'manual.md'), 'utf8')).toBe('Owner instructions\n');
       const reads = await invoke('read-current', 'read_file', { path: 'sample.txt' });
       const currentVersion = (reads.json.data as { version: string }).version;
       remainingAuthorizationChecks = 1;

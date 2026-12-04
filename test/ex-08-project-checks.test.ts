@@ -55,13 +55,16 @@ describe('EX-08 isolated project checks', () => {
       execFileSync('git', ['-C', source, 'init', '-q']);
       await writeFile(join(source, 'edited.txt'), 'first version');
       await writeFile(join(source, '.env'), 'simulated credential');
+      const keychains = join(source, 'Library', 'Keychains');
+      await mkdir(keychains, { recursive: true });
+      await writeFile(join(keychains, 'fixture.keychain-db'), 'simulated credential');
       await writeFile(join(source, '.gitignore'), 'ignored.txt\n');
       await writeFile(join(area, 'outside.txt'), 'outside fixture');
       await writeFile(join(source, 'ignored.txt'), 'ignored fixture');
       await writeFile(join(source, 'untracked.txt'), 'untracked source');
       await symlink(join(area, 'outside.txt'), join(source, 'link.txt'));
       await link(join(area, 'outside.txt'), join(source, 'hardlink.txt'));
-      execFileSync('git', ['-C', source, 'add', 'edited.txt', '.env', '.gitignore', 'link.txt', 'hardlink.txt']);
+      execFileSync('git', ['-C', source, 'add', 'edited.txt', '.env', 'Library/Keychains/fixture.keychain-db', '.gitignore', 'link.txt', 'hardlink.txt']);
       const digest = await snapshotProjectSource(source, stage);
       expect(await readdir(stage)).toEqual(['.gitignore', 'edited.txt', 'untracked.txt']);
       expect(await readFile(join(stage, 'edited.txt'), 'utf8')).toBe('first version');

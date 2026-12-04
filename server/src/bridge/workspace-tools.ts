@@ -84,8 +84,7 @@ function deniedPath(): HttpError {
 }
 
 function workspacePath(root: string, relative: string, directory = false, external = false): string {
-  if (relative === '.' && directory) return root;
-  const segments = relative.split('/');
+  const segments = relative === '.' && directory ? [] : relative.split('/');
   if (protectedWorkspacePath(external ? [...root.split(sep), ...segments] : segments) || segments.some((segment) => !segment || segment === '.' || segment === '..'
     || /[\x00-\x1f\x7f:\\]/.test(segment) || /[. ]$/.test(segment))) throw deniedPath();
   let current = root;

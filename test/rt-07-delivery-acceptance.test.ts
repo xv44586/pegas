@@ -36,7 +36,7 @@ async function withServer(run: (fixture: {
   detail: () => Promise<unknown>;
 }) => Promise<void>, holdSteer?: RunManager['steer']) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-delivery-review-'));
-  const config = loadConfig({ PEGAS_HOME: home, PEGAS_V3_PI_RPC: '1', PEGAS_API_TOKEN: 'local-delivery-fixture' });
+  const config = loadConfig({ PEGAS_HOME: join(home, 'data'), PEGAS_V3_PI_RPC: '1', PEGAS_API_TOKEN: 'local-delivery-fixture' });
   const tx = new TransactionManager(config.dbPath);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
   const ops = new OpsRepository(tx);
@@ -96,7 +96,7 @@ describe('RT-07 candidate delivery acceptance', () => {
         const run = tasks.getRun(runId)!;
         expect(tasks.claimQueuedRun(id, runId)).toBe(true);
         return (await prepareRunWorkspace({
-          task: tasks.getTask(id)!, runId, projects, tasks, ops, homeDir: home, candidateRoot: worktreesDir, worktrees,
+          task: tasks.getTask(id)!, runId, projects, tasks, ops, homeDir: join(home, 'data'), candidateRoot: worktreesDir, worktrees,
           runOpts: { triggerKind: run.triggerKind, parentRunId: run.parentRunId },
         }))!;
       };
