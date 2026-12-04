@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
+import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
@@ -21,9 +22,6 @@ function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload,
     || (prevNewest.createdAt === resOldestAt && (!resOldestId || prevNewest.id >= resOldestId))
     || res.events.some((ev) => prev.events.some((p) => p.id === ev.id));
   if (!overlaps) return res;
-  const byId = new Map(prev.events.map((e) => [e.id, e]));
-  for (const ev of res.events) byId.set(ev.id, ev);
-  const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const keepOlderCursor = Boolean(
     prev.oldestEventAt && res.oldestEventAt
     && (prev.oldestEventAt < res.oldestEventAt
@@ -31,10 +29,26 @@ function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload,
   );
   return {
     ...res,
-    events: merged,
+    events: mergeTimelineEvents(prev.events, res.events),
     hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
     oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
     oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
+  };
+}
+
+export function mergeOlderTaskEvents(
+  detail: TaskDetailPayload | null,
+  cursor: { taskId: string; at: string; id: string },
+  page: Awaited<ReturnType<typeof pegasApi.listTaskEvents>>,
+): TaskDetailPayload | null {
+  if (detail?.task.id !== cursor.taskId
+    || detail.oldestEventAt !== cursor.at || detail.oldestEventId !== cursor.id) return detail;
+  return {
+    ...detail,
+    events: mergeTimelineEvents(detail.events, page.events),
+    hasMoreEvents: page.hasMore,
+    oldestEventAt: page.oldestAt,
+    oldestEventId: page.oldestId,
   };
 }
 
@@ -113,18 +127,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
 
   const handleLoadOlderEvents = async () => {
     if (loadingOlder || !activeDetail?.hasMoreEvents || !activeDetail.oldestEventAt || !activeDetail.oldestEventId) return;
+    const cursor = { taskId: task.id, at: activeDetail.oldestEventAt, id: activeDetail.oldestEventId };
     setLoadingOlder(true);
     try {
-      const page = await pegasApi.listTaskEvents(task.id, {
-        limit: 100, before: activeDetail.oldestEventAt, beforeId: activeDetail.oldestEventId,
-      });
-      setDetail((prev) => {
-        if (!prev || prev.task.id !== task.id) return prev;
-        const byId = new Map(prev.events.map((e) => [e.id, e]));
-        for (const ev of page.events) byId.set(ev.id, ev);
-        const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-        return { ...prev, events: merged, hasMoreEvents: page.hasMore, oldestEventAt: page.oldestAt, oldestEventId: page.oldestId };
-      });
+      const page = await pegasApi.listTaskEvents(cursor.taskId, { limit: 100, before: cursor.at, beforeId: cursor.id });
+      setDetail((prev) => mergeOlderTaskEvents(prev, cursor, page));
     } finally {
       setLoadingOlder(false);
     }

@@ -4,11 +4,12 @@ import { ApiError, pegasApi } from '../api/client.js';
 
 const ARCHIVE_STORAGE_KEY = 'pegas:archived-tasks:v1';
 const PENDING_MIGRATE_KEY = 'pegas:archived-tasks:pending-migrate:v1';
+const V27_MIGRATED_KEY = 'pegas:archived-tasks:migrated-v27';
 const SEEDED_MIGRATE_KEY = 'pegas:archived-tasks:seeded-migrate:v1';
 
-function readIdSet(key: string): Set<string> {
+function readIdSet(key: string, storage?: Pick<Storage, 'getItem'>): Set<string> {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = (storage ?? localStorage).getItem(key);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
   } catch {
@@ -16,24 +17,28 @@ function readIdSet(key: string): Set<string> {
   }
 }
 
-function writeIdSet(key: string, set: Set<string>): void {
+function writeIdSet(key: string, set: Set<string>, storage?: Pick<Storage, 'setItem'>): void {
   try {
-    localStorage.setItem(key, JSON.stringify(Array.from(set)));
+    (storage ?? localStorage).setItem(key, JSON.stringify(Array.from(set)));
   } catch { /* Ignore storage quota failures. */ }
 }
 
-function seedPendingMigrationIfNeeded(): Set<string> {
+export function seedPendingMigrationIfNeeded(storage?: Pick<Storage, 'getItem' | 'setItem'>): Set<string> {
   try {
-    if (localStorage.getItem(SEEDED_MIGRATE_KEY) !== '1') {
-      const legacy = readIdSet(ARCHIVE_STORAGE_KEY);
-      const pending = readIdSet(PENDING_MIGRATE_KEY);
-      for (const id of legacy) pending.add(id);
-      writeIdSet(PENDING_MIGRATE_KEY, pending);
-      localStorage.setItem(SEEDED_MIGRATE_KEY, '1');
+    const store = storage ?? localStorage;
+    if (store.getItem(V27_MIGRATED_KEY) === '1') {
+      writeIdSet(PENDING_MIGRATE_KEY, new Set(), store);
+      return new Set();
+    }
+    if (store.getItem(SEEDED_MIGRATE_KEY) !== '1') {
+      const pending = readIdSet(PENDING_MIGRATE_KEY, store);
+      for (const id of readIdSet(ARCHIVE_STORAGE_KEY, store)) pending.add(id);
+      writeIdSet(PENDING_MIGRATE_KEY, pending, store);
+      store.setItem(SEEDED_MIGRATE_KEY, '1');
       return pending;
     }
   } catch { /* ignore */ }
-  return readIdSet(PENDING_MIGRATE_KEY);
+  return readIdSet(PENDING_MIGRATE_KEY, storage);
 }
 
 function isNotFoundError(err: unknown): boolean {
@@ -117,7 +122,8 @@ export function useArchivedTasks(
 
     for (const id of toPush) {
       inFlightMigrateRef.current.add(id);
-      void pegasApi.setTaskArchived(id, true)
+      const opVersion = opVersionRef.current.get(id);
+      void pegasApi.setTaskArchived(id, true, true)
         .then((res) => {
           setPendingMigrateIds((prev) => {
             if (!prev.has(id)) return prev;
@@ -126,6 +132,7 @@ export function useArchivedTasks(
             writeIdSet(PENDING_MIGRATE_KEY, next);
             return next;
           });
+          if (opVersionRef.current.get(id) !== opVersion) return;
           if (patchTask && res?.task) patchTask(res.task);
           else onRefresh?.();
         })
