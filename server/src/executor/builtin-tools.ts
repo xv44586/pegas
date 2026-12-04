@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { MemoryCategorySchema, parseMemoryUntil } from '@pegas/contracts';
 import { assertSafeProviderUrl } from '../domain/llm-client.js';
+import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import { nextCronRun, normalizeScheduleInstant } from '../scheduler/schedule-time.js';
@@ -135,6 +136,10 @@ export async function executeBuiltinTool(
     if (toolName === 'memory_save' && ctx.memories) {
       const content = String(args.content ?? '').trim();
       if (!content) return { ok: false, exitCode: 1, output: 'content is required' };
+      const scan = new PrivacyMasker().scanCandidateMemory(content);
+      if (!scan.ok) {
+        return { ok: false, exitCode: 1, output: scan.reason ?? 'Blocked by privacy guard' };
+      }
       let expiresAt: string | null = null;
       const rawExpiry = args.until !== undefined ? args.until : args.expiresAt;
       if (rawExpiry !== undefined && rawExpiry !== null) {

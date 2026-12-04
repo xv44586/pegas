@@ -11,6 +11,7 @@ import {
   type AffectedMemoryScope,
   type MemoryRepository,
 } from '../storage/repositories/memory-repo.js';
+import { HttpError } from './errors.js';
 import type { PrivacyMasker } from './privacy-masker.js';
 
 export interface SweepExpiredResult {
@@ -162,6 +163,15 @@ export class MemoryService {
     item: MemoryItemInput & { until?: string },
     nowIso?: string,
   ): { ok: true; item: MemoryItem } | { ok: false; error: string } {
+    const scan = this.masker.scanCandidateMemory(item.content);
+    if (!scan.ok) {
+      throw new HttpError(
+        400,
+        'privacy_blocked',
+        scan.reason ?? 'Blocked memory content containing raw secret or prompt injection.',
+      );
+    }
+
     const expiry = resolveOptionalExpiry({ until: item.until, expiresAt: item.expiresAt });
     if (!expiry.ok) return { ok: false, error: expiry.error };
 
