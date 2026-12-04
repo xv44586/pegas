@@ -188,6 +188,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **3.1 跨进程边界协议**
 
+Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 SQLite 中仍持有事项的运行轮次。切换轮次时保留未消费的纠偏。Worker 的退回请求可以在自己的项目内继续流转，跨项目或全局操作交回主对话等待用户确认。
+
 1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：服务启动时先绑定该 Unix socket，作为同一数据目录的单实例占用标记；只有成功取得 socket 的实例可以扫描/清理僵尸 Run 并启动调度器。若已有监听者，启动立即失败且不触碰任务状态；崩溃后遗留的无监听 socket 可清理后重试。Bridge 同时提供：
    * `memory_search(query, projectId?)` / `memory_read(memoryIds)` / `session_search(query)` / `searchTasks(query)`：均前置过滤 `status='active'` 与 Scope，单次 Run 硬限最多 6 次召回、单次 ≤ 1,000 tokens，所有异构 Worker 与 Team 成员共享只读通道，绝不并发直写 SQLite。  
    * `POST /bridge/request-approval`：提交审批并触发强制 `park_for_approval`（落盘断点、写 Outbox 审批卡、释放 Worker 槽位）。  
@@ -288,6 +290,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 # **7\. Always-On 运行时闭环、安全风控与自迭代升级**
 
 ## **7.1 Always-On 事件驱动闭环（Inbox → Router/Worker → Outbox）**
+
+常驻入箱逐条确认。异步消息在同一事务保存事项、待运行记录和来源时间线，重启会恢复尚未领取 Worker 槽位的记录。同步路由的入箱回执直接记为已处理。Telegram 确认送达后标记发件成功，失败按退避重试，超过上限进入死信。正在投递的旧结果不得覆盖用户取消状态。迁移 012 增加跟进索引和按实际到期时间检索的调度索引，已有计划保留原始时间文本以维持发生键。
 
 1. **统一入站与防抖合批（`InboxWorker`）**：所有 Web 消息、Telegram 消息、审批回复、定时器触发与未来 Webhook 均先快速 ACK 写入 `event_inbox`。单一活跃 `InboxWorker` 按 `batch_key` 与 `available_at` 将短窗口（如 Telegram 1.5s）内连发的多条消息合批送入一次路由推理，彻底避免重复路由与重复建 Task；崩溃重启后超期租约自动回收重试。  
 2. **Scheduler 单事务原子推进与试跑模式**。Scheduler 启动即扫描，此后定时检查到期计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未物化的事件在消费时再次检查 `auto`，`observe` 只记审计，`off` 跳过。
