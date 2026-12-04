@@ -1,5 +1,8 @@
 # Pegas v2：Router、Memory、异构 Worker / MCP Hub 与 LLM 周边详细架构设计
 
+> 本文保留 Router 与 Memory 的设计演进。2.8.0 使用现有 Router 与 SQLite 契约，模型提议经候选服务入库，确认时重新检查内容与索引词。当前边界与缺口见[总体架构](architecture.md)与 [Feature Map](feature-map.md)。
+
+
 > 适用范围：直接对接 `pegas_v2_architecture.md`（Baseline Spec）  
 > 核心约束遵守：单进程模块化、11 张核心表不膨胀、**不做向量数据库**、**不做后台静默记忆蒸馏**、单文件 ≤ 500 行、前后端共享 `packages/contracts` Zod 契约、核心层零执行器（`dsh`/`pi`/`claude`/`codex`）泄漏。  
 > 吸收参考：结合 [DeepSeek Super-agent](https://cellcog.ai/blog/deepseek-super-agent/)、[Claude Code Agent Teams](https://code.claude.com/docs/en/agent-teams)、Hermes Agent、[@meow2149 Harness Memory Subsystem](https://x.com/meow2149/status/2126748351265968611) 以及 [yetone/magpie](https://github.com/yetone/magpie)（MCP Router、网关路由、Context 透视、Token 记账与出站脱敏）的一线工程与避坑经验。

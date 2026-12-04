@@ -1,5 +1,8 @@
 # **Pegas v2 借鉴「书桌」机制设计方案**
 
+> 本文保留书桌的原始设计。2.8.0 的审批快照、当前 Run 与参数锁在同一事务发布，恢复规则以[总体架构](architecture.md)和 [AO-09 验收](tasks/ao-09-v280-approval-lock.md)为准。
+
+
 关联调研：[openhanako「书桌」机制深度调研](https://docs.google.com/document/d/1flY1LMhHpMJztLV11XQywyGdurMMDsoyovcaIyL4ggo/edit)（基于 [liliMozi/openhanako](https://github.com/liliMozi/openhanako/tree/9a6cabf) 提交 9a6cabf）目标架构：pegas-v2（TypeScript \+ Zod \+ SQLite WAL 单一事实源 \+ Role Profile / Ephemeral Worker Run 解耦 \+ Local MCP Gateway 7 固定工具 \+ ApprovalGate）
 
 # **1\. 值得借鉴的核心设计 vs. 必须做的减法**

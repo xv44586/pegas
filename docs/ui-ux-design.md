@@ -1,5 +1,8 @@
 # Pegas 产品交互与 UI/UX 架构规范（Task-First 心流版）
 
+> 本文保留 V4 Task-First 设计与视觉交互参考。2.8.0 的页面职责、状态和跟进路径见 [V5 统一对话与单事聚焦](ui-ux-v5-unified-thread-architecture.md)。
+
+
 > 状态：Approved Design Spec（2026-11-30 定稿，取代旧版 v2.3 讨论稿）  
 > 对齐主架构：`docs/architecture.md`（v2.5）与 `packages/contracts/src/domain.ts`  
 > 可交互视觉与动效基准原型：`docs/assets/ui-ux-v4-prototype.html`（100% Pegas 原创实现，可直接用静态 HTTP 或浏览器打开体验全部交互细节）  

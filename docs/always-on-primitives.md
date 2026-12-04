@@ -1,5 +1,8 @@
 # **Pegas v2.3 Always-On 原语架构增补设计**
 
+> 本文保留 Always-On 原语的历史设计，包括计划中的凭证代理与通道治理。2.8.0 的真实运行边界见[总体架构](architecture.md)与[对应 Feature Map](feature-map.md)。当前迁移以 [003 及后续增量](../server/src/storage/migrations/)为准。
+
+
 **适用基线**：直接对接 [PEGAS-V2-ARCHITECTURE (v2.2 2026-11-29).md](https://docs.google.com/document/d/1_cZ9qkbkYmPnTWjUHIn2qxxYsCAwkgF5OwEca9RXkxY/edit?usp=drivesdk&ouid=100949043288403327152)  
 **设计参考**：对照 Anthropic 官方指南 [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents)（William Hu，2026 年 11 月 13 日）的 5 大常驻原语  
 工程红线：单进程、单用户、SQLite WAL 单一事实源、无向量库、无后台静默蒸馏、单文件 ≤ 500 行、前后端共享 packages/contracts Zod 契约、核心层零具体执行器泄漏。

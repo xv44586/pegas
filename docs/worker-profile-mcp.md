@@ -1,5 +1,8 @@
 # Pegas v2：Worker 身份边界、Lead 编排与 MCP Hub 懒加载规范（v2.4 对齐版）
 
+> 本文保留 v2.4 的 Profile 与 MCP 设计。当前实现边界和外部 MCP 客户端缺口见[总体架构](architecture.md)与[工程待办](engineering-todo.md)。
+
+
 > 适用基线：直接对接 [PEGAS-V2-ARCHITECTURE (v2.4 2026-11-29).md](https://docs.google.com/document/d/1s7kqzNz6x01YlJd_A5nIrxK7u0sHXjsfic0-l7nUZpQ/edit?usp=drivesdk&ouid=100949043288403327152) 工程红线：单进程、单用户、SQLite WAL 单一事实源（14 张核心表 \+ 3 张 FTS5 虚表，不新增表）、单文件 ≤ 500 行、前后端共享 `packages/contracts` Zod 契约、核心层零具体执行器泄漏、`Never Block on the Human`（强制 Park-and-Resume）。
 
 ---

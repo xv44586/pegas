@@ -1,4 +1,19 @@
-# **桌面客户端架构选型调研与 pegas-v2 落地指南**
+# Pegas 桌面客户端运行指南与选型记录
+
+## 2.8.0 运行指南
+
+桌面外壳复用 Pegas Web 界面。默认由 Electron 拉起打包的 Node 后端子进程，通过回环地址访问 HTTP 和 SSE。后端持有 SQLite，关闭窗口可保留托盘和后台运行。空闲约 60 秒后可销毁窗口，唤起时重新创建。
+
+- **本机开发**。先准备 Electron 运行时和服务编译产物。使用 `pnpm build`，再用 `pnpm dev:desktop` 启动。若使用正在运行的 Vite 开发页面，从启动 Electron 的环境设置 `PEGAS_DESKTOP_DEV_URL`。本机模式应由桌面外壳或外部进程管理器至多有一方启动同一数据目录的服务。
+- **远程连接**。在启动桌面端的环境设置 `PEGAS_REMOTE_URL` 和与服务一致的 `PEGAS_API_TOKEN`。桌面端使用远程 HTTP/SSE 端点，服务继续由部署侧管理。
+- **打包**。使用 `pnpm --filter @pegas/desktop pack` 生成本平台解包应用。macOS 和 Windows 的安装包命令为 `pnpm --filter @pegas/desktop dist:mac` 及 `pnpm --filter @pegas/desktop dist:win`。构建产物位于 `desktop/release/`，包含 Web、后端 bundle 和 SQLite 迁移。
+- **数据与调试**。安装包资源与 `PEGAS_HOME` 数据目录分离。日志位于 `$PEGAS_HOME/logs/desktop.log`。本机后端绑定回环地址，渲染端通过受限 preload 获得连接配置。Windows 使用按数据目录派生的命名管道，macOS 和 Linux 使用 Unix socket。
+- **验证范围**。macOS 未签名包验证了渲染、鉴权 REST/SSE 和重启后状态保留。Windows CI 验证未签名包的后端启动、鉴权与重复启动保护。签名、公证和完整安装体验仍待核验。 [发布说明](release-notes-v2-8-0.md)
+
+## 历史选型记录
+
+以下保留早期选型调研。2.8.0 实际采用 Electron 外壳加独立 Node 后端子进程，Web 实时连接使用 SSE。
+
 
 调研日期：2026 年 11 月 29 日
 
