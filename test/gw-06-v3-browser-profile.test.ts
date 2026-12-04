@@ -1,0 +1,163 @@
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { access, mkdtemp, rm, symlink, unlink } from 'node:fs/promises';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sendBrowserSetup } from '../desktop/src/browser-setup.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { BrowserProfileBusy, browserProfileLeaseKey, PlaywrightProfile } from '../server/src/mcp/playwright-profile.js';
+import { browserGroupExists, PlaywrightRuntime } from '../server/src/mcp/playwright-runtime.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+
+type BrowserContext = Awaited<ReturnType<PlaywrightRuntime['launchProfile']>>['context'];
+
+const directories: string[] = [];
+const databases: TransactionManager[] = [];
+
+async function home() {
+  const dir = await mkdtemp(join(tmpdir(), 'pegas-profile-test-'));
+  directories.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const db of databases.splice(0)) db.close();
+  await Promise.all(directories.splice(0).map(dir => rm(dir, { force: true, recursive: true })));
+});
+
+function database(dir: string) {
+  const db = new TransactionManager(join(dir, 'pegas.sqlite'));
+  databases.push(db);
+  return new OpsRepository(db);
+}
+
+function fakeChromium(runtime: PlaywrightRuntime) {
+  const pids: number[] = [];
+  vi.spyOn(runtime, 'launchProfile').mockImplementation(async directory => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    await once(child, 'spawn');
+    const pid = child.pid;
+    if (!pid) throw new Error('Test browser did not spawn.');
+    pids.push(pid);
+    const exited = once(child, 'exit');
+    const lock = join(directory, 'SingletonLock');
+    await symlink(`${hostname()}-${pid}`, lock);
+    const context = Object.assign(new EventEmitter(), {
+      browser: () => ({
+        newBrowserCDPSession: async () => ({
+          send: async () => ({ processInfo: [{ type: 'browser', id: pid }] }),
+          detach: async () => {},
+        }),
+      }),
+      async close() {
+        child.kill();
+        await exited;
+        await unlink(lock);
+        this.emit('close');
+      },
+    }) as unknown as BrowserContext;
+    return { context, cleanup: async () => {} };
+  });
+  return pids;
+}
+
+describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () => {
+  it('does not start an installation after shutdown cancels a pending executable check', async () => {
+    const dir = await home();
+    const runtime = new PlaywrightRuntime(dir);
+    let missing!: () => void;
+    vi.spyOn(runtime, 'executable').mockImplementation(() => new Promise((_resolve, reject) => {
+      missing = () => reject(new Error('Missing fixture browser'));
+    }));
+    const pending = expect(runtime.install()).rejects.toMatchObject({ name: 'AbortError' });
+    const cancelled = runtime.cancelInstallation();
+    missing();
+    await pending;
+    await cancelled;
+    await expect(access(runtime.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('hands off only after confirmed exit and stops only the Run that owns the profile', async () => {
+    const dir = await home();
+    const runtime = new PlaywrightRuntime(dir);
+    const pids = fakeChromium(runtime);
+    const profile = new PlaywrightProfile(dir, runtime, database(dir));
+    try {
+      await profile.openDesktop();
+      expect(profile.status()).toBe('desktop');
+      const contender = new PlaywrightProfile(dir, runtime, database(dir));
+      expect(contender.status()).toBe('recovery_required');
+      await expect(contender.openDesktop()).rejects.toBeInstanceOf(BrowserProfileBusy);
+      await expect(profile.use('run-1', new AbortController().signal, async () => {})).rejects.toBeInstanceOf(BrowserProfileBusy);
+      expect(pids).toHaveLength(1);
+      await profile.finishDesktop();
+      expect(browserGroupExists(pids[0]!)).toBe(false);
+      expect(profile.status()).toBe('idle');
+
+      let actionStarted!: () => void;
+      const started = new Promise<void>(resolve => { actionStarted = resolve; });
+      const reading = profile.use('run-1', new AbortController().signal, async (_browser, signal) => {
+        actionStarted();
+        await once(signal, 'abort');
+      });
+      await started;
+      expect(profile.ownsRun('run-1')).toBe(true);
+      await expect(profile.openDesktop()).rejects.toBeInstanceOf(BrowserProfileBusy);
+      expect(profile.closeRun('other-run')).toBeUndefined();
+      await profile.closeRun('run-1');
+      await reading;
+      expect(browserGroupExists(pids[1]!)).toBe(false);
+      expect(profile.status()).toBe('idle');
+    } finally {
+      await profile.close();
+    }
+  });
+
+  it('recovers a verified old process group after restart and keeps an unknown startup locked', async () => {
+    const dir = await home();
+    const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
+    const [code] = await once(child, 'exit');
+    expect(code).toBe(0);
+    const ops = database(dir);
+    const profile = new PlaywrightProfile(dir, new PlaywrightRuntime(dir), ops);
+    ops.setKv(browserProfileLeaseKey, { token: 'unconfirmed', serverPid: child.pid });
+    expect(profile.status()).toBe('recovery_required');
+    await profile.finishDesktop();
+    expect(ops.getKv(browserProfileLeaseKey)).toBeNull();
+    ops.setKv(browserProfileLeaseKey, { token: 'confirmed', serverPid: child.pid, browserPid: child.pid });
+    expect(profile.status()).toBe('idle');
+    const runtime = new PlaywrightRuntime(dir);
+    fakeChromium(runtime);
+    const contenderA = new PlaywrightProfile(dir, runtime, database(dir));
+    const contenderB = new PlaywrightProfile(dir, runtime, database(dir));
+    try {
+      await Promise.all([
+        expect(contenderA.openDesktop()).resolves.toBeUndefined(),
+        expect(contenderB.openDesktop()).rejects.toBeInstanceOf(BrowserProfileBusy),
+      ]);
+      expect(contenderA.status()).toBe('desktop');
+    } finally {
+      await contenderA.close();
+      await contenderB.close();
+    }
+  });
+
+  it('accepts only the desktop capability on the private socket', async () => {
+    const dir = await home();
+    const command = vi.fn().mockResolvedValue(undefined);
+    const bridge = new LocalBridgeServer(join(dir, 'run-bridge.sock'), dir);
+    bridge.setBrowserSetup('fixture-desktop-capability', command);
+    try {
+      await bridge.start();
+      await expect(sendBrowserSetup(dir, 'fixture-run-capability', 'open')).rejects.toThrow('local desktop capability');
+      expect(command).not.toHaveBeenCalled();
+      await sendBrowserSetup(dir, 'fixture-desktop-capability', 'open');
+      await sendBrowserSetup(dir, 'fixture-desktop-capability', 'finish');
+      expect(command.mock.calls).toEqual([['open'], ['finish']]);
+    } finally {
+      await bridge.close();
+    }
+  });
+});

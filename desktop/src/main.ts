@@ -4,9 +4,10 @@ import { existsSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
+import { sendBrowserSetup } from './browser-setup.js';
 import { requirePackagedPi } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
@@ -114,6 +115,7 @@ interface ElectronMenuTemplateItem {
   label?: string;
   type?: string;
   click?: () => void;
+  submenu?: ElectronMenuTemplateItem[];
 }
 
 interface ElectronMenuInstance {
@@ -204,7 +206,8 @@ const {
 } = electron;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const HOME_DIR = process.env.PEGAS_HOME ?? join(homedir(), '.pegas');
+const requestedHome = process.env.PEGAS_HOME?.trim() || join(homedir(), '.pegas');
+const HOME_DIR = resolve(requestedHome.startsWith('~/') ? join(homedir(), requestedHome.slice(2)) : requestedHome);
 const IDLE_DESTROY_MS = 60_000;
 const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-read', 'clipboard-sanitized-write']);
 
@@ -247,6 +250,8 @@ function bootstrap(): void {
   const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
+  const browserSetupKey = endpoint.mode === 'local' && process.env.PEGAS_V3_PI_RPC === '1'
+    && (process.platform === 'darwin' || process.platform === 'linux') ? randomBytes(32).toString('hex') : undefined;
   const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local' ? createSetupDoctor() : undefined;
   const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
   const resourcesPath = (process as ElectronProcess).resourcesPath;
@@ -274,6 +279,7 @@ function bootstrap(): void {
       return;
     }
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
+    env.PEGAS_DESKTOP_BROWSER_SETUP = browserSetupKey;
     delete env.PEGAS_V3_PI_ENTRY;
     if (app.isPackaged && process.platform === 'darwin' && env.PEGAS_V3_PI_RPC === '1') {
       try {
@@ -399,6 +405,19 @@ function bootstrap(): void {
   }
 
   function setupMenuAndTray(): void {
+    const browserMenu: ElectronMenuTemplateItem[] = [];
+    if (browserSetupKey) {
+      const perform = (action: 'open' | 'finish') => {
+        tray?.setToolTip(action === 'open' ? 'Pegas 正在准备登录浏览器' : 'Pegas 正在关闭登录浏览器');
+        void sendBrowserSetup(HOME_DIR, browserSetupKey, action).catch((error: unknown) => {
+          if (!isQuitting) dialog.showErrorBox('Pegas 浏览器', error instanceof Error ? error.message : '浏览器暂时不可用。');
+        }).finally(() => tray?.setToolTip('Pegas — Personal AI Agent'));
+      };
+      browserMenu.push({ label: '浏览器', submenu: [
+        { label: '打开登录窗口', click: () => perform('open') },
+        { label: '完成登录并关闭', click: () => perform('finish') },
+      ] });
+    }
     // P0: macOS default Edit menu so Cmd+C / Cmd+V / Cmd+A work natively
     if (process.platform === 'darwin') {
       Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -406,6 +425,7 @@ function bootstrap(): void {
         { role: 'editMenu' },
         { role: 'viewMenu' },
         { role: 'windowMenu' },
+        ...browserMenu,
       ]));
     }
     const icon = nativeImage.createEmpty();
@@ -414,6 +434,7 @@ function bootstrap(): void {
     tray.setToolTip('Pegas — Personal AI Agent');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 Pegas', click: () => showOrCreateWindow() },
+      ...browserMenu,
       { type: 'separator' },
       { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
     ]));

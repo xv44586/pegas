@@ -37,6 +37,8 @@ import { WorktreeManager } from './executor/worktree-manager.js';
 import { loadExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ExternalMcpManager } from './mcp/external-mcp-manager.js';
 import { PlaywrightRuntime } from './mcp/playwright-runtime.js';
+import { BrowserProfileBusy, PlaywrightProfile } from './mcp/playwright-profile.js';
+import { HttpError } from './domain/errors.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
@@ -72,14 +74,16 @@ function getReleaseState(homeDir: string): { releaseId: string | null; staged: b
     const pending = `${stage}.${randomUUID()}`;
     writeFileSync(pending, JSON.stringify({ id: releaseId, pid: process.pid }), { flag: 'wx', mode: 0o600 });
     renameSync(pending, stage);
-    return {
+    const release = {
       releaseId, staged: true,
       activate: () => {
         const claim = JSON.parse(readFileSync(stage, 'utf-8')) as { id?: string; pid?: number };
         if (claim.id !== releaseId || claim.pid !== process.pid) throw new Error('Stage no longer belongs to this instance.');
         unlinkSync(stage);
+        release.staged = false;
       },
     };
+    return release;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     return { releaseId, staged: false };
@@ -88,23 +92,25 @@ function getReleaseState(homeDir: string): { releaseId: string | null; staged: b
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const browserSetupKey = process.env.PEGAS_DESKTOP_BROWSER_SETUP;
+  delete process.env.PEGAS_DESKTOP_BROWSER_SETUP;
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir);
   await bridge.start();
   let db: TransactionManager | undefined;
   try {
     const release = getReleaseState(config.homeDir);
     db = new TransactionManager(config.dbPath);
-    await startService(config, db, bridge, release);
+    await startService(config, db, bridge, release, browserSetupKey);
   } catch (err) {
-    db?.close();
     await bridge.close();
+    db?.close();
     throw err;
   }
 }
 
 async function startService(
   config: ReturnType<typeof loadConfig>, tx: TransactionManager, bridge: LocalBridgeServer,
-  release: ReturnType<typeof getReleaseState>,
+  release: ReturnType<typeof getReleaseState>, browserSetupKey?: string,
 ): Promise<void> {
   const masker = new PrivacyMasker();
   const projects = new ProjectRepository(tx);
@@ -130,7 +136,42 @@ async function startService(
   bridge.setRepositories(memories, tasks);
   if (config.piRpcBinary) {
     const registry = loadExternalMcpRegistry(config.homeDir);
-    if (registry.servers.size) bridge.setExternalMcp(new ExternalMcpManager(new PlaywrightRuntime(config.homeDir)), registry);
+    const runtime = new PlaywrightRuntime(config.homeDir);
+    const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
+    if (registry.servers.size || browserSetupKey) bridge.setExternalMcp(new ExternalMcpManager(runtime, profile), registry);
+    if (browserSetupKey && profile.supported) {
+      let opening: AbortController | undefined;
+      bridge.setBrowserSetup(browserSetupKey, async action => {
+        if (release.staged) throw new HttpError(409, 'staged_browser_setup', '启用候选版本后再打开登录窗口。');
+        if (action === 'open' && opening?.signal.aborted) {
+          throw new HttpError(409, 'browser_install_stopping', '浏览器安装正在停止，请稍后再打开登录窗口。');
+        }
+        try {
+          if (action === 'finish') {
+            opening?.abort();
+            await profile.finishDesktop();
+          } else if (!opening) {
+            const operation = new AbortController();
+            opening = operation;
+            try {
+              await runtime.install(operation.signal);
+              if (!operation.signal.aborted) await profile.openDesktop();
+            } catch (error) {
+              if (!operation.signal.aborted) throw error;
+            } finally {
+              if (opening === operation) opening = undefined;
+            }
+          }
+        } catch (error) {
+          if (error instanceof BrowserProfileBusy) {
+            const message = profile.status() === 'recovery_required' ? '尚未确认上一个 Pegas 浏览器已退出。请退出该浏览器后重试。'
+              : '登录资料正在被其他事项使用。请等待该事项结束后重试。';
+            throw new HttpError(409, 'browser_profile_busy', message);
+          }
+          throw new HttpError(503, 'browser_setup_unavailable', '暂时无法打开或关闭 Pegas 浏览器。请检查网络或重启应用后重试。');
+        }
+      });
+    }
   }
   bridge.setHandlers({ onSteeringEvidence: (body, scope) => observeSteering({ tasks, ops, sse }, scope, body) });
   if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);
@@ -354,8 +395,8 @@ async function startService(
     server.close();
     await runManager.cancelAllActive(3000);
     await checkRecovery.waitForIdle()?.catch(() => undefined);
-    tx.close();
     await bridge.close();
+    tx.close();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);

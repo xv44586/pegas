@@ -15,6 +15,7 @@ const startTimeoutMs = 3_500;
 export class PlaywrightRuntime {
   readonly directory: string;
   #installing?: Promise<void>;
+  #installerAbort?: AbortController;
 
   constructor(homeDir: string) {
     this.directory = resolve(homeDir, 'runtime', 'playwright');
@@ -31,19 +32,37 @@ export class PlaywrightRuntime {
     return path;
   }
 
-  install() {
-    this.#installing ??= this.#install().finally(() => { this.#installing = undefined; });
+  install(signal?: AbortSignal) {
+    if (!this.#installing) {
+      this.#installerAbort = new AbortController();
+      const controller = this.#installerAbort;
+      const active = AbortSignal.any([controller.signal, AbortSignal.timeout(175_000), ...(signal ? [signal] : [])]);
+      this.#installing = this.#install(active).finally(() => {
+        this.#installerAbort = undefined;
+        this.#installing = undefined;
+      });
+    }
     return this.#installing;
   }
 
-  async #install() {
+  cancelInstallation() {
+    this.#installerAbort?.abort();
+    return this.#installing?.catch(() => {
+      // The installation caller reports errors. Shutdown only needs the installer to exit.
+    });
+  }
+
+  async #install(signal: AbortSignal) {
+    signal.throwIfAborted();
     try {
       await this.executable();
       return;
     } catch {
       // The CLI installs the missing or inaccessible pinned executable.
     }
+    signal.throwIfAborted();
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    signal.throwIfAborted();
     const cli = join(dirname(require.resolve('@playwright/mcp/package.json')), 'cli.js');
     const env = {
       PATH: process.platform === 'win32' ? process.env.SystemRoot : '/usr/bin:/bin',
@@ -54,48 +73,111 @@ export class PlaywrightRuntime {
       ELECTRON_RUN_AS_NODE: process.versions.electron ? '1' : undefined,
     };
     const child = spawn(process.execPath, [cli, 'install-browser', 'chromium', '--no-shell'], {
-      env, cwd: this.directory, stdio: 'ignore',
+      env, cwd: this.directory, stdio: 'ignore', signal,
     });
-    await new Promise<void>((resolve, reject) => {
-      child.on('error', reject);
-      child.once('exit', code => {
-        if (code === 0) resolve();
-        else reject(new Error('Pegas could not install its browser runtime.'));
+    let forceTimer: NodeJS.Timeout | undefined;
+    const forceOnAbort = () => {
+      forceTimer = setTimeout(() => child.kill('SIGKILL'), 950).unref();
+    };
+    signal.addEventListener('abort', forceOnAbort, { once: true });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.on('error', error => {
+          if (!child.pid) reject(error);
+        });
+        child.once('exit', code => {
+          if (signal.aborted) reject(signal.reason);
+          else if (code === 0) resolve();
+          else reject(new Error('Pegas could not install its browser runtime.'));
+        });
       });
-    });
+    } finally {
+      clearTimeout(forceTimer);
+      signal.removeEventListener('abort', forceOnAbort);
+    }
     await this.executable();
   }
 
   async launchReadOnly() {
     const { chromium } = await import('playwright');
     const executablePath = await this.executable();
-    const browserHome = await mkdtemp(join(tmpdir(), 'pegas-chromium-'));
-    const egress = createServer(socket => socket.destroy()).listen(0, '127.0.0.1');
+    const { options, closeEgress, removeHome } = await browserEnvironment(true);
     try {
-      await once(egress, 'listening');
-      const address = egress.address();
-      if (!address || typeof address === 'string') throw new Error('Missing the browser egress listener.');
-      const browser = await chromium.launchServer({
-        executablePath,
-        headless: true,
-        chromiumSandbox: true,
-        host: '127.0.0.1',
-        timeout: startTimeoutMs,
-        env: {
-          HOME: browserHome, USERPROFILE: browserHome, TMPDIR: browserHome, TEMP: browserHome,
-          PATH: process.platform === 'win32' ? process.env.SystemRoot : '/usr/bin:/bin',
-          SystemRoot: process.env.SystemRoot,
-        },
-        proxy: { server: `http://127.0.0.1:${address.port}`, bypass: '<-loopback>' },
-        // Only Pegas may supply a page response. Disable browser paths that can bypass an HTTP proxy.
-        args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
-      });
-      return { browser, closeEgress: () => egress.close(), removeHome: () => rm(browserHome, { recursive: true, force: true }) };
+      const browser = await chromium.launchServer({ ...options, executablePath, headless: true, host: '127.0.0.1' });
+      return { browser, closeEgress, removeHome };
     } catch (error) {
-      egress.close();
-      await rm(browserHome, { recursive: true, force: true });
+      closeEgress();
+      await removeHome();
       throw error;
     }
+  }
+
+  async launchProfile(directory: string, interactive: boolean) {
+    const { chromium } = await import('playwright');
+    const executablePath = await this.executable();
+    const { options, closeEgress, removeHome } = await browserEnvironment(!interactive, true);
+    const cleanup = async () => {
+      closeEgress();
+      await removeHome();
+    };
+    try {
+      const context = await chromium.launchPersistentContext(directory, {
+        ...options, executablePath, headless: !interactive,
+        // Both owners of the profile use the browser's normal operating-system credential store.
+        ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
+        javaScriptEnabled: interactive, serviceWorkers: interactive ? 'allow' : 'block', acceptDownloads: false,
+        args: [...options.args, '--disable-background-mode', '--disable-sync'],
+      });
+      return { context, cleanup };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }
+}
+
+async function browserEnvironment(offline: boolean, desktopSession = false) {
+  const browserHome = await mkdtemp(join(tmpdir(), 'pegas-chromium-'));
+  const egress = offline ? createServer(socket => socket.destroy()).listen(0, '127.0.0.1') : undefined;
+  const removeHome = () => rm(browserHome, { recursive: true, force: true });
+  const closeEgress = () => egress?.close();
+  try {
+    if (egress) await once(egress, 'listening');
+    const address = egress?.address();
+    const proxy = address && typeof address !== 'string' ? { server: `http://127.0.0.1:${address.port}`, bypass: '<-loopback>' } : undefined;
+    if (offline && !proxy) throw new Error('Missing the browser egress listener.');
+    const options = {
+      chromiumSandbox: true,
+      timeout: startTimeoutMs,
+      env: {
+        HOME: browserHome, USERPROFILE: browserHome, TMPDIR: browserHome, TEMP: browserHome,
+        PATH: process.platform === 'win32' ? process.env.SystemRoot : '/usr/bin:/bin',
+        SystemRoot: process.env.SystemRoot,
+        ...(desktopSession && {
+          DISPLAY: process.env.DISPLAY, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+        }),
+      },
+      proxy,
+      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+    };
+    return { options, closeEgress, removeHome };
+  } catch (error) {
+    closeEgress();
+    await removeHome();
+    throw error;
+  }
+}
+
+export function browserGroupExists(pid: number, signal: 0 | 'SIGKILL' = 0) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return false;
+    if (code === 'EPERM') return true;
+    throw error;
   }
 }
 
@@ -107,16 +189,14 @@ export async function stopPlaywrightBrowser(browser: BrowserServer) {
   if (!closed) await browser.kill();
   if (child.exitCode === null && child.signalCode === null) throw new Error('Could not confirm Chromium stopped.');
   if (child.pid && process.platform !== 'win32') {
-    for (const signal of [0, 'SIGKILL', 0] as const) {
-      try {
-        process.kill(-child.pid, signal);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ESRCH') return;
-        if (code !== 'EPERM') throw error;
-      }
-      await delay(200);
-    }
-    throw new Error('Could not confirm the Chromium process group stopped.');
+    await confirmBrowserGroupStopped(child.pid);
   }
+}
+
+export async function confirmBrowserGroupStopped(pid: number) {
+  for (const signal of [0, 'SIGKILL', 0] as const) {
+    if (!browserGroupExists(pid, signal)) return;
+    await delay(200);
+  }
+  throw new Error('Could not confirm the Chromium process group stopped.');
 }

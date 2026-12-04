@@ -1,0 +1,245 @@
+import { execFile } from 'node:child_process';
+import { lstatSync, mkdirSync, readlinkSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import type { BrowserContext } from 'playwright';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import { browserGroupExists, confirmBrowserGroupStopped, type PlaywrightRuntime } from './playwright-runtime.js';
+
+export type BrowserProfileState = 'idle' | 'desktop' | 'worker' | 'stopping' | 'recovery_required';
+export class BrowserProfileBusy extends Error {}
+
+export const browserProfileLeaseKey = 'browser.profile.lease';
+const inspectProcesses = promisify(execFile);
+
+type StoredLease = { token: string; serverPid: number; browserPid?: number };
+type Owner = { kind: 'desktop' } | { kind: 'worker'; runId: string };
+type Launch = Awaited<ReturnType<PlaywrightRuntime['launchProfile']>>;
+interface Lease {
+  token: string;
+  owner: Owner;
+  abort: AbortController;
+  launch?: Launch;
+  pid?: number;
+  opening?: Promise<Launch>;
+  stopping?: Promise<void>;
+  failed: boolean;
+}
+
+function isMissing(error: unknown) {
+  return (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+function processExists(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    return true;
+  }
+}
+
+function knownStopped(lease: StoredLease | null) {
+  return !lease || (validPid(lease.serverPid) && !processExists(lease.serverPid)
+    && validPid(lease.browserPid) && !browserGroupExists(lease.browserPid));
+}
+
+function validPid(value: number | undefined): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 1;
+}
+
+export class PlaywrightProfile {
+  readonly directory: string;
+  #lease?: Lease;
+  #closed = false;
+
+  constructor(home: string, private readonly runtime: PlaywrightRuntime, private readonly ops: OpsRepository) {
+    this.directory = resolve(home, 'browser-profile');
+  }
+
+  get supported() { return process.platform === 'darwin' || process.platform === 'linux'; }
+
+  ownsRun(runId: string) {
+    return this.#lease?.owner.kind === 'worker' && this.#lease.owner.runId === runId;
+  }
+
+  #stored() {
+    return this.ops.getKv<StoredLease>(browserProfileLeaseKey);
+  }
+
+  status(): BrowserProfileState {
+    if (this.#lease) {
+      if (this.#lease.failed) return 'recovery_required';
+      if (this.#lease.stopping) return 'stopping';
+      return this.#lease.owner.kind;
+    }
+    return knownStopped(this.#stored()) ? 'idle' : 'recovery_required';
+  }
+
+  #singletonPid() {
+    try {
+      const target = readlinkSync(join(this.directory, 'SingletonLock'));
+      const prefix = `${hostname()}-`;
+      const pid = target.startsWith(prefix) ? Number(target.slice(prefix.length)) : NaN;
+      if (!Number.isSafeInteger(pid) || pid < 2) throw new Error('Unrecognized Chromium singleton owner.');
+      return pid;
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+  }
+
+  #begin(owner: Owner) {
+    if (!this.supported || this.#closed || this.#lease) throw new BrowserProfileBusy('The browser profile is in use.');
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(this.directory);
+    if (!stat.isDirectory() || stat.mode & 0o077 || (process.getuid && stat.uid !== process.getuid())) {
+      throw new Error('Pegas browser profile must be an owner-only directory.');
+    }
+    const lease: Lease = { token: randomUUID(), owner, abort: new AbortController(), failed: false };
+    this.ops.inTransaction(() => {
+      const previous = this.#singletonPid();
+      if (!knownStopped(this.#stored()) || (previous && browserGroupExists(previous))) {
+        throw new BrowserProfileBusy('The browser profile is in use.');
+      }
+      this.ops.setKv(browserProfileLeaseKey, { token: lease.token, serverPid: process.pid });
+    });
+    this.#lease = lease;
+    lease.opening = this.#open(lease);
+    return lease;
+  }
+
+  async #open(lease: Lease) {
+    const launch = await this.runtime.launchProfile(this.directory, lease.owner.kind === 'desktop');
+    lease.launch = launch;
+    const session = await launch.context.browser()?.newBrowserCDPSession();
+    if (!session) throw new Error('Chromium ownership could not be verified.');
+    try {
+      const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+      const pid = processInfo.find(entry => entry.type === 'browser')?.id;
+      if (!pid || this.#singletonPid() !== pid || !browserGroupExists(pid)) {
+        throw new Error('Chromium ownership could not be verified.');
+      }
+      lease.pid = pid;
+      this.ops.inTransaction(() => {
+        if (this.#stored()?.token !== lease.token) throw new Error('The browser profile lease changed.');
+        this.ops.setKv(browserProfileLeaseKey, { token: lease.token, serverPid: process.pid, browserPid: pid });
+      });
+      launch.context.once('close', () => {
+        void this.#retire(lease).catch(() => console.warn('Could not confirm the browser profile was released.'));
+      });
+      return launch;
+    } finally {
+      await session.detach().catch(() => {
+        // The user may close Chromium while the ownership check is running.
+      });
+    }
+  }
+
+  async openDesktop() {
+    if (this.#lease?.owner.kind === 'desktop' && !this.#lease.stopping) {
+      await this.#lease.opening;
+      return;
+    }
+    const lease = this.#begin({ kind: 'desktop' });
+    try {
+      await lease.opening;
+    } catch (error) {
+      await this.#retire(lease);
+      throw error;
+    }
+  }
+
+  async use<T>(runId: string, signal: AbortSignal, action: (context: BrowserContext, active: AbortSignal) => Promise<T>) {
+    signal.throwIfAborted();
+    const lease = this.#begin({ kind: 'worker', runId });
+    const active = AbortSignal.any([signal, lease.abort.signal]);
+    try {
+      const launch = await lease.opening!;
+      active.throwIfAborted();
+      return await action(launch.context, active);
+    } finally {
+      await this.#retire(lease);
+    }
+  }
+
+  stopDesktop() {
+    if (this.#lease?.owner.kind === 'desktop') return this.#retire(this.#lease);
+  }
+
+  stopRun(runId: string) {
+    if (this.#lease?.owner.kind === 'worker' && this.#lease.owner.runId === runId) return this.#retire(this.#lease);
+  }
+
+  close() {
+    this.#closed = true;
+    if (this.#lease) return this.#retire(this.#lease);
+  }
+
+  closeRun(runId: string) {
+    if (this.#lease && this.ownsRun(runId)) return this.#retire(this.#lease);
+  }
+
+  finishDesktop() {
+    if (this.#lease?.owner.kind === 'desktop') return this.#retire(this.#lease);
+    if (!this.#lease) return this.#recoverUnknown();
+    throw new BrowserProfileBusy('The browser profile is in use.');
+  }
+
+  async #recoverUnknown() {
+    const previous = this.#stored();
+    if (!previous || knownStopped(previous)) return;
+    if (!validPid(previous.serverPid) || processExists(previous.serverPid) || previous.browserPid !== undefined
+        || /[\r\n]/.test(this.directory)) throw new BrowserProfileBusy('The browser profile is in use.');
+    const marker = this.#singletonPid();
+    if (marker && browserGroupExists(marker)) throw new BrowserProfileBusy('The browser profile is in use.');
+    const { stdout } = await inspectProcesses('/bin/ps', ['-Aww', '-o', 'command='], { timeout: 2_000, maxBuffer: 2 * 1024 * 1024 });
+    if (stdout.includes(`--user-data-dir=${this.directory}`)) throw new BrowserProfileBusy('The browser profile is in use.');
+    this.ops.inTransaction(() => {
+      if (this.#stored()?.token !== previous.token || processExists(previous.serverPid)) {
+        throw new BrowserProfileBusy('The browser profile is in use.');
+      }
+      this.ops.deleteKv(browserProfileLeaseKey);
+    });
+  }
+
+  #retire(lease: Lease) {
+    lease.abort.abort();
+    lease.stopping ??= this.#stop(lease).catch(error => {
+      lease.failed = true;
+      throw error;
+    });
+    return lease.stopping;
+  }
+
+  async #stop(lease: Lease) {
+    await lease.opening?.catch(() => {
+      // Startup errors go to the caller. Cleanup still owns any partly started process.
+    });
+    if (lease.launch) {
+      const closing = lease.launch.context.close().catch(() => {
+        // Validate the Chromium process group before releasing the lease.
+      });
+      await Promise.race([closing, delay(750, undefined, { ref: false })]);
+      if (!lease.pid) throw new Error('Chromium process identity could not be verified.');
+      for (let attempts = 0; attempts < 4 && browserGroupExists(lease.pid); attempts++) await delay(100);
+      if (this.#singletonPid() === lease.pid && browserGroupExists(lease.pid)) {
+        await confirmBrowserGroupStopped(lease.pid);
+      } else if (browserGroupExists(lease.pid)) {
+        throw new Error('Chromium process identity could not be confirmed during shutdown.');
+      }
+      await lease.launch.cleanup();
+    } else if (this.#singletonPid()) {
+      throw new Error('Chromium may still own the browser profile.');
+    }
+    this.ops.inTransaction(() => {
+      if (this.#stored()?.token !== lease.token) throw new Error('The browser profile lease changed.');
+      this.ops.deleteKv(browserProfileLeaseKey);
+    });
+    if (this.#lease === lease) this.#lease = undefined;
+  }
+}

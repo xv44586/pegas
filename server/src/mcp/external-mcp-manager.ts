@@ -7,6 +7,8 @@ import type { ExternalMcpServer } from './external-mcp-registry.js';
 import { playwrightPageUrl } from './playwright-page-policy.js';
 import { PlaywrightRuntime } from './playwright-runtime.js';
 import { PlaywrightTransport } from './playwright-transport.js';
+import { BrowserProfileBusy, type PlaywrightProfile } from './playwright-profile.js';
+import { readSignedInPage } from './playwright-signed-in-read.js';
 
 const responseLimit = 1024 * 1024;
 
@@ -43,7 +45,8 @@ interface ExternalConnection {
   retiring?: Promise<void>;
 }
 
-type McpCallResult = { ok: true; content: string } | { ok: false; state: 'unavailable' | 'failed' | 'unknown' | 'browser_install_required' };
+type McpCallResult = { ok: true; content: string } | { ok: false; state: 'unavailable' | 'failed' | 'unknown'
+  | 'browser_install_required' | 'browser_profile_busy' | 'browser_profile_unreadable' };
 
 export class ExternalMcpClient extends Client {
   override async close() {
@@ -61,7 +64,7 @@ export class ExternalMcpManager {
   readonly #retryAfter = new Map<string, number>();
   #closed = false;
 
-  constructor(private readonly browser?: PlaywrightRuntime) {}
+  constructor(private readonly browser?: PlaywrightRuntime, private readonly browserProfile?: PlaywrightProfile) {}
 
   #open(key: string, runId: string, server: ExternalMcpServer) {
     const config = server.transport;
@@ -71,13 +74,13 @@ export class ExternalMcpManager {
       transport = new PlaywrightTransport(this.browser, config.pages);
     } else if (config.kind === 'stdio') {
       transport = new ManagedMcpStdio(config.command, config.args);
-    } else {
+    } else if (config.kind === 'streamable_http') {
       transport = new StreamableHTTPClientTransport(config.url, {
         fetch: boundedFetch(config.url),
         redirectPolicy: 'follow',
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
       });
-    }
+    } else throw new Error('This browser must use the managed profile.');
     const client = new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' });
     const abort = new AbortController();
     let ready = client.connect(transport, { timeout: 4500, signal: abort.signal });
@@ -111,7 +114,7 @@ export class ExternalMcpManager {
   async call(runId: string, server: ExternalMcpServer, tool: string, args: Record<string, unknown>,
     signal: AbortSignal, assertCurrent: () => void): Promise<McpCallResult> {
     const browserCall = server.transport.kind === 'playwright';
-    if (server.transport.kind === 'playwright') {
+    if (server.transport.kind === 'playwright' || server.transport.kind === 'playwright_profile') {
       const url = typeof args.url === 'string' && playwrightPageUrl(args.url);
       if (tool !== 'read_page' || Object.keys(args).length !== 1 || !url || !server.transport.pages.includes(url.href)) {
         return { ok: false, state: 'failed' };
@@ -121,6 +124,22 @@ export class ExternalMcpManager {
         await this.browser.executable();
       } catch {
         return { ok: false, state: 'browser_install_required' };
+      }
+      if (server.transport.kind === 'playwright_profile') {
+        if (this.#closed || !this.browserProfile?.supported) return { ok: false, state: 'unavailable' };
+        const pages = server.transport.pages;
+        try {
+          signal.throwIfAborted();
+          assertCurrent();
+          const content = await this.browserProfile.use(runId, signal, (context, active) => {
+            assertCurrent();
+            return readSignedInPage(context, url.href, pages, active);
+          });
+          assertCurrent();
+          return { ok: true, content };
+        } catch (error) {
+          return { ok: false, state: error instanceof BrowserProfileBusy ? 'browser_profile_busy' : 'browser_profile_unreadable' };
+        }
       }
       if ([...this.#connections.values()].some(connection => connection.browser && connection.stopFailed)) {
         return { ok: false, state: 'unknown' };
@@ -182,15 +201,27 @@ export class ExternalMcpManager {
     }
   }
 
-  hasRun(runId: string) { return [...this.#connections.values()].some((connection) => connection.runId === runId); }
+  hasRun(runId: string) {
+    return this.browserProfile?.ownsRun(runId) || [...this.#connections.values()].some((connection) => connection.runId === runId);
+  }
 
   closeRun(runId: string) {
-    return Promise.allSettled([...this.#connections].filter(([, connection]) => connection.runId === runId)
-      .map(([key, connection]) => this.#retire(key, connection)));
+    const pending = [...this.#connections].filter(([, connection]) => connection.runId === runId)
+      .map(([key, connection]) => this.#retire(key, connection));
+    if (this.browserProfile?.ownsRun(runId)) {
+      const stop = this.browserProfile.closeRun(runId);
+      if (stop) pending.push(stop);
+    }
+    return Promise.allSettled(pending);
   }
 
   close() {
     this.#closed = true;
-    return Promise.allSettled([...this.#connections].map(([key, connection]) => this.#retire(key, connection)));
+    const pending = [...this.#connections].map(([key, connection]) => this.#retire(key, connection));
+    const profile = this.browserProfile?.close();
+    if (profile) pending.push(profile);
+    const installer = this.browser?.cancelInstallation();
+    if (installer) pending.push(installer);
+    return Promise.allSettled(pending);
   }
 }

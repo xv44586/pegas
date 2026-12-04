@@ -35,18 +35,19 @@ export function playwrightPageUrl(value: string) {
 
 type PageResult = { location: string } | { body: Buffer; contentType: string };
 
-async function download(url: URL, signal: AbortSignal): Promise<PageResult> {
+async function download(url: URL, signal: AbortSignal, cookie?: string): Promise<PageResult> {
   const addresses = await lookup(url.hostname, { all: true });
   const target = addresses[0];
   if (!target || !addresses.every(({ address, family }) => publicBrowserAddress(address, family))) {
     throw new Error('Page target did not resolve to public addresses.');
   }
+  signal.throwIfAborted();
   // Pass the inspected IP to HTTPS without a second DNS lookup. TLS still verifies url.hostname.
   return new Promise((resolve, reject) => {
     const req = get(url, {
       agent: false, family: target.family, signal,
       lookup: (_hostname, _options, callback) => callback(null, target.address, target.family),
-      headers: { accept: 'text/html, text/plain;q=0.8' },
+      headers: { accept: 'text/html, text/plain;q=0.8', ...(cookie ? { cookie } : {}) },
     }, (response) => {
       response.on('error', reject);
       const status = response.statusCode ?? 0;
@@ -74,12 +75,17 @@ async function download(url: URL, signal: AbortSignal): Promise<PageResult> {
   });
 }
 
-export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<string>, signal: AbortSignal) {
+export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<string>, signal: AbortSignal,
+  credentials?: (url: URL) => Promise<string>) {
   let url = playwrightPageUrl(value);
+  const origin = url?.origin;
   for (let redirects = 0; redirects <= 3; redirects++) {
     signal.throwIfAborted();
     if (!url || !pages.has(url.href)) throw new Error('Page has not been authorized.');
-    const result = await download(url, signal);
+    if (credentials && url.origin !== origin) throw new Error('A signed-in page cannot redirect to a different origin.');
+    const cookie = await credentials?.(url);
+    signal.throwIfAborted();
+    const result = await download(url, signal, cookie);
     if ('body' in result) return result;
     url = playwrightPageUrl(new URL(result.location, url).href);
   }

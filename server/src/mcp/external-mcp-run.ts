@@ -46,7 +46,8 @@ export class ExternalMcpRun {
     const allowed = registry.profiles.get(scope.profile) ?? new Set();
     this.#names = new Map([...allowed].flatMap((serverId) => {
       const server = registry.servers.get(serverId);
-      if (!server || server.config.writeRequiresApproval || server.config.exclusiveResource !== 'none') return [];
+      if (!server || server.config.writeRequiresApproval
+          || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile')) return [];
       return server.config.readTools.filter(tool => !server.config.writeTools.includes(tool)).map(tool => [
         `${serverId}__${tool}`, { serverId, tool, description: masker.mask(server.config.description.slice(0, 240)) },
       ] as const);
@@ -99,6 +100,8 @@ export class ExternalMcpRun {
       live();
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
+        if (output.state === 'browser_profile_busy') return failure('The Pegas browser profile is busy. Finish the desktop login or wait for its current Run to stop.');
+        if (output.state === 'browser_profile_unreadable') return failure('Could not read the signed-in page. Check your login in the Pegas desktop browser.');
         return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');
       }
       this.scope.markTainted({ serverId: match.serverId, tool: match.tool });

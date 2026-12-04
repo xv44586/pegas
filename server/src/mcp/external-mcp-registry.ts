@@ -11,7 +11,7 @@ const registryLimit = 256 * 1024;
 export interface ExternalMcpServer {
   id: string;
   transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL }
-    | { kind: 'playwright'; pages: string[] };
+    | { kind: 'playwright' | 'playwright_profile'; pages: string[] };
   config: McpServerConfig;
 }
 
@@ -53,16 +53,20 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
       }
     }
   }
-  const configuredPages = record(root.playwright)?.pages;
-  if (Array.isArray(configuredPages) && configuredPages.length > 0 && configuredPages.length <= 32) {
+  const browserConfig = record(root.playwright);
+  for (const [key, id, kind, description] of [
+    ['pages', 'pegas-playwright', 'playwright', 'Read public page text using the isolated browser. Takes {url} for an authorized HTTPS page.'],
+    ['signedInPages', 'pegas-browser-profile', 'playwright_profile', 'Read an authorized HTTPS page using the login established in the Pegas desktop browser. Takes {url}.'],
+  ] as const) {
+    const configuredPages = browserConfig?.[key];
+    if (!Array.isArray(configuredPages) || !configuredPages.length || configuredPages.length > 32) continue;
     const pages = configuredPages.map(value => typeof value === 'string' ? playwrightPageUrl(value)?.href : undefined);
     if (pages.every(value => value !== undefined)) {
-      const id = 'pegas-playwright';
       servers.set(id, {
-        id, transport: { kind: 'playwright', pages: [...new Set(pages)] },
+        id, transport: { kind, pages: [...new Set(pages)] },
         config: McpServerConfigSchema.parse({
           builtin: true, transport: 'stdio', taintsRun: true, defaultRisk: 'read', readTools: ['read_page'],
-          description: 'Read public page text using the isolated browser. Takes {url} for an authorized HTTPS page.',
+          exclusiveResource: kind === 'playwright_profile' ? 'browser_profile' : 'none', description,
         }),
       });
     }

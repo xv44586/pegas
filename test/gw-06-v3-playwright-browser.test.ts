@@ -7,6 +7,7 @@ import { ExternalMcpRun } from '../server/src/mcp/external-mcp-run.js';
 import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { fetchPlaywrightPage, publicBrowserAddress, playwrightPageUrl } from '../server/src/mcp/playwright-page-policy.js';
 import { PlaywrightRuntime } from '../server/src/mcp/playwright-runtime.js';
+import { readSignedInPage } from '../server/src/mcp/playwright-signed-in-read.js';
 
 const live = () => {};
 const signal = new AbortController().signal;
@@ -107,6 +108,49 @@ describe('GW-06 managed browser capability', () => {
     const result = await fetchPlaywrightPage(page, new Set([page, redirectedPage]), signal);
     expect(result.body.toString()).toBe('<h1>Allowed</h1>');
     expect(connected).toEqual(Array(4).fill('1.1.1.1'));
+  });
+
+  it('scopes credentialed navigation to its original origin even when the redirect URL is registered', async () => {
+    const original = origin + '/home';
+    const target = 'https://example.net/registered';
+    const credential = vi.fn().mockResolvedValue('session=fixture');
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      receive(Object.assign(new EventEmitter(), { statusCode: 302, headers: { location: target }, destroy: vi.fn() }));
+      return new EventEmitter();
+    });
+    await expect(fetchPlaywrightPage(original, new Set([original, target]), signal, credential))
+      .rejects.toThrow('different origin');
+    expect(credential).toHaveBeenCalledOnce();
+    expect(network.get).toHaveBeenCalledOnce();
+    expect(network.get.mock.calls[0]?.[1].headers.cookie).toBe('session=fixture');
+  });
+
+  it('uses only applicable unpartitioned credentials and removes reflected values from the snapshot', async () => {
+    const page = origin + '/account';
+    const cookie = { name: 'session', value: 'fixture+secret', expires: -1, path: '/account' };
+    const cookies = vi.fn().mockResolvedValue([
+      cookie,
+      { ...cookie, name: 'partitioned', partitionKey: 'https://example.net' },
+      { ...cookie, name: 'expired', expires: 1 },
+    ]);
+    const context = {
+      cookies, route: vi.fn(), pages: () => [], newPage: async () => ({
+        setContent: vi.fn(), url: () => 'about:blank',
+        locator: () => ({ ariaSnapshot: async () => 'Welcome fixture+secret and fixture%2Bsecret' }),
+      }),
+    } as unknown as Parameters<typeof readSignedInPage>[0];
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: { 'content-type': 'text/html' } });
+      receive(response);
+      response.emit('data', Buffer.from('<h1>Welcome</h1>'));
+      response.emit('end');
+      return new EventEmitter();
+    });
+    await expect(readSignedInPage(context, page, [page], signal)).resolves.toBe('Welcome [redacted] and [redacted]');
+    expect(cookies).toHaveBeenCalledWith(page);
+    expect(network.get.mock.calls[0]?.[1].headers.cookie).toBe('session=fixture+secret');
   });
 
   it.skipIf(process.platform === 'win32')('confirms stdio exit after a transient process-group EPERM', async () => {

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
@@ -14,6 +14,8 @@ import { ExternalMcpRun, type ExternalMcpRunScope } from '../mcp/external-mcp-ru
 import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
 
 type AskClarification = (input: WorkerQuestion) => { ok: true; parked: true; message: string };
+type BrowserSetupAction = 'open' | 'finish';
+const capabilityDigest = (value: string) => createHash('sha256').update(value).digest();
 
 interface RunCapability {
   runId: string;
@@ -68,6 +70,7 @@ export class LocalBridgeServer {
   readonly #steerQueues = new Map<string, string[]>();
   #handlers: LocalBridgeHandlers = {};
   #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry };
+  #browserSetup?: { digest: Buffer; run: (action: BrowserSetupAction) => Promise<void> };
 
   constructor(
     private readonly socketPath: string,
@@ -90,6 +93,10 @@ export class LocalBridgeServer {
 
   setExternalMcp(manager: ExternalMcpManager, registry: ExternalMcpRegistry) {
     this.#externalMcp = { manager, registry };
+  }
+
+  setBrowserSetup(key: string, run: (action: BrowserSetupAction) => Promise<void>) {
+    this.#browserSetup = { digest: capabilityDigest(key), run };
   }
 
   createExternalMcpRun(scope: ExternalMcpRunScope) {
@@ -212,6 +219,18 @@ export class LocalBridgeServer {
     if (process.platform !== 'win32') await this.#prepareUnixSocket();
     this.#server = createServer(async (req, res) => {
       try {
+        const browserAction = req.url === '/bridge/browser-profile/open' ? 'open'
+          : req.url === '/bridge/browser-profile/finish' ? 'finish' : undefined;
+        if (req.method === 'POST' && browserAction) {
+          const key = req.headers['x-pegas-browser-setup'];
+          const setup = this.#browserSetup;
+          if (!setup || typeof key !== 'string' || !timingSafeEqual(capabilityDigest(key), setup.digest)) {
+            throw new HttpError(401, 'unauthorized', 'Browser profile setup requires the local desktop capability.');
+          }
+          await setup.run(browserAction);
+          res.writeHead(204).end();
+          return;
+        }
         const secret = String(req.headers['x-pegas-cap'] ?? '');
         const cap = this.#caps.get(secret);
         if (!cap) {
@@ -430,6 +449,7 @@ export class LocalBridgeServer {
   }
 
   async close(): Promise<void> {
+    this.#browserSetup = undefined;
     for (const cap of this.#caps.values()) {
       cap.externalMcp?.close();
       if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
@@ -438,7 +458,8 @@ export class LocalBridgeServer {
     this.#steerQueues.clear();
     const server = this.#server;
     this.#server = null;
+    const closingMcp = this.#externalMcp?.manager.close();
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    await this.#externalMcp?.manager.close();
+    await closingMcp;
   }
 }

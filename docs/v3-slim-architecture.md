@@ -249,6 +249,7 @@ export const McpServerConfigSchema = z.object({
 - 接入 `@playwright/mcp`（`stdio` 懒启动，`taintsRun: true`）。
 - 匿名读取候选通过 `registry.yaml` 的 `playwright.pages` 登记完整 HTTPS URL，在 profile 的 `mcp` 加入 `pegas-playwright` 后，只暴露 `pegas-playwright__read_page`。每个 Run 拥有单独的浏览器与临时 Context。Pegas 先校验完整 URL 与实际连接 IP，再以 GET 获取 HTML 或纯文本，浏览器呈现快照。HTTP 跳转的下一地址也须已登记。安装耗时单独计算，开发候选通过 `pnpm --filter @pegas/server browser:install` 将固定版本安装到数据目录。详见 [GW-06](tasks/gw-06-v3-playwright-browser.md)。
 - **独立持久化 Profile（`~/.pegas/browser-profile/`）**：与日常主 Chrome 隔离；需登录态/2FA 站点由用户在桌面端一键打开该独立窗口手动登录一次，Cookie 自动留存，明文密码永不进模型上下文。
+- 登录态候选在本地桌面的「浏览器」菜单打开窗口，首次使用时就地安装。返回 Pegas 点「完成登录并关闭」，服务确认进程组退出后才能给 Worker。凭据仅用于 `playwright.signedInPages` 登记的完整 HTTPS URL，需要给 Worker profile 单独配置 `pegas-browser-profile`。浏览器调试只使用内部管道，认证文档的响应由服务端读取，并在断网的空白页生成快照。跨源跳转、分区 Cookie 和页面脚本不进入这条认证读取链路。
 - **并发策略**：免登录只读抓取用无头临时 Context 可并发；带登录态操作对持久化 Profile 加单槽互斥锁。
 
 ### 5.4 `trycua/cua`（桌面操控兜底）
