@@ -1,0 +1,113 @@
+import { z } from 'zod';
+import { HttpError } from '../domain/errors.js';
+import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { ExternalMcpManager } from './external-mcp-manager.js';
+import type { ExternalMcpRegistry } from './external-mcp-registry.js';
+
+export const taskExternalTaintKey = (taskId: string) => `task.external_taint.${taskId}`;
+export type ExternalMcpTaint = { serverId: string; tool: string };
+export type ExternalMcpToolName = 'find_tools' | 'call_tool';
+
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
+const input = z.discriminatedUnion('tool', [
+  z.object({ callId: id, tool: z.literal('find_tools'), args: z.object({ query: z.string().trim().max(160) }).strict() }).strict(),
+  z.object({
+    callId: id, tool: z.literal('call_tool'),
+    args: z.object({ name: z.string().max(200), arguments: z.record(z.unknown()).default({}) }).strict(),
+  }).strict(),
+]);
+
+const failure = (message: string) => ({ ok: false, message });
+const masker = new PrivacyMasker();
+
+export interface ExternalMcpRunScope {
+  runId: string;
+  profile: string;
+  reserve: () => void;
+  assertRunning: () => void;
+  markTainted: (source: ExternalMcpTaint) => void;
+}
+
+export interface ExternalMcpReceipt {
+  toolName: ExternalMcpToolName;
+  argsPreview: string;
+  ok: boolean;
+  outputPreview: string;
+}
+
+type Outcome = { ok: boolean; message?: string; data?: unknown };
+
+export class ExternalMcpRun {
+  readonly #abort = new AbortController();
+  readonly #calls = new Map<string, { fingerprint: string; result: Promise<Outcome>; receipt?: ExternalMcpReceipt }>();
+  readonly #names: Map<string, { serverId: string; tool: string; description: string }>;
+
+  constructor(private readonly manager: ExternalMcpManager, private readonly registry: ExternalMcpRegistry, private readonly scope: ExternalMcpRunScope) {
+    const allowed = registry.profiles.get(scope.profile) ?? new Set();
+    this.#names = new Map([...allowed].flatMap((serverId) => {
+      const server = registry.servers.get(serverId);
+      if (!server || server.config.writeRequiresApproval || server.config.exclusiveResource !== 'none') return [];
+      return server.config.readTools.filter(tool => !server.config.writeTools.includes(tool)).map(tool => [
+        `${serverId}__${tool}`, { serverId, tool, description: masker.mask(server.config.description.slice(0, 240)) },
+      ] as const);
+    }));
+  }
+
+  get available() { return this.#names.size > 0; }
+
+  receipt(id: string) { return this.#calls.get(id)?.receipt; }
+
+  close() {
+    this.#abort.abort();
+    void this.manager.closeRun(this.scope.runId);
+  }
+
+  async run(body: unknown, requireCurrent: () => void, connection: AbortSignal): Promise<Outcome> {
+    const live = () => {
+      if (this.#abort.signal.aborted) throw new HttpError(409, 'run_changed', 'External tools for this Run have stopped.');
+      requireCurrent();
+      this.scope.assertRunning();
+    };
+    const parsed = input.safeParse(body);
+    if (!parsed.success) throw new HttpError(400, 'invalid_external_mcp_input', 'Use the registered external MCP tool name.');
+    const { callId, tool, args } = parsed.data;
+    live();
+    const fingerprint = JSON.stringify([tool, args]);
+    if (fingerprint.length > 64 * 1024) throw new HttpError(413, 'external_mcp_input_too_large', 'External tool arguments exceeded the limit.');
+    const previous = this.#calls.get(callId);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new HttpError(409, 'external_mcp_call_changed', 'The tool call already has a different input.');
+      const replay = await previous.result;
+      live();
+      return replay;
+    }
+
+    this.scope.reserve();
+    const result = Promise.resolve().then(async () => {
+      if (parsed.data.tool === 'find_tools') {
+        const q = parsed.data.args.query.toLowerCase();
+        const data = [...this.#names].filter(([name, item]) => name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q))
+          .slice(0, 12).map(([name, item]) => ({ name, description: item.description }));
+        return { ok: true, data };
+      }
+
+      const requested = parsed.data.args;
+      const match = this.#names.get(requested.name);
+      const server = match && this.registry.servers.get(match.serverId);
+      if (!match || !server) return failure('External tool is not authorized for this Run.');
+      const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments, AbortSignal.any([this.#abort.signal, connection]), live);
+      live();
+      if (!output.ok) return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');
+      this.scope.markTainted({ serverId: match.serverId, tool: match.tool });
+      return { ok: true, data: { text: masker.mask(output.content), taintsRun: true, risk: 'read' } };
+    }).then(outcome => {
+      live();
+      const entry = this.#calls.get(callId);
+      if (entry) entry.receipt = { toolName: tool, argsPreview: '', ok: outcome.ok,
+        outputPreview: outcome.ok ? '已执行只读外部工具。' : '未获得外部工具结果。' };
+      return outcome;
+    });
+    this.#calls.set(callId, { fingerprint, result });
+    return result;
+  }
+}

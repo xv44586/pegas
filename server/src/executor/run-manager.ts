@@ -181,7 +181,7 @@ export class RunManager {
           if (failure) this.#recordFailure(task, runId, execId, failure);
         }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
       };
-      const { approvalPolicy, workspaceTools, attachmentTools, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
+      const { approvalPolicy, workspaceTools, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
         config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget, attachments,
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
@@ -195,7 +195,7 @@ export class RunManager {
       const executorStateDir = resolveExecutorStateDir(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id,
-        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, askClarification }) ?? this.config.tmpDir;
+        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, externalMcp, askClarification }) ?? this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
@@ -205,6 +205,7 @@ export class RunManager {
         workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
+        externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined,
         attachmentToolReceipt: attachmentTools ? (callId) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
@@ -316,10 +317,9 @@ export class RunManager {
   }
 
   async #stopWorkspaceWorker(handle: ExecutorHandle, runId: string | null | undefined): Promise<void> {
-    await handle.cancel();
+    await Promise.all([handle.cancel(), this.bridge?.stopExternalMcp(runId)]);
     if (this.config.piRpcBinary) noteWorkspaceStopped(this.ops, runId);
   }
-
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
     this.#slots.stop();
     const entries = [...this.#activeHandles.entries()];
@@ -485,14 +485,14 @@ export class RunManager {
       if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
       this.#cleanupRunState(task.id, runId, false);
       this.watchdog?.recordRunEnded(task.id, runId);
+      if (this.config.piRpcBinary) finishSteering(this.#followUpDeps(), { taskId: task.id, runId });
+      const stoppingMcp = this.bridge?.stopExternalMcp(runId);
+      if (stoppingMcp) await stoppingMcp;
       this.bridge?.revokeCapability(runId);
       this.sleepGuard?.release();
       releasePorts();
       this.#slots.release(task.id, runId);
-      if (this.config.piRpcBinary) finishSteering(this.#followUpDeps(), { taskId: task.id, runId });
-      if (completedNormally && !wasCancelled) {
-        this.drainQueuedFollowUps(task.id, runId);
-      }
+      if (completedNormally && !wasCancelled && !this.#slots.stopped) this.drainQueuedFollowUps(task.id, runId);
     }
   }
 }

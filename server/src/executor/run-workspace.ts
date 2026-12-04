@@ -12,6 +12,7 @@ import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import type { ApprovalPolicy } from '../domain/settings-service.js';
+import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -352,6 +353,7 @@ export function createWorkspaceToolScope(params: {
   ops: OpsRepository;
   authorizeExternal?: WorkspaceToolScope['authorizeExternal'];
   parkEdit?: WorkspaceToolScope['parkEdit'];
+  requiresReview?: WorkspaceToolScope['requiresReview'];
   abortPark?: WorkspaceToolScope['abortPark'];
 }): WorkspaceToolScope {
   const { authorizeToolWorkspace, initialPolicy, readPolicy, checkRunning, budget, limits, ops } = params;
@@ -362,6 +364,7 @@ export function createWorkspaceToolScope(params: {
     },
     authorizeExternal: params.authorizeExternal,
     parkEdit: params.parkEdit,
+    requiresReview: params.requiresReview,
     abortPark: params.abortPark,
     reserve: () => reserveToolStep(ops, budget, limits),
   };
@@ -395,10 +398,24 @@ export async function prepareWorkspaceControls(params: {
       return readUploadedText(config.inboxFilesDir, attachment, ops);
     },
   } : undefined;
+  const taintKey = taskExternalTaintKey(task.id);
+  const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
+    runId, profile: task.workerProfile,
+    assertRunning: () => {
+      if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
+    },
+    reserve: () => reserveToolStep(ops, budget, limits),
+    markTainted: (source) => ops.setKv(taintKey, source),
+  }) : undefined;
   const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
     authorizeExternal: workspace.authorizeExternal,
-    parkEdit: (operation) => parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop),
+    requiresReview: () => Boolean(ops.getKv<ExternalMcpTaint>(taintKey)),
+    parkEdit: (operation) => {
+      const source = ops.getKv<ExternalMcpTaint>(taintKey);
+      parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop,
+        source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。` : undefined);
+    },
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
     limits,
   }) : undefined;
@@ -420,5 +437,5 @@ export async function prepareWorkspaceControls(params: {
     if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
     return parkWorkerClarification(params.approvals.ledger, task.id, runId, input, params.approvals.stop);
   } : undefined;
-  return { approvalPolicy, workspaceTools, attachmentTools, askClarification, decorate, editOutcome };
+  return { approvalPolicy, workspaceTools, attachmentTools, externalMcp, askClarification, decorate, editOutcome };
 }

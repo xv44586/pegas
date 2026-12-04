@@ -38,7 +38,7 @@ function describeEdit(operation: WorkspaceEdit): string {
 }
 
 export function parkWorkspaceEdit(
-  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceEdit, stop: () => void,
+  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceEdit, stop: () => void, reason?: string,
 ): void {
   if (operation.args.oldText.length > 4000 || operation.args.newText.length > 4000) {
     throw new HttpError(413, 'approval_edit_too_large', '请缩小修改范围，让审批卡可以展示完整内容。');
@@ -49,7 +49,7 @@ export function parkWorkspaceEdit(
     .filter((entry) => entry.runId === runId && entry.entryType === 'tool_call').reverse().map((entry) => entry.summary);
   recordWorkerApproval(deps, task, runId, {
     type: 'approval_needed', approvalId, actionKind: 'system_change',
-    summary: `修改文件「${masker.mask(operation.target)}」需要批准`, payloadPreview: describeEdit(operation),
+    summary: `修改文件「${masker.mask(operation.target)}」需要批准。${reason ?? ''}`, payloadPreview: describeEdit(operation),
   }, completed, { persist: () => deps.ops.setKv(requestKey(approvalId), request), afterCommit: stop });
 }
 

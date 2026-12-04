@@ -46,6 +46,7 @@ export interface WorkspaceToolScope {
   authorize: () => { root: string; canEdit: boolean };
   authorizeExternal?: (alias: string) => string;
   parkEdit?: (operation: WorkspaceEdit) => void;
+  requiresReview?: () => boolean;
   abortPark?: () => void;
   reserve: () => void;
 }
@@ -313,7 +314,7 @@ export class WorkspaceToolSession {
         if (this.#readVersions.get(versionKey) !== input.args.version) {
           throw new HttpError(409, 'workspace_version_required', 'Read this file in the current Run before editing.');
         }
-        if (input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
+        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
           if (!this.scope.parkEdit) throw deniedPath();
           const { operation } = checkEdit(root, input.args);
           try {

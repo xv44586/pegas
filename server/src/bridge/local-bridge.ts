@@ -8,6 +8,9 @@ import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { AttachmentToolSession, type AttachmentToolScope } from './attachment-tools.js';
+import type { ExternalMcpManager } from '../mcp/external-mcp-manager.js';
+import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
+import { ExternalMcpRun, type ExternalMcpRunScope } from '../mcp/external-mcp-run.js';
 import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
 
 type AskClarification = (input: WorkerQuestion) => { ok: true; parked: true; message: string };
@@ -21,6 +24,7 @@ interface RunCapability {
   requireLiveRun: boolean;
   workspaceTools?: WorkspaceToolSession;
   attachmentTools?: AttachmentToolSession;
+  externalMcp?: ExternalMcpRun;
   askClarification?: AskClarification;
 }
 
@@ -63,6 +67,7 @@ export class LocalBridgeServer {
   readonly #caps = new Map<string, RunCapability>();
   readonly #steerQueues = new Map<string, string[]>();
   #handlers: LocalBridgeHandlers = {};
+  #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry };
 
   constructor(
     private readonly socketPath: string,
@@ -83,6 +88,32 @@ export class LocalBridgeServer {
     this.#handlers = { ...this.#handlers, ...handlers };
   }
 
+  setExternalMcp(manager: ExternalMcpManager, registry: ExternalMcpRegistry) {
+    this.#externalMcp = { manager, registry };
+  }
+
+  createExternalMcpRun(scope: ExternalMcpRunScope) {
+    if (!this.#externalMcp) return;
+    const run = new ExternalMcpRun(this.#externalMcp.manager, this.#externalMcp.registry, scope);
+    if (run.available) return run;
+  }
+
+  stopExternalMcp(runId: string | null | undefined) {
+    if (!runId || !this.#externalMcp) return;
+    const { manager } = this.#externalMcp;
+    for (const cap of this.#caps.values()) if (cap.runId === runId) cap.externalMcp?.close();
+    if (!manager.hasRun(runId)) return;
+    return manager.closeRun(runId).then((outcomes) => {
+      if (outcomes.some((result) => result.status === 'rejected')) {
+        console.warn('Could not confirm that an external MCP process stopped.');
+      }
+    });
+  }
+
+  getExternalMcpReceipt(runId: string, callId: string) {
+    return [...this.#caps.values()].find((cap) => cap.runId === runId)?.externalMcp?.receipt(callId);
+  }
+
   enqueueSteer(taskId: string, instruction: string): void {
     const list = this.#steerQueues.get(taskId) ?? [];
     list.push(instruction);
@@ -99,14 +130,15 @@ export class LocalBridgeServer {
     runId: string,
     projectId: string | null,
     taskId: string | null = null,
-    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope; attachmentTools?: AttachmentToolScope; askClarification?: AskClarification },
+    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope; attachmentTools?: AttachmentToolScope; externalMcp?: ExternalMcpRun; askClarification?: AskClarification },
   ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
     this.#caps.set(secret, {
-      runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools || options?.attachmentTools),
+      runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools || options?.attachmentTools || options?.externalMcp),
       askClarification: options?.askClarification,
+      externalMcp: options?.externalMcp,
       attachmentTools: options?.attachmentTools ? new AttachmentToolSession(options.attachmentTools) : undefined,
       workspaceTools: options?.workspaceTools ? new WorkspaceToolSession(options.workspaceTools) : undefined,
     });
@@ -130,6 +162,7 @@ export class LocalBridgeServer {
     for (const [secret, cap] of this.#caps.entries()) {
       if (cap.runId === runId) {
         this.#caps.delete(secret);
+        cap.externalMcp?.close();
         if (cap.taskId) affectedTaskIds.add(cap.taskId);
         try {
           unlinkSync(cap.filePath);
@@ -238,6 +271,30 @@ export class LocalBridgeServer {
           }
         };
         if (cap.requireLiveRun) requireCurrentRun();
+
+        const mcpTool = parsedUrl.pathname === '/bridge/mcp/find-tools' ? 'find_tools'
+          : parsedUrl.pathname === '/bridge/mcp/call-tool' ? 'call_tool' : undefined;
+        if (req.method === 'POST' && mcpTool) {
+          if (body.tool !== mcpTool) throw new HttpError(400, 'invalid_external_mcp_input', 'Tool and route do not match.');
+          const session = cap.externalMcp;
+          if (!session || !cap.taskId) throw new HttpError(403, 'external_tools_unavailable', 'This Run has no external tool access.');
+          const taskId = cap.taskId;
+          const live = () => {
+            const current = tasks.getTask(taskId);
+            const run = tasks.getRun(cap.runId);
+            if (this.#caps.get(secret) !== cap || current?.activeRunId !== cap.runId
+                || current.projectId !== cap.projectId || current.status !== 'running'
+                || run?.taskId !== current.id || run.status !== 'running') {
+              throw new HttpError(409, 'run_changed', 'Run capability no longer owns this task.');
+            }
+          };
+          const disconnected = new AbortController();
+          res.once('close', () => { if (!res.writableEnded) disconnected.abort(); });
+          const result = await session.run(body, live, disconnected.signal);
+          live();
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          return;
+        }
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/steering-evidence') {
           if (!cap.requireLiveRun || !cap.taskId || !this.#handlers.onSteeringEvidence) {
@@ -374,6 +431,7 @@ export class LocalBridgeServer {
 
   async close(): Promise<void> {
     for (const cap of this.#caps.values()) {
+      cap.externalMcp?.close();
       if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
     }
     this.#caps.clear();
@@ -381,5 +439,6 @@ export class LocalBridgeServer {
     const server = this.#server;
     this.#server = null;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await this.#externalMcp?.manager.close();
   }
 }

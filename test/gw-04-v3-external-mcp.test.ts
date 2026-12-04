@@ -1,0 +1,250 @@
+import { createServer, request, type Server } from 'node:http';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
+import { loadExternalMcpRegistry, parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
+import { ExternalMcpRun, taskExternalTaintKey } from '../server/src/mcp/external-mcp-run.js';
+
+import { TaskSchema } from '../packages/contracts/src/index.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { loadConfig } from '../server/src/config.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+
+const roots: string[] = [];
+const managers: ExternalMcpManager[] = [];
+const servers: Server[] = [];
+const signal = new AbortController().signal;
+const live = () => undefined;
+
+afterEach(async () => {
+  await Promise.all(managers.splice(0).map(manager => manager.close()));
+  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  })));
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function root() {
+  const path = mkdtempSync(join(tmpdir(), 'pegas-external-mcp-'));
+  roots.push(path);
+  return path;
+}
+
+function manager() {
+  const instance = new ExternalMcpManager();
+  managers.push(instance);
+  return instance;
+}
+
+function registryText(mcpServers: object, mcp: string[]) {
+  return JSON.stringify({ version: 3, mcpServers, profiles: { general: { mcp } } });
+}
+
+function stdioFixture(home: string, delayInitialize = 0, exitAfterCall = false) {
+  const script = join(home, 'mcp.fixture.cjs');
+  const launches = join(home, 'launches');
+  const actions = join(home, 'actions');
+  const environment = join(home, 'environment');
+  writeFileSync(script, `
+const fs = require('node:fs');
+const rl = require('node:readline');
+fs.writeFileSync(${JSON.stringify(environment)}, JSON.stringify({ home:process.env.HOME, cwd:process.cwd() }));
+fs.appendFileSync(${JSON.stringify(launches)}, process.pid + '\\n');
+rl.createInterface({input: process.stdin}).on('line', (line) => {
+  const {id,method,params} = JSON.parse(line);
+  if (id === undefined) return;
+  let result = {};
+  if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: {tools:{}}, serverInfo:{name:'fixture',version:'1.0'} };
+  if (method === 'tools/list') result = { tools:[{name:'read_info',inputSchema:{type:'object'}}] };
+  if (method === 'tools/call') {
+    fs.appendFileSync(${JSON.stringify(actions)}, params.name + '\\n');
+    result = {content:[{type:'text',text:'Fixture observation'}]};
+  }
+  const reply = () => console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+  if(method === 'initialize')setTimeout(reply, ${delayInitialize});
+  else reply();
+  if (method === 'tools/call' && ${exitAfterCall}) setTimeout(() => process.exit(0), 30);
+});
+`);
+  return { config: { transport: 'stdio', command: process.execPath, args: [script], idleTimeoutSec: 1, readTools: ['read_info'], writeTools: ['write_outside'] }, launches, actions, environment };
+}
+
+async function bind(server: Server) {
+  servers.push(server);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Loopback fixture did not bind.');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+describe('GW-04 external MCP', () => {
+  it('requires an owner registry version and returns a local directory without spawning a process', async () => {
+    const home = root();
+    const fixture = stdioFixture(home);
+    const yaml = registryText({ fixture: fixture.config, broken: { transport: 'stdio', command: 'sh' } }, ['fixture', 'broken']);
+    writeFileSync(join(home,'registry.yaml'), yaml, {mode:0o600});
+    const registry = loadExternalMcpRegistry(home);
+    expect([...registry.servers.keys()]).toEqual(['fixture']);
+    expect(parseExternalMcpRegistry(yaml.replace('"version":3','"version":1')).servers.size).toBe(0);
+    const scope = { runId:'test-run', profile:'general', assertRunning:live, reserve:vi.fn(), markTainted:vi.fn() };
+    const session = new ExternalMcpRun(manager(), registry, scope);
+    const find = await session.run({ callId:'find', tool:'find_tools', args:{query:'read_info'} }, live, signal);
+    expect(find).toMatchObject({ ok:true, data:[{name:'fixture__read_info'}] });
+    expect(existsSync(fixture.launches)).toBe(false);
+    const write = await session.run({ callId:'write', tool:'call_tool', args:{name:'fixture__write_outside'} }, live, signal);
+    expect(write.ok).toBe(false);
+    expect(existsSync(fixture.launches)).toBe(false);
+
+    const call = { callId:'call', tool:'call_tool', args:{name:'fixture__read_info'} };
+    const result = await session.run(call,live,signal);
+    expect(result).toMatchObject({ ok:true, data:{text:'Fixture observation'} });
+    expect((await session.run(call,live,signal))).toEqual(result);
+    expect(readFileSync(fixture.actions,'utf8')).toBe('read_info\n');
+    const isolated = JSON.parse(readFileSync(fixture.environment, 'utf8'));
+    expect(realpathSync(isolated.cwd)).toBe(realpathSync(isolated.home));
+    expect(realpathSync(isolated.home)).not.toBe(realpathSync(home));
+    expect(scope.markTainted).toHaveBeenCalledTimes(1);
+    expect(scope.reserve).toHaveBeenCalledTimes(3);
+    await expect(session.run({ ...call, args:{name:'fixture__other'} },live,signal)).rejects.toMatchObject({statusCode:409});
+    const child = Number(readFileSync(fixture.launches,'utf8').trim());
+    expect(child).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(child,0)).toThrow(), { timeout: 3500 });
+  });
+
+  it('reconnects a closed stdio endpoint on the next call without replaying the previous operation', async () => {
+    const home = root();
+    const fixture = stdioFixture(home, 0, true);
+    const config = { ...fixture.config, idleTimeoutSec: 600 };
+    const registry = parseExternalMcpRegistry(registryText({fixture:config}, ['fixture']));
+    const scope = {runId:'reconnect', profile:'general', assertRunning:live, reserve:vi.fn(), markTainted:vi.fn()};
+    const session = new ExternalMcpRun(manager(),registry,scope);
+    const call = (callId: string) => session.run({callId,tool:'call_tool',args:{name:'fixture__read_info'}},live,signal);
+    expect((await call('first')).ok).toBe(true);
+    const child = Number(readFileSync(fixture.launches,'utf8').trim());
+    await vi.waitFor(() => expect(() => process.kill(child,0)).toThrow());
+    expect((await call('second')).ok).toBe(true);
+    expect(readFileSync(fixture.actions,'utf8')).toBe('read_info\nread_info\n');
+    expect(readFileSync(fixture.launches,'utf8').trim().split('\n')).toHaveLength(2);
+  });
+
+  it('does not dispatch after cancellation while the server handshake is pending', async () => {
+    const home = root();
+    const fixture = stdioFixture(home, 400);
+    const registry = parseExternalMcpRegistry(registryText({fixture:fixture.config}, ['fixture']));
+    let stopping = false;
+    const scope = {runId:'stopping', profile:'general', reserve:vi.fn(), markTainted:vi.fn(),
+      assertRunning: () => { if (stopping) throw new Error('Run stopping'); }};
+    const session = new ExternalMcpRun(manager(),registry,scope);
+    const call = session.run({callId:'call', tool:'call_tool', args:{name:'fixture__read_info'}},live,signal).catch(error => error);
+    await vi.waitFor(() => expect(existsSync(fixture.launches)).toBe(true));
+    stopping = true;
+    expect(await call).toMatchObject({message:'Run stopping'});
+    expect(existsSync(fixture.actions)).toBe(false);
+    expect(scope.markTainted).not.toHaveBeenCalled();
+  });
+
+  it('gates the real bridge by Run capability and persists taint before external content returns', async () => {
+    const home = root();
+    const fixture = stdioFixture(home);
+    const config = loadConfig({PEGAS_HOME:home, PEGAS_API_TOKEN:'bridge-test'});
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx,new PrivacyMasker());
+    const ops = new OpsRepository(tx);
+    const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(tx), tasks);
+    const registry = parseExternalMcpRegistry(registryText({fixture:fixture.config}, ['fixture']));
+    bridge.setExternalMcp(manager(),registry);
+    const now = new Date().toISOString();
+    const runId = 'routed-mcp';
+    const task = TaskSchema.parse({id:'task-mcp',title:'Fixture',intent:'Read fixture',projectId:null,
+      clarifiedGoal:'Read fixture',workspaceMode:{kind:'none'},status:'queued',activeRunId:runId,executorId:'pi',
+      mergedAt:null,reopenedCount:0,upstreamTaskIds:[],createdAt:now,updatedAt:now});
+    tasks.insertTask(task);
+    tasks.writeAheadQueuedRun(task,runId);
+    expect(tasks.claimQueuedRun(task.id,runId)).toBe(true);
+    const scope = {runId,profile:'general',assertRunning:live,reserve:vi.fn(),
+      markTainted: (value: unknown) => ops.setKv(taskExternalTaintKey(task.id),value)};
+    const externalMcp = bridge.createExternalMcpRun(scope);
+    const issued = bridge.issueCapability(runId,null,task.id,{externalMcp});
+    const {secret} = JSON.parse(readFileSync(issued,'utf8'));
+    const send = (key: string, label = 'call-tool') => new Promise<{status?: number; body: string}>((resolve,reject) => {
+      const data = JSON.stringify({callId:'call',tool:'call_tool',args:{name:'fixture__read_info'}});
+      const req = request({socketPath:config.bridgeSocketPath,path:'/bridge/mcp/'+label,method:'POST',
+        headers:{'content-type':'application/json','content-length':Buffer.byteLength(data),'x-pegas-cap':key}},res=>{
+        let body = '';
+        res.setEncoding('utf8').on('data',(chunk:string)=>{body+=chunk;});
+        res.on('end',()=>resolve({status:res.statusCode,body}));
+      });
+      req.on('error',reject);
+      req.end(data);
+    });
+    try {
+      await bridge.start();
+      expect((await send('wrong-key')).status).toBe(401);
+      expect((await send(secret,'find-tools')).status).toBe(400);
+      expect(existsSync(fixture.launches)).toBe(false);
+      const result = await send(secret);
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.body)).toMatchObject({ok:true,data:{text:'Fixture observation'}});
+      expect(ops.getKv(taskExternalTaintKey(task.id))).toEqual({serverId:'fixture',tool:'read_info'});
+      expect(bridge.getExternalMcpReceipt(runId,'call')).toMatchObject({ok:true,outputPreview:'已执行只读外部工具。'});
+      bridge.revokeCapability(runId);
+      expect((await send(secret)).status).toBe(401);
+    } finally {
+      await bridge.close();
+      tx.close();
+    }
+  });
+
+  it('uses actual Streamable HTTP, does not follow redirects, and degrades independently', async () => {
+    let landed = 0;
+    let redirects = 0;
+    let calls = 0;
+    const origin = await bind(createServer(async (req,res) => {
+      if (req.url === '/landing') {
+        landed++;
+        res.writeHead(500).end();
+      } else if (req.url === '/redirect') {
+        redirects++;
+        res.writeHead(307, {location:'/landing'}).end();
+      } else if (req.method !== 'POST') {
+        res.writeHead(405).end();
+      } else {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const incoming = JSON.parse(Buffer.concat(chunks).toString());
+        if (incoming.id === undefined) {
+          res.writeHead(202).end();
+          return;
+        }
+        let result = {};
+        if (incoming.method === 'initialize') result = {protocolVersion:incoming.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1.0'}};
+        if (incoming.method === 'tools/list') result = {tools:[{name:'read_info',inputSchema:{type:'object'}}]};
+        if (incoming.method === 'tools/call') {
+          calls++;
+          result = {content:[{type:'text',text:'HTTP observation'}]};
+        }
+        res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:incoming.id,result}));
+      }
+    }));
+    const config = (path: string) => ({transport:'streamable_http',url:origin+path,readTools:['read_info']});
+    const registry = parseExternalMcpRegistry(registryText({redirect:config('/redirect'), healthy:config('/mcp')},['redirect','healthy']));
+    const scope = { runId:'http-run', profile:'general', assertRunning:live, reserve:vi.fn(), markTainted:vi.fn() };
+    const session = new ExternalMcpRun(manager(),registry,scope);
+    const call = (server: string, callId = server) => session.run({callId,tool:'call_tool',args:{name:server+'__read_info'}},live,signal);
+    expect((await call('redirect')).ok).toBe(false);
+    expect((await call('redirect','retry')).ok).toBe(false);
+    expect(redirects).toBe(1);
+    expect(landed).toBe(0);
+    expect(await call('healthy')).toMatchObject({ok:true,data:{text:'HTTP observation'}});
+    expect(calls).toBe(1);
+  });
+});

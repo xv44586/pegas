@@ -113,6 +113,8 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
 - [ ] **AC-3.1 Local Bridge MCP 接线、懒启动与故障降级**：纯写代码任务时，`pi` 顶层 `tools[]` 不膨胀，Playwright 与 `cua-driver` 子进程不启动；`pi` 通过 `pegas-extension.ts` 注册的 `find_tools`/`call_tool` 经 `x-pegas-cap` 鉴权调用 Local Bridge，首次 `call_tool` 在 5s 内拉起，空闲 10 分钟自动回收；无鉴权直连外部 MCP 入口已移除；配置不可达远端 HTTP MCP 时 Pegas 正常启动且其余工具不受影响。
 
+  * GW-04 候选已接入登记的只读 stdio 和 Streamable HTTP。真实 Pi 联测中的普通开发轮次未启动外部进程，查询目录保持懒加载；受权调用写入 SQLite 污点，并使后续工作区编辑停在审批。审批后只执行一次原修改。配置的 HTTP 跳转被拒绝，其他服务仍可返回结果。详见 [GW-04 任务单](tasks/gw-04-v3-external-mcp.md)。实际 Playwright / CuaDriver 和产品端超时验收继续保留。
+
   * 验证日期：
 
   * 验证证据：

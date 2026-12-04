@@ -1,0 +1,80 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { parse } from 'yaml';
+import { McpServerConfigSchema, type McpServerConfig } from '@pegas/contracts';
+
+const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const toolName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const registryLimit = 256 * 1024;
+
+export interface ExternalMcpServer {
+  id: string;
+  transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL };
+  config: McpServerConfig;
+}
+
+function record(input: unknown): Record<string, unknown> | undefined {
+  return input !== null && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : undefined;
+}
+
+export interface ExternalMcpRegistry {
+  servers: Map<string, ExternalMcpServer>;
+  profiles: Map<string, Set<string>>;
+}
+
+const emptyRegistry = (): ExternalMcpRegistry => ({ servers: new Map(), profiles: new Map() });
+
+export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
+  const root = record(parse(source, { maxAliasCount: 0 }));
+  const { servers, profiles } = emptyRegistry();
+  if (root?.version !== 3) return { servers, profiles };
+
+  for (const [id, raw] of Object.entries(record(root.mcpServers) ?? {}).slice(0, 32)) {
+    const parsed = McpServerConfigSchema.safeParse(raw);
+    if (!identifier.test(id) || id.includes('__') || !parsed.success) continue;
+    const config = parsed.data;
+    if (config.builtin || config.idleTimeoutSec < 1 || config.idleTimeoutSec > 3600
+        || config.readTools.length + config.writeTools.length > 128
+        || ![...config.readTools, ...config.writeTools].every(name => toolName.test(name))) continue;
+    if (config.transport === 'stdio' && config.command && isAbsolute(config.command) && config.args.length <= 64) {
+      servers.set(id, { id, config, transport: { kind: 'stdio', command: config.command, args: config.args } });
+    }
+    if (config.transport === 'streamable_http' && config.url) {
+      try {
+        const url = new URL(config.url);
+        const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+        if (!url.username && !url.password && !url.hash && (url.protocol === 'https:' || (local && url.protocol === 'http:'))) {
+          servers.set(id, { id, config, transport: { kind: 'streamable_http', url } });
+        }
+      } catch {
+        // A malformed server entry does not disable the other servers.
+      }
+    }
+  }
+  for (const [profile, config] of Object.entries(record(root.profiles) ?? {}).slice(0, 64)) {
+    const mcp = record(config)?.mcp;
+    if (Array.isArray(mcp)) profiles.set(profile, new Set(mcp.filter((id): id is string => typeof id === 'string' && servers.has(id))));
+  }
+  return { servers, profiles };
+}
+
+export function loadExternalMcpRegistry(homeDir: string) {
+  try {
+    const fd = openSync(join(homeDir, 'registry.yaml'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > registryLimit || info.mode & 0o022
+          || (process.getuid && info.uid !== process.getuid())) return emptyRegistry();
+      const buffer = Buffer.alloc(registryLimit + 1);
+      let count = 0;
+      for (let length; (length = readSync(fd, buffer, count, buffer.length - count, null)) > 0; ) {
+        count += length;
+        if (count > registryLimit) return emptyRegistry();
+      }
+      return parseExternalMcpRegistry(buffer.subarray(0, count).toString('utf8'));
+    } finally { closeSync(fd); }
+  } catch {
+    // External MCP is optional. A missing or invalid registry leaves other features available.
+    return emptyRegistry();
+  }
+}
