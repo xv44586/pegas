@@ -1,23 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Task } from '../packages/contracts/src/index.js';
-import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
-import { loadConfig } from '../server/src/config.js';
-import { recordApprovalLock, verifyApprovalLock } from '../server/src/domain/approval-lock.js';
+import { executeWorkerHandback } from '../server/src/domain/handback-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
-import { ExecutorRegistry } from '../server/src/executor/registry.js';
-import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
-import { DeskRepository } from '../server/src/storage/repositories/desk-repo.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
-import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
@@ -65,31 +57,6 @@ function makeTask(overrides: Partial<Task> & { id: string }): Task {
     updatedAt: now,
     ...overrides,
   };
-}
-
-function seedRun(tasks: TaskRepository, id: string, taskId: string, worktreePath: string, now: string): void {
-  tasks.insertRun({
-    id,
-    taskId,
-    executorId: 'mock',
-    executionMode: 'standard',
-    status: 'waiting_approval',
-    parentRunId: null,
-    triggerKind: 'initial',
-    triggerInstruction: null,
-    pgid: null,
-    leaseExpiresAt: null,
-    branchName: null,
-    worktreePath,
-    worktreeCleanedAt: null,
-    executorSessionRef: null,
-    contextSnapshotPath: null,
-    summary: null,
-    errorMessage: null,
-    startedAt: now,
-    finishedAt: null,
-    createdAt: now,
-  });
 }
 
 function unixRequest(
@@ -193,13 +160,16 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       expect(onHandback).not.toHaveBeenCalled();
       expect(onScheduleFollowUp).not.toHaveBeenCalled();
 
-      // 3. Revoking r1 for shared taskId preserves steer queue while r2 is still active
+      // The database selects r2 before it receives its capability.
+      const shared = makeTask({ id: 'task-shared', projectId: 'proj-a', status: 'running', activeRunId: 'r2' });
+      tasks.insertTask(shared);
       const capR1 = JSON.parse(readFileSync(bridge.issueCapability('r1', 'proj-a', 'task-shared'), 'utf-8')) as { secret: string };
-      const capR2 = JSON.parse(readFileSync(bridge.issueCapability('r2', 'proj-a', 'task-shared'), 'utf-8')) as { secret: string };
-      expect(capR1.secret).not.toBe(capR2.secret);
 
       bridge.enqueueSteer('task-shared', 'keep going with new instructions');
+      const stalePoll = await unixRequest(sockPath, 'GET', '/bridge/poll-steer', capR1.secret);
+      expect(stalePoll.status).toBe(409);
       bridge.revokeCapability('r1');
+      const capR2 = JSON.parse(readFileSync(bridge.issueCapability('r2', 'proj-a', 'task-shared'), 'utf-8')) as { secret: string };
 
       // r1 is revoked (401), r2 still reads the queued steer instruction
       const pollR1 = await unixRequest(sockPath, 'GET', '/bridge/poll-steer', capR1.secret);
@@ -209,6 +179,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       expect(pollR2.json.items).toEqual(['keep going with new instructions']);
 
       // Once r2 is also revoked, any subsequent queued steer is cleared
+      tasks.updateTaskStatus('task-shared', 'completed', 'r2');
       bridge.enqueueSteer('task-shared', 'stale steer after last run');
       bridge.revokeCapability('r2');
       expect(bridge.pollSteers('task-shared')).toEqual([]);
@@ -217,4 +188,51 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       tx.close();
     }
   });
+  it('keeps the configured parent directory permissions unchanged', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-bridge-dir-'));
+    tempDirs.push(dir);
+    const parent = join(dir, 'existing');
+    mkdirSync(parent);
+    chmodSync(parent, 0o750);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const masker = new PrivacyMasker();
+    const bridge = new LocalBridgeServer(join(parent, 'bridge.sock'), dir, new MemoryRepository(tx, masker), new TaskRepository(tx, masker));
+    try {
+      await bridge.start();
+      expect(statSync(parent).mode & 0o777).toBe(0o750);
+      expect(statSync(join(parent, 'bridge.sock')).mode & 0o777).toBe(0o600);
+      await bridge.close();
+      const occupied = join(parent, 'bridge.sock');
+      writeFileSync(occupied, 'existing workspace file');
+      await expect(bridge.start()).rejects.toThrow('is not a socket');
+      expect(readFileSync(occupied, 'utf8')).toBe('existing workspace file');
+    } finally {
+      await bridge.close();
+      tx.close();
+    }
+  });
+
+  it('keeps worker handback within the assigned project and sends other projects to confirmation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-handback-project-'));
+    tempDirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const source = makeTask({ id: 'source-task', projectId: 'proj-a', status: 'running' });
+    const deps = { projects, tasks, sse: new SseHub() };
+    try {
+      projects.upsert(makeProject('proj-a', 'Project Alpha', join(dir, 'alpha')));
+      projects.upsert(makeProject('proj-b', 'Project Beta', join(dir, 'beta')));
+      tasks.insertTask(source);
+      const input = { taskId: source.id, reason: 'Different delivery', sourceChannel: 'web' as const };
+      const other = await executeWorkerHandback(deps, { ...input, message: '帮我更新 Project Beta 的文档' }, source.activeRunId!);
+      expect(other).toMatchObject({ route: 'chat', newTask: null, reply: expect.stringContaining('确认') });
+      expect(tasks.listTasks()).toHaveLength(1);
+      const own = await executeWorkerHandback(deps, { ...input, message: '帮我更新当前项目的文档' }, source.activeRunId!);
+      expect(own).toMatchObject({ route: 'task', newTask: { projectId: 'proj-a', upstreamTaskIds: [source.id] } });
+    } finally {
+      tx.close();
+    }
+  });
+
 });

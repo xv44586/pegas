@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type BridgeHandbackInput } from '@pegas/contracts';
+import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 
@@ -98,28 +99,20 @@ export class LocalBridgeServer {
       }
     }
     for (const taskId of affectedTaskIds) {
-      let hasOtherActiveRun = false;
-      for (const remaining of this.#caps.values()) {
-        if (remaining.taskId === taskId) {
-          hasOtherActiveRun = true;
-          break;
-        }
-      }
-      if (!hasOtherActiveRun) {
+      const task = this.tasks.getTask(taskId);
+      const replacing = task?.activeRunId && task.activeRunId !== runId
+        && (task.status === 'running' || task.status === 'queued');
+      if (!replacing && ![...this.#caps.values()].some((cap) => cap.taskId === taskId)) {
         this.#steerQueues.delete(taskId);
       }
     }
   }
 
   async start(): Promise<void> {
-    const socketDir = dirname(this.socketPath);
-    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
-    try {
-      chmodSync(socketDir, 0o700);
-    } catch {
-      // Best effort on platforms that restrict chmod on existing directories
-    }
-    if (existsSync(this.socketPath)) {
+    mkdirSync(dirname(this.socketPath), { recursive: true, mode: 0o700 });
+    const existing = lstatSync(this.socketPath, { throwIfNoEntry: false });
+    if (existing) {
+      if (!existing.isSocket()) throw new Error(`Local Bridge path is not a socket: ${this.socketPath}`);
       const state = await probeExistingSocket(this.socketPath);
       if (state === 'active') {
         throw new Error(`Pegas service already owns Local Bridge socket: ${this.socketPath}`);
@@ -127,10 +120,12 @@ export class LocalBridgeServer {
       if (state !== 'stale') {
         throw new Error(`Cannot safely verify Local Bridge socket (${state.code ?? 'UNKNOWN'}): ${this.socketPath}`);
       }
-      try {
+      const current = lstatSync(this.socketPath, { throwIfNoEntry: false });
+      if (current) {
+        if (current.dev !== existing.dev || current.ino !== existing.ino || !current.isSocket()) {
+          throw new Error(`Local Bridge socket changed during startup: ${this.socketPath}`);
+        }
         unlinkSync(this.socketPath);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
       }
     }
     this.#server = createServer(async (req, res) => {
@@ -170,7 +165,18 @@ export class LocalBridgeServer {
             return;
           }
         }
+        if (this.#caps.get(secret) !== cap) throw new HttpError(401, 'unauthorized', 'Run capability was revoked.');
         const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
+        const pollingSteer = req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer';
+        const task = cap.taskId ? this.tasks.getTask(cap.taskId) : null;
+        if (!pollingSteer && cap.taskId && task?.projectId !== cap.projectId) {
+          throw new HttpError(403, 'forbidden_project_scope', 'Run capability no longer matches the project.');
+        }
+        const requireCurrentRun = () => {
+          if (task?.activeRunId !== cap.runId || task.status !== 'running') {
+            throw new HttpError(409, 'run_changed', 'Run capability no longer owns this task.');
+          }
+        };
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
           const items = this.memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
@@ -184,13 +190,14 @@ export class LocalBridgeServer {
           res.end(JSON.stringify({ items }));
           return;
         }
-        if (req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer') {
+        if (pollingSteer) {
           const targetTaskId = parsedUrl.searchParams.get('taskId') ?? cap.taskId ?? '';
           if (!cap.taskId || targetTaskId !== cap.taskId) {
             res.writeHead(403, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
           }
+          requireCurrentRun();
           const items = this.pollSteers(cap.taskId);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
@@ -209,6 +216,7 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
           }
+          requireCurrentRun();
           const input = { ...parsed.data, taskId: cap.taskId };
           const result = this.#handlers.onScheduleFollowUp?.(input, cap.runId) ?? { scheduled: false };
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -228,6 +236,7 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
           }
+          requireCurrentRun();
           if (!this.#handlers.onHandback) {
             res.writeHead(503, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: 'handback_handler_unavailable' }));
@@ -242,8 +251,11 @@ export class LocalBridgeServer {
         res.end(JSON.stringify({ error: 'not_found' }));
       } catch (err) {
         if (!res.headersSent) {
-          res.writeHead(500, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: 'bridge_error', message: err instanceof Error ? err.message : String(err) }));
+          res.writeHead(err instanceof HttpError ? err.statusCode : 500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: err instanceof HttpError ? err.code : 'bridge_error',
+            message: err instanceof HttpError ? err.message : 'Local Bridge request failed.',
+          }));
         }
       }
     });
@@ -269,8 +281,8 @@ export class LocalBridgeServer {
     }
     this.#caps.clear();
     this.#steerQueues.clear();
-    if (!this.#server) return;
-    await new Promise<void>((resolve) => this.#server!.close(() => resolve()));
-    if (existsSync(this.socketPath)) unlinkSync(this.socketPath);
+    const server = this.#server;
+    this.#server = null;
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }

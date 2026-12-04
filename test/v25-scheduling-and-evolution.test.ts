@@ -336,7 +336,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       await bridge.start();
 
       const origTask = makeTask('task-orig', '重构登录页');
-      tasks.insertTask(origTask);
+      tasks.insertTask({ ...origTask, status: 'running', activeRunId: 'run-orig' });
       const capPath = bridge.issueCapability('run-orig', null, 'task-orig');
       const cap = JSON.parse(readFileSync(capPath, 'utf-8')) as { secret: string };
 
@@ -541,6 +541,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       expect(runManager.getSlotStatus().activeRegular).toBe(0);
 
       // P1-1: Bridge enforces taskId scope (403) and malformed JSON (400)
+      tasks.insertTask({ ...makeTask('task-owned'), status: 'running', activeRunId: 'run-scope' });
       const capFile = bridge.issueCapability('run-scope', null, 'task-owned');
       const cap = JSON.parse(readFileSync(capFile, 'utf-8')) as { secret: string };
       const crossSteer = await socketRequest(config.bridgeSocketPath, 'GET', '/bridge/poll-steer?taskId=task-other', cap.secret);

@@ -128,6 +128,6 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EVO-01` | `off` / `observe` / `auto` 三档试跑模式（Schedules & Desks） | `Usable` | `005_v25_scheduling_and_evolution.sql`、`dispatch_mode`、`observe_audit_logs` 与 `GET /v1/ops/observe-logs` 已落地 | `test/v25-scheduling-and-evolution.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Webhook 入站规则试跑视图 |
-| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts`。本次覆盖Local Bridge 的事项和项目范围。 | `test/evo-02-bridge-isolation.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
+| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts`。Bridge 按当前 Run 与项目授权限制读写，Worker 退回跨项目和全局操作时交回主对话确认。 | `test/evo-02-bridge-isolation.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
 | `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots` | `test/v25-scheduling-and-evolution.test.ts` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
 | `EVO-04` | 内置 Profile `base` 版本追踪与 `Default updated` 升级提示 | `Usable` | `RoleProfileLoader` 持久化 `.profile-bases.json` + 行级 diff + `ProfileVersionPanel.tsx` | `test/v25-scheduling-and-evolution.test.ts` | 支持系统 Prompt 模板共用同一套版本 diff 面板 |
