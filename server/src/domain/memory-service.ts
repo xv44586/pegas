@@ -11,6 +11,7 @@ import {
   type AffectedMemoryScope,
   type MemoryRepository,
 } from '../storage/repositories/memory-repo.js';
+import { HttpError } from './errors.js';
 import type { PrivacyMasker } from './privacy-masker.js';
 
 export interface SweepExpiredResult {
@@ -116,7 +117,7 @@ export class MemoryService {
     const expiry = resolveOptionalExpiry({ until: item.until, expiresAt: item.expiresAt });
     if (!expiry.ok) return { accepted: false, reason: expiry.error };
 
-    const scan = this.masker.scanCandidateMemory(item.content);
+    const scan = this.masker.scanCandidateMemory(`${item.content}\n${item.keywords ?? ''}`);
     if (!scan.ok) return { accepted: false, reason: scan.reason };
 
     // Guard: external_obs can never be promoted directly to preference/instruction
@@ -162,6 +163,15 @@ export class MemoryService {
     item: MemoryItemInput & { until?: string },
     nowIso?: string,
   ): { ok: true; item: MemoryItem } | { ok: false; error: string } {
+    const scan = this.masker.scanCandidateMemory(`${item.content}\n${item.keywords ?? ''}`);
+    if (!scan.ok) {
+      throw new HttpError(
+        400,
+        'privacy_blocked',
+        scan.reason ?? 'Blocked memory content containing raw secret or prompt injection.',
+      );
+    }
+
     const expiry = resolveOptionalExpiry({ until: item.until, expiresAt: item.expiresAt });
     if (!expiry.ok) return { ok: false, error: expiry.error };
 
@@ -215,9 +225,11 @@ export class MemoryService {
     return { archivedCount, refreshedFiles, affectedScopes };
   }
 
-  deleteMemoryAndRefresh(memoryId: string, scope: MemoryScope, projectId: string | null): void {
+  deleteMemoryAndRefresh(memoryId: string): void {
+    const item = this.repo.getById(memoryId);
+    if (!item) return;
     this.repo.tombstoneDelete(memoryId);
-    this.renderPinnedFile(scope, projectId);
+    this.renderPinnedFile(item.scope, item.projectId);
   }
 
   renderPinnedFile(scope: MemoryScope, projectId: string | null, nowIso = new Date().toISOString()): string {
