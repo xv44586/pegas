@@ -8,166 +8,445 @@ import { fileURLToPath } from 'node:url';
 import {
   appendDesktopLog,
   inheritLoginShellPath,
+  isAllowedNavigationUrl,
   loadWindowBounds,
   resolveDesktopEndpoint,
   saveWindowBounds,
   validateWindowBounds,
+  type DisplayWorkArea,
+  type WindowBounds,
 } from './shell-helpers.js';
 
+type ElectronProcess = NodeJS.Process & { resourcesPath?: string };
+
+interface ElectronEvent {
+  preventDefault: () => void;
+}
+
+interface ElectronWebFrameMain {
+  url: string;
+}
+
+interface ElectronIpcMainEvent {
+  returnValue: unknown;
+  senderFrame?: ElectronWebFrameMain | null;
+}
+
+interface ElectronIpcMainInvokeEvent {
+  senderFrame?: ElectronWebFrameMain | null;
+}
+
+interface ElectronDisplay {
+  workArea: DisplayWorkArea;
+}
+
+interface ElectronHeadersReceivedDetails {
+  responseHeaders?: Record<string, string[]>;
+}
+
+interface ElectronSession {
+  webRequest: {
+    onHeadersReceived: (
+      listener: (
+        details: ElectronHeadersReceivedDetails,
+        callback: (response: { responseHeaders?: Record<string, string[]> }) => void,
+      ) => void,
+    ) => void;
+  };
+  setPermissionRequestHandler: (
+    handler: (
+      webContents: unknown,
+      permission: string,
+      callback: (permissionGranted: boolean) => void,
+    ) => void,
+  ) => void;
+}
+
+interface ElectronWebContents {
+  setWindowOpenHandler: (
+    handler: (details: { url: string }) => { action: 'allow' | 'deny' },
+  ) => void;
+  on: (event: 'will-navigate', listener: (event: ElectronEvent, url: string) => void) => void;
+  send: (channel: string, ...args: unknown[]) => void;
+}
+
+interface ElectronBrowserWindow {
+  webContents: ElectronWebContents;
+  isDestroyed: () => boolean;
+  isMinimized: () => boolean;
+  isVisible: () => boolean;
+  restore: () => void;
+  show: () => void;
+  focus: () => void;
+  hide: () => void;
+  destroy: () => void;
+  getBounds: () => WindowBounds;
+  loadURL: (url: string) => Promise<void>;
+  loadFile: (filePath: string) => Promise<void>;
+  on: (event: 'close', listener: (event: ElectronEvent) => void) => void;
+}
+
+interface ElectronBrowserWindowOptions extends WindowBounds {
+  minWidth: number;
+  minHeight: number;
+  title: string;
+  webPreferences: {
+    preload: string;
+    contextIsolation: boolean;
+    nodeIntegration: boolean;
+    sandbox: boolean;
+  };
+}
+
+interface ElectronMenuTemplateItem {
+  role?: string;
+  label?: string;
+  type?: string;
+  click?: () => void;
+}
+
+interface ElectronMenuInstance {
+  readonly __brand?: 'ElectronMenu';
+}
+
+interface ElectronNativeImage {
+  readonly __brand?: 'ElectronNativeImage';
+}
+
+interface ElectronTray {
+  setTitle: (title: string) => void;
+  setToolTip: (toolTip: string) => void;
+  setContextMenu: (menu: ElectronMenuInstance) => void;
+  on: (event: 'click', listener: () => void) => void;
+}
+
+interface ElectronNotification {
+  show: () => void;
+}
+
+interface ElectronApp {
+  isPackaged: boolean;
+  requestSingleInstanceLock: () => boolean;
+  exit: (exitCode?: number) => void;
+  quit: () => void;
+  whenReady: () => Promise<void>;
+  on: (event: 'second-instance' | 'activate' | 'before-quit', listener: () => void) => void;
+}
+
+interface ElectronIpcMain {
+  on: (channel: string, listener: (event: ElectronIpcMainEvent, payload?: unknown) => void) => void;
+  handle: (channel: string, listener: (event: ElectronIpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
+}
+
+interface ElectronModule {
+  app: ElectronApp;
+  BrowserWindow: new (options: ElectronBrowserWindowOptions) => ElectronBrowserWindow;
+  globalShortcut: {
+    register: (accelerator: string, callback: () => void) => boolean;
+    unregisterAll: () => void;
+  };
+  ipcMain: ElectronIpcMain;
+  Menu: {
+    setApplicationMenu: (menu: ElectronMenuInstance | null) => void;
+    buildFromTemplate: (template: ElectronMenuTemplateItem[]) => ElectronMenuInstance;
+  };
+  nativeImage: {
+    createEmpty: () => ElectronNativeImage;
+  };
+  Notification: {
+    new (options: { title: string; body: string }): ElectronNotification;
+    isSupported: () => boolean;
+  };
+  powerMonitor: {
+    on: (event: 'resume', listener: () => void) => void;
+  };
+  screen: {
+    getAllDisplays: () => ElectronDisplay[];
+  };
+  session: {
+    defaultSession: ElectronSession;
+  };
+  shell: {
+    openExternal: (url: string) => Promise<void>;
+  };
+  Tray: new (icon: ElectronNativeImage) => ElectronTray;
+}
+
+interface NotifyPayload {
+  title?: string;
+  body?: string;
+}
+
 const require = createRequire(import.meta.url);
-const electron = require('electron') as any;
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, shell, Tray } = electron;
+const electron = require('electron') as ElectronModule;
+const {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  powerMonitor,
+  screen,
+  session,
+  shell,
+  Tray,
+} = electron;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HOME_DIR = process.env.PEGAS_HOME ?? join(homedir(), '.pegas');
 const IDLE_DESTROY_MS = 60_000;
+const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-read', 'clipboard-sanitized-write']);
 
-let mainWindow: any = null;
-let tray: any = null;
+let mainWindow: ElectronBrowserWindow | null = null;
+let tray: ElectronTray | null = null;
 let idleDestroyTimer: ReturnType<typeof setTimeout> | null = null;
 let serverChild: ChildProcess | null = null;
 let isQuitting = false;
 
-// P0: Crash & runtime log to ~/.pegas/logs/desktop.log
-process.on('uncaughtException', (err) => appendDesktopLog('ERROR', `uncaughtException: ${err.stack ?? err.message}`, HOME_DIR));
-process.on('unhandledRejection', (reason) => appendDesktopLog('ERROR', `unhandledRejection: ${String(reason)}`, HOME_DIR));
-
-// P0: Single Instance Lock
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => showOrCreateWindow());
+function tryParseOrigin(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
 }
 
-// P0: macOS Login Shell PATH inheritance
-process.env.PATH = inheritLoginShellPath();
-const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
-process.env.PEGAS_API_TOKEN = localToken;
-const endpoint = resolveDesktopEndpoint(process.env);
-process.env.PEGAS_DESKTOP_API_URL = endpoint.apiBaseUrl;
-process.env.PEGAS_DESKTOP_API_TOKEN = endpoint.apiToken;
-
-function startLocalServer(): void {
-  if (endpoint.mode === 'remote') return;
-  const serverEntry = join(__dirname, '..', '..', 'server', 'dist', 'index.js');
-  if (!existsSync(serverEntry)) {
-    appendDesktopLog('ERROR', `Server bundle missing at ${serverEntry}`, HOME_DIR);
-    return;
-  }
-  serverChild = spawn(process.execPath, [serverEntry], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
-  serverChild.stderr?.on('data', (d: Buffer) => appendDesktopLog('ERROR', d.toString('utf-8').trim(), HOME_DIR));
+function resolveServerEntry(): string {
+  const resourcesPath = (process as ElectronProcess).resourcesPath;
+  return app.isPackaged && resourcesPath
+    ? join(resourcesPath, 'server', 'dist', 'index.js')
+    : join(__dirname, '..', '..', 'server', 'dist', 'index.js');
 }
 
-function showOrCreateWindow(): void {
-  if (idleDestroyTimer) {
-    clearTimeout(idleDestroyTimer);
-    idleDestroyTimer = null;
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+function bootstrap(): void {
+  // P0: Crash & runtime log to ~/.pegas/logs/desktop.log
+  process.on('uncaughtException', (err) => appendDesktopLog('ERROR', `uncaughtException: ${err.stack ?? err.message}`, HOME_DIR));
+  process.on('unhandledRejection', (reason) => appendDesktopLog('ERROR', `unhandledRejection: ${String(reason)}`, HOME_DIR));
+
+  // P0: Single Instance Lock — exit immediately without initializing resources in second instance
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.exit(0);
     return;
   }
-  const displays = screen.getAllDisplays().map((d: any) => d.workArea);
-  const bounds = validateWindowBounds(loadWindowBounds(HOME_DIR), displays);
 
-  mainWindow = new BrowserWindow({
-    ...bounds,
-    minWidth: 900,
-    minHeight: 620,
-    title: 'Pegas',
-    webPreferences: {
-      preload: join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
-
-  // P0: Open external links in OS default browser
-  mainWindow.webContents.setWindowOpenHandler(({ url }: { url: string }) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
+  // P0: macOS Login Shell PATH inheritance
+  process.env.PATH = inheritLoginShellPath();
+  const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
+  process.env.PEGAS_API_TOKEN = localToken;
+  const endpoint = resolveDesktopEndpoint(process.env);
   const devWebUrl = process.env.PEGAS_DESKTOP_DEV_URL;
-  const builtIndex = join(__dirname, '..', '..', 'web', 'dist', 'index.html');
-  if (devWebUrl) {
-    void mainWindow.loadURL(devWebUrl);
-  } else if (existsSync(builtIndex)) {
-    void mainWindow.loadFile(builtIndex);
-  } else {
-    void mainWindow.loadURL('http://127.0.0.1:4311');
+  const builtWebDir = join(__dirname, '..', '..', 'web', 'dist');
+  const builtIndex = join(builtWebDir, 'index.html');
+
+  const allowedOrigins = new Set<string>(['http://127.0.0.1:4311', 'http://localhost:4311']);
+  const apiOrigin = tryParseOrigin(endpoint.apiBaseUrl);
+  const devOrigin = tryParseOrigin(devWebUrl);
+  if (apiOrigin) allowedOrigins.add(apiOrigin);
+  if (devOrigin) allowedOrigins.add(devOrigin);
+
+  function startLocalServer(): void {
+    if (endpoint.mode === 'remote') return;
+    const serverEntry = resolveServerEntry();
+    if (!existsSync(serverEntry)) {
+      appendDesktopLog('ERROR', `Server bundle missing at ${serverEntry}`, HOME_DIR);
+      return;
+    }
+    serverChild = spawn(process.execPath, [serverEntry], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
+    serverChild.stderr?.on('data', (d: Buffer) => appendDesktopLog('ERROR', d.toString('utf-8').trim(), HOME_DIR));
   }
 
-  mainWindow.on('close', (e: any) => {
-    saveWindowBounds(mainWindow.getBounds(), HOME_DIR);
-    if (!isQuitting) {
-      e.preventDefault();
-      mainWindow.hide();
-      // P1 Lightweight Mode (magpie-inspired): destroy renderer after 60s idle to free Chromium memory
-      idleDestroyTimer = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-          mainWindow.destroy();
-          mainWindow = null;
-          appendDesktopLog('INFO', 'Lightweight mode: destroyed idle BrowserWindow to reclaim memory.', HOME_DIR);
-        }
-      }, IDLE_DESTROY_MS);
+  function configureSessionSecurity(): void {
+    const connectSources = ["'self'"];
+    if (apiOrigin) connectSources.push(apiOrigin);
+    if (devOrigin) {
+      connectSources.push(devOrigin, devOrigin.replace(/^http/, 'ws'));
+    }
+    const cspPolicy = [
+      "default-src 'self'",
+      devOrigin ? `script-src 'self' 'unsafe-inline' ${devOrigin}` : "script-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self' data:",
+      `connect-src ${connectSources.join(' ')}`,
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+    ].join('; ');
+
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const responseHeaders: Record<string, string[]> = {};
+      for (const [headerName, headerValue] of Object.entries(details.responseHeaders ?? {})) {
+        if (headerName.toLowerCase() === 'content-security-policy') continue;
+        responseHeaders[headerName] = headerValue;
+      }
+      responseHeaders['Content-Security-Policy'] = [cspPolicy];
+      callback({ responseHeaders });
+    });
+
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      callback(ALLOWED_PERMISSIONS.has(permission));
+    });
+  }
+
+  function showOrCreateWindow(): void {
+    if (idleDestroyTimer) {
+      clearTimeout(idleDestroyTimer);
+      idleDestroyTimer = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    const displays = screen.getAllDisplays().map((d: ElectronDisplay) => d.workArea);
+    const bounds = validateWindowBounds(loadWindowBounds(HOME_DIR), displays);
+
+    mainWindow = new BrowserWindow({
+      ...bounds,
+      minWidth: 900,
+      minHeight: 620,
+      title: 'Pegas',
+      webPreferences: {
+        preload: join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    // P0: Open external links in OS default browser
+    mainWindow.webContents.setWindowOpenHandler(({ url }: { url: string }) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+
+    // P0: Block navigation outside allowlisted origins / packaged web bundle
+    mainWindow.webContents.on('will-navigate', (event: ElectronEvent, url: string) => {
+      if (!isAllowedNavigationUrl(url, allowedOrigins, builtWebDir)) {
+        event.preventDefault();
+        if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      }
+    });
+
+    if (devWebUrl) {
+      void mainWindow.loadURL(devWebUrl);
+    } else if (existsSync(builtIndex)) {
+      void mainWindow.loadFile(builtIndex);
+    } else {
+      void mainWindow.loadURL('http://127.0.0.1:4311');
+    }
+
+    mainWindow.on('close', (e: ElectronEvent) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        saveWindowBounds(mainWindow.getBounds(), HOME_DIR);
+      }
+      if (!isQuitting) {
+        e.preventDefault();
+        mainWindow?.hide();
+        // P1 Lightweight Mode (magpie-inspired): destroy renderer after 60s idle to free Chromium memory
+        idleDestroyTimer = setTimeout(() => {
+          if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+            mainWindow.destroy();
+            mainWindow = null;
+            appendDesktopLog('INFO', 'Lightweight mode: destroyed idle BrowserWindow to reclaim memory.', HOME_DIR);
+          }
+        }, IDLE_DESTROY_MS);
+      }
+    });
+  }
+
+  function setupMenuAndTray(): void {
+    // P0: macOS default Edit menu so Cmd+C / Cmd+V / Cmd+A work natively
+    if (process.platform === 'darwin') {
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        { role: 'viewMenu' },
+        { role: 'windowMenu' },
+      ]));
+    }
+    const icon = nativeImage.createEmpty();
+    tray = new Tray(icon);
+    tray.setTitle('Pegas');
+    tray.setToolTip('Pegas — Personal AI Agent');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开 Pegas', click: () => showOrCreateWindow() },
+      { type: 'separator' },
+      { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => showOrCreateWindow());
+    globalShortcut.register('CommandOrControl+Shift+P', () => showOrCreateWindow());
+  }
+
+  app.on('second-instance', () => showOrCreateWindow());
+
+  ipcMain.handle('pegas:get-config', (event: ElectronIpcMainInvokeEvent) => {
+    const senderUrl = event.senderFrame?.url;
+    if (!isAllowedNavigationUrl(senderUrl, allowedOrigins, builtWebDir)) {
+      appendDesktopLog('ERROR', `Blocked pegas:get-config from untrusted frame: ${senderUrl ?? '<empty>'}`, HOME_DIR);
+      throw new Error('Rejected pegas:get-config from untrusted sender frame');
+    }
+    return {
+      apiBaseUrl: endpoint.apiBaseUrl,
+      apiToken: endpoint.apiToken,
+      platform: process.platform,
+    };
+  });
+
+  ipcMain.on('pegas:get-config-sync', (event: ElectronIpcMainEvent) => {
+    const senderUrl = event.senderFrame?.url;
+    if (!isAllowedNavigationUrl(senderUrl, allowedOrigins, builtWebDir)) {
+      appendDesktopLog('ERROR', `Blocked pegas:get-config-sync from untrusted frame: ${senderUrl ?? '<empty>'}`, HOME_DIR);
+      event.returnValue = {
+        apiBaseUrl: '',
+        apiToken: '',
+        platform: process.platform,
+      };
+      return;
+    }
+    event.returnValue = {
+      apiBaseUrl: endpoint.apiBaseUrl,
+      apiToken: endpoint.apiToken,
+      platform: process.platform,
+    };
+  });
+
+  ipcMain.on('pegas:notify', (_ev: ElectronIpcMainEvent, rawPayload: unknown) => {
+    const payload = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as NotifyPayload;
+    if (Notification.isSupported()) {
+      new Notification({ title: payload.title ?? 'Pegas', body: payload.body ?? '' }).show();
+    }
+  });
+
+  void app.whenReady().then(() => {
+    appendDesktopLog('INFO', `Pegas Desktop starting (mode=${endpoint.mode}, url=${endpoint.apiBaseUrl})`, HOME_DIR);
+    configureSessionSecurity();
+    startLocalServer();
+    setupMenuAndTray();
+    showOrCreateWindow();
+    powerMonitor.on('resume', () => {
+      appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
+    });
+  });
+
+  app.on('activate', () => showOrCreateWindow());
+  app.on('before-quit', () => {
+    isQuitting = true;
+    globalShortcut.unregisterAll();
+    if (serverChild && !serverChild.killed) {
+      serverChild.kill('SIGTERM');
     }
   });
 }
 
-function setupMenuAndTray(): void {
-  // P0: macOS default Edit menu so Cmd+C / Cmd+V / Cmd+A work natively
-  if (process.platform === 'darwin') {
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { role: 'appMenu' },
-      { role: 'editMenu' },
-      { role: 'viewMenu' },
-      { role: 'windowMenu' },
-    ]));
-  }
-  const icon = nativeImage.createEmpty();
-  tray = new Tray(icon);
-  tray.setTitle('Pegas');
-  tray.setToolTip('Pegas — Personal AI Agent');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开 Pegas', click: () => showOrCreateWindow() },
-    { type: 'separator' },
-    { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
-  ]));
-  tray.on('click', () => showOrCreateWindow());
-  globalShortcut.register('CommandOrControl+Shift+P', () => showOrCreateWindow());
-}
-
-ipcMain.on('pegas:notify', (_ev: unknown, payload: { title?: string; body?: string }) => {
-  if (Notification.isSupported()) {
-    new Notification({ title: payload?.title ?? 'Pegas', body: payload?.body ?? '' }).show();
-  }
-});
-
-app.whenReady().then(() => {
-  appendDesktopLog('INFO', `Pegas Desktop starting (mode=${endpoint.mode}, url=${endpoint.apiBaseUrl})`, HOME_DIR);
-  startLocalServer();
-  setupMenuAndTray();
-  showOrCreateWindow();
-  powerMonitor.on('resume', () => {
-    appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
-  });
-});
-
-app.on('activate', () => showOrCreateWindow());
-app.on('before-quit', () => {
-  isQuitting = true;
-  globalShortcut.unregisterAll();
-  if (serverChild && !serverChild.killed) {
-    serverChild.kill('SIGTERM');
-  }
-});
+bootstrap();

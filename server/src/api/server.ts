@@ -57,6 +57,8 @@ export interface ServerDeps {
   feedbackRepo?: FeedbackRepository;
 }
 
+const LOCAL_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
+
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
   let draining = false;
   const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
@@ -78,10 +80,11 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const origin = req.headers.origin;
-      if (origin && (origin === 'null' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin) || origin.startsWith('file://'))) {
-        res.setHeader('access-control-allow-origin', origin === 'null' ? '*' : origin);
+      if (origin && LOCAL_ORIGIN_RE.test(origin)) {
+        res.setHeader('access-control-allow-origin', origin);
+        res.setHeader('vary', 'Origin');
         res.setHeader('access-control-allow-headers', 'authorization, content-type');
-        res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       }
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 

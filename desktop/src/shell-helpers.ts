@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export interface WindowBounds {
   x?: number;
@@ -15,6 +16,25 @@ export interface DisplayWorkArea {
   y: number;
   width: number;
   height: number;
+}
+
+export function isAllowedNavigationUrl(
+  rawUrl: string | undefined,
+  trustedOrigins: ReadonlySet<string>,
+  allowedFileDir?: string,
+): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'file:') {
+      if (!allowedFileDir) return false;
+      const allowedFilePrefix = pathToFileURL(allowedFileDir).href.replace(/\/?$/, '/');
+      return parsed.href.startsWith(allowedFilePrefix);
+    }
+    return trustedOrigins.has(parsed.origin);
+  } catch {
+    return false;
+  }
 }
 
 export function inheritLoginShellPath(
