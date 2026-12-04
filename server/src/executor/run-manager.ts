@@ -103,6 +103,7 @@ export class RunManager {
       if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
         const prevRunId = this.#activeRunIds.get(task.id) ?? this.#slots.getActiveRunId(task.id) ?? undefined;
         if (prevRunId) this.#cancelledRuns.add(prevRunId);
+        if (this.config.piRpcBinary && prevRunId && !this.#activeHandles.has(task.id)) await this.#flights.waitForLaunch(prevRunId);
         const prevHandle = this.#activeHandles.get(task.id);
         if (prevHandle) {
           const stop = this.#stopWorkspaceWorker(prevHandle, prevRunId);
@@ -234,14 +235,6 @@ export class RunManager {
       });
       flight.handle = worker;
       const handle = flight.handle = decorate?.(worker) ?? worker;
-      if (this.#cancelledRuns.has(runId)) {
-        if (this.#flights.holds(runId)) await this.#flights.stopFlight(flight, (owned, id) => this.#stopWorkspaceWorker(owned, id, true));
-        else await this.#stopWorkspaceWorker(handle, runId).catch(() => undefined);
-        this.bridge?.revokeCapability(runId);
-        allocated.release();
-        this.#cleanupRunState(task.id, runId);
-        return;
-      }
       this.#activeHandles.set(task.id, handle);
       this.tasks.insertRun({
         id: runId, taskId: task.id, executorId: execId, executionMode: task.executionMode ?? 'standard', status: 'running',
@@ -251,6 +244,7 @@ export class RunManager {
       });
       this.sleepGuard?.acquire();
       sleepAcquired = true;
+      if (this.#cancelledRuns.has(runId)) throw new Error('Worker launch was cancelled.');
       if (runOpts?.consumedFollowUpEventIds?.length) {
         this.tasks.markFollowUpsConsumed(runOpts.consumedFollowUpEventIds, runId, 'consumed_by_next_run');
       }
@@ -261,9 +255,11 @@ export class RunManager {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const handle = flight.handle;
-      if (handle && this.#flights.holds(runId) && flight.stopping) throw err;
-      const unconfirmed = handle ? await this.#stopWorkspaceWorker(handle, runId)
-        .then(() => false, () => Boolean(handle.requiresStopConfirmation)) : false;
+      const stopping = handle && (this.#flights.holds(runId)
+        ? this.#flights.stopFlight(flight, (owned, id) => this.#stopWorkspaceWorker(owned, id, true))
+        : this.#stopWorkspaceWorker(handle, runId));
+      const unconfirmed = stopping ? await stopping
+        .then(() => false, () => Boolean(handle?.requiresStopConfirmation)) : false;
       await this.#flights.finishConsumption(runId, unconfirmed, this.bridge, () => {
         if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
         if (sleepAcquired) this.sleepGuard?.release();
@@ -311,6 +307,7 @@ export class RunManager {
     await this.#flights.withTaskGate(taskId, () => cancelWorkerRun({ tasks: this.tasks, ops: this.ops, sse: this.sse,
       alwaysOn: this.alwaysOn, watchdog: this.watchdog, slots: this.#slots, activeRunIds: this.#activeRunIds,
       activeHandles: this.#activeHandles, cancelledRuns: this.#cancelledRuns, holds: id => this.#flights.holds(id),
+      waitForLaunch: this.config.piRpcBinary ? id => this.#flights.waitForLaunch(id) : undefined,
       stop: (handle, id) => this.#stopWorkspaceWorker(handle, id),
     }, taskId, finalRunStatus, opts));
   }

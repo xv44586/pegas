@@ -25,7 +25,7 @@ import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker starts but startup commit and exit confirmation fail', async () => {
+it.skipIf(process.platform === 'win32').each(['startup audit failure', 'cancel during launch', 'replace during launch'])('keeps the only slot until an uncertain Worker exit is confirmed (%s)', async scenario => {
   const home = await mkdtemp(join(tmpdir(), 'pegas-pi-start-failure-'));
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1', PEGAS_MAX_WORKERS: '1' });
   const tx = new TransactionManager(config.dbPath);
@@ -40,6 +40,8 @@ it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker sta
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
   const exited = once(worker, 'exit');
   const teardown = Promise.withResolvers<void>();
+  const launchReached = Promise.withResolvers<void>();
+  const launchReady = Promise.withResolvers<void>();
   const stop = vi.fn(async () => {
     if (processGroupExists(worker.pid!)) throw new WorkerStopUnconfirmedError();
   });
@@ -49,6 +51,10 @@ it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker sta
     async healthCheck() { return { ok: true }; },
     async startRun({ runId }) {
       started(runId);
+      if (runId === 'run-a') {
+        launchReached.resolve();
+        if (scenario !== 'startup audit failure') await launchReady.promise;
+      }
       return { pgid: runId === 'run-a' ? worker.pid! : null, requiresStopConfirmation: true,
         cancel: runId === 'run-a' ? stop : async () => { teardown.resolve(); },
         async steer() {}, async resolveApproval() {}, async *events() { await teardown.promise; } };
@@ -59,9 +65,11 @@ it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker sta
   try {
     await once(worker, 'spawn');
     await mkdir(config.tmpDir, { recursive: true });
-    tx.db.exec(`CREATE TRIGGER fail_start BEFORE INSERT ON run_audit_entries
-      WHEN NEW.run_id = 'run-a' AND NEW.entry_type = 'run_start'
-      BEGIN SELECT RAISE(ABORT, 'fixture start audit failure'); END;`);
+    if (scenario === 'startup audit failure') {
+      tx.db.exec(`CREATE TRIGGER fail_start BEFORE INSERT ON run_audit_entries
+        WHEN NEW.run_id = 'run-a' AND NEW.entry_type = 'run_start'
+        BEGIN SELECT RAISE(ABORT, 'fixture start audit failure'); END;`);
+    }
     const now = new Date().toISOString();
     const createTask = (id: string) => {
       const task = TaskSchema.parse({ id, title: id, intent: id, clarifiedGoal: id, workspaceMode: { kind: 'none' }, activeRunId: `run-${id}`, executorId: 'pi',
@@ -71,10 +79,27 @@ it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker sta
     };
     const a = createTask('a');
     const b = createTask('b');
-    await runManager.startRun(a, 'run-a', undefined, undefined, 'background');
-    expect(stop).toHaveBeenCalledOnce();
+    const launching = runManager.startRun(a, 'run-a', undefined, undefined, 'background');
+    await launchReached.promise;
+    if (scenario !== 'startup audit failure') {
+      const cancelling = (scenario === 'replace during launch'
+        ? runManager.supersedeAndRerun(a.id, 'New instruction', [], 'run-a')
+        : runManager.cancel(a.id)).catch(error => error);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      try {
+        await runManager.startRun(b, 'run-b', undefined, undefined, 'background');
+        expect(tasks.getRun('run-b')?.status).toBe('queued');
+      } finally {
+        launchReady.resolve();
+        await launching;
+      }
+      expect(await cancelling).toBeInstanceOf(WorkerStopUnconfirmedError);
+    } else {
+      await launching;
+      await runManager.startRun(b, 'run-b', undefined, undefined, 'background');
+    }
+    expect(stop).toHaveBeenCalled();
     expect(processGroupExists(worker.pid!)).toBe(true);
-    await runManager.startRun(b, 'run-b', undefined, undefined, 'background');
     expect(tasks.getRun('run-a')).toMatchObject({ status: 'running', pgid: worker.pid });
     expect(tasks.getRun('run-b')?.status).toBe('queued');
     expect(started.mock.calls).toEqual([['run-a']]);
@@ -85,7 +110,7 @@ it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker sta
     expect(runManager.getSlotStatus()).toMatchObject({ activeRegular: 1, queuedBackground: 1 });
     worker.kill('SIGTERM');
     await exited;
-    await runManager.cancel(a.id);
+    await runManager.cancel(a.id, 'cancelled', { expectedRunId: 'run-a' });
     await vi.waitFor(() => expect(tasks.getRun('run-b')?.status).toBe('running'));
     expect(tasks.getRun('run-a')?.status).toBe('cancelled');
     expect(started.mock.calls).toEqual([['run-a'], ['run-b']]);

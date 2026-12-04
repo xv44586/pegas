@@ -53,6 +53,10 @@ export class RunFlights {
 
   holds(runId: string) { return this.#frozen.has(runId); }
 
+  waitForLaunch(runId: string) {
+    return this.#live.get(runId)?.starting;
+  }
+
   async finishConsumption(runId: string, unconfirmed: boolean, bridge: LocalBridgeServer | undefined, release: () => void) {
     const flight = this.#live.get(runId);
     if (unconfirmed && flight && !flight.stopConfirmed) {

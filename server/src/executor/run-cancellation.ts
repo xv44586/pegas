@@ -27,6 +27,7 @@ interface CancellationDeps {
   cancelledRuns: Set<string>;
   stop: (handle: ExecutorHandle, runId: string | null) => Promise<void>;
   holds: (runId: string) => boolean;
+  waitForLaunch?: (runId: string) => Promise<void> | undefined;
 }
 
 export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, finalRunStatus: 'cancelled' | 'superseded', opts?: RunCancelOptions) {
@@ -47,6 +48,7 @@ export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, fi
   const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
   slots.cancelQueued(taskId, opts?.expectedRunId);
   if (liveRunId && canCancelHandle) cancelledRuns.add(liveRunId);
+  if (liveRunId && canCancelHandle && deps.waitForLaunch && !activeHandles.has(taskId)) await deps.waitForLaunch(liveRunId);
   const handle = activeHandles.get(taskId);
   const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
   const wasClarifying = task.status === 'clarifying' && task.activeRunId === activeRunId;
