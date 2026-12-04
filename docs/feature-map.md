@@ -119,7 +119,7 @@
 | `DSK-01` | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | `Usable` | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | `test/desk-mechanism.test.ts`、`test/storage-and-migrations.test.ts` | 补充多目录统计概览 |
 | `DSK-02` | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | `Usable` | `desk-watcher.ts` 仅扫根目录与一级子目录，无变化 0 Token 短路 | `test/desk-mechanism.test.ts` | 支持前端查看差量文件清单 |
 | `DSK-03` | 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | `Usable` | 只读 `DESK.md`、产物写 `_out/`、重算指纹、支持 `deny_on_prompt` / `ask_human` 审批与「转入对话」升格 | `test/desk-mechanism.test.ts` | 接入 Telegram 内联「转入对话」按钮 |
-| `DSK-04` | 单进程 Electron 桌面端（`desktop/`） | `Usable` | 单实例锁、登录 Shell `PATH` 继承、托盘与快捷键唤起、60s 闲置轻量化模式、远程模式。本次覆盖桌面端沙箱、导航与 IPC。 | `test/dsk-04-desktop-hardening.test.ts` | macOS DMG 签名公证与自动更新 |
+| `DSK-04` | 单进程 Electron 桌面端（`desktop/`） | `Usable` | 单实例锁、登录 Shell `PATH` 继承、托盘与快捷键唤起、60s 闲置轻量化模式、远程模式。打包 Web 通过可跨启动复用的本地 HTTP 端口加载，preload 仅向主窗口下发连接配置，后端携带独立的运行包与迁移。 | `test/dsk-04-desktop-hardening.test.ts` | 签名、公证及 Windows 安装验证 |
 
 ---
 
