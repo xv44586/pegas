@@ -12,20 +12,26 @@ const instruction = 'Add the same fixture check to the reply.';
 const model = 'local-steering-fixture';
 const token = randomUUID();
 const success = { opening: 'Verify two identical steering instructions.', requests: [], holds: Array.from({ length: 3 }, () => Promise.withResolvers()) };
-const failure = { opening: 'Verify a worker reply ending in an empty stream.', requests: [], holds: [Promise.withResolvers()] };
+const failures = [
+  { name: 'empty stream', delta: null },
+  { name: 'whitespace only', delta: { content: '  ' } },
+  { name: 'thinking only', delta: { reasoning_content: 'No visible answer.' } },
+].map((scenario) => ({ ...scenario, opening: 'Verify an incomplete model reply: ' + scenario.name,
+  requests: [], holds: [Promise.withResolvers()] }));
 
 async function handleGateway(req, res) {
   const bytes = Buffer.concat(await Array.fromAsync(req));
   const body = JSON.parse(bytes.toString('utf8'));
   assert.equal(body.stream, true);
-  const scenario = JSON.stringify(body.messages).includes(failure.opening) ? failure : success;
+  const scenario = failures.find(({ opening }) => JSON.stringify(body.messages).includes(opening)) ?? success;
   const step = scenario.requests.push(body.messages) - 1;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.flushHeaders();
   await scenario.holds[step]?.promise;
-  if (scenario !== failure || step === 0) {
+  const delta = scenario === success || step === 0 ? { content: 'Verified fixture output.' } : scenario.delta;
+  if (delta) {
     const chunks = [
-      { choices: [{ index: 0, delta: { role: 'assistant', content: 'Verified fixture output.' }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
       { choices: [], usage: { prompt_tokens: 20, completion_tokens: 4, total_tokens: 24 } },
     ];
@@ -128,22 +134,27 @@ try {
     .filter((text) => text === instruction).length);
   assert.deepEqual(occurrences, [0, 1, 2]);
 
-  const { task: terminal } = await api('/v1/messages', { mode: 'task', text: failure.opening }, 201);
-  await waitFor('first model request for the empty stream case', () => failure.requests.length === 1);
-  const invalid = payload(terminal, 'empty-model-stream');
-  const received = await issue(invalid);
-  failure.holds[0].resolve();
-  const failed = await waitFor('empty stream leaves the Run failed', async () => {
-    const state = await detail(terminal.id);
-    if (state.task.status === 'failed') return state;
-  }, 32_000);
-  assert.equal(failed.runs.length, 1);
-  assert.deepEqual(statusFor(failed, [received.originEventId]), ['unknown']);
-  assert.equal((await issue(invalid)).deliveryState, 'unknown');
-  assert.doesNotMatch(JSON.stringify([...success.requests, ...failure.requests]), /pegas-steer-v1/u);
-  console.log('Real Pi steering verified. Two input events applied in the original process. An empty reply remained unconfirmed.');
+  for (const failure of failures) {
+    const { task: terminal } = await api('/v1/messages', { mode: 'task', text: failure.opening }, 201);
+    await waitFor('first model request for ' + failure.name, () => failure.requests.length === 1);
+    const invalid = payload(terminal, 'invalid-response-' + terminal.id);
+    const received = await issue(invalid);
+    assert.equal(received.steerAccepted, true);
+    failure.holds[0].resolve();
+    const failed = await waitFor('invalid reply leaves the Run failed and steering unknown', async () => {
+      const state = await detail(terminal.id);
+      return state.task.status === 'failed' && statusFor(state, [received.originEventId])[0] === 'unknown' ? state : null;
+    }, 32_000);
+    assert.equal(failed.runs.length, 1);
+    const replay = await issue(invalid);
+    assert.equal(replay.deliveryState, 'unknown');
+    assert.equal(replay.steerAccepted, undefined);
+    assert.equal(replay.steerApplied, undefined);
+  }
+  assert.doesNotMatch(JSON.stringify([...success.requests, ...failures.flatMap(({ requests }) => requests)]), /pegas-steer-v1/u);
+  console.log('Real Pi steering verified. Two input events applied in the original process. Empty, whitespace and thinking-only replies stayed unconfirmed.');
 } finally {
-  for (const hold of [...success.holds, ...failure.holds]) hold.resolve();
+  for (const hold of [...success.holds, ...failures.flatMap(({ holds }) => holds)]) hold.resolve();
   worker.kill('SIGTERM');
   const killDeadline = setTimeout(() => worker.kill('SIGKILL'), 3000);
   await exited;

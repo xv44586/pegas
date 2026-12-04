@@ -300,7 +300,6 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
             } else if (reply.id === 'remaining-steers' && checkingQueue) {
               checkingQueue = false;
               clearTimeout(queueDeadline);
-              clearTimeout(queueDeadline);
               const queue = z.array(z.string()).safeParse(reply.data?.steering);
               if (reply.success && reply.command === 'clear_queue' && queue.success) {
                 deferredSteers = queue.data.flatMap((message) => {
@@ -378,11 +377,11 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
         const code = await close;
         await confirmGroup();
         if (cancelling) return;
+        if (deferredSteers.length > 0) yield { type: 'steer_deferred', eventIds: deferredSteers };
         if (processFailed || code !== 0 || activeTool || !accepted || !settled || !settledNormally || !summary.trim()) {
           yield { type: 'failed', error: 'Pi RPC ended without a complete model reply.' };
           return;
         }
-        if (deferredSteers.length > 0) yield { type: 'steer_deferred', eventIds: deferredSteers };
         yield { type: 'completed', summary };
       } catch {
         if (!cancelling) {

@@ -52,7 +52,7 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
       <p id={labelId} className="t-body">{event.content}</p>
       {resolved ? (
         <div className="flex flex-wrap items-center gap-2 t-sm">
-          <span role="status">{state.disposition || result?.reply || (result?.queued ? '已排队' : result?.steerApplied ? '插话已应用' : result?.steerAccepted ? '插话已送达' : '已处理')}</span>
+          <span role="status">{state.disposition || result?.reply || (result?.queued ? '已排队' : result?.steerApplied ? '插话已应用' : result?.steerAccepted ? '已接收插话' : '已处理')}</span>
           {resolvedTask && <button type="button" className="btn-sec px-3 py-1.5" onClick={() => onOpenTask(resolvedTask)}>打开「{resolvedTask.title}」</button>}
         </div>
       ) : event.sourceChannel === 'telegram' ? (

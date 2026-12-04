@@ -38,6 +38,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
     followUpStatus?: 'queued' | 'steered' | 'consumed_by_next_run' | 'consumed_by_steer' | 'cancelled' | 'superseded';
     queuedForAfterRunId?: string | null;
     v3SteerStatus?: 'dispatching' | 'accepted' | 'requesting' | 'applied' | 'unknown';
+    followUpNeedsReview?: boolean;
     routingClarificationId?: string;
   };
 
@@ -188,7 +189,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
         if (status === 'cancelled') {
           return (
             <div className="px-2.5 py-0.5 rounded-full t-xs" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
-              已取消排队 · 「{cleanTaskTitle(linkedTask.title)}」
+              {meta.v3SteerStatus === 'unknown' ? '已放弃跟进，原插话送达仍待确认' : '已取消排队'} · 「{cleanTaskTitle(linkedTask.title)}」
             </div>
           );
         }
@@ -197,7 +198,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           const label = meta.v3SteerStatus === 'applied' ? `「${title}」本轮已应用插话`
             : meta.v3SteerStatus === 'accepted' || meta.v3SteerStatus === 'requesting' ? `「${title}」已接收插话`
             : meta.v3SteerStatus === 'unknown' ? `「${title}」的插话送达待确认` : `正在向「${title}」投递插话`;
-          const canDismiss = meta.v3SteerStatus === 'unknown' && ['completed', 'failed', 'cancelled'].includes(linkedTask.status);
+          const canDismiss = meta.v3SteerStatus === 'unknown' && !linkedTask.mergedAt && ['completed', 'failed', 'cancelled'].includes(linkedTask.status);
           return (
             <div className="flex flex-wrap justify-end gap-2 t-xs">
               <button type="button" className="btn-sec px-2.5 py-1" onClick={() => onOpenTask?.(linkedTask)}><span role="status">{label}</span></button>
@@ -208,7 +209,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
         }
         if (isPending) {
           const isQueued = status === 'queued' || meta.followUpMode === 'append';
-          const canRerun = isRunning && (!meta.queuedForAfterRunId || meta.queuedForAfterRunId === linkedTask.activeRunId);
+          const canRerun = isRunning && !meta.followUpNeedsReview && (!meta.queuedForAfterRunId || meta.queuedForAfterRunId === linkedTask.activeRunId);
           return (
             <div
               className="max-w-full flex flex-wrap items-center justify-end gap-1.5 px-2.5 py-1 rounded-full t-xs"
@@ -221,7 +222,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
               >
                 <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isQueued ? 'var(--warn)' : 'var(--brand)' }} />
                 <span className="truncate">
-                  {isQueued
+                  {meta.followUpNeedsReview ? `「${cleanTaskTitle(linkedTask.title)}」旧轮已替换，跟进待处理` : isQueued
                     ? `「${cleanTaskTitle(linkedTask.title)}」跟进已排队`
                     : `↳ 已插话至「${cleanTaskTitle(linkedTask.title)}」（若本轮未消费将自动接续下轮）`}
                 </span>

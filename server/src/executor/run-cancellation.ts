@@ -1,5 +1,6 @@
 import type { SseHub } from '../api/sse-hub.js';
 import { HttpError, WorkerStopUnconfirmedError } from '../domain/errors.js';
+import { flagReplacedSteering } from '../domain/steering-evidence.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -21,6 +22,7 @@ interface CancellationDeps {
   sse: SseHub;
   alwaysOn?: AlwaysOnRepository;
   watchdog?: TaskWatchdog;
+  routingV3?: boolean;
   slots: WorkerSlotScheduler;
   activeRunIds: Map<string, string>;
   activeHandles: Map<string, ExecutorHandle>;
@@ -57,8 +59,14 @@ export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, fi
   const cancelledWhileParked = wasClarifying && recordRunCancellation(cancellation);
   if (confirmStop) await deps.stop(handle, liveRunId).catch(() => { throw new WorkerStopUnconfirmedError(); });
   if (liveRunId && deps.holds(liveRunId)) return;
-  const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
+  const { cancelled, replaced } = ops.inTransaction(() => {
+    const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
+    const replaced = deps.routingV3 && finalRunStatus === 'superseded' && activeRunId
+      ? flagReplacedSteering(tasks, { taskId, runId: activeRunId }) : [];
+    return { cancelled, replaced };
+  });
   if (cancelled) sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
+  for (const eventId of replaced) sse.broadcast({ type: 'timeline_updated', eventId, taskId });
   if (handle && canCancelHandle) {
     if (!confirmStop) await deps.stop(handle, liveRunId).catch(() => console.warn('Could not confirm the cancelled Worker stopped.'));
     if (activeHandles.get(taskId) === handle) activeHandles.delete(taskId);

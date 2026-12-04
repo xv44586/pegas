@@ -16,7 +16,7 @@
 - `node scripts/verify-v3-steering.mjs` 在临时数据目录启动实际 HTTP 服务、SQLite、Pi 1.7.0 与本地模型夹具。可用 `PEGAS_TEST_PI_BIN` 指定 Pi。探针对照相同文本的两个独立事件、同进程的实际模型请求、幂等回执以及空模型流。
 - `test/rt-08-v3-steering.test.ts` 覆盖 Loopback Bridge 授权、原事件摘要、旧 Run 与新 Run 隔离、Session 历史放行、排队续跑一次性认领以及重启后复验附件归属。
 - 独立实测候选在工具等待期间接收两条同文插话，普通 Session 恢复及真实压缩只携带已应用的插话。确认 Pi 在 `agent_settled` 后仍可接收插话，清查需要等所有已发送 RPC 结算。真实启动恢复两条追加到单个 Run，连续失败后的两次重试保持原指令和附件引用。附件缺失返回 `409 attachment_unavailable` 并保留原失败轮次。
-- 独立 `pnpm check` 通过 333 项、跳过 1 项。源码和编译产物 smoke 验证 schema、鉴权、SSE 与退出，ratchets 和 Web 构建通过。首批日常模型与桌面操作仍按 AC-2.1 复验。
+- 独立 `pnpm check` 通过 333 项、跳过 1 项。源码和编译产物 smoke 验证 schema、鉴权、SSE 与退出，ratchets 和 Web 构建通过。后续日常模型与桌面操作见 [AC-2.1 复验](rt-08-v3-steering-proof.md#验证证据)。
 
 ## 边界与回退
 

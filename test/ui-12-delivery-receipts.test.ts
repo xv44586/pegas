@@ -6,7 +6,7 @@ import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
 import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
 import { selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
-import { buildConversationFeed, deliveryReceiptText, getFeedItemKey } from '../web/src/components/studio/conversation-feed.js';
+import { buildConversationFeed, deliveryReceiptText, getFeedItemKey, shouldShowSteerReceipt } from '../web/src/components/studio/conversation-feed.js';
 import type { TaskDetailPayload } from '../web/src/api/client.js';
 
 vi.mock('../web/src/api/live-task-store.js', async (load) => {
@@ -26,6 +26,16 @@ function delivery(runId: string, content: string, createdAt: string): TimelineEv
 }
 
 describe('V3 conversation delivery receipts', () => {
+  it.each(['accepted', 'applied', 'unknown'] as const)('keeps a %s steering receipt next to the same task delivery', (v3SteerStatus) => {
+    const reply = delivery('run-one', '检查完成', '2026-12-04T12:01:00Z');
+    const instruction = {
+      ...reply, id: 'ev-steer', kind: 'user_message' as const, runId: null, createdAt: '2026-12-04T12:00:00Z',
+      metadata: { followUpMode: 'steer', routedTo: 'continue_task', v3SteerStatus },
+    };
+    const { feed } = buildConversationFeed([instruction, reply], [], true);
+    expect(shouldShowSteerReceipt(feed, 0, instruction, true)).toBe(true);
+    expect(shouldShowSteerReceipt(feed, 0, instruction)).toBe(false);
+  });
   it('updates repeated warnings and a timed-out Run in the original feed position', () => {
     const first = { ...delivery('run-alert', '第一次卡死告警', '2026-12-04T12:00:00Z'),
       id: 'warn-first', kind: 'task_card' as const, metadata: { reportMode: 'escalate_stalled' } };

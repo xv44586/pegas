@@ -305,7 +305,7 @@ export class RunManager {
   }
   async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: RunCancelOptions) {
     await this.#flights.withTaskGate(taskId, () => cancelWorkerRun({ tasks: this.tasks, ops: this.ops, sse: this.sse,
-      alwaysOn: this.alwaysOn, watchdog: this.watchdog, slots: this.#slots, activeRunIds: this.#activeRunIds,
+      alwaysOn: this.alwaysOn, watchdog: this.watchdog, slots: this.#slots, activeRunIds: this.#activeRunIds, routingV3: Boolean(this.config.piRpcBinary),
       activeHandles: this.#activeHandles, cancelledRuns: this.#cancelledRuns, holds: id => this.#flights.holds(id),
       waitForLaunch: this.config.piRpcBinary ? id => this.#flights.waitForLaunch(id) : undefined,
       stop: (handle, id) => this.#stopWorkspaceWorker(handle, id),

@@ -3,7 +3,7 @@ import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
-import { sanitizeSteerText } from '../domain/steering-evidence.js';
+import { queuedAppendsForTurn, sanitizeSteerText } from '../domain/steering-evidence.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { UploadedAttachment } from '../api/upload-and-telegram.js';
@@ -125,13 +125,9 @@ export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, fini
 function queueFollowUpRun(deps: FollowUpRunDeps, taskId: string, finishedRunId: string) {
   const latest = deps.tasks.getTask(taskId);
   if (!latest || latest.status !== 'completed' || latest.activeRunId !== finishedRunId || (deps.requireUnaccepted && latest.mergedAt)) return;
-  const finishedTurnId = deps.tasks.getRun(finishedRunId)?.turnId ?? finishedRunId;
-  const pending = deps.tasks.listPendingFollowUps(taskId, true).filter((event) => {
-    if (!deps.requireUnaccepted) return true;
-    const parentId = event.metadata.queuedForAfterRunId;
-    if (event.metadata.followUpMode !== 'append' || typeof parentId !== 'string') return false;
-    return (deps.tasks.getRun(parentId)?.turnId ?? parentId) === finishedTurnId;
-  });
+  const pending = deps.requireUnaccepted
+    ? queuedAppendsForTurn(deps.tasks, { taskId, runId: finishedRunId })
+    : deps.tasks.listPendingFollowUps(taskId, true);
   if (pending.length === 0) return;
   const combined = pending
     .map((ev) => {

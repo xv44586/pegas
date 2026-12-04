@@ -70,8 +70,9 @@ export function deliveryReceiptText(event: TimelineEvent, task?: Task) {
   };
 }
 
-export function shouldShowSteerReceipt(feed: FeedItem[], idx: number, ev: TimelineEvent): boolean {
+export function shouldShowSteerReceipt(feed: FeedItem[], idx: number, ev: TimelineEvent, routingV3 = false): boolean {
   if (!ev.taskId || ev.metadata?.routedTo !== 'continue_task') return false;
+  if (routingV3 && ev.metadata.followUpMode) return true;
   const next = feed[idx + 1];
   if (!next) return true;
   if (next.kind === 'task') return next.task.id !== ev.taskId;

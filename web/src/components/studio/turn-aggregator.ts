@@ -191,10 +191,12 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
 }
 
 function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
-  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string };
+  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string; followUpNeedsReview?: boolean };
   const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
   const status = ev.metadata.workerClarificationQuestionId ? 'clarified' : ev.metadata.approvalRedirectRunId ? 'redirected'
+    : meta.followUpStatus === 'cancelled' && meta.v3SteerStatus === 'unknown' ? 'dismissed_unknown'
     : meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
+    : meta.followUpStatus === 'queued' && meta.followUpNeedsReview ? 'replaced_queue'
     : typeof meta.followUpStatus === 'string'
     ? meta.followUpStatus
     : ev.steerConsumedByRunId ? 'consumed' : mode === 'append' ? 'queued' : 'steered';

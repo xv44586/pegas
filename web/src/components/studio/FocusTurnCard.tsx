@@ -10,6 +10,7 @@ import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 const followUpLabels: Record<string, string> = {
   cancelled: '已取消', queued: '跟进已排队', dispatching: '正在投递插话', accepted: '已接收插话',
   requesting: '已接收插话', applied: '本轮已应用插话', unknown: '插话送达待确认', consumed_by_next_run: '已接续追加',
+  replaced_queue: '旧轮已替换，跟进待处理', dismissed_unknown: '已放弃跟进，原插话送达仍待确认',
   redirected: '已按新指令继续', clarified: '澄清答复已提交',
 };
 

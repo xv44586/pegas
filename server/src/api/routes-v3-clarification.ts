@@ -90,7 +90,7 @@ export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, re
     }
     return receipt;
   }
-  if (receipt.body.followUpMode !== 'steer' && receipt.body.deliveryState !== 'dispatching') return receipt;
+  if (!['steer', 'append'].includes(receipt.body.followUpMode ?? '') && receipt.body.deliveryState !== 'dispatching') return receipt;
   const origin = deps.tasks.getTimelineEventById(receipt.body.originEventId);
   const body = { ...receipt.body };
   const status = origin?.metadata.v3SteerStatus;
@@ -102,15 +102,29 @@ export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, re
     if (status === 'applied') body.steerApplied = true;
   } else if (status === 'unknown') {
     body.deliveryState = 'unknown';
-    body.reply = '未能确认插话是否送达。请查看当前轮进展。';
-  } else if (origin?.metadata.followUpMode === 'append') {
+    delete body.steerAccepted;
+    delete body.steerApplied;
+    body.queued = false;
+    body.reply = origin?.metadata.followUpStatus === 'cancelled'
+      ? '已放弃继续跟进。原插话是否送达仍未确认。' : '未能确认插话是否送达。请查看当前轮进展。';
+  } else if (origin?.metadata.followUpStatus === 'cancelled') {
+    delete body.steerAccepted;
+    delete body.steerApplied;
+    body.deliveryState = 'not_delivered';
+    body.queued = false;
+    body.reply = body.followUpMode === 'append' ? '这条跟进已取消。' : '这件事项已切换执行轮次。请看一下当前状态再发送。';
+  } else if (origin?.metadata.followUpNeedsReview || (origin?.metadata.followUpMode === 'append' && origin.steerConsumedByRunId)) {
+    delete body.deliveryState;
+    delete body.steerAccepted;
+    delete body.steerApplied;
+    body.followUpMode = 'append';
+    body.queued = false;
+    body.reply = origin.steerConsumedByRunId ? '已接续追加。' : '旧轮已替换，跟进待处理。';
+  } else if (origin?.metadata.followUpMode === 'append' && body.followUpMode === 'steer') {
     delete body.deliveryState;
     body.followUpMode = 'append';
     body.queued = true;
     body.steerAccepted = false;
-  } else if (origin?.metadata.followUpStatus === 'cancelled') {
-    body.deliveryState = 'not_delivered';
-    body.reply = '这件事项已切换执行轮次。请看一下当前状态再发送。';
   }
   return { ...receipt, body };
 }

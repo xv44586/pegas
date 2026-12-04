@@ -79,6 +79,31 @@ function recordSteerDisposition(tasks: TaskRepository, metadata: Record<string, 
   changed.add(prompt.id);
 }
 
+export function queuedAppendsForTurn(tasks: TaskRepository, { taskId, runId }: Scope) {
+  const turnId = tasks.getRun(runId)?.turnId ?? runId;
+  return tasks.listPendingFollowUps(taskId, true).filter(({ metadata }) => {
+    const parent = metadata.queuedForAfterRunId;
+    return metadata.followUpMode === 'append' && !metadata.followUpNeedsReview && typeof parent === 'string'
+      && (tasks.getRun(parent)?.turnId ?? parent) === turnId;
+  });
+}
+
+export function carryQueuedSteering(tasks: TaskRepository, scope: Scope, retryRunId: string): void {
+  for (const event of queuedAppendsForTurn(tasks, scope)) {
+    tasks.updateTimelineEventMetadata(event.id, { queuedForAfterRunId: retryRunId });
+  }
+}
+
+export function flagReplacedSteering(tasks: TaskRepository, scope: Scope): string[] {
+  const changed = new Set<string>();
+  for (const event of queuedAppendsForTurn(tasks, scope)) {
+    tasks.updateTimelineEventMetadata(event.id, { followUpNeedsReview: true });
+    changed.add(event.id);
+    recordSteerDisposition(tasks, event.metadata, '旧轮已替换，跟进待处理', changed);
+  }
+  return [...changed];
+}
+
 export function finishSteering(ledger: Ledger, scope: Scope, notSent: string[] = []): void {
   const { tasks, ops } = ledger;
   const explicit = new Set(notSent);

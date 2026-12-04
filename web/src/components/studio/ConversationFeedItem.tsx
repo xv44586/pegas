@@ -203,7 +203,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         <UserMessageBubble
           versions={userVersionsByGroup.get(groupId) ?? [ev]}
           linkedTask={linked}
-          showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev))}
+          showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev, routingV3))}
           onOpenTask={onOpenTask}
           onRefresh={onRefresh}
         />

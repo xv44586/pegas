@@ -2,6 +2,7 @@ import type { Run } from '@pegas/contracts';
 import { resolveUploadedAttachments, type UploadedAttachment } from '../api/upload-and-telegram.js';
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
+import { carryQueuedSteering } from '../domain/steering-evidence.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -38,6 +39,7 @@ export function queueRoutedFollowUpRetry(
     });
     tasks.writeAheadQueuedRun(nextTask, runId, { parentRunId: failed.parentRunId, triggerKind: 'retry_sibling', triggerInstruction: failed.triggerInstruction });
     ops.setKv(routedFollowUpKey(runId), followUps);
+    carryQueuedSteering(tasks, { taskId, runId: failedRunId }, runId);
     return { task: nextTask, run: tasks.getRun(runId)! };
   });
 }
@@ -69,13 +71,15 @@ export function recoverRoutedSteers(tx: TransactionManager, tasks: TaskRepositor
       const event = tasks.getTimelineEventById(String(row.id));
       if (!event) continue;
       const status = event.metadata.v3SteerStatus;
-      if (status === 'dispatching' || status === 'accepted' || status === 'requesting') {
+      const unsettled = status === 'dispatching' || status === 'accepted' || status === 'requesting';
+      if (unsettled) {
         tasks.updateTimelineEventMetadata(event.id, { v3SteerStatus: 'unknown', v3SteerBatch: null });
       }
       if (typeof event.metadata.routingClarificationId !== 'string') continue;
       const prompt = tasks.getTimelineEventById(event.metadata.routingClarificationId);
       const state = prompt?.metadata.routingClarification as { status?: unknown; disposition?: unknown } | undefined;
-      if (!prompt || state?.status !== 'consumed' || (state.disposition !== '正在投递' && state.disposition !== '插话已送达')) continue;
+      if (!prompt || state?.status !== 'consumed'
+        || (!unsettled && !['正在投递', '已接收插话', '插话已送达'].includes(String(state.disposition)))) continue;
       const disposition = status === 'applied' ? '插话已应用'
         : event.metadata.followUpMode === 'append' ? '已排队' : '未能确认插话是否送达。请查看当前轮进展。';
       tasks.updateTimelineEventMetadata(prompt.id, { routingClarification: { ...state, disposition } });

@@ -112,7 +112,12 @@ export default function (pi) {
     if (message.role !== 'assistant' || !current) return;
     const { received, batch, eventIds } = current;
     current = undefined;
-    if (!received || !['stop', 'toolUse', 'length'].includes(message.stopReason) || !message.content.length) return;
+    const usable = message.content.some((part) =>
+      (part.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0)
+      || (message.stopReason === 'toolUse' && part.type === 'toolCall'
+        && typeof part.id === 'string' && part.id.length > 0 && typeof part.name === 'string' && part.name.length > 0
+        && part.arguments !== null && typeof part.arguments === 'object' && !Array.isArray(part.arguments)));
+    if (!received || !['stop', 'toolUse', 'length'].includes(message.stopReason) || !usable) return;
     try {
       await observe({ phase: 'response', batch, eventIds });
     } catch {

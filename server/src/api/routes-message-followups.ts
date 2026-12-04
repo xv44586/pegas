@@ -6,7 +6,7 @@ import type { RouterTrace } from '../domain/router-service.js';
 import { HttpError } from '../domain/errors.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
-import { sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
+import { carryQueuedSteering, queuedAppendsForTurn, sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { rememberQueuedStart, recoverQueuedStart } from '../scheduler/queued-start.js';
 import { queueRoutedFollowUpRetry, recoverRoutedRun, routedFollowUpKey, routedRunPrefix } from '../scheduler/routed-message-runs.js';
@@ -25,9 +25,13 @@ export interface TaskReopenInput {
 const hasImageInput = (input: RunInput | null | undefined) =>
   input?.attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image') === true;
 
-function storedImageRetryInput(deps: Pick<ServerDeps, 'ops' | 'tasks'>, runId: string): RunInput | null {
+function storedRetryInput(deps: Pick<ServerDeps, 'ops' | 'tasks'>, runId: string): RunInput | null {
   const input = deps.ops?.getKv<RunInput>(runInputKey(runId));
-  if (input) return hasImageInput(input) ? input : null;
+  if (input) {
+    const run = deps.tasks.getRun(runId);
+    const hasQueuedFollowUp = run?.taskId && queuedAppendsForTurn(deps.tasks, { taskId: run.taskId, runId }).length > 0;
+    return hasImageInput(input) || hasQueuedFollowUp ? input : null;
+  }
   const origin = deps.tasks.findRunOrigin(runId);
   if (origin?.runId !== runId || origin.taskId !== deps.tasks.getRun(runId)?.taskId) return null;
   const fallback: RunInput = { attachments: (origin.metadata.attachments as UploadedAttachment[] | undefined) ?? [] };
@@ -36,7 +40,7 @@ function storedImageRetryInput(deps: Pick<ServerDeps, 'ops' | 'tasks'>, runId: s
 
 export function canRetryStoredRun(deps: Pick<ServerDeps, 'ops' | 'config' | 'tasks'>, runId: string): boolean {
   return Boolean(deps.config.piRpcBinary && (deps.ops?.getKv(routedFollowUpKey(runId))
-    || storedImageRetryInput(deps, runId)));
+    || storedRetryInput(deps, runId)));
 }
 
 export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, taskId: string, body: TaskReopenInput): boolean {
@@ -47,7 +51,7 @@ export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, task
   const failedRunId = body.expectedFailedRunId;
   const routed = queueRoutedFollowUpRetry({ config, tasks, ops }, taskId, failedRunId, `${routedRunPrefix}${randomUUID()}`, body.executorId);
   const retry = routed ?? ops.inTransaction(() => {
-    const input = storedImageRetryInput(deps, failedRunId);
+    const input = storedRetryInput(deps, failedRunId);
     if (!input) return null;
     const failed = tasks.getRun(failedRunId);
     if (failed?.taskId !== taskId || failed.status !== 'failed') throw new HttpError(409, 'run_changed', '请刷新后重试当前失败轮次。');
@@ -60,6 +64,7 @@ export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, task
     ops.setKv(runInputKey(runId), { ...input, attachments } satisfies RunInput);
     rememberQueuedStart(ops, tasks, task, runId, { instruction, attachments, priority: 'human',
       options: { triggerKind: 'retry_sibling', parentRunId: failed.parentRunId, triggerInstruction: instruction } });
+    carryQueuedSteering(tasks, { taskId, runId: failedRunId }, runId);
     return { task, run: tasks.getRun(runId)! };
   });
   if (!retry) return false;
@@ -67,7 +72,7 @@ export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, task
   sse.broadcast({ type: 'task_updated', taskId, status: 'queued' });
   if (routed) void recoverRoutedRun(config, tasks, runManager, run, ops);
   else void recoverQueuedStart(config, ops, tasks, runManager, run).catch(() => {
-    if (tasks.markRunFailed(run.id, '无法恢复原图片，请检查附件后重试。')) sse.broadcast({ type: 'task_updated', taskId, status: 'failed' });
+    if (tasks.markRunFailed(run.id, '无法恢复原指令或附件。请检查事项后重试。')) sse.broadcast({ type: 'task_updated', taskId, status: 'failed' });
   });
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, task, runId: run.id, parentRunId: run.parentRunId, triggerKind: run.triggerKind }));

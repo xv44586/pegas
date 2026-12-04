@@ -5,14 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Task } from '@pegas/contracts';
+import { canRetryStoredRun } from '../server/src/api/routes-message-followups.js';
+import { projectRoutingReceipt, type Receipt } from '../server/src/api/routes-v3-clarification.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { saveUploadedAttachment } from '../server/src/api/upload-and-telegram.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { finishSteering, observeSteering, steerDigest } from '../server/src/domain/steering-evidence.js';
+import { carryQueuedSteering, finishSteering, flagReplacedSteering, observeSteering, steerDigest } from '../server/src/domain/steering-evidence.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { runInputKey } from '../server/src/scheduler/approval-resume.js';
 import { queueRoutedFollowUpRetry, recoverCompletedFollowUps, recoverRoutedRun, recoverRoutedSteers } from '../server/src/scheduler/routed-message-runs.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
@@ -186,6 +189,68 @@ describe('V3 applied steering and queued continuation', () => {
       expect(tasks.getTimelineEventById('ev-requesting')?.metadata.v3SteerStatus).toBe('unknown');
       expect(tasks.getTimelineEventById('ev-applied')?.metadata.v3SteerStatus).toBe('applied');
       expect(tasks.listPendingFollowUps('task-a', true)).toEqual([]);
+    });
+  });
+
+  it('carries confirmed queued input on a retry while preserving unresolved old instructions', async () => {
+    await withLedger(({ tasks, config, tx, ops, sse }) => {
+      const task = addWorkingTask(tasks, 'task-a', 'run-old');
+      const old = { taskId: task.id, runId: 'run-old' };
+      const append = { followUpMode: 'append', v3SteerStatus: null };
+      addInstruction(tasks, task.id, old.runId, 'ev-replaced', append);
+      expect(flagReplacedSteering(tasks, old)).toEqual(['ev-replaced']);
+      expect(flagReplacedSteering(tasks, old)).toEqual([]);
+
+      tasks.writeAheadQueuedRun(task, 'run-failed', { parentRunId: old.runId, triggerKind: 'rework_child' });
+      const failed = { taskId: task.id, runId: 'run-failed' };
+      addInstruction(tasks, task.id, failed.runId, 'ev-unsent', append);
+      addInstruction(tasks, task.id, failed.runId, 'ev-unknown', { v3SteerStatus: 'unknown' });
+      expect(canRetryStoredRun({ config, tasks, ops }, failed.runId)).toBe(false);
+      ops.setKv(runInputKey(failed.runId), { attachments: [], redirectedGoal: 'Keep the approved direction.' });
+      expect(canRetryStoredRun({ config, tasks, ops }, failed.runId)).toBe(true);
+      tasks.writeAheadQueuedRun(task, 'run-retry', { parentRunId: failed.runId, triggerKind: 'retry_sibling' });
+      carryQueuedSteering(tasks, failed, 'run-retry');
+
+      tx.db.exec("UPDATE tasks SET status = 'completed'; UPDATE runs SET status = 'succeeded';");
+      const manager = new RunManager(config, new ProjectRepository(tx), tasks, ops, new ExecutorRegistry(), sse);
+      const start = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
+      recoverCompletedFollowUps(tx, manager);
+      const continuation = tasks.getTask(task.id)?.activeRunId;
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(tasks.getTimelineEventById('ev-unsent')).toMatchObject({
+        steerConsumedByRunId: continuation, metadata: { queuedForAfterRunId: 'run-retry' },
+      });
+      expect(tasks.getTimelineEventById('ev-unknown')).toMatchObject({
+        steerConsumedByRunId: null, metadata: { queuedForAfterRunId: 'run-failed', v3SteerStatus: 'unknown' },
+      });
+      expect(tasks.getTimelineEventById('ev-replaced')).toMatchObject({
+        steerConsumedByRunId: null, metadata: { queuedForAfterRunId: old.runId, followUpNeedsReview: true },
+      });
+    });
+  });
+
+  it('projects durable follow-up state instead of replaying stale acceptance flags', async () => {
+    await withLedger(({ tasks }) => {
+      const task = addWorkingTask(tasks, 'task-a', 'run-a');
+      addInstruction(tasks, task.id, 'run-a', 'ev-follow-up');
+      const receipt: Receipt = {
+        statusCode: 200, body: {
+          task, route: 'task', reply: '已接收插话', originEventId: 'ev-follow-up',
+          followUpMode: 'steer', steerAccepted: true, queued: true, routerTrace: { stage: 0, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null },
+        },
+      };
+      const replay = () => projectRoutingReceipt({ tasks }, receipt).body;
+      tasks.updateTimelineEventMetadata('ev-follow-up', { v3SteerStatus: 'unknown', followUpStatus: 'cancelled' });
+      expect(replay()).toMatchObject({ deliveryState: 'unknown', queued: false, reply: '已放弃继续跟进。原插话是否送达仍未确认。' });
+      expect(replay()).not.toHaveProperty('steerAccepted');
+      tasks.updateTimelineEventMetadata('ev-follow-up', { v3SteerStatus: null, followUpMode: 'append', followUpStatus: 'queued' });
+      flagReplacedSteering(tasks, { taskId: task.id, runId: 'run-a' });
+      expect(replay()).toMatchObject({ followUpMode: 'append', queued: false, reply: '旧轮已替换，跟进待处理。' });
+      expect(replay()).not.toHaveProperty('steerAccepted');
+      tasks.writeAheadQueuedRun(task, 'run-next', { parentRunId: 'run-a', triggerKind: 'rework_child' });
+      tasks.updateTimelineEventMetadata('ev-follow-up', { followUpNeedsReview: false, followUpStatus: 'consumed_by_next_run' }, 'run-next');
+      expect(replay()).toMatchObject({ followUpMode: 'append', queued: false, reply: '已接续追加。' });
+      expect(replay()).not.toHaveProperty('steerAccepted');
     });
   });
 
