@@ -3,7 +3,7 @@ import type { Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import { ApiError, type TaskDetailPayload } from '../web/src/api/client.js';
 import { LiveTaskStore, liveTaskStore } from '../web/src/api/live-task-store.js';
 import { formatApprovalError } from '../web/src/components/studio/useApprovalAction.js';
-import { mergeOlderTaskEvents } from '../web/src/components/studio/TaskFocusView.js';
+import { mergeOlderTaskEvents, resolveTurnLiveDelta } from '../web/src/components/studio/TaskFocusView.js';
 import { seedPendingMigrationIfNeeded } from '../web/src/hooks/useArchivedTasks.js';
 import { applyTaskArchivePatch } from '../web/src/hooks/useWorkspaceData.js';
 
@@ -277,6 +277,14 @@ describe('Wave 3 Batch 3A: Frontend State & LiveTaskStore', () => {
     data.set('pegas:archived-tasks:migrated-v27', '1');
     expect(seedPendingMigrationIfNeeded(storage).size).toBe(0);
     expect(JSON.parse(data.get('pegas:archived-tasks:pending-migrate:v1')!)).toEqual([]);
+  });
+
+  it('keeps streamed output on the turn that owns the active run', () => {
+    const resumedTurn = { runs: [{ id: 'run-resumed' }] };
+    const unrelatedTurn = { runs: [{ id: 'run-later' }] };
+    expect(resolveTurnLiveDelta(resumedTurn, 'run-resumed', 'Streaming result', 'run-resumed')).toBe('Streaming result');
+    expect(resolveTurnLiveDelta(unrelatedTurn, 'run-resumed', 'Streaming result', 'run-resumed')).toBeUndefined();
+    expect(resolveTurnLiveDelta(resumedTurn, 'run-later', 'Stale result', 'run-resumed')).toBeUndefined();
   });
 
 });

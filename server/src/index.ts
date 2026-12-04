@@ -307,7 +307,6 @@ async function main(): Promise<void> {
   alwaysOnRuntime.start();
   scheduler.start();
   deskWatcher.start();
-  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -327,6 +326,7 @@ async function main(): Promise<void> {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 
 main().catch((err) => {
