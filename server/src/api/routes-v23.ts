@@ -242,7 +242,7 @@ export async function tryHandleV23Routes(
   }
 
   if (req.method === 'POST' && url.pathname === '/v1/ops/waiting/cancel') {
-    const body = (await deps.readJson(req)) as { kind?: string; id?: string };
+    const body = (await deps.readJson(req)) as { kind?: string; id?: string; expectedRunId?: string | null };
     const kind = body?.kind;
     const id = typeof body?.id === 'string' ? body.id.trim() : '';
     if (!id || !['approval', 'continuation', 'schedule', 'outbox'].includes(String(kind))) {
@@ -272,13 +272,19 @@ export async function tryHandleV23Routes(
         deps.sse?.broadcast({ type: 'task_updated', taskId: rejected.taskId, status: 'cancelled' });
       }
     } else if (kind === 'continuation' && deps.tasks) {
-      deps.ops?.expireBudgetContinuation(id);
-      if (deps.runManager) {
-        await deps.runManager.cancel(id);
-        cancelled = true;
-      } else if (deps.tasks.getTask(id)) {
-        deps.tasks.updateTaskStatus(id, 'cancelled');
-        deps.sse?.broadcast({ type: 'task_updated', taskId: id, status: 'cancelled' });
+      const task = deps.tasks.getTask(id);
+      if (task) {
+        const expectedRunId = body.expectedRunId === undefined ? task.activeRunId : body.expectedRunId;
+        if (task.status !== 'waiting_continue' || task.activeRunId !== expectedRunId) {
+          throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
+        }
+        if (deps.runManager) {
+          await deps.runManager.cancel(id, 'cancelled', { expectedRunId, requireWaitingContinuation: true });
+        } else {
+          deps.ops?.expireBudgetContinuation(id);
+          deps.tasks.updateTaskStatus(id, 'cancelled');
+          deps.sse?.broadcast({ type: 'task_updated', taskId: id, status: 'cancelled' });
+        }
         cancelled = true;
       }
     } else if (kind === 'schedule' && deps.ops) {

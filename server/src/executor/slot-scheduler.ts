@@ -108,6 +108,8 @@ export class WorkerSlotScheduler {
     };
   }
 
+  get stopped(): boolean { return this.#stopped; }
+
   stop(): void {
     this.#stopped = true;
     this.#humanQueue.length = 0;

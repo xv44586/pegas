@@ -7,6 +7,7 @@ import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import { checkBudget } from '../domain/budget-guard.js';
 import { publishWorkerDelivery } from '../domain/conversation-delivery.js';
+import { HttpError } from '../domain/errors.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { parseProjectDelivery, PROJECT_ARTIFACT_INSTRUCTION, projectArtifactRoots } from '../domain/project-artifacts.js';
@@ -39,7 +40,6 @@ export class RunManager {
   readonly #cancelledRuns = new Set<string>();
   readonly #taskGates = new Map<string, Promise<void>>();
   readonly #slots: WorkerSlotScheduler;
-  #stopping = false;
 
   constructor(
     private readonly config: PegasConfig,
@@ -88,7 +88,7 @@ export class RunManager {
 
   async startRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
     const acquired = await this.#withTaskGate(task.id, async () => {
-      if (this.#stopping) return false;
+      if (this.#slots.stopped) return false;
       if (runOpts?.durableQueue) {
         const current = this.tasks.getTask(task.id);
         if (current?.status !== 'queued' || current.activeRunId !== runId || this.#slots.getActiveRunId(task.id) === runId) return false;
@@ -103,7 +103,7 @@ export class RunManager {
         }
         if (prevRunId) this.#slots.release(task.id, prevRunId);
       }
-      if (this.#stopping) return false;
+      if (this.#slots.stopped) return false;
       if (!runOpts?.durableQueue) {
         this.tasks.writeAheadQueuedRun(task, runId, { parentRunId: runOpts?.parentRunId, triggerKind: runOpts?.triggerKind, triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null });
       }
@@ -127,7 +127,7 @@ export class RunManager {
       if (!runOpts?.durableQueue) { this.#activeRunIds.set(task.id, runId); this.tasks.updateTaskStatus(task.id, 'running', runId); }
       return true;
     });
-    if (acquired && !this.#stopping) await this.#executeRun(task, runId, instruction, attachments, runOpts);
+    if (acquired && !this.#slots.stopped) await this.#executeRun(task, runId, instruction, attachments, runOpts);
   }
 
   async #executeRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], runOpts?: RunOptions): Promise<void> {
@@ -284,9 +284,12 @@ export class RunManager {
     await handle.resolveApproval(approvalId, decision, note);
     return true;
   }
-  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean }): Promise<void> {
+  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean; requireWaitingContinuation?: boolean }): Promise<void> {
     await this.#withTaskGate(taskId, async () => {
       const task = this.tasks.getTask(taskId);
+      if (opts?.requireWaitingContinuation && (task?.status !== 'waiting_continue' || task.activeRunId !== opts.expectedRunId)) {
+        throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
+      }
       if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
       const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
       const liveRunId = this.#activeRunIds.get(taskId) ?? this.#slots.getActiveRunId(taskId);
@@ -313,11 +316,10 @@ export class RunManager {
   }
 
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
-    this.#stopping = true;
     this.#slots.stop();
     const entries = [...this.#activeHandles.entries()];
     for (const [taskId, runId] of this.#activeRunIds.entries()) {
-      this.#cancelledRuns.add(runId); this.#slots.cancelQueued(taskId); this.#slots.release(taskId, runId);
+      this.#cancelledRuns.add(runId); this.#slots.release(taskId, runId);
     }
     this.#activeHandles.clear(); this.#activeRunIds.clear();
     if (entries.length > 0) {
