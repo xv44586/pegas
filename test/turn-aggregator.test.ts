@@ -52,6 +52,23 @@ function makeRun(overrides: Partial<Run> = {}): Run {
 }
 
 describe('V5 turn-aggregator & dynamic dispatch activity', () => {
+  it('shows project check diagnostics only alongside their failed Run', () => {
+    const task = makeTask({ activeRunId: 'run-2' });
+    const first = makeRun({ status: 'failed', summary: null, errorMessage: '项目检查「Unit tests」失败（退出码 1）。' });
+    const second = makeRun({ id: 'run-2', triggerKind: 'rework_child', createdAt: '2026-12-01T10:05:00.000Z' });
+    const output = 'FAIL fixture test\nExpected 1 to equal 2';
+    const turns = buildTaskTurns(task, {
+      task, runs: [first, second], events: [], artifacts: [], audit: [
+        { id: 1, runId: first.id, entryType: 'project_check', summary: first.errorMessage!, createdAt: first.createdAt,
+          detailJson: JSON.stringify({ status: 'failed', outputPreview: output }) },
+        { id: 2, runId: second.id, entryType: 'project_check', summary: '检查通过', createdAt: second.createdAt,
+          detailJson: JSON.stringify({ status: 'passed', outputPreview: 'Successfully verified fixture' }) },
+      ],
+    });
+    expect(turns[0]?.checkOutput).toBe(output);
+    expect(turns[1]?.checkOutput).toBeUndefined();
+  });
+
   it('merges resume_child runs into the same logical Turn, attributes artifacts by runId/time, and does not leak Telegram badge', () => {
     const task = makeTask();
     const run1 = makeRun({

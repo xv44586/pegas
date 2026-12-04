@@ -28,6 +28,7 @@ export interface ThreadTurn {
   durationMs: number | null;
   summary: string | null;
   errorMessage: string | null;
+  checkOutput?: string;
 }
 
 export interface CumulativeFileItem {
@@ -47,6 +48,18 @@ function extractLiveCallId(id: string, runId: string): string | null {
   if (raw.startsWith('live:')) raw = raw.slice(5);
   if (raw.startsWith(`${runId}:`)) raw = raw.slice(runId.length + 1);
   return raw || null;
+}
+
+function failedProjectCheckOutput(audit: TaskDetailPayload['audit'] | undefined, run: Run): string | undefined {
+  if (run.status !== 'failed') return;
+  const receipt = audit?.find((row) => row.runId === run.id && row.entryType === 'project_check');
+  if (!receipt?.detailJson) return;
+  try {
+    const result = JSON.parse(receipt.detailJson) as { status?: unknown; outputPreview?: unknown } | null;
+    if (result?.status === 'failed' && typeof result.outputPreview === 'string') return result.outputPreview.trim() || undefined;
+  } catch {
+    // The failure headline and Diff remain readable when older audit data is malformed.
+  }
 }
 
 function collectAuditToolCallIds(detail: TaskDetailPayload | null, runId: string) {
@@ -332,6 +345,7 @@ export function buildTaskTurns(
       durationMs,
       summary: primaryRun.summary ?? null,
       errorMessage: primaryRun.errorMessage ?? null,
+      checkOutput: failedProjectCheckOutput(detail?.audit, primaryRun),
     };
   });
 }

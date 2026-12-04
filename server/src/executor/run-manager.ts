@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunPriority, Task, WorkerSlotStatus } from '@pegas/contracts';
@@ -26,14 +25,14 @@ import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, recordRunFailure, resolveExecutorLlmBinding, resolveExecutorStateDir, type RunOptions } from './run-manager-helpers.js';
+import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, recordRunCancellation, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
 import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
-import { createWorkspaceToolScope, noteWorkspaceStopped, prepareRunWorkspace } from './run-workspace.js';
+import { noteWorkspaceStopped, prepareRunWorkspace, prepareWorkspaceControls } from './run-workspace.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -194,20 +193,19 @@ export class RunManager {
       const executorStateDir = resolveExecutorStateDir(baseExecutorsDir, execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const llmBinding = resolveExecutorLlmBinding(this.settings);
-      const readPolicy = () => this.settings?.getStored().approvalPolicy ?? 'ask';
-      const approvalPolicy = readPolicy();
-      const workspaceTools = workspace.authorizeToolWorkspace && this.bridge ? createWorkspaceToolScope({
-        authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops: this.ops,
-        limits: { maxRunUsd: this.config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: this.config.maxDailyUsd },
+      const { approvalPolicy, workspaceTools, decorate } = await prepareWorkspaceControls({
+        config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget,
+        readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
-      }) : undefined;
+        publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),
+      });
       const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id, {
         requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools,
       }) ?? this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
-      const handle = await adapter.startRun({
+      const worker = await adapter.startRun({
         runId, taskId: task.id, workerProfile: effectiveTask.workerProfile,
         executionMode: effectiveTask.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding,
@@ -220,6 +218,7 @@ export class RunManager {
         managedToolsPath: this.config.toolsDir,
         budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps: budget.limit },
       });
+      const handle = decorate?.(worker) ?? worker;
       startedHandle = handle;
 
       if (this.#cancelledRuns.has(runId)) {
@@ -295,18 +294,14 @@ export class RunManager {
       const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
       this.#slots.cancelQueued(taskId);
       if (liveRunId && canCancelHandle) this.#cancelledRuns.add(liveRunId);
-      this.ops.inTransaction(() => {
-        if (activeRunId) {
-          this.tasks.finishRun(activeRunId, finalRunStatus, null, finalRunStatus === 'superseded' ? 'Superseded by a newer run.' : 'Cancelled by user.');
-          this.ops.expireRunApprovals(taskId, activeRunId);
-          this.ops.deleteKv(`resume.payload.${activeRunId}`);
-        }
-        if (!opts?.skipTaskStatusUpdate) this.tasks.updateTaskStatus(taskId, 'cancelled');
-      });
-      if (!opts?.skipTaskStatusUpdate) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
       const handle = this.#activeHandles.get(taskId);
+      const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
+      if (confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId);
+      const cancelled = recordRunCancellation({ tasks: this.tasks, ops: this.ops, taskId, runId: activeRunId,
+        status: finalRunStatus, keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate) });
+      if (cancelled) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
       if (handle && canCancelHandle) {
-        await this.#stopWorkspaceWorker(handle, liveRunId).catch(() => undefined);
+        if (!confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId).catch(() => undefined);
         if (this.#activeHandles.get(taskId) === handle) this.#activeHandles.delete(taskId);
       }
       if (liveRunId && canCancelHandle) this.#slots.release(taskId, liveRunId);
@@ -373,9 +368,7 @@ export class RunManager {
           if (capturedBudget) publishProgress();
           const committedNote = ev.committed && !capturedBudget ? ev.text.trim() : '';
           if (committedNote && !parseWorkerBudgetProgress(committedNote, true)) {
-            const noteAt = new Date().toISOString();
-            this.ops.appendAudit({ taskId: task.id, runId, entryType: 'progress_note', summary: committedNote.slice(0, 200), detail: { text: committedNote } });
-            this.sse.broadcast({ type: 'run_progress_note', taskId: task.id, runId, noteId: `note-${randomUUID().slice(0, 8)}`, text: committedNote, createdAt: noteAt });
+            recordRunProgressNote(this.ops, this.sse, task.id, runId, committedNote);
           }
           this.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });

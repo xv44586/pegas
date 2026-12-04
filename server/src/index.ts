@@ -26,6 +26,7 @@ import { createPiAdapter } from './executor/adapters/pi-adapter.js';
 import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
 import { PortAllocator } from './executor/port-allocator.js';
+import { projectCheckRecovery, recoverInterruptedProjectChecks } from './executor/project-checks.js';
 import { ExecutorRegistry } from './executor/registry.js';
 import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
@@ -119,6 +120,8 @@ async function startService(
   mcpHub.buildCapabilityInstructions();
 
   bridge.setRepositories(memories, tasks);
+  await recoverInterruptedProjectChecks(config, ops);
+  const checkRecovery = projectCheckRecovery(config, ops);
 
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
@@ -329,6 +332,7 @@ async function startService(
   );
 
   const stopBackground = () => {
+    checkRecovery.stop();
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
@@ -342,6 +346,7 @@ async function startService(
     recoverQueuedRuns();
     reloadTelegramBot();
     watchdog.start();
+    checkRecovery.start();
     alwaysOnRuntime.start();
     scheduler.start();
     deskWatcher.start();
@@ -351,7 +356,7 @@ async function startService(
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
     deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo, ...release,
     onDrainChange: (draining) => draining ? stopBackground() : startBackground(),
-    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans + Number(tgBot?.isProcessingUpdates ?? false),
+    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans + Number(tgBot?.isProcessingUpdates ?? false) + Number(checkRecovery.isBusy),
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -370,6 +375,7 @@ async function startService(
     sse.closeAll();
     server.close();
     await runManager.cancelAllActive(3000);
+    await checkRecovery.waitForIdle()?.catch(() => undefined);
     tx.close();
     await bridge.close();
     process.exit(0);

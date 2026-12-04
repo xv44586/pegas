@@ -28,6 +28,8 @@ EVO-03 候选证据在临时 Git 项目和真实 HTTP/SQLite 入口覆盖非 `ma
 
 AO-05 用真实 Pi 1.7.0、生产 HTTP 和 SQLite，在临时项目完成目录列表、读取、编辑、再读取和 Diff 交付。验证只读选项、运行中收紧权限、工具额度耗尽、项目换根和受保护凭据路径，检查结果均保留本地原文件。工具轨迹由服务端回执投影，模型请求参数和文件正文不出现在轨迹中。
 
+EX-08 用真实 Pi 1.7.0、生产 HTTP、SQLite、隔离容器及浏览器验证已配置项目检查的成功、失败、取消、失联和重启回收。进入失败事项后可打开同轮的检查输出和 Diff。证据见 [EX-08 任务单](tasks/ex-08-v3-isolated-project-checks.md#候选验证)。首批真实项目的桌面首屏计时仍按 AC-5.2 执行。
+
 ## 模块 0：物理减法与干净建库
 
 - [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。

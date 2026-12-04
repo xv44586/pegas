@@ -111,7 +111,15 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
             style={{ background: 'var(--danger-soft)', borderColor: 'var(--danger-line)', color: 'var(--danger)' }}
           >
             <AlertCircle size={15} strokeWidth={1.8} className="shrink-0 mt-0.5" />
-            <div className="min-w-0 break-words">{turn.errorMessage}</div>
+            <div className="min-w-0 break-words">
+              <div>{turn.errorMessage}</div>
+              {turn.checkOutput && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer">查看检查输出</summary>
+                  <pre className="mt-2 whitespace-pre-wrap break-all t-mono t-xs"><code>{turn.checkOutput}</code></pre>
+                </details>
+              )}
+            </div>
           </div>
         )}
 

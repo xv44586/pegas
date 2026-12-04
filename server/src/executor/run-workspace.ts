@@ -6,12 +6,15 @@ import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
 import type { ApprovalPolicy } from '../domain/settings-service.js';
+import type { LocalBridgeServer } from '../bridge/local-bridge.js';
+import type { PegasConfig } from '../config.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { readLocalGit } from './controlled-git.js';
 import { expandHome, type RunOptions } from './run-manager-helpers.js';
-import type { WorkerStepBudget } from './worker-step-budget.js';
+import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
+import { enableProjectCheck } from './project-checks.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 interface Workspace {
@@ -246,4 +249,29 @@ export function createWorkspaceToolScope(params: {
       budget.steps += 1;
     },
   };
+}
+
+export async function prepareWorkspaceControls(params: {
+  config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
+  task: Task; runId: string; budget: WorkerStepBudget; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
+  publishProgress: (text: string) => void;
+}) {
+  const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning } = params;
+  const approvalPolicy = readPolicy();
+  const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
+    authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
+    limits: { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd },
+  }) : undefined;
+  const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
+    config, ops, taskId: task.id, runId, projectId: task.projectId,
+    authorize: () => {
+      const scope = workspaceTools?.authorize();
+      if (!scope?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');
+      return scope.root;
+    },
+    revokeTools: () => bridge?.revokeCapability(runId),
+    publishProgress: params.publishProgress,
+    skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
+  }) : undefined;
+  return { approvalPolicy, workspaceTools, decorate };
 }

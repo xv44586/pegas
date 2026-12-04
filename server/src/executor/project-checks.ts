@@ -1,0 +1,229 @@
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { z } from 'zod';
+import type { PegasConfig } from '../config.js';
+import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { ExecutorHandle } from './adapter.js';
+import { snapshotProjectSource } from './check-source-snapshot.js';
+import { removeCheckContainer, runDockerProjectCheck, type DockerCheckLease } from './project-check-docker.js';
+
+const profileSchema = z.object({
+  name: z.string().regex(/^[\p{L}\p{N} _.-]{1,70}$/u),
+  image: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  command: z.tuple([z.string().regex(/^\/[a-zA-Z0-9_./-]+$/)]).rest(z.string().max(1024).refine((arg) => !arg.includes('\0'))),
+  timeoutSeconds: z.number().int().min(1).max(600).default(120),
+}).strict();
+type Profile = z.infer<typeof profileSchema>;
+const configSchema = z.object({ projects: z.record(profileSchema) }).strict();
+const leaseStoreKey = 'project-check.leases';
+const serviceInstance = randomUUID();
+const activeChecks = new Set<string>();
+const recoveryPasses = new WeakMap<OpsRepository, Promise<void>>();
+const masker = new PrivacyMasker();
+
+async function getProfile(homeDir: string, projectId: string): Promise<Profile | undefined> {
+  const path = join(homeDir, 'v3-project-checks.json');
+  try {
+    const entry = await lstat(path);
+    if (!entry.isFile() || entry.nlink !== 1 || entry.size > 64 * 1024) throw new Error('invalid project check file');
+    const config = configSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+    return Object.hasOwn(config.projects, projectId) ? config.projects[projectId] : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new Error('v3-project-checks.json 无法读取或格式无效。');
+  }
+}
+
+function getLeases(ops: OpsRepository): DockerCheckLease[] {
+  return ops.getKv<DockerCheckLease[]>(leaseStoreKey) ?? [];
+}
+
+async function reconcileProjectChecks(config: PegasConfig, ops: OpsRepository): Promise<void> {
+  const engine = config.projectCheckEngine;
+  if (!engine) return;
+  const pending = getLeases(ops).filter((lease) => !activeChecks.has(lease.name) && (lease.reconcileAfter ?? 0) <= Date.now());
+  if (pending.length === 0) return;
+  const root = await realpath(config.tmpDir);
+  for (const lease of pending) {
+    if (lease.socket !== engine.socket || !/^pegas-check-[a-f0-9-]{36}$/.test(lease.name)
+      || dirname(lease.scratch) !== root || !basename(lease.scratch).startsWith('project-check-')) continue;
+    try {
+      await removeCheckContainer(engine, lease);
+      await rm(lease.scratch, { recursive: true, force: true });
+      ops.setKv(leaseStoreKey, getLeases(ops).filter((saved) => saved.name !== lease.name));
+    } catch {
+      // Retain the lease so the next pass can try the same engine.
+    }
+  }
+}
+
+export function recoverInterruptedProjectChecks(config: PegasConfig, ops: OpsRepository): Promise<void> {
+  const existing = recoveryPasses.get(ops);
+  if (existing) return existing;
+  const recovery = reconcileProjectChecks(config, ops).finally(() => recoveryPasses.delete(ops));
+  recoveryPasses.set(ops, recovery);
+  return recovery;
+}
+
+export function projectCheckRecovery(config: PegasConfig, ops: OpsRepository) {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  return {
+    get isBusy() { return recoveryPasses.has(ops); },
+    start() {
+      if (!config.projectCheckEngine || timer) return;
+      timer = setInterval(() => {
+        void recoverInterruptedProjectChecks(config, ops).catch(() => console.warn('[pegas] Could not retry project check recovery.'));
+      }, 5_000).unref();
+    },
+    stop() { clearInterval(timer); timer = undefined; },
+    waitForIdle() { return recoveryPasses.get(ops); },
+  };
+}
+
+interface CheckContext {
+  config: PegasConfig;
+  ops: OpsRepository;
+  taskId: string;
+  runId: string;
+  projectId: string;
+  authorize: () => string;
+  revokeTools: () => void;
+  publishProgress: (text: string) => void;
+  skipForBudget: (summary: string) => boolean;
+}
+
+type CheckReport = {
+  name: string;
+  status: 'passed' | 'failed' | 'timed_out' | 'unavailable';
+  image: string;
+  sourceDigest: string | null;
+  exitCode: number | null;
+  durationMs: number;
+  outputPreview: string;
+};
+
+function publishCheckProgress(context: CheckContext, text: string): void {
+  try {
+    context.publishProgress(text);
+  } catch {
+    console.warn('[pegas] Could not publish project check progress.');
+  }
+}
+
+async function performCheck(context: CheckContext, profile: Profile, signal: AbortSignal): Promise<CheckReport> {
+  const { config, ops, taskId, runId, projectId } = context;
+  const began = Date.now();
+  const report: CheckReport = { name: profile.name, image: profile.image, status: 'unavailable', sourceDigest: null, exitCode: null, durationMs: 0, outputPreview: '' };
+  let scratch: string | undefined;
+  let lease: DockerCheckLease | undefined;
+  try {
+    const engine = config.projectCheckEngine;
+    if (!engine) throw new Error('请配置项目检查的本机 Docker 环境。');
+    if (getLeases(ops).some((saved) => !activeChecks.has(saved.name) && saved.owner !== serviceInstance)) {
+      throw new Error('等待清理上次未确认停止的项目检查。');
+    }
+    const root = context.authorize();
+    scratch = await mkdtemp(join(await realpath(config.tmpDir), 'project-check-'));
+    const stage = join(scratch, 'workspace');
+    await mkdir(stage, { mode: 0o700 });
+    report.sourceDigest = await snapshotProjectSource(root, stage, signal);
+    const claim: DockerCheckLease = { name: `pegas-check-${randomUUID()}`, scratch, socket: engine.socket, owner: serviceInstance };
+    const authorize = () => {
+      if (context.authorize() !== root) throw new Error('检查期间事项工作区已变化。');
+    };
+    activeChecks.add(claim.name);
+    const result = await runDockerProjectCheck({
+      engine, lease: claim, workspace: stage, image: profile.image, argv: profile.command,
+      timeoutMs: profile.timeoutSeconds * 1000, signal, authorize,
+      claim: () => {
+        ops.setKv(leaseStoreKey, [...getLeases(ops).filter((saved) => saved.name !== claim.name), claim]);
+        lease = claim;
+      },
+      cleared: () => { ops.setKv(leaseStoreKey, getLeases(ops).filter((saved) => saved.name !== claim.name)); lease = undefined; },
+      onCleanupPending: () => publishCheckProgress(context, '正在回收项目检查，等待运行环境确认容器已停止。'),
+    }).finally(() => { activeChecks.delete(claim.name); });
+    authorize();
+    const currentDigest = await snapshotProjectSource(root, undefined, signal);
+    const latestProfile = await getProfile(config.homeDir, projectId);
+    if (JSON.stringify(latestProfile) !== JSON.stringify(profile) || currentDigest !== report.sourceDigest) {
+      throw new Error('检查期间项目文件或配置已变化，请重新运行。');
+    }
+    authorize();
+    signal.throwIfAborted();
+    report.status = result.timedOut ? 'timed_out' : result.exitCode === 0 ? 'passed' : 'failed';
+    report.exitCode = result.timedOut ? null : result.exitCode;
+    report.outputPreview = masker.mask(result.output).slice(0, 1_000);
+  } catch (error) {
+    signal.throwIfAborted();
+    const e = error instanceof Error ? error : null;
+    report.outputPreview = e && !('cmd' in e) && !('path' in e) ? e.message.slice(0, 400) : '隔离运行环境或检查副本不可用。';
+  } finally {
+    if (scratch && !lease) {
+      try {
+        await rm(scratch, { recursive: true, force: true });
+      } catch {
+        ops.appendAudit({ taskId, runId, entryType: 'project_check_cleanup', summary: '项目检查已停止，暂存副本清理失败。', detail: {} });
+      }
+    }
+  }
+  report.durationMs = Date.now() - began;
+  return report;
+}
+
+export async function enableProjectCheck(context: CheckContext): Promise<((worker: ExecutorHandle) => ExecutorHandle) | undefined> {
+  const profile = await getProfile(context.config.homeDir, context.projectId);
+  if (!profile) return;
+  return (worker) => {
+    const controller = new AbortController();
+    let checking: Promise<CheckReport> | undefined;
+    let checkFinished = false;
+    return {
+      ...worker,
+      requiresStopConfirmation: true,
+      async cancel() {
+        const showStopping = checking && !checkFinished && !controller.signal.aborted;
+        controller.abort();
+        if (showStopping) publishCheckProgress(context, '正在停止项目检查，等待容器退出。');
+        try {
+          await worker.cancel();
+        } finally {
+          try {
+            await checking;
+          } catch (error) {
+            if (!controller.signal.aborted) throw error;
+            // Aborting the check rejects its promise after the Docker cleanup settles.
+          }
+        }
+      },
+      async *events() {
+        for await (const event of worker.events()) {
+          if (event.type !== 'completed' || context.skipForBudget(event.summary)) {
+            yield event;
+            continue;
+          }
+          if (controller.signal.aborted) return;
+          context.revokeTools();
+          yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
+          if (controller.signal.aborted) return;
+          checking = performCheck(context, profile, controller.signal).finally(() => { checkFinished = true; });
+          let report: CheckReport;
+          try {
+            report = await checking;
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            throw error;
+          }
+          if (controller.signal.aborted) return;
+          const conclusion = report.status === 'passed' ? '通过' : report.status === 'failed' ? `失败（退出码 ${report.exitCode}）`
+            : report.status === 'timed_out' ? '超时' : '不可用';
+          const heading = `项目检查「${report.name}」${conclusion}。`;
+          context.ops.appendAudit({ taskId: context.taskId, runId: context.runId, entryType: 'project_check', summary: heading, detail: report });
+          if (report.status === 'passed') yield { type: 'completed', summary: `${heading}\n\n${event.summary}` };
+          else yield { type: 'failed', error: report.status === 'unavailable' && report.outputPreview ? `${heading}${report.outputPreview}` : heading };
+        }
+      },
+    };
+  };
+}

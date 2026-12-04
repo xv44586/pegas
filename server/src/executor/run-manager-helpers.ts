@@ -15,9 +15,9 @@ export interface RunOptions {
   consumedFollowUpEventIds?: string[];
 }
 import type { SseHub } from '../api/sse-hub.js';
-import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { SettingsService } from '../domain/settings-service.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
 
@@ -179,6 +179,12 @@ export function buildFallbackAssembledContext(
   };
 }
 
+export function recordRunProgressNote(ops: OpsRepository, sse: SseHub, taskId: string, runId: string, text: string): void {
+  const createdAt = new Date().toISOString();
+  ops.appendAudit({ taskId, runId, entryType: 'progress_note', summary: text.slice(0, 200), detail: { text } });
+  sse.broadcast({ type: 'run_progress_note', taskId, runId, noteId: `note-${randomUUID().slice(0, 8)}`, text, createdAt });
+}
+
 export function recordRunFailure(tasks: TaskRepository, ops: OpsRepository, sse: SseHub, task: Task, runId: string, executorId: string, error: string): void {
   const taskId = task.id;
   const recorded = tasks.markRunFailed(runId, error, {
@@ -188,4 +194,21 @@ export function recordRunFailure(tasks: TaskRepository, ops: OpsRepository, sse:
   ops.appendAudit({ taskId, runId, entryType: 'run_failed', summary: error.slice(0, 300), detail: { error } });
   sse.broadcast({ type: 'task_updated', taskId, status: tasks.getTask(taskId)?.status ?? 'failed' });
   sse.broadcast({ type: 'timeline_updated', eventId: `run-failed:${runId}`, taskId });
+}
+
+export function recordRunCancellation(params: {
+  tasks: TaskRepository; ops: OpsRepository; taskId: string; runId: string | null;
+  status: 'cancelled' | 'superseded'; keepTaskStatus: boolean;
+}): boolean {
+  const { tasks, ops, taskId, runId, status, keepTaskStatus } = params;
+  return ops.inTransaction(() => {
+    if (runId) {
+      tasks.finishRun(runId, status, null, status === 'superseded' ? 'Superseded by a newer run.' : 'Cancelled by user.');
+      ops.expireRunApprovals(taskId, runId);
+      ops.deleteKv(`resume.payload.${runId}`);
+    }
+    if (keepTaskStatus || tasks.getTask(taskId)?.activeRunId !== runId) return false;
+    tasks.updateTaskStatus(taskId, 'cancelled');
+    return true;
+  });
 }

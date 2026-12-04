@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { protectedName, protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -49,16 +50,6 @@ function digest(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-const protectedNames = new Set([
-  '.git', '.pegas', '.pi', '.ssh', '.gnupg', '.netrc', '_netrc', '.npmrc', '.pypirc', '.git-credentials', '.gitconfig',
-  '.aws', '.azure', '.kube', '.docker', '.oci', 'application_default_credentials.json',
-]);
-
-function protectedName(name: string): boolean {
-  const key = name.toLowerCase();
-  return protectedNames.has(key) || key.startsWith('.pegas-edit-') || (key.startsWith('.env') && key !== '.env.example')
-    || /\.(?:pem|key|p12|pfx|tfstate)(?:\.backup)?$/.test(key) || /^client_secret[^/]*\.json$/.test(key);
-}
 
 function deniedPath(): HttpError {
   return new HttpError(403, 'workspace_path_denied', 'Choose an ordinary path inside this workspace.');
@@ -67,9 +58,8 @@ function deniedPath(): HttpError {
 function workspacePath(root: string, relative: string, directory = false): string {
   if (relative === '.' && directory) return root;
   const segments = relative.split('/');
-  if (segments.some((segment, index) => !segment || segment === '.' || segment === '..' || protectedName(segment)
-    || /[\x00-\x1f\x7f:\\]/.test(segment) || /[. ]$/.test(segment)
-    || (segment.toLowerCase() === 'gcloud' && segments[index - 1]?.toLowerCase() === '.config'))) throw deniedPath();
+  if (protectedWorkspacePath(segments) || segments.some((segment) => !segment || segment === '.' || segment === '..'
+    || /[\x00-\x1f\x7f:\\]/.test(segment) || /[. ]$/.test(segment))) throw deniedPath();
   let current = root;
   segments.forEach((segment, index) => {
     current = join(current, segment);

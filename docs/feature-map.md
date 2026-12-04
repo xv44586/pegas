@@ -31,12 +31,13 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EX-01` | `~/.pegas/executors/<id>/` 按项目私有态隔离 | `Hardened` | `dsh`（`DSH_HOME`）与 `pi`（`--agent-dir` / `--session-dir`）与宿主全局目录完全隔离，且按项目进一步隔离到 `~/.pegas/executors/<id>/project-<projectId>`（无归属任务落入 `standalone`） | `test/cli-adapters.test.ts`、`test/architecture-guard.test.ts` | 设置页显示各执行器/项目私有目录路径与一键清理缓存 |
-| `EX-02` | 标准模型透传与 CLI/RPC 执行 | `Usable` | `server/src/executor/llm-binding.ts` 提供共享协议绑定。V3 候选经 `pi-rpc-adapter.ts` 接入实际 RunManager 与 SQLite 交付，支持已验证的 OpenAI Chat Bearer 模型。候选 Git worktree 显式加载 AO-05 的文件工具。 | `test/cli-adapters.test.ts`、`test/pi-rpc-probe.test.ts`、[V3 协议证据](v3-acceptance-checklist.md#阶段门禁) | 受控项目检查、审批续跑、插话应用与桌面候选分发 |
+| `EX-02` | 标准模型透传与 CLI/RPC 执行 | `Usable` | `server/src/executor/llm-binding.ts` 提供共享协议绑定。V3 候选经 `pi-rpc-adapter.ts` 接入实际 RunManager 与 SQLite 交付，支持已验证的 OpenAI Chat Bearer 模型。候选 Git worktree 显式加载 AO-05 的文件工具，交付前运行已登记的 EX-08 项目检查。 | `test/cli-adapters.test.ts`、`test/pi-rpc-probe.test.ts`、[V3 协议证据](v3-acceptance-checklist.md#阶段门禁) | 审批续跑、插话应用与桌面候选分发 |
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Usable` | 「模型与设置」页与对话页 `ComposerBar.tsx` 快捷菜单均已支持切换执行器并持久化 | `test/settings-and-messages.test.ts`、`pnpm --filter @pegas/web build` | 展示更多执行器版本与诊断提示 |
 | `EX-06` | 外部 CLI 交付、权限策略与人工介入桥接 | `Usable` | `dsh-delivery.ts` 保存本轮助手正文，流截断时从同一私有会话恢复。支持 `read_only` / `ask` / `workspace_auto` 映射与 `ComposerBar.tsx` 权限预设快捷切换，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑。非权限 `BLOCKED` 转 `human_intervention` 等待人工补充说明并续跑 | `test/dsh-delivery.test.ts`、`test/cli-adapters.test.ts`、`pnpm --filter @pegas/web build` | 持续扩展到更多外部 CLI 的沙箱拦截桥接 |
 | `EX-07` | Team 模式与 Team Bus MCP | `Partial` | 支持 `/team`、Run 的 team 模式与 `team-bus-mcp.ts` 的文件化团队总线。 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 验证真实异构成员编排、协作进度及跨执行器互审 |
+| `EX-08` | V3 隔离项目检查与交付凭证 | `Usable` | `project-checks.ts` 在 Run 交付前使用用户配置的固定镜像检查受管 Git 工作区的副本。源码只读挂载，容器产物写入有容量上限的临时盘。失败本轮可展开脱敏输出并审阅 Diff。取消等待容器停止，后台按 SQLite 清理记录重试。 | `test/ex-08-project-checks.test.ts`、`test/turn-aggregator.test.ts`、[真实 Pi、容器及浏览器证据](tasks/ex-08-v3-isolated-project-checks.md#候选验证) | 在首批真实项目完成桌面 AC-5.2 |
 
 ---
 

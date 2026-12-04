@@ -20,6 +20,7 @@ export interface PegasConfig {
   port: number;
   apiToken: string;
   piRpcBinary?: string;
+  projectCheckEngine?: { socket: string; binary: string };
   maxConcurrentWorkers: number;
   maxRunUsd: number;
   maxRunToolSteps: number;
@@ -38,6 +39,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
   }
   const homeDir = !rawHome ? join(homedir(), '.pegas') : rawHome.startsWith('~/') ? join(homedir(), rawHome.slice(2)) : rawHome;
   mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  const checkSocket = env.PEGAS_V3_CHECKS_SOCKET?.trim();
+  const checkBinary = env.PEGAS_V3_CHECKS_DOCKER_BIN?.trim();
   const cfg: PegasConfig = {
     homeDir,
     dbPath: join(homeDir, 'pegas.sqlite'),
@@ -55,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     port: Number(env.PEGAS_PORT ?? '4310'),
     apiToken,
     piRpcBinary: env.PEGAS_V3_PI_RPC === '1' ? env.PEGAS_V3_PI_BIN?.trim() || 'pi' : undefined,
+    projectCheckEngine: checkSocket && checkBinary ? { socket: checkSocket, binary: checkBinary } : undefined,
     maxConcurrentWorkers: Number(env.PEGAS_MAX_WORKERS ?? '3'),
     maxRunUsd: Number(env.PEGAS_MAX_RUN_USD ?? '1.5'),
     maxRunToolSteps,
