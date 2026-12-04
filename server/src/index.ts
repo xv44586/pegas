@@ -83,6 +83,25 @@ async function main(): Promise<void> {
     tasks.markRunFailed(zombie.id, 'Interrupted by server restart or sleep; ready to retry.');
   }
 
+  for (const orphan of tasks.listOrphanActiveTasks()) {
+    const now = new Date().toISOString();
+    tx.run(() => {
+      tasks.updateTaskStatus(orphan.id, 'failed');
+      tasks.insertTimelineEvent({
+        id: `ev-orphan-${randomUUID().slice(0, 8)}`,
+        taskId: orphan.id,
+        runId: orphan.activeRunId,
+        sourceChannel: 'scheduler',
+        externalMessageId: null,
+        kind: 'run_failed',
+        content: 'Interrupted by server restart before run persisted; ready to retry.',
+        steerConsumedByRunId: null,
+        metadata: { orphanRecovery: true },
+        createdAt: now,
+      });
+    });
+  }
+
   const executors = new ExecutorRegistry();
   executors.register(
     new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),
@@ -168,19 +187,30 @@ async function main(): Promise<void> {
     const task = tasks.getTask(run.taskId);
     if (!task) continue;
     const payload = ops.getKv<{
+      kind?: 'approval' | 'budget';
       resumeNote?: string;
+      maxToolSteps?: number;
+      resumeFromRunId?: string | null;
       grantedDirs?: string[];
       resumeSessionRef?: string | null;
       parentRunId?: string | null;
       triggerInstruction?: string | null;
     }>(`resume.payload.${run.id}`);
-    void runManager.startRun(task, run.id, payload?.resumeNote ?? run.triggerInstruction ?? undefined, undefined, 'human', {
+    if (!payload || !payload.resumeNote) {
+      ops.deleteKv(`resume.payload.${run.id}`);
+      tasks.markRunFailed(run.id, 'Missing continuation parameters on restart; ready to retry.');
+      continue;
+    }
+    ops.deleteKv(`resume.payload.${run.id}`);
+    void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
       durableQueue: true,
-      grantedDirs: payload?.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
-      resumeSessionRef: payload?.resumeSessionRef ?? run.executorSessionRef,
-      parentRunId: payload?.parentRunId ?? run.parentRunId,
+      maxToolSteps: payload.maxToolSteps,
+      resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
+      grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
+      resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
+      parentRunId: payload.parentRunId ?? run.parentRunId,
       triggerKind: 'resume_child',
-      triggerInstruction: payload?.triggerInstruction ?? run.triggerInstruction,
+      triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
     }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
   }
 
@@ -272,13 +302,18 @@ async function main(): Promise<void> {
   deskWatcher.start();
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
     tgBot?.stop();
+    sse.closeAll();
     server.close();
+    await runManager.cancelAllActive(3000);
     await bridge.close();
     tx.close();
     process.exit(0);

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { recordAssistantReply } from './routes-message-replies.js';
+import { assertTaskTransitionAllowed } from './routes-tasks.js';
 import type { ServerDeps } from './server.js';
 
 export async function handleEditMessage(
@@ -116,12 +117,7 @@ export async function handleEditMessage(
   }
 
   // Case B: Unmerged task -> guard paused states, supersede running run, and launch edit_origin sibling Run
-  if (task.status === 'waiting_approval') {
-    throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再修改任务输入。');
-  }
-  if (task.status === 'waiting_continue') {
-    throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再修改任务输入。');
-  }
+  assertTaskTransitionAllowed(task, 'edit');
   if (task.status === 'running' && deps.runManager) {
     await deps.runManager.cancel(task.id, 'superseded');
   }

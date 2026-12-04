@@ -19,31 +19,43 @@ export class TransactionManager {
   }
 
   run<T>(fn: () => T): T {
-    const sp = `sp_${this.#depth}`;
-    if (this.#depth === 0) {
+    const prevDepth = this.#depth;
+    const sp = `sp_${prevDepth}`;
+    if (prevDepth === 0) {
       this.db.exec('BEGIN IMMEDIATE');
     } else {
       this.db.exec(`SAVEPOINT ${sp}`);
     }
-    this.#depth += 1;
+    this.#depth = prevDepth + 1;
+    let committed = false;
     try {
       const result = fn();
-      this.#depth -= 1;
-      if (this.#depth === 0) {
+      if (prevDepth === 0) {
         this.db.exec('COMMIT');
       } else {
         this.db.exec(`RELEASE SAVEPOINT ${sp}`);
       }
+      committed = true;
       return result;
     } catch (err) {
-      this.#depth -= 1;
-      if (this.#depth === 0) {
-        this.db.exec('ROLLBACK');
-      } else {
-        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+      if (!committed) {
+        try {
+          if (prevDepth === 0) {
+            const inTx = (this.db as { isTransaction?: boolean }).isTransaction;
+            if (inTx !== false) {
+              this.db.exec('ROLLBACK');
+            }
+          } else {
+            this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+            this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+          }
+        } catch {
+          // Ignore rollback failure if SQLite already aborted/rolled back the transaction
+        }
       }
       throw err;
+    } finally {
+      this.#depth = prevDepth;
     }
   }
 

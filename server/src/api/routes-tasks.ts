@@ -1,12 +1,39 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil } from '@pegas/contracts';
+import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import type { ServerDeps } from './server.js';
+
+export type TaskTransitionAction = 'reopen' | 'supersede_now' | 'edit' | 'steer' | 'merge';
+
+const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'failed', 'cancelled']);
+
+export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: TaskTransitionAction): void {
+  if (action === 'merge') {
+    if (!TERMINAL_TASK_STATUSES.has(task.status)) {
+      throw new HttpError(409, 'task_not_terminal', `当前任务处于 ${task.status} 状态，仅已结束任务允许合并。`);
+    }
+    return;
+  }
+  if (task.status === 'waiting_approval') {
+    throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+  }
+  if (task.status === 'waiting_continue') {
+    throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
+  }
+}
+
+function decodeRouteParam(raw: string, name: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, 'invalid_route_param', `Invalid URL encoding for ${name}.`);
+  }
+}
 
 export async function handleExtendedRoutes(
   req: IncomingMessage,
@@ -40,7 +67,8 @@ export async function handleExtendedRoutes(
   // GET /v1/tasks/:id (full drawer detail including frozen Context Snapshot)
   const taskDetail = /^\/v1\/tasks\/([^/]+)$/.exec(path);
   if (method === 'GET' && taskDetail?.[1]) {
-    const task = deps.tasks.getTask(taskDetail[1]);
+    const taskId = decodeRouteParam(taskDetail[1], 'taskId');
+    const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
     const runs = deps.tasks.listRunsByTask(task.id);
     let contextSnapshot: unknown = null;
@@ -77,7 +105,8 @@ export async function handleExtendedRoutes(
 
   const taskEventsRoute = /^\/v1\/tasks\/([^/]+)\/events$/.exec(path);
   if (method === 'GET' && taskEventsRoute?.[1]) {
-    const task = deps.tasks.getTask(taskEventsRoute[1]);
+    const taskId = decodeRouteParam(taskEventsRoute[1], 'taskId');
+    const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
     const limitParam = Number(url.searchParams.get('limit') ?? 100);
     const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(Math.floor(limitParam), 200) : 100;
@@ -91,8 +120,9 @@ export async function handleExtendedRoutes(
 
   const taskArchiveRoute = /^\/v1\/tasks\/([^/]+)\/archive$/.exec(path);
   if (method === 'POST' && taskArchiveRoute?.[1]) {
+    const taskId = decodeRouteParam(taskArchiveRoute[1], 'taskId');
     const body = (await readJson(req)) as { archived?: boolean };
-    const updated = deps.tasks.setTaskUiArchived(taskArchiveRoute[1], Boolean(body.archived));
+    const updated = deps.tasks.setTaskUiArchived(taskId, Boolean(body.archived));
     if (!updated) throw new HttpError(404, 'not_found', 'Task not found.');
     deps.sse.broadcast({ type: 'task_updated', taskId: updated.id, status: updated.status });
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -105,8 +135,8 @@ export async function handleExtendedRoutes(
   // POST /v1/tasks/:id/followups/:eventId (cancel | supersede_now | switch_to_append)
   const followUpAction = /^\/v1\/tasks\/([^/]+)\/followups\/([^/]+)$/.exec(path);
   if (method === 'POST' && followUpAction?.[1] && followUpAction[2]) {
-    const taskId = followUpAction[1];
-    const eventId = followUpAction[2];
+    const taskId = decodeRouteParam(followUpAction[1], 'taskId');
+    const eventId = decodeRouteParam(followUpAction[2], 'eventId');
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
     const ev = deps.tasks.getTimelineEventById(eventId);
@@ -127,12 +157,23 @@ export async function handleExtendedRoutes(
       return true;
     }
     if (body.action === 'supersede_now') {
+      assertTaskTransitionAllowed(task, 'supersede_now');
       if (!deps.runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
-      const meta = ev.metadata as { followUpInstruction?: string };
+      const meta = ev.metadata as {
+        followUpInstruction?: string;
+        followUpStatus?: string;
+        queuedForAfterRunId?: string | null;
+        attachments?: Array<{ id: string; originalName: string; mimeType: string; sizeBytes: number; path: string }>;
+      };
+      if (meta.followUpStatus !== 'queued' || ev.steerConsumedByRunId) {
+        throw new HttpError(409, 'followup_already_handled', '该排队指令已取消或已执行，请刷新后查看。');
+      }
       const instr = (typeof meta.followUpInstruction === 'string' && meta.followUpInstruction.trim())
         ? meta.followUpInstruction.trim()
         : ev.content;
-      const rerun = await deps.runManager.supersedeAndRerun(taskId, instr, [eventId]);
+      const expectedRunId = (body as { expectedRunId?: string | null }).expectedRunId ?? meta.queuedForAfterRunId ?? undefined;
+      const atts = Array.isArray(meta.attachments) && meta.attachments.length > 0 ? meta.attachments : undefined;
+      const rerun = await deps.runManager.supersedeAndRerun(taskId, instr, [eventId], expectedRunId, atts);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, runId: rerun?.runId ?? null, task: rerun?.task ?? task }));
       return true;
@@ -143,12 +184,12 @@ export async function handleExtendedRoutes(
   // POST /v1/tasks/:id/:action (steer | cancel | reopen | merge)
   const taskAction = /^\/v1\/tasks\/([^/]+)\/(steer|cancel|reopen|merge)$/.exec(path);
   if (method === 'POST' && taskAction?.[1] && taskAction[2]) {
-    const taskId = taskAction[1];
-    const action = taskAction[2];
+    const taskId = decodeRouteParam(taskAction[1], 'taskId');
+    const action = taskAction[2] as 'steer' | 'cancel' | 'reopen' | 'merge';
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
-    if (task.status === 'waiting_continue' && action !== 'cancel') {
-      throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
+    if (action !== 'cancel') {
+      assertTaskTransitionAllowed(task, action);
     }
 
     if (action === 'steer') {
@@ -162,12 +203,7 @@ export async function handleExtendedRoutes(
       const checkedTask = (deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn())(() => {
         const latest = deps.tasks.getTask(taskId);
         if (!latest) throw new HttpError(404, 'not_found', 'Task not found.');
-        if (latest.status === 'waiting_approval') {
-          throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
-        }
-        if (latest.status === 'waiting_continue') {
-          throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
-        }
+        assertTaskTransitionAllowed(latest, 'steer');
         if (latest.status !== 'running' && latest.status !== 'queued') {
           throw new HttpError(409, 'task_not_running', '任务已不在运行中，请刷新后直接发送新消息。');
         }
@@ -232,35 +268,37 @@ export async function handleExtendedRoutes(
         instruction?: string;
         executorId?: string;
         expectedFailedRunId?: string;
+        expectedRunId?: string | null;
         mode?: 'retry_sibling' | 'rework_child';
         baseRunId?: string;
       };
-      const current = deps.tasks.getTask(taskId);
-      if (!current) throw new HttpError(404, 'not_found', 'Task not found.');
-      if (current.status === 'waiting_approval') {
-        throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+      const newRunId = `run-${randomUUID().slice(0, 8)}`;
+      const isFailedRetry = body.expectedFailedRunId !== undefined;
+      if (isFailedRetry && !body.expectedFailedRunId) {
+        throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
       }
-      if (current.status === 'waiting_continue') {
-        throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
-      }
-      if (body.expectedFailedRunId !== undefined) {
-        if (!body.expectedFailedRunId || current.status !== 'failed' || current.activeRunId !== body.expectedFailedRunId) {
-          throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
-        }
-      }
+      const expectedRunId = isFailedRetry
+        ? body.expectedFailedRunId
+        : (body.expectedRunId !== undefined ? body.expectedRunId : task.activeRunId);
+      const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, newRunId, {
+        executorId: body.executorId,
+        expectedActiveRunId: expectedRunId,
+        requireFailed: isFailedRetry,
+      });
       const priorRuns = deps.tasks.listRunsByTask(taskId);
       const baseRun = (body.baseRunId ? priorRuns.find((r) => r.id === body.baseRunId) : null)
-        ?? priorRuns.find((r) => r.id === task.activeRunId)
+        ?? priorRuns.find((r) => r.id === prevTask.activeRunId)
         ?? priorRuns[0]
         ?? null;
       const triggerKind = body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
       const parentRunId = triggerKind === 'rework_child' ? (baseRun?.id ?? null) : (baseRun?.parentRunId ?? null);
-      if (task.status === 'running' && deps.runManager) {
-        await deps.runManager.cancel(taskId, 'superseded');
+      if ((prevTask.status === 'running' || prevTask.status === 'queued') && deps.runManager) {
+        await deps.runManager.cancel(taskId, 'superseded', { expectedRunId: prevTask.activeRunId, skipTaskStatusUpdate: true });
+        if (!deps.tasks.updateTaskStatusIfActiveRun(taskId, 'running', newRunId)) {
+          throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后重试。');
+        }
       }
-      const newRunId = `run-${randomUUID().slice(0, 8)}`;
-      deps.tasks.incrementReopened(taskId, newRunId, body.executorId);
-      const updated = deps.tasks.getTask(taskId)!;
+      const updated = deps.tasks.getTask(taskId) ?? nextTask;
       deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
       if (deps.runManager) {
         void deps.runManager.startRun(updated, newRunId, body.instruction, undefined, 'human', {

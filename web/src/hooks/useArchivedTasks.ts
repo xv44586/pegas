@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Task } from '@pegas/contracts';
-import { pegasApi } from '../api/client.js';
+import { ApiError, pegasApi } from '../api/client.js';
 
 const ARCHIVE_STORAGE_KEY = 'pegas:archived-tasks:v1';
-const ARCHIVE_MIGRATED_KEY = 'pegas:archived-tasks:migrated-v27';
+const PENDING_MIGRATE_KEY = 'pegas:archived-tasks:pending-migrate:v1';
+const SEEDED_MIGRATE_KEY = 'pegas:archived-tasks:seeded-migrate:v1';
 
-function readLocalFallback(): Set<string> {
+function readIdSet(key: string): Set<string> {
   try {
-    const raw = localStorage.getItem(ARCHIVE_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
   } catch {
@@ -15,18 +16,40 @@ function readLocalFallback(): Set<string> {
   }
 }
 
+function writeIdSet(key: string, set: Set<string>): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(set)));
+  } catch { /* Ignore storage quota failures. */ }
+}
+
+function seedPendingMigrationIfNeeded(): Set<string> {
+  try {
+    if (localStorage.getItem(SEEDED_MIGRATE_KEY) !== '1') {
+      const legacy = readIdSet(ARCHIVE_STORAGE_KEY);
+      const pending = readIdSet(PENDING_MIGRATE_KEY);
+      for (const id of legacy) pending.add(id);
+      writeIdSet(PENDING_MIGRATE_KEY, pending);
+      localStorage.setItem(SEEDED_MIGRATE_KEY, '1');
+      return pending;
+    }
+  } catch { /* ignore */ }
+  return readIdSet(PENDING_MIGRATE_KEY);
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (err instanceof ApiError) return err.status === 404;
+  return err instanceof Error && /\b404\b/.test(err.message);
+}
+
 export function computeArchivedTaskIds(
   tasks: Task[],
-  localIds: Set<string>,
-  migrated: boolean,
+  pendingMigrateIds: Set<string>,
   optimisticOverrides: Map<string, boolean>,
 ): Set<string> {
-  const base = new Set(localIds);
+  const base = new Set<string>(pendingMigrateIds);
   for (const t of tasks) {
     if (t.uiArchivedAt) {
       base.add(t.id);
-    } else if (migrated) {
-      base.delete(t.id);
     }
   }
   for (const [id, archived] of optimisticOverrides.entries()) {
@@ -36,65 +59,139 @@ export function computeArchivedTaskIds(
   return base;
 }
 
-export function useArchivedTasks(tasks: Task[] = [], onRefresh?: () => void) {
+export function useArchivedTasks(
+  tasks: Task[] = [],
+  onRefresh?: () => void,
+  patchTask?: (task: Task) => void,
+) {
   const [optimisticOverrides, setOptimisticOverrides] = useState<Map<string, boolean>>(() => new Map());
-  const migrationStartedRef = useRef(false);
-  const [migrated, setMigrated] = useState(() => {
-    try {
-      return localStorage.getItem(ARCHIVE_MIGRATED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [pendingMigrateIds, setPendingMigrateIds] = useState<Set<string>>(() => seedPendingMigrationIfNeeded());
+  const inFlightMigrateRef = useRef<Set<string>>(new Set());
+  const opVersionRef = useRef<Map<string, number>>(new Map());
 
-  // One-time upgrade migration: push pre-v2.7 localStorage archived IDs to backend ui_archived_at
+  // Clear optimistic overrides once server-backed `tasks` reflects the desired uiArchivedAt state
   useEffect(() => {
-    if (migrated || migrationStartedRef.current || tasks.length === 0) return;
-    migrationStartedRef.current = true;
-    const localIds = readLocalFallback();
-    const toMigrate = tasks.filter((t) => localIds.has(t.id) && !t.uiArchivedAt).map((t) => t.id);
-    if (toMigrate.length === 0) {
-      try { localStorage.setItem(ARCHIVE_MIGRATED_KEY, '1'); } catch { /* ignore */ }
-      setMigrated(true);
-      return;
+    if (optimisticOverrides.size === 0) return;
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    const toClear: string[] = [];
+    for (const [id, desired] of optimisticOverrides.entries()) {
+      const t = taskById.get(id);
+      if (t && Boolean(t.uiArchivedAt) === desired) {
+        toClear.push(id);
+      }
     }
-    void Promise.allSettled(toMigrate.map((id) => pegasApi.setTaskArchived(id, true))).then(() => {
-      try { localStorage.setItem(ARCHIVE_MIGRATED_KEY, '1'); } catch { /* ignore */ }
-      setMigrated(true);
-      onRefresh?.();
-    });
-  }, [tasks, migrated, onRefresh]);
+    if (toClear.length > 0) {
+      setOptimisticOverrides((prev) => {
+        let changed = false;
+        const next = new Map(prev);
+        for (const id of toClear) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [tasks, optimisticOverrides]);
+
+  // Per-item idempotent migration: remove an ID when its server call succeeds, is already synced, or returns 404
+  useEffect(() => {
+    if (pendingMigrateIds.size === 0 || tasks.length === 0) return;
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    const alreadySynced: string[] = [];
+    const toPush: string[] = [];
+
+    for (const id of pendingMigrateIds) {
+      const t = taskById.get(id);
+      if (!t) continue; // Keep ID in pendingMigrateIds if outside the 50-task list
+      if (t.uiArchivedAt) alreadySynced.push(id);
+      else if (!inFlightMigrateRef.current.has(id)) toPush.push(id);
+    }
+
+    if (alreadySynced.length > 0) {
+      setPendingMigrateIds((prev) => {
+        const next = new Set(prev);
+        for (const id of alreadySynced) next.delete(id);
+        writeIdSet(PENDING_MIGRATE_KEY, next);
+        return next;
+      });
+    }
+
+    for (const id of toPush) {
+      inFlightMigrateRef.current.add(id);
+      void pegasApi.setTaskArchived(id, true)
+        .then((res) => {
+          setPendingMigrateIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
+            writeIdSet(PENDING_MIGRATE_KEY, next);
+            return next;
+          });
+          if (patchTask && res?.task) patchTask(res.task);
+          else onRefresh?.();
+        })
+        .catch((err: unknown) => {
+          if (isNotFoundError(err)) {
+            setPendingMigrateIds((prev) => {
+              if (!prev.has(id)) return prev;
+              const next = new Set(prev);
+              next.delete(id);
+              writeIdSet(PENDING_MIGRATE_KEY, next);
+              return next;
+            });
+          }
+          /* Keep non-404 id in pendingMigrateIds so it retries on next refresh. */
+        })
+        .finally(() => {
+          inFlightMigrateRef.current.delete(id);
+        });
+    }
+  }, [tasks, pendingMigrateIds, onRefresh, patchTask]);
 
   const archivedTaskIds = useMemo(
-    () => computeArchivedTaskIds(tasks, readLocalFallback(), migrated, optimisticOverrides),
-    [tasks, migrated, optimisticOverrides],
+    () => computeArchivedTaskIds(tasks, pendingMigrateIds, optimisticOverrides),
+    [tasks, pendingMigrateIds, optimisticOverrides],
   );
 
   const setArchiveState = useCallback((taskId: string, nextArchived: boolean) => {
+    const opVersion = (opVersionRef.current.get(taskId) ?? 0) + 1;
+    opVersionRef.current.set(taskId, opVersion);
+
     setOptimisticOverrides((prev) => {
       const next = new Map(prev);
       next.set(taskId, nextArchived);
       return next;
     });
-    try {
-      const stored = readLocalFallback();
-      if (nextArchived) stored.add(taskId);
-      else stored.delete(taskId);
-      localStorage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(Array.from(stored)));
-    } catch { /* Ignore storage quota failures. */ }
+    if (!nextArchived) {
+      setPendingMigrateIds((prev) => {
+        if (!prev.has(taskId)) return prev;
+        const next = new Set(prev);
+        next.delete(taskId);
+        writeIdSet(PENDING_MIGRATE_KEY, next);
+        return next;
+      });
+    }
+    const stored = readIdSet(ARCHIVE_STORAGE_KEY);
+    if (nextArchived) stored.add(taskId);
+    else stored.delete(taskId);
+    writeIdSet(ARCHIVE_STORAGE_KEY, stored);
 
     void pegasApi.setTaskArchived(taskId, nextArchived)
-      .then(() => {
-        setOptimisticOverrides((prev) => {
-          if (!prev.has(taskId)) return prev;
-          const next = new Map(prev);
-          next.delete(taskId);
-          return next;
-        });
-        onRefresh?.();
+      .then((res) => {
+        if (opVersionRef.current.get(taskId) !== opVersion) return;
+        if (patchTask && res?.task) {
+          patchTask(res.task);
+          setOptimisticOverrides((prev) => {
+            if (!prev.has(taskId)) return prev;
+            const next = new Map(prev);
+            next.delete(taskId);
+            return next;
+          });
+        } else {
+          onRefresh?.();
+        }
       })
       .catch(() => { /* Keep optimistic local state if offline. */ });
-  }, [onRefresh]);
+  }, [onRefresh, patchTask]);
 
   const toggleArchiveTask = useCallback((taskId: string) => {
     setArchiveState(taskId, !archivedTaskIds.has(taskId));

@@ -1,23 +1,33 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { PanelLeft, Search } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
 import { useArchivedTasks } from './hooks/useArchivedTasks.js';
 import { useWorkspaceData } from './hooks/useWorkspaceData.js';
-import { DeskPage } from './components/DeskPage.js';
-import { CommandPaletteModal } from './components/studio/CommandPaletteModal.js';
 import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
 import { buildInboxModel } from './components/studio/inbox-model.js';
-import { PreferencesModal, type PrefSection } from './components/studio/PreferencesModal.js';
+import type { PrefSection } from './components/studio/PreferencesModal.js';
 import { StudioLeftRail, type CoreView } from './components/studio/StudioLeftRail.js';
-import { TaskArchiveModal } from './components/studio/TaskArchiveModal.js';
-import { TaskFocusView } from './components/studio/TaskFocusView.js';
 import { countTasksByTab } from './components/studio/task-filter.js';
 import { useTheme } from './hooks/useTheme.js';
 import { ConversationPage } from './pages/ConversationPage.js';
-import { InboxPage } from './pages/InboxPage.js';
-import { KnowledgePage } from './pages/KnowledgePage.js';
-import { TasksPage } from './pages/TasksPage.js';
+
+const DeskPage = lazy(() => import('./components/DeskPage.js').then((m) => ({ default: m.DeskPage })));
+const CommandPaletteModal = lazy(() =>
+  import('./components/studio/CommandPaletteModal.js').then((m) => ({ default: m.CommandPaletteModal })),
+);
+const PreferencesModal = lazy(() =>
+  import('./components/studio/PreferencesModal.js').then((m) => ({ default: m.PreferencesModal })),
+);
+const TaskArchiveModal = lazy(() =>
+  import('./components/studio/TaskArchiveModal.js').then((m) => ({ default: m.TaskArchiveModal })),
+);
+const TaskFocusView = lazy(() =>
+  import('./components/studio/TaskFocusView.js').then((m) => ({ default: m.TaskFocusView })),
+);
+const InboxPage = lazy(() => import('./pages/InboxPage.js').then((m) => ({ default: m.InboxPage })));
+const KnowledgePage = lazy(() => import('./pages/KnowledgePage.js').then((m) => ({ default: m.KnowledgePage })));
+const TasksPage = lazy(() => import('./pages/TasksPage.js').then((m) => ({ default: m.TasksPage })));
 
 const VIEW_LABELS: Record<CoreView, string> = {
   chat: '对话',
@@ -56,9 +66,10 @@ export const App: React.FC = () => {
     executors,
     refresh,
     refreshInbox,
+    patchTask,
     handleQuickSetting,
   } = useWorkspaceData();
-  const { archivedTaskIds, toggleArchiveTask, unarchiveTask } = useArchivedTasks(tasks, refresh);
+  const { archivedTaskIds, toggleArchiveTask, unarchiveTask } = useArchivedTasks(tasks, refresh, patchTask);
   const sseConnected = useSseConnected();
   const livenessByTask = useAllLiveness();
 
@@ -219,72 +230,80 @@ export const App: React.FC = () => {
               onRefresh={refresh}
             />
           </div>
-          {focusedTask && (
-            <TaskFocusView
-              key={focusedTask.id}
-              task={focusedTask}
-              projects={projects}
-              approvals={approvals}
-              archived={archivedTaskIds.has(focusedTask.id)}
-              onBack={closeTaskFocus}
-              onOpenOtherTask={openOtherTaskFocus}
-              onOpenArchive={setArchiveModalTask}
-              onToggleArchive={toggleArchiveTask}
-              onUnarchive={unarchiveTask}
-              onRefresh={refresh}
-            />
-          )}
-          {!focusedTask && view === 'inbox' && (
-            <InboxPage
-              approvals={approvals}
-              tasks={tasks}
-              livenessByTask={livenessByTask}
-              outboxItems={outboxItems}
-              onOpenTask={openTaskFocus}
-              onRefresh={refresh}
-              onRefreshInbox={refreshInbox}
-            />
-          )}
-          {!focusedTask && view === 'tasks' && (
-            <TasksPage
-              tasks={tasks}
-              projects={projects}
-              livenessByTask={livenessByTask}
-              archivedTaskIds={archivedTaskIds}
-              onToggleArchive={toggleArchiveTask}
-              onOpenTask={openTaskFocus}
-              onRefresh={refresh}
-            />
-          )}
-          {!focusedTask && view === 'desk' && <DeskPage onPromoted={() => { refresh(); selectView('chat'); }} />}
-          {!focusedTask && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
+          <Suspense fallback={null}>
+            {focusedTask && (
+              <TaskFocusView
+                key={focusedTask.id}
+                task={focusedTask}
+                projects={projects}
+                approvals={approvals}
+                archived={archivedTaskIds.has(focusedTask.id)}
+                onBack={closeTaskFocus}
+                onOpenOtherTask={openOtherTaskFocus}
+                onOpenArchive={setArchiveModalTask}
+                onToggleArchive={toggleArchiveTask}
+                onUnarchive={unarchiveTask}
+                onRefresh={refresh}
+              />
+            )}
+            {!focusedTask && view === 'inbox' && (
+              <InboxPage
+                approvals={approvals}
+                tasks={tasks}
+                livenessByTask={livenessByTask}
+                outboxItems={outboxItems}
+                onOpenTask={openTaskFocus}
+                onRefresh={refresh}
+                onRefreshInbox={refreshInbox}
+              />
+            )}
+            {!focusedTask && view === 'tasks' && (
+              <TasksPage
+                tasks={tasks}
+                projects={projects}
+                livenessByTask={livenessByTask}
+                archivedTaskIds={archivedTaskIds}
+                onToggleArchive={toggleArchiveTask}
+                onOpenTask={openTaskFocus}
+                onRefresh={refresh}
+              />
+            )}
+            {!focusedTask && view === 'desk' && <DeskPage onPromoted={() => { refresh(); selectView('chat'); }} />}
+            {!focusedTask && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
+          </Suspense>
         </main>
       </div>
 
-      <TaskArchiveModal
-        task={archiveModalTask}
-        projects={projects}
-        onClose={() => setArchiveModalTask(null)}
-        onRefresh={refresh}
-      />
-
-      <CommandPaletteModal
-        open={cmdOpen}
-        tasks={tasks}
-        onClose={() => setCmdOpen(false)}
-        onOpenTask={openTaskFocus}
-        onNavigate={(next) => selectView(next)}
-      />
-
-      <PreferencesModal
-        open={prefsOpen}
-        initialSection={prefsSection}
-        themePreference={theme.preference}
-        systemTheme={theme.systemTheme}
-        onThemeChange={theme.setPreference}
-        onClose={() => setPrefsOpen(false)}
-        onSettingsSaved={refresh}
-      />
+      <Suspense fallback={null}>
+        {archiveModalTask && (
+          <TaskArchiveModal
+            task={archiveModalTask}
+            projects={projects}
+            onClose={() => setArchiveModalTask(null)}
+            onRefresh={refresh}
+          />
+        )}
+        {cmdOpen && (
+          <CommandPaletteModal
+            open={cmdOpen}
+            tasks={tasks}
+            onClose={() => setCmdOpen(false)}
+            onOpenTask={openTaskFocus}
+            onNavigate={(next) => selectView(next)}
+          />
+        )}
+        {prefsOpen && (
+          <PreferencesModal
+            open={prefsOpen}
+            initialSection={prefsSection}
+            themePreference={theme.preference}
+            systemTheme={theme.systemTheme}
+            onThemeChange={theme.setPreference}
+            onClose={() => setPrefsOpen(false)}
+            onSettingsSaved={refresh}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

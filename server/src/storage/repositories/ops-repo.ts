@@ -72,6 +72,10 @@ export class OpsRepository {
       .run(key, JSON.stringify(value), new Date().toISOString());
   }
 
+  deleteKv(key: string): void {
+    this.tx.db.prepare('DELETE FROM kv_state WHERE key = ?').run(key);
+  }
+
   createApproval(rec: Omit<ApprovalRecord, 'resolutionNote' | 'consumedByRunId' | 'resolvedAt'>): void {
     this.tx.db
       .prepare(`

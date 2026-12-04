@@ -1,4 +1,4 @@
-import type { TimelineEvent } from '@pegas/contracts';
+import type { Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { TransactionManager } from '../db.js';
 
@@ -124,4 +124,52 @@ export function queryConversationTimelinePage(
   const hasMore = probe.length > pageLimit;
   const events = hasMore ? probe.slice(probe.length - pageLimit) : probe;
   return { events, hasMore, oldestAt: events[0]?.createdAt ?? null, oldestId: events[0]?.id ?? null };
+}
+
+export function mapTask(row: Record<string, unknown>): Task {
+  return {
+    id: String(row.id),
+    projectId: row.project_id ? String(row.project_id) : null,
+    title: String(row.title),
+    intent: String(row.intent),
+    clarifiedGoal: row.clarified_goal ? String(row.clarified_goal) : null,
+    workspaceMode: JSON.parse(String(row.workspace_mode_json)),
+    workerProfile: (row.worker_profile ? String(row.worker_profile) : 'general') as Task['workerProfile'],
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Task['executionMode'],
+    executorId: String(row.executor_id),
+    status: String(row.status) as Task['status'],
+    mergedAt: row.merged_at ? String(row.merged_at) : null,
+    uiArchivedAt: row.ui_archived_at ? String(row.ui_archived_at) : null,
+    reopenedCount: Number(row.reopened_count ?? 0),
+    upstreamTaskIds: JSON.parse(String(row.upstream_task_ids_json ?? '[]')),
+    activeRunId: row.active_run_id ? String(row.active_run_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function mapRun(row: Record<string, unknown>): Run {
+  return {
+    id: String(row.id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    executorId: String(row.executor_id),
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Run['executionMode'],
+    status: String(row.status) as Run['status'],
+    turnId: row.turn_id ? String(row.turn_id) : null,
+    parentRunId: row.parent_run_id ? String(row.parent_run_id) : null,
+    triggerKind: (row.trigger_kind ? String(row.trigger_kind) : 'initial') as NonNullable<Run['triggerKind']>,
+    triggerInstruction: row.trigger_instruction ? String(row.trigger_instruction) : null,
+    pgid: row.pgid !== null && row.pgid !== undefined ? Number(row.pgid) : null,
+    leaseExpiresAt: row.lease_expires_at ? String(row.lease_expires_at) : null,
+    branchName: row.branch_name ? String(row.branch_name) : null,
+    worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+    worktreeCleanedAt: row.worktree_cleaned_at ? String(row.worktree_cleaned_at) : null,
+    executorSessionRef: row.executor_session_ref ? String(row.executor_session_ref) : null,
+    contextSnapshotPath: row.context_snapshot_path ? String(row.context_snapshot_path) : null,
+    summary: row.summary ? String(row.summary) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    startedAt: row.started_at ? String(row.started_at) : null,
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    createdAt: String(row.created_at),
+  };
 }

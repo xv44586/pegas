@@ -5,6 +5,12 @@ import { computeArchivedTaskIds } from '../web/src/hooks/useArchivedTasks.js';
 import { fetchTimelineWithBackfill } from '../web/src/hooks/useWorkspaceData.js';
 import { extractFileDiffLines } from '../web/src/components/studio/TurnArtifactDisclosure.js';
 import { buildTaskTurns } from '../web/src/components/studio/turn-aggregator.js';
+import { createRequire } from 'node:module';
+const webRequire = createRequire(new URL('../web/package.json', import.meta.url));
+const React = webRequire('react') as typeof import('react');
+const { renderToStaticMarkup } = webRequire('react-dom/server') as typeof import('react-dom/server');
+import { liveTaskStore } from '../web/src/api/live-task-store.js';
+import { TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 
 function makeEvent(idx: number): TimelineEvent {
   const sec = String(idx).padStart(3, '0');
@@ -248,10 +254,85 @@ describe('V5 Codex Audit P1/P2 Regressions', () => {
     expect(result.hasMore).toBe(true);
   });
 
-  it('P2-2: preserves v2.6.0 localStorage archived IDs until migration completes', () => {
+  it('P2-2: preserves v2.6.0 pending migration IDs per-item even when tasks has uiArchivedAt=null or task is outside 50-item cache', () => {
     const t = makeTask({ id: 't-old', uiArchivedAt: null });
-    const local = new Set(['t-old']);
-    expect(computeArchivedTaskIds([t], local, false, new Map()).has('t-old')).toBe(true);
-    expect(computeArchivedTaskIds([t], local, true, new Map()).has('t-old')).toBe(false);
+    const pending = new Set(['t-old', 't-outside-50']);
+    // Still pending -> kept archived
+    expect(computeArchivedTaskIds([t], pending, new Map()).has('t-old')).toBe(true);
+    expect(computeArchivedTaskIds([t], pending, new Map()).has('t-outside-50')).toBe(true);
+    // Once only t-old succeeded and was removed from pending, t-outside-50 stays archived
+    const afterPartial = new Set(['t-outside-50']);
+    expect(computeArchivedTaskIds([t], afterPartial, new Map()).has('t-old')).toBe(false);
+    expect(computeArchivedTaskIds([t], afterPartial, new Map()).has('t-outside-50')).toBe(true);
+  });
+
+  it('v2.7.3: isolates liveDelta by runId so Turn 1 text never leaks into Turn 2', () => {
+    const taskId = 'task-delta-iso';
+    liveTaskStore.appendDelta(taskId, 'Turn 1 partial ', 'run-1');
+    liveTaskStore.appendDelta(taskId, 'output', 'run-1');
+    let slice = liveTaskStore.getTaskSlice(taskId);
+    expect(slice.liveDelta).toBe('Turn 1 partial output');
+    expect(slice.liveDeltaRunId).toBe('run-1');
+
+    // When Turn 2 (run-2) emits its first delta, Turn 1 text must be cleared immediately
+    liveTaskStore.appendDelta(taskId, 'Turn 2 fresh', 'run-2');
+    slice = liveTaskStore.getTaskSlice(taskId);
+    expect(slice.liveDelta).toBe('Turn 2 fresh');
+    expect(slice.liveDeltaRunId).toBe('run-2');
+
+    liveTaskStore.resetTransientDeltas();
+    expect(liveTaskStore.getTaskSlice(taskId).liveDelta).toBe('');
+    expect(liveTaskStore.getTaskSlice(taskId).liveDeltaRunId).toBeUndefined();
+  });
+
+  it('v2.7.3: TaskFocusStatusBanner renders human_intervention labels and approval payloadPreview', () => {
+    const task = makeTask({ status: 'waiting_approval' });
+    const hiHtml = renderToStaticMarkup(
+      React.createElement(TaskFocusStatusBanner, {
+        task,
+        turnCount: 1,
+        headline: 'Need human check',
+        archived: false,
+        isRunning: false,
+        taskApproval: {
+          id: 'appr-hi',
+          taskId: task.id,
+          runId: 'run-1',
+          actionKind: 'human_intervention',
+          summary: 'Manual step needed',
+          payloadPreview: 'STEP_CONFIRM_PAYLOAD_42',
+          status: 'pending',
+          createdAt: '2026-12-01T10:00:00.000Z',
+        },
+        onRefresh: () => undefined,
+      }),
+    );
+    expect(hiHtml).toContain('继续执行');
+    expect(hiHtml).toContain('中止任务');
+    expect(hiHtml).toContain('STEP_CONFIRM_PAYLOAD_42');
+
+    const fsHtml = renderToStaticMarkup(
+      React.createElement(TaskFocusStatusBanner, {
+        task,
+        turnCount: 1,
+        headline: 'Destructive action',
+        archived: false,
+        isRunning: false,
+        taskApproval: {
+          id: 'appr-fs',
+          taskId: task.id,
+          runId: 'run-1',
+          actionKind: 'destructive_fs',
+          summary: 'Delete build dir',
+          payloadPreview: 'rm -rf dist/',
+          status: 'pending',
+          createdAt: '2026-12-01T10:00:00.000Z',
+        },
+        onRefresh: () => undefined,
+      }),
+    );
+    expect(fsHtml).toContain('批准执行');
+    expect(fsHtml).toContain('拒绝');
+    expect(fsHtml).toContain('rm -rf dist/');
   });
 });

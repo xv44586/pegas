@@ -1,6 +1,6 @@
 # Pegas v2
 
-极简、单进程、可长期自迭代的个人主力 Agent（v2.7.1）。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、异构执行器编排、Always-On 后台原语、书桌（Desk）自动化、v2.5 调度演化机制与多端入口。
+极简、单进程、可长期自迭代的个人主力 Agent（v2.8.0）。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、异构执行器编排、Always-On 后台原语、书桌（Desk）自动化、v2.5 调度演化机制与多端入口。
 
 ## 核心能力
 

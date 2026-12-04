@@ -1,7 +1,27 @@
-import { useState } from 'react';
-import { pegasApi } from '../../api/client.js';
+import { useRef, useState } from 'react';
+import { ApiError, pegasApi } from '../../api/client.js';
 
 export function formatApprovalError(err: unknown): { message: string; isConflictOrHandled: boolean } {
+  if (err instanceof ApiError) {
+    const code = err.code ?? '';
+    if (/approval_payload_drift/i.test(code) || /approval_payload_drift/i.test(err.message)) {
+      return {
+        message: '审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。',
+        isConflictOrHandled: true,
+      };
+    }
+    if (
+      err.status === 404
+      || (err.status === 409 && !/daily_budget_reached/i.test(code) && !/daily_budget_reached/i.test(err.message))
+    ) {
+      return {
+        message: '该审批已在其他端处理完成，正在同步最新状态…',
+        isConflictOrHandled: true,
+      };
+    }
+    return { message: err.message || '审批提交失败，请重试。', isConflictOrHandled: false };
+  }
+
   const msg = err instanceof Error ? err.message : String(err);
   if (/approval_payload_drift/i.test(msg)) {
     return {
@@ -21,13 +41,15 @@ export function formatApprovalError(err: unknown): { message: string; isConflict
 export function useApprovalAction(onRefresh: () => void) {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   const resolve = async (
     approvalId: string,
     decision: 'approved' | 'rejected',
     opts?: { note?: string; payloadDigest?: string; onSuccess?: () => void },
   ): Promise<boolean> => {
-    if (submittingId === approvalId) return false;
+    if (inFlightRef.current.has(approvalId) || submittingId === approvalId) return false;
+    inFlightRef.current.add(approvalId);
     setSubmittingId(approvalId);
     setNotice(null);
     try {
@@ -41,6 +63,7 @@ export function useApprovalAction(onRefresh: () => void) {
       if (parsed.isConflictOrHandled) onRefresh();
       return false;
     } finally {
+      inFlightRef.current.delete(approvalId);
       setSubmittingId(null);
     }
   };

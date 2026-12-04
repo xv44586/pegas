@@ -29,6 +29,10 @@ export class WorkerSlotScheduler {
     return this.#regular.has(taskId) || this.#humanEmergency.has(taskId);
   }
 
+  getActiveRunId(taskId: string): string | null {
+    return this.#regular.get(taskId)?.runId ?? this.#humanEmergency.get(taskId)?.runId ?? null;
+  }
+
   tryAcquire(taskId: string, runId: string, priority: RunPriority): AcquiredSlotKind | null {
     if (this.isActive(taskId)) return null;
 
@@ -69,16 +73,20 @@ export class WorkerSlotScheduler {
     return false;
   }
 
-  release(taskId: string, runId?: string): void {
+  release(taskId: string, expectedRunId?: string): void {
+    if (!expectedRunId) return;
+    let released = false;
     const reg = this.#regular.get(taskId);
-    if (reg && (!runId || reg.runId === runId)) {
+    if (reg && reg.runId === expectedRunId) {
       this.#regular.delete(taskId);
+      released = true;
     }
     const em = this.#humanEmergency.get(taskId);
-    if (em && (!runId || em.runId === runId)) {
+    if (em && em.runId === expectedRunId) {
       this.#humanEmergency.delete(taskId);
+      released = true;
     }
-    this.#drain();
+    if (released) this.#drain();
   }
 
   getSlotKind(taskId: string): AcquiredSlotKind | null {

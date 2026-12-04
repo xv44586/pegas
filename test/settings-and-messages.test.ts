@@ -190,10 +190,14 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       expect(detail.runs.length).toBeGreaterThanOrEqual(1);
       expect(detail.events.length).toBeGreaterThanOrEqual(1);
 
+      const blockedMerge = await fetch(`${base}/v1/tasks/${created.task.id}/merge`, { method: 'POST', headers, body: '{}' });
+      expect(blockedMerge.status).toBe(409);
+      tasks.updateTaskStatus(created.task.id, 'completed');
       const mergeRes = await fetch(`${base}/v1/tasks/${created.task.id}/merge`, { method: 'POST', headers, body: '{}' });
       expect(mergeRes.status).toBe(200);
 
       // 4. Approvals list & resolve
+      tasks.updateTaskStatus(created.task.id, 'waiting_approval', detail.runs[0]!.id);
       ops.createApproval({
         id: 'appr-test-1',
         taskId: created.task.id,

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from '../api/client.js';
+import { liveTaskStore } from '../api/live-task-store.js';
 import { usePegasSse } from '../api/useSse.js';
+
+const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'failed', 'cancelled']);
 
 export function mergeTimelineEvents(existing: TimelineEvent[], incoming: TimelineEvent[]): TimelineEvent[] {
   const byId = new Map<string, TimelineEvent>();
@@ -11,6 +14,14 @@ export function mergeTimelineEvents(existing: TimelineEvent[], incoming: Timelin
   return Array.from(byId.values()).sort(
     (a, b) => cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id),
   );
+}
+
+export function applyTaskPatch(tasks: Task[], task: Task): Task[] {
+  const idx = tasks.findIndex((t) => t.id === task.id);
+  if (idx < 0) return [task, ...tasks];
+  const next = tasks.slice();
+  next[idx] = task;
+  return next;
 }
 
 function isAfterCursor(a: { at: string; id: string }, b: { at: string; id: string }): boolean {
@@ -96,14 +107,38 @@ export function useWorkspaceData() {
   const hasLoadedOlderRef = useRef(false);
   const newestKnownRef = useRef<{ at: string; id: string } | null>(null);
   const refreshSeqRef = useRef(0);
+  const tasksSeqRef = useRef(0);
+  const approvalsSeqRef = useRef(0);
+  const inboxSeqRef = useRef(0);
+  const windowEpochRef = useRef(0);
   const loadingOlderRef = useRef(false);
 
   const refreshInbox = useCallback(() => {
-    pegasApi.getInbox().then((r) => setOutboxItems(r.items ?? [])).catch(() => undefined);
+    const seq = ++inboxSeqRef.current;
+    pegasApi.getInbox().then((r) => {
+      if (seq !== inboxSeqRef.current) return;
+      setOutboxItems(r.items ?? []);
+    }).catch(() => undefined);
   }, []);
 
   const refreshTasksOnly = useCallback(() => {
-    pegasApi.listTasks().then((r) => setTasks(r.tasks)).catch(() => undefined);
+    const seq = ++tasksSeqRef.current;
+    pegasApi.listTasks().then((r) => {
+      if (seq !== tasksSeqRef.current) return;
+      for (const t of r.tasks) {
+        if (TERMINAL_TASK_STATUSES.has(t.status)) {
+          liveTaskStore.evictTask(t.id);
+        }
+      }
+      setTasks(r.tasks);
+    }).catch(() => undefined);
+  }, []);
+
+  const patchTask = useCallback((task: Task) => {
+    if (TERMINAL_TASK_STATUSES.has(task.status)) {
+      liveTaskStore.evictTask(task.id);
+    }
+    setTasks((prev) => applyTaskPatch(prev, task));
   }, []);
 
   const refreshTimelineOnly = useCallback(() => {
@@ -112,6 +147,7 @@ export function useWorkspaceData() {
     fetchTimelineWithBackfill((opts) => pegasApi.listTimeline(opts), prevNewest).then((r) => {
       if (seq !== refreshSeqRef.current) return;
       if (!r.didReachPrevNewest) {
+        windowEpochRef.current += 1;
         hasLoadedOlderRef.current = false;
         setTimeline(r.events);
         const latest = r.events[r.events.length - 1];
@@ -139,9 +175,11 @@ export function useWorkspaceData() {
 
   const loadOlderTimeline = useCallback(() => {
     if (!oldestCursor || loadingOlderRef.current) return;
+    const epoch = windowEpochRef.current;
     loadingOlderRef.current = true;
     setLoadingOlderTimeline(true);
     pegasApi.listTimeline({ limit: 60, before: oldestCursor.at, beforeId: oldestCursor.id }).then((r) => {
+      if (epoch !== windowEpochRef.current) return;
       hasLoadedOlderRef.current = true;
       setTimeline((prev) => mergeTimelineEvents(prev, r.events));
       setHasMoreTimeline(Boolean(r.hasMore));
@@ -157,7 +195,11 @@ export function useWorkspaceData() {
   }, [oldestCursor]);
 
   const refreshApprovalsAndInbox = useCallback(() => {
-    pegasApi.listApprovals().then((r) => setApprovals(r.approvals)).catch(() => undefined);
+    const seq = ++approvalsSeqRef.current;
+    pegasApi.listApprovals().then((r) => {
+      if (seq !== approvalsSeqRef.current) return;
+      setApprovals(r.approvals);
+    }).catch(() => undefined);
     refreshInbox();
   }, [refreshInbox]);
 
@@ -196,6 +238,7 @@ export function useWorkspaceData() {
   return {
     projects,
     tasks,
+    patchTask,
     timeline,
     hasMoreTimeline,
     loadingOlderTimeline,

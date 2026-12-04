@@ -1,12 +1,12 @@
 {
   "name": "@pegas/desktop",
-  "version": "2.7.1",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc src/preload.ts --noEmit --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck",
+    "build": "tsc && tsc src/preload.ts --outDir dist --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck && node -e \"const fs = require('node:fs'); fs.renameSync('dist/preload.js', 'dist/preload.cjs');\"",
     "dev": "pnpm build && electron dist/main.js",
     "pack": "pnpm build && electron-builder --dir",
     "dist:mac": "pnpm build && electron-builder --mac dmg",
@@ -30,6 +30,15 @@
     "files": [
       "dist/**/*",
       "../web/dist/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../server/dist",
+        "to": "server/dist",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "mac": {
       "category": "public.app-category.productivity",

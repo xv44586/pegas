@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
 import { CheckCircle2, ChevronDown, ChevronRight, ShieldAlert, ShieldCheck, Shield } from 'lucide-react';
 import type { DecisionContext } from '@pegas/contracts';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
@@ -42,7 +41,6 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   actions,
   onOpenArchive,
 }) => {
-  const reduced = useReducedMotion();
   const [showRaw, setShowRaw] = useState(false);
   const [note, setNote] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -77,13 +75,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 
   if (confirmedLabel) {
     return (
-      <motion.div
-        layout={!reduced}
-        initial={reduced ? false : { opacity: 0.7, scale: 0.99 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-        className="studio-well px-4 py-3 flex items-center justify-between gap-3"
-      >
+      <div className="studio-well px-4 py-3 flex items-center justify-between gap-3 transition-all duration-150">
         <div className="flex items-center gap-2.5 min-w-0">
           <CheckCircle2 size={16} strokeWidth={1.7} style={{ color: 'var(--ok)' }} className="shrink-0" />
           <span className="t-sm font-medium truncate" style={{ color: 'var(--ink)' }}>{title}</span>
@@ -94,16 +86,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             完整档案
           </button>
         )}
-      </motion.div>
+      </div>
     );
   }
 
   return (
-    <motion.section
-      layout={!reduced}
-      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-      className="studio-card p-5 space-y-3.5"
-    >
+    <section className="studio-card p-5 space-y-3.5 transition-all duration-150">
       <div className="flex flex-wrap items-start justify-between gap-2.5">
         <div className="min-w-0 flex items-center gap-2.5">
           <span
@@ -209,6 +197,6 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           </button>
         )}
       </div>
-    </motion.section>
+    </section>
   );
 };

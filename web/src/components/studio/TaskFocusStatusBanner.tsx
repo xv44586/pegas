@@ -4,6 +4,7 @@ import type { Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
+import { useApprovalAction } from './useApprovalAction.js';
 import type { CumulativeFileItem } from './turn-aggregator.js';
 
 const STATUS_META: Record<Task['status'], { label: string; color: string; bg: string; owner: string }> = {
@@ -75,8 +76,8 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   taskApproval,
   onRefresh,
 }) => {
-  const [resolving, setResolving] = useState(false);
-  const [approvalFeedback, setApprovalFeedback] = useState<string | null>(null);
+  const { submittingId, notice: approvalFeedback, setNotice: setApprovalFeedback, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
+  const resolving = Boolean(taskApproval && submittingId === taskApproval.id);
   const [cancelling, setCancelling] = useState(false);
   const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
   const statusMeta = STATUS_META[task.status];
@@ -106,25 +107,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
 
   const handleResolveApproval = async (decision: 'approved' | 'rejected') => {
     if (!taskApproval || resolving) return;
-    setResolving(true);
-    setApprovalFeedback(null);
-    try {
-      await pegasApi.resolveApproval(taskApproval.id, decision, undefined, taskApproval.payloadDigest);
-      onRefresh();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (/approval_payload_drift/i.test(msg)) {
-        setApprovalFeedback('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
-        onRefresh();
-      } else if (/404/.test(msg) || (/409/.test(msg) && !/daily_budget_reached/i.test(msg))) {
-        setApprovalFeedback('该审批已在其他终端处理完成，状态已同步。');
-        onRefresh();
-      } else {
-        setApprovalFeedback(msg || '审批提交失败，请重试。');
-      }
-    } finally {
-      setResolving(false);
-    }
+    await resolveApprovalAction(taskApproval.id, decision, { payloadDigest: taskApproval.payloadDigest });
   };
 
   return (
@@ -211,7 +194,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               style={{ background: 'var(--brand)' }}
             >
               {resolving ? <Loader2 size={12} className="animate-spin" /> : <Check size={13} strokeWidth={2.2} />}
-              <span>批准执行</span>
+              <span>{taskApproval.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}</span>
             </button>
             <button
               type="button"
@@ -220,7 +203,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] btn-sec t-xs disabled:opacity-50"
             >
               <X size={13} strokeWidth={2} />
-              <span>拒绝</span>
+              <span>{taskApproval.actionKind === 'human_intervention' ? '中止任务' : '拒绝'}</span>
             </button>
           </div>
         </div>

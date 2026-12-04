@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
@@ -6,7 +6,51 @@ import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CumulativeFilesDrawer, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
-import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
+import { buildTaskTurns, collectCumulativeFiles, type ThreadTurn } from './turn-aggregator.js';
+
+const NON_TERMINAL_RUN_STATUSES = new Set(['queued', 'running', 'waiting_approval']);
+
+function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
+  if (!prev || prev.task.id !== taskId || prev.events.length <= res.events.length) return res;
+  const prevNewest = prev.events[prev.events.length - 1];
+  const resOldestAt = res.oldestEventAt ?? res.events[0]?.createdAt ?? null;
+  const resOldestId = res.oldestEventId ?? res.events[0]?.id ?? null;
+  const overlaps =
+    !res.hasMoreEvents || !prevNewest || !resOldestAt
+    || prevNewest.createdAt > resOldestAt
+    || (prevNewest.createdAt === resOldestAt && (!resOldestId || prevNewest.id >= resOldestId))
+    || res.events.some((ev) => prev.events.some((p) => p.id === ev.id));
+  if (!overlaps) return res;
+  const byId = new Map(prev.events.map((e) => [e.id, e]));
+  for (const ev of res.events) byId.set(ev.id, ev);
+  const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  const keepOlderCursor = Boolean(
+    prev.oldestEventAt && res.oldestEventAt
+    && (prev.oldestEventAt < res.oldestEventAt
+      || (prev.oldestEventAt === res.oldestEventAt && (prev.oldestEventId ?? '') < (res.oldestEventId ?? ''))),
+  );
+  return {
+    ...res,
+    events: merged,
+    hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
+    oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
+    oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
+  };
+}
+
+function resolveTurnLiveDelta(
+  turn: ThreadTurn,
+  isLastTurn: boolean,
+  activeRunId: string | null | undefined,
+  liveDelta: string,
+  liveDeltaRunId?: string,
+): string | undefined {
+  if (!isLastTurn || !liveDelta) return undefined;
+  if (!liveDeltaRunId) return liveDelta;
+  if (activeRunId) return liveDeltaRunId === activeRunId ? liveDelta : undefined;
+  const lastNonTerminal = [...turn.runs].reverse().find((r) => NON_TERMINAL_RUN_STATUSES.has(r.status));
+  return lastNonTerminal && liveDeltaRunId === lastNonTerminal.id ? liveDelta : undefined;
+}
 
 export interface TaskFocusViewProps {
   task: Task;
@@ -22,16 +66,7 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task,
-  projects,
-  approvals,
-  archived,
-  onBack,
-  onOpenOtherTask,
-  onOpenArchive,
-  onToggleArchive,
-  onUnarchive,
-  onRefresh,
+  task, projects, approvals, archived, onBack, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -48,52 +83,28 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const taskApproval = approvals.find((a) => a.taskId === task.id) ?? null;
   const otherApprovals = approvals.filter((a) => a.taskId !== task.id);
   const isRunning = task.status === 'running' || task.status === 'queued';
-  // Defense-in-depth: never render a previous task's detail while loading a new task
   const activeDetail = detail?.task.id === task.id ? detail : null;
 
-  // Fetch authoritative task detail and preserve any already-loaded older event pages
+  const refreshDetail = useCallback((isCancelled?: () => boolean) =>
+    pegasApi.getTaskDetail(task.id)
+      .then((res) => { if (!isCancelled?.()) setDetail((prev) => mergeTaskDetail(prev, res, task.id)); })
+      .catch(() => { /* Retain previous detail on transient error. */ }),
+  [task.id]);
+
   useEffect(() => {
     let cancelled = false;
     setLoading((prevLoading) => (detail?.task.id === task.id ? prevLoading : true));
-    pegasApi.getTaskDetail(task.id)
-      .then((res) => {
-        if (cancelled) return;
-        setDetail((prev) => {
-          if (!prev || prev.task.id !== task.id || prev.events.length <= res.events.length) return res;
-          const byId = new Map(prev.events.map((e) => [e.id, e]));
-          for (const ev of res.events) byId.set(ev.id, ev);
-          const merged = Array.from(byId.values()).sort(
-            (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-          );
-          const keepOlderCursor = Boolean(prev.oldestEventAt && res.oldestEventAt && prev.oldestEventAt < res.oldestEventAt);
-          return {
-            ...res,
-            events: merged,
-            hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
-            oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
-            oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
-          };
-        });
-      })
-      .catch(() => { /* Retain previous detail on transient error. */ })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    void refreshDetail(() => cancelled).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq]);
+  }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq, refreshDetail]);
 
-  // Esc closes cumulative drawer first, or returns to Global View (never while a <dialog> is open)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'TEXTAREA' || tag === 'INPUT') return;
       e.preventDefault();
-      if (drawerOpen) {
-        setDrawerOpen(false);
-        return;
-      }
+      if (drawerOpen) { setDrawerOpen(false); return; }
       onBack();
     };
     window.addEventListener('keydown', onKey);
@@ -105,22 +116,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     setLoadingOlder(true);
     try {
       const page = await pegasApi.listTaskEvents(task.id, {
-        limit: 100,
-        before: activeDetail.oldestEventAt,
-        beforeId: activeDetail.oldestEventId,
+        limit: 100, before: activeDetail.oldestEventAt, beforeId: activeDetail.oldestEventId,
       });
       setDetail((prev) => {
         if (!prev || prev.task.id !== task.id) return prev;
         const byId = new Map(prev.events.map((e) => [e.id, e]));
         for (const ev of page.events) byId.set(ev.id, ev);
         const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-        return {
-          ...prev,
-          events: merged,
-          hasMoreEvents: page.hasMore,
-          oldestEventAt: page.oldestAt,
-          oldestEventId: page.oldestId,
-        };
+        return { ...prev, events: merged, hasMoreEvents: page.hasMore, oldestEventAt: page.oldestAt, oldestEventId: page.oldestId };
       });
     } finally {
       setLoadingOlder(false);
@@ -131,11 +134,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     () => buildTaskTurns(task, activeDetail, liveSlice.activity, liveSlice.tools),
     [task, activeDetail, liveSlice.activity, liveSlice.tools],
   );
-  const cumulativeFiles = useMemo(
-    () => collectCumulativeFiles(activeDetail?.artifacts ?? []),
-    [activeDetail?.artifacts],
-  );
-
+  const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
   const latestTurn = turns[turns.length - 1] ?? null;
   const statusHeadline = taskApproval
     ? taskApproval.summary
@@ -153,27 +152,15 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         setSendFeedback(
           steerMode === 'supersede'
             ? '已中止当前轮并启动新轮。'
-            : res.steered
-              ? '已实时插话补充到当前执行。'
-              : '已排队，将在本轮结束后自动接续。',
+            : res.steered ? '已实时插话补充到当前执行。' : '已排队，将在本轮结束后自动接续。',
         );
         setDraft('');
       } else {
         const res = await pegasApi.sendMessage(text, 'auto', [], { taskId: task.id });
-        if (res.continued === false && res.reply) {
-          setSendFeedback(res.reply);
-        } else {
-          if (archived) onUnarchive(task.id);
-          setDraft('');
-        }
+        if (res.continued === false && res.reply) setSendFeedback(res.reply);
+        else { if (archived) onUnarchive(task.id); setDraft(''); }
       }
-      pegasApi.getTaskDetail(task.id).then((res) => setDetail((prev) => {
-        if (!prev || prev.task.id !== task.id) return res;
-        const byId = new Map(prev.events.map((e) => [e.id, e]));
-        for (const ev of res.events) byId.set(ev.id, ev);
-        const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-        return { ...res, events: merged, hasMoreEvents: prev.hasMoreEvents ?? res.hasMoreEvents, oldestEventAt: prev.oldestEventAt ?? res.oldestEventAt, oldestEventId: prev.oldestEventId ?? res.oldestEventId };
-      })).catch(() => undefined);
+      void refreshDetail();
       onRefresh();
     } catch (err) {
       setSendFeedback(err instanceof Error ? err.message : '发送失败，请重试。');
@@ -191,24 +178,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-sm shrink-0"
-            title="返回全部对话 (Esc)"
-          >
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-sm shrink-0" title="返回全部对话 (Esc)">
             <ArrowLeft size={14} strokeWidth={1.8} />
             <span>全部对话</span>
           </button>
           <span style={{ color: 'var(--ink-3)' }}>/</span>
-          <h1 className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
-            {cleanTaskTitle(task.title)}
-          </h1>
+          <h1 className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{cleanTaskTitle(task.title)}</h1>
           {project && (
-            <span
-              className="hidden sm:inline-flex px-2 py-0.5 rounded-full t-xs shrink-0"
-              style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
-            >
+            <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full t-xs shrink-0" style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}>
               {project.name}
             </span>
           )}
@@ -226,22 +203,12 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               <span>另有 {otherApprovals.length} 项待拍板</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setDrawerOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
-            aria-expanded={drawerOpen}
-          >
+          <button type="button" onClick={() => setDrawerOpen((v) => !v)} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs" aria-expanded={drawerOpen}>
             <FileDiff size={13} strokeWidth={1.7} />
             <span>累计改动 ({cumulativeFiles.length})</span>
           </button>
           {onOpenArchive && (
-            <button
-              type="button"
-              onClick={() => onOpenArchive(task)}
-              title="查看冻结上下文、审计日志、Run 谱系与项目产物登记"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
-            >
+            <button type="button" onClick={() => onOpenArchive(task)} title="查看冻结上下文、审计日志、Run 谱系与项目产物登记" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs">
               <FolderOpen size={13} strokeWidth={1.7} />
               <span>完整档案</span>
             </button>
@@ -282,12 +249,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             <div className="space-y-8 pb-4">
               {activeDetail?.hasMoreEvents && (
                 <div className="flex justify-center">
-                  <button
-                    type="button"
-                    disabled={loadingOlder}
-                    onClick={() => void handleLoadOlderEvents()}
-                    className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium disabled:opacity-50"
-                  >
+                  <button type="button" disabled={loadingOlder} onClick={() => void handleLoadOlderEvents()} className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium disabled:opacity-50">
                     {loadingOlder ? '正在加载更早轮次指令…' : '加载更早轮次指令'}
                   </button>
                 </div>
@@ -296,7 +258,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
                 <FocusTurnCard
                   key={turn.id}
                   turn={turn}
-                  liveDelta={i === turns.length - 1 ? liveSlice.liveDelta : undefined}
+                  liveDelta={resolveTurnLiveDelta(
+                    turn, i === turns.length - 1, task.activeRunId, liveSlice.liveDelta, liveSlice.liveDeltaRunId,
+                  )}
                 />
               ))}
             </div>
@@ -310,34 +274,21 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           {isRunning && (
             <div className="flex items-center gap-1.5 flex-wrap t-xs">
               <span style={{ color: 'var(--ink-3)' }}>跟进方式：</span>
-              {([
-                ['append', '本轮完接续'],
-                ['steer', '实时插话'],
-                ['supersede', '中止并重跑'],
-              ] as const).map(([mode, label]) => (
+              {([['append', '本轮完接续'], ['steer', '实时插话'], ['supersede', '中止并重跑']] as const).map(([mode, label]) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => setSteerMode(mode)}
                   className="px-2.5 py-1 rounded-full tr-fast font-medium"
-                  style={
-                    steerMode === mode
-                      ? { background: 'var(--brand-soft)', color: 'var(--brand)' }
-                      : { background: 'var(--bg-soft)', color: 'var(--ink-2)' }
-                  }
+                  style={steerMode === mode ? { background: 'var(--brand-soft)', color: 'var(--brand)' } : { background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
                 >
                   {label}
                 </button>
               ))}
             </div>
           )}
-          {sendFeedback && (
-            <div className="t-xs px-1" style={{ color: 'var(--brand)' }}>{sendFeedback}</div>
-          )}
-          <div
-            className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2"
-            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
+          {sendFeedback && <div className="t-xs px-1" style={{ color: 'var(--brand)' }}>{sendFeedback}</div>}
+          <div className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <textarea
               ref={textareaRef}
               rows={1}
@@ -352,9 +303,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               placeholder={
                 taskApproval
                   ? '待拍板审批需点击上方按钮确认（此处输入将被后端安全拦截）…'
-                  : isRunning
-                    ? '补充说明或排队下一轮指令…'
-                    : `继续推进「${cleanTaskTitle(task.title)}」…`
+                  : isRunning ? '补充说明或排队下一轮指令…' : `继续推进「${cleanTaskTitle(task.title)}」…`
               }
               className="flex-1 resize-none bg-transparent outline-none t-body max-h-36 clean-scroll"
               style={{ color: 'var(--ink)' }}

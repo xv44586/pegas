@@ -6,26 +6,50 @@ import { getApiBaseUrl, getApiToken, getDesktopBridge, pegasApi } from './client
 import { liveTaskStore } from './live-task-store.js';
 import { createSseNotificationTracker } from './notifications.js';
 
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
 export interface SseRefreshHandlers {
   onTasksUpdated: () => void;
   onTimelineUpdated: () => void;
   onApprovalsUpdated: () => void;
-  onFullRefresh: () => void;
+  onFullRefresh: () => void | Promise<unknown>;
 }
 
 export function usePegasSse(handlers: SseRefreshHandlers): void {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
+  const lastSeenSeqRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
     let attempt = 0;
+    let pendingResumeRefresh = false;
     let controller: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let tasksTimer: ReturnType<typeof setTimeout> | null = null;
     let timelineTimer: ReturnType<typeof setTimeout> | null = null;
     let approvalsTimer: ReturnType<typeof setTimeout> | null = null;
     const notifier = createSseNotificationTracker();
+
+    const runFullRefresh = (trackPending = false) => {
+      try {
+        const res = handlersRef.current.onFullRefresh();
+        if (trackPending && res && typeof (res as Promise<unknown>).then === 'function') {
+          void (res as Promise<unknown>).then(
+            () => {
+              pendingResumeRefresh = false;
+            },
+            () => {
+              pendingResumeRefresh = true;
+            },
+          );
+        } else if (trackPending) {
+          pendingResumeRefresh = false;
+        }
+      } catch {
+        if (trackPending) pendingResumeRefresh = true;
+      }
+    };
 
     const hydrateLiveness = () => {
       pegasApi
@@ -91,11 +115,14 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         }
         if (!isCurrent()) return;
         const wasReconnect = attempt > 0;
+        const needsRefresh = wasReconnect || pendingResumeRefresh;
         attempt = 0;
         liveTaskStore.setConnected(true);
-        if (wasReconnect) {
-          liveTaskStore.resetTransientDeltas();
-          handlersRef.current.onFullRefresh();
+        if (needsRefresh) {
+          lastSeenSeqRef.current = null;
+          liveTaskStore.clearRunLive();
+          liveTaskStore.bumpAllEventSeqs();
+          runFullRefresh(true);
         }
         hydrateLiveness();
         const reader = res.body.getReader();
@@ -134,12 +161,24 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
     }
 
     function handleMessage(msg: SseMessage) {
+      if (typeof msg.seq === 'number') {
+        const prevSeq = lastSeenSeqRef.current;
+        if (prevSeq !== null && msg.seq > prevSeq + 1) {
+          runFullRefresh();
+        }
+        if (prevSeq === null || msg.seq > prevSeq) {
+          lastSeenSeqRef.current = msg.seq;
+        }
+      }
       notifier.handleMessage(msg);
       if (msg.type === 'run_liveness') {
         liveTaskStore.setLiveness(msg.snapshot);
         return;
       }
       if (msg.type === 'task_updated') {
+        if (TERMINAL_TASK_STATUSES.has(msg.status)) {
+          liveTaskStore.clearRunLive(msg.taskId);
+        }
         scheduleTasks();
         scheduleTimeline();
         scheduleApprovals();
@@ -157,7 +196,7 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         return;
       }
       if (msg.type === 'run_delta' && msg.taskId) {
-        liveTaskStore.appendDelta(msg.taskId, msg.text);
+        liveTaskStore.appendDelta(msg.taskId, msg.text, msg.runId);
         return;
       }
       if (msg.type === 'run_progress_note' && msg.taskId) {
@@ -230,17 +269,20 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
     }
 
     void connect();
-    getDesktopBridge()?.onSystemResume?.(() => {
+    const unbindResume = getDesktopBridge()?.onSystemResume?.(() => {
       if (!active) return;
       controller?.abort();
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-      attempt = 0;
-      liveTaskStore.resetTransientDeltas();
+      pendingResumeRefresh = true;
+      lastSeenSeqRef.current = null;
+      liveTaskStore.clearRunLive();
+      liveTaskStore.bumpAllEventSeqs();
       void connect();
-      handlersRef.current.onFullRefresh();
+      runFullRefresh(true);
     });
     return () => {
       active = false;
+      if (typeof unbindResume === 'function') unbindResume();
       controller?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (tasksTimer) clearTimeout(tasksTimer);

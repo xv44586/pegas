@@ -117,14 +117,14 @@ export function maybeConvertBlockedToIntervention(summary: string): Extract<Exec
   };
 }
 
-export function resolveRunWorkDir(params: {
+export async function resolveRunWorkDir(params: {
   task: Task;
   project: Project | null;
   homeDir: string;
   worktrees?: WorktreeManager;
   runId: string;
   resumeRun?: Run;
-}): { workDir: string; branchName: string | null } {
+}): Promise<{ workDir: string; branchName: string | null }> {
   const { task, project, homeDir, worktrees, runId, resumeRun } = params;
   if (resumeRun) {
     if (resumeRun.taskId !== task.id || !resumeRun.worktreePath || !existsSync(resumeRun.worktreePath)) {
@@ -146,7 +146,7 @@ export function resolveRunWorkDir(params: {
     existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))
   ) {
     try {
-      const wt = worktrees.create({
+      const wt = await worktrees.create({
         repoPath: expandHome(task.workspaceMode.repoPath),
         taskId: task.id,
         runId,

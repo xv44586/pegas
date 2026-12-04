@@ -302,7 +302,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**
 
 * **启动崩溃自愈**。定时 Inbox 消费先事务写入当前 occurrence 的稳定 Task、queued Run 及来源事件。租约回收后重放使用同一身份。启动恢复可重派尚未启动的定时 queued Run。调度器分配后台槽位后，在调用 Adapter 前事务认领 queued Run 并切为 running。running 由既有启动清理终止可识别的孤儿进程组并记录失败，随后由人决定重跑。
-* **Web 审批续跑恢复**。审批提交在同一 SQLite 事务中保存审批结论、排队的 `resume_child` Run 和该 Run 的续跑参数。启动时从原 Run ID 重派排队的审批续跑，沿用已持久化的审批备注、会话和目录授权。认领仍校验该 Run 是事项的当前排队轮次。
+* **审批和预算续跑恢复**。审批提交在同一 SQLite 事务中保存结论、排队的 `resume_child` Run 和该 Run 的续跑参数。参数包含原 Run、工作目录来源、会话及对应的目录授权或追加步数。启动按原 Run ID 重派，缺少续跑参数的记录标记为失败。事项切轮通过 SQLite 的当前 Run 条件更新认领。
 * **macOS 防休眠**：存在活跃 running 任务时自动挂载 `caffeinate -i -s`（绑定 error 事件），任务清空即释放。  
 * **Telegram 原生富交付**：截图发原图、长报告/diff 发单页 HTML/Markdown 附件 \+ Inline Button（批准合并 / 退回修改 / 准许升级 Team），支持免打扰时段；Web 顶栏提供「实时汇报」弹窗、`Cmd+K` 全局检索与 3 步冷启动 Onboarding。
 

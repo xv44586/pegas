@@ -139,6 +139,21 @@ export const TimelineEventKindSchema = z.enum([
 ]);
 export type TimelineEventKind = z.infer<typeof TimelineEventKindSchema>;
 
+export const TimelineEventMetadataSchema = z.object({
+  followUpMode: z.enum(['steer', 'append', 'supersede']).or(z.string()).optional(),
+  followUpStatus: z
+    .enum(['queued', 'steered', 'cancelled', 'consumed_by_next_run', 'consumed_by_steer', 'superseded'])
+    .or(z.string())
+    .optional(),
+  queuedForAfterRunId: z.string().nullable().optional(),
+  editGroupId: z.string().nullable().optional(),
+  routedTo: z.string().optional(),
+  supersededByEventId: z.string().nullable().optional(),
+  replyToEventId: z.string().nullable().optional(),
+  taskOrigin: z.boolean().optional(),
+}).passthrough();
+export type TimelineEventMetadata = z.infer<typeof TimelineEventMetadataSchema>;
+
 export const TimelineEventSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().nullable(),
@@ -149,7 +164,7 @@ export const TimelineEventSchema = z.object({
   kind: TimelineEventKindSchema,
   content: z.string(),
   steerConsumedByRunId: z.string().nullable(),
-  metadata: z.record(z.unknown()).default({}),
+  metadata: TimelineEventMetadataSchema.default({}),
   createdAt: z.string(),
 });
 export type TimelineEvent = z.infer<typeof TimelineEventSchema>;
@@ -178,6 +193,7 @@ export const ApprovalRequestSchema = z.object({
   actionKind: ApprovalActionKindSchema,
   summary: z.string(),
   payloadPreview: z.string(),
+  payloadDigest: z.string().optional(),
   status: ApprovalStatusSchema,
   resolutionNote: z.string().nullable().default(null),
   consumedByRunId: z.string().nullable().default(null),

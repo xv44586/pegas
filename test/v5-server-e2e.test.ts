@@ -9,6 +9,7 @@ import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { BuiltinAgentAdapter } from '../server/src/executor/adapters/builtin-agent-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { drainQueuedFollowUps } from '../server/src/executor/run-followups.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -22,6 +23,7 @@ afterEach(() => {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
   }
+
 });
 
 function setupLiveServer() {
@@ -38,7 +40,7 @@ function setupLiveServer() {
   executors.register(new BuiltinAgentAdapter());
   const runManager = new RunManager(cfg, projects, tasks, ops, executors, sse);
   const { server } = createApiServer({ config: cfg, tx, projects, tasks, ops, executors, sse, runManager });
-  return { tx, tasks, ops, server };
+  return { tx, tasks, ops, sse, server };
 }
 
 describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
@@ -72,7 +74,7 @@ describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
       tasks.insertRun({
         id: 'run-init',
         taskId: 'task-e2e',
-        turnId: null, // Simulate pre-v2.7 row
+        turnId: null,
         executorId: 'builtin',
         executionMode: 'standard',
         status: 'waiting_approval',
@@ -137,7 +139,8 @@ describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
       expect(okRes.status).toBe(200);
       const okBody = (await okRes.json()) as { resumedRunId: string | null };
       expect(okBody.resumedRunId).toBeTruthy();
-      const resumedPayload = ops.getKv<{ resumeNote?: string }>(`resume.payload.${okBody.resumedRunId}`);
+      const resumedPayload = ops.getKv<{ kind?: string; resumeNote?: string }>(`resume.payload.${okBody.resumedRunId}`);
+      expect(resumedPayload?.kind).toBe('approval');
       expect(resumedPayload?.resumeNote).toContain('审批已通过');
 
       // 5. /steer with stale expectedRunId -> 409 run_changed
@@ -176,6 +179,344 @@ describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
       const d2 = (await p2.json()) as { events: unknown[]; hasMore: boolean };
       expect(d2.events).toHaveLength(10);
       expect(d2.hasMore).toBe(false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      tx.close();
+    }
+  });
+
+  it('P1-2 & P1-1 & P2-1 adversarial: concurrent reopen CAS allows strictly 1 winner, budget continuation persists maxToolSteps=1, and drainQueuedFollowUps forwards attachments', async () => {
+    const { tx, tasks, ops, sse, server } = setupLiveServer();
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { authorization: 'Bearer e2e-token', 'content-type': 'application/json' };
+
+    try {
+      const now = new Date().toISOString();
+      // A. Concurrent reopen CAS test
+      tasks.insertTask({
+        id: 'task-cas',
+        projectId: null,
+        title: 'CAS Test',
+        intent: 'Test concurrent reopen',
+        clarifiedGoal: null,
+        workspaceMode: { kind: 'none' },
+        workerProfile: 'general',
+        executionMode: 'standard',
+        executorId: 'builtin',
+        status: 'failed',
+        mergedAt: null,
+        reopenedCount: 0,
+        upstreamTaskIds: [],
+        activeRunId: 'run-fail-1',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const [rA, rB] = await Promise.all([
+        fetch(`${base}/v1/tasks/task-cas/reopen`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ expectedFailedRunId: 'run-fail-1' }),
+        }),
+        fetch(`${base}/v1/tasks/task-cas/reopen`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ expectedFailedRunId: 'run-fail-1' }),
+        }),
+      ]);
+      const statuses = [rA.status, rB.status].sort();
+      expect(statuses).toEqual([200, 409]);
+
+      // B. Budget continuation persists maxToolSteps=1 + resumeFromRunId for restart recovery
+      tasks.insertTask({
+        id: 'task-budget',
+        projectId: null,
+        title: 'Budget Test',
+        intent: 'Verify budget resume payload',
+        clarifiedGoal: null,
+        workspaceMode: { kind: 'none' },
+        workerProfile: 'general',
+        executionMode: 'standard',
+        executorId: 'builtin',
+        status: 'waiting_continue',
+        mergedAt: null,
+        reopenedCount: 0,
+        upstreamTaskIds: [],
+        activeRunId: 'run-b1',
+        createdAt: now,
+        updatedAt: now,
+      });
+      tasks.insertRun({
+        id: 'run-b1',
+        taskId: 'task-budget',
+        executorId: 'builtin',
+        executionMode: 'standard',
+        status: 'waiting_approval',
+        pgid: null,
+        leaseExpiresAt: null,
+        branchName: 'pegas/task-budget',
+        worktreePath: null,
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: null,
+        summary: null,
+        errorMessage: null,
+        startedAt: now,
+        finishedAt: null,
+        createdAt: now,
+      });
+      ops.createApproval({
+        id: 'budget:run-b1',
+        taskId: 'task-budget',
+        runId: 'run-b1',
+        actionKind: 'budget_override',
+        summary: 'Tool limit',
+        payloadPreview: JSON.stringify({
+          budgetPause: {
+            workerReported: true,
+            steps: 200,
+            limit: 200,
+            progress: { completed: ['step 1'], remaining: ['step 2'] },
+          },
+        }),
+        status: 'pending',
+        createdAt: now,
+      });
+
+      const bRes = await fetch(`${base}/v1/approvals/budget:run-b1/budget`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'extend', steps: 1 }),
+      });
+      expect(bRes.status).toBe(200);
+      const bBody = (await bRes.json()) as { resumedRunId: string };
+      const savedBudget = ops.getKv<{ kind?: string; maxToolSteps?: number; resumeFromRunId?: string }>(
+        `resume.payload.${bBody.resumedRunId}`,
+      );
+      expect(savedBudget?.kind).toBe('budget');
+      expect(savedBudget?.maxToolSteps).toBe(1);
+      expect(savedBudget?.resumeFromRunId).toBe('run-b1');
+
+      // C. drainQueuedFollowUps forwards attachments to Round 2 startRun
+      tasks.insertTask({
+        id: 'task-att',
+        projectId: null,
+        title: 'Attachment Queue Test',
+        intent: 'Verify queued attachments',
+        clarifiedGoal: null,
+        workspaceMode: { kind: 'none' },
+        workerProfile: 'general',
+        executionMode: 'standard',
+        executorId: 'builtin',
+        status: 'completed',
+        mergedAt: null,
+        reopenedCount: 0,
+        upstreamTaskIds: [],
+        activeRunId: 'run-att-1',
+        createdAt: now,
+        updatedAt: now,
+      });
+      tasks.insertRun({
+        id: 'run-att-1',
+        taskId: 'task-att',
+        executorId: 'builtin',
+        executionMode: 'standard',
+        status: 'succeeded',
+        pgid: null,
+        leaseExpiresAt: null,
+        branchName: null,
+        worktreePath: null,
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: null,
+        summary: 'Round 1 done',
+        errorMessage: null,
+        startedAt: now,
+        finishedAt: now,
+        createdAt: now,
+      });
+      tasks.insertTimelineEvent({
+        id: 'ev-att-q',
+        taskId: 'task-att',
+        runId: null,
+        sourceChannel: 'web',
+        externalMessageId: null,
+        kind: 'user_message',
+        content: 'Check this file',
+        steerConsumedByRunId: null,
+        metadata: {
+          routedTo: 'continue_task',
+          followUpMode: 'append',
+          followUpStatus: 'queued',
+          followUpInstruction: 'Check this file',
+          attachments: [{ id: 'att-1', originalName: 'spec.txt', mimeType: 'text/plain', sizeBytes: 12, path: '/tmp/spec.txt' }],
+        },
+        createdAt: now,
+      });
+      const capturedAttachments: Array<unknown> = [];
+      drainQueuedFollowUps(
+        {
+          tasks,
+          ops,
+          sse,
+          cancelTask: async () => undefined,
+          startRun: async (_t, _rid, _instr, attachments) => {
+            if (attachments) capturedAttachments.push(...attachments);
+          },
+        },
+        'task-att',
+        'run-att-1',
+      );
+      expect(capturedAttachments).toHaveLength(1);
+      expect((capturedAttachments[0] as { originalName?: string }).originalName).toBe('spec.txt');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      tx.close();
+    }
+  });
+
+  it('v2.7.3: supersede on queued run marks old queued run superseded (no cancelled flash), approval inherits worktreePath, and cancelled followup supersede_now returns 409', async () => {
+    const { tx, tasks, ops, sse, server } = setupLiveServer();
+    const emittedStatuses: string[] = [];
+    const origBroadcast = sse.broadcast.bind(sse);
+    sse.broadcast = (msg) => {
+      if (msg.type === 'task_updated' && msg.taskId === 'task-q-sup' && msg.status) {
+        emittedStatuses.push(msg.status);
+      }
+      origBroadcast(msg);
+    };
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { authorization: 'Bearer e2e-token', 'content-type': 'application/json' };
+
+    try {
+      const now = new Date().toISOString();
+      // 1. Queued task reopen marks old queued run superseded and keeps task status running
+      tasks.insertTask({
+        id: 'task-q-sup',
+        projectId: null,
+        title: 'Queued Supersede',
+        intent: 'Test queued supersede',
+        clarifiedGoal: null,
+        workspaceMode: { kind: 'none' },
+        workerProfile: 'general',
+        executionMode: 'standard',
+        executorId: 'builtin',
+        status: 'queued',
+        mergedAt: null,
+        reopenedCount: 0,
+        upstreamTaskIds: [],
+        activeRunId: 'run-q-old',
+        createdAt: now,
+        updatedAt: now,
+      });
+      tasks.insertRun({
+        id: 'run-q-old',
+        taskId: 'task-q-sup',
+        executorId: 'builtin',
+        executionMode: 'standard',
+        status: 'queued',
+        pgid: null,
+        leaseExpiresAt: null,
+        branchName: null,
+        worktreePath: null,
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: null,
+        summary: null,
+        errorMessage: null,
+        startedAt: null,
+        finishedAt: null,
+        createdAt: now,
+      });
+      const supRes = await fetch(`${base}/v1/tasks/task-q-sup/reopen`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ expectedRunId: 'run-q-old', instruction: 'Rerun now' }),
+      });
+      expect(supRes.status).toBe(200);
+      const oldRun = tasks.listRunsByTask('task-q-sup').find((r) => r.id === 'run-q-old');
+      expect(oldRun?.status).toBe('superseded');
+      expect(emittedStatuses).not.toContain('cancelled');
+      expect(emittedStatuses[0]).toBe('running');
+
+      // 2. Cancelled follow-up supersede_now returns 409 followup_already_handled
+      tasks.insertTimelineEvent({
+        id: 'ev-cancelled-fu',
+        taskId: 'task-q-sup',
+        runId: null,
+        sourceChannel: 'web',
+        externalMessageId: null,
+        kind: 'user_message',
+        content: 'Old followup',
+        steerConsumedByRunId: null,
+        metadata: { followUpMode: 'append', followUpStatus: 'cancelled' },
+        createdAt: now,
+      });
+      const fuRes = await fetch(`${base}/v1/tasks/task-q-sup/followups/ev-cancelled-fu`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'supersede_now' }),
+      });
+      expect(fuRes.status).toBe(409);
+
+      // 3. Approval resolve inherits parentRun branchName & worktreePath
+      tasks.insertTask({
+        id: 'task-wt-appr',
+        projectId: null,
+        title: 'Worktree Approval',
+        intent: 'Inherit worktree',
+        clarifiedGoal: null,
+        workspaceMode: { kind: 'none' },
+        workerProfile: 'general',
+        executionMode: 'standard',
+        executorId: 'builtin',
+        status: 'waiting_approval',
+        mergedAt: null,
+        reopenedCount: 0,
+        upstreamTaskIds: [],
+        activeRunId: 'run-wt-1',
+        createdAt: now,
+        updatedAt: now,
+      });
+      tasks.insertRun({
+        id: 'run-wt-1',
+        taskId: 'task-wt-appr',
+        executorId: 'builtin',
+        executionMode: 'standard',
+        status: 'waiting_approval',
+        pgid: null,
+        leaseExpiresAt: null,
+        branchName: 'pegas/wt-branch',
+        worktreePath: '/tmp/wt-inherited',
+        worktreeCleanedAt: null,
+        executorSessionRef: null,
+        contextSnapshotPath: null,
+        summary: null,
+        errorMessage: null,
+        startedAt: now,
+        finishedAt: null,
+        createdAt: now,
+      });
+      const appr = { actionKind: 'destructive_fs', summary: 'Clean', payloadPreview: 'rm -rf x' };
+      ops.createApproval({ id: 'appr-wt-1', taskId: 'task-wt-appr', runId: 'run-wt-1', ...appr, status: 'pending', createdAt: now });
+      recordApprovalLock(ops, 'appr-wt-1', appr);
+      const listRes = await fetch(`${base}/v1/approvals`, { headers });
+      const { approvals } = (await listRes.json()) as { approvals: Array<{ id: string; payloadDigest?: string }> };
+      const wtTarget = approvals.find((a) => a.id === 'appr-wt-1');
+      const apprRes = await fetch(`${base}/v1/approvals/appr-wt-1/resolve`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ decision: 'approved', expectedPayloadDigest: wtTarget?.payloadDigest }),
+      });
+      expect(apprRes.status).toBe(200);
+      const apprBody = (await apprRes.json()) as { resumedRunId: string };
+      const childRun = tasks.listRunsByTask('task-wt-appr').find((r) => r.id === apprBody.resumedRunId);
+      expect(childRun?.branchName).toBe('pegas/wt-branch');
+      expect(childRun?.worktreePath).toBe('/tmp/wt-inherited');
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       tx.close();
