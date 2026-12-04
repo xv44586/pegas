@@ -44,8 +44,12 @@ export const RunToolTrace: React.FC<RunToolTraceProps> = ({ tools, compact = fal
   const visible = shouldFold ? filtered.slice(-(compact ? 3 : 4)) : filtered;
   const hiddenCount = filtered.length - visible.length;
 
+  const runTerminated = runStatus === 'failed' || runStatus === 'cancelled' || runStatus === 'completed';
+  const toolFailed = (tool: ToolCallItem) => tool.status === 'failed'
+    || (tool.status === 'running' && (runStatus === 'failed' || runStatus === 'cancelled'));
+
   const toggleAll = () => {
-    const allOpen = tools.every((tc) => expandedIds[tc.id]);
+    const allOpen = tools.every((tc) => expandedIds[tc.id] ?? toolFailed(tc));
     const next: Record<string, boolean> = {};
     for (const tc of tools) next[tc.id] = !allOpen;
     setExpandedIds(next);
@@ -79,14 +83,18 @@ export const RunToolTrace: React.FC<RunToolTraceProps> = ({ tools, compact = fal
       <div className="space-y-1.5">
         {visible.map((tc) => {
           const meta = classifyTool(tc.name);
-          const runTerminated = runStatus === 'failed' || runStatus === 'cancelled' || runStatus === 'completed';
           const isRunning = tc.status === 'running' && !runTerminated;
-          const isFailed = tc.status === 'failed' || (tc.status === 'running' && (runStatus === 'failed' || runStatus === 'cancelled'));
+          const isFailed = toolFailed(tc);
           const effectiveOutput = tc.output || (isFailed ? (runError || '任务已中止，该工具调用未完成（详情请查看任务失败日志）。') : '');
-          const isOpen = (isFailed && expandedIds[tc.id] !== false) || !!expandedIds[tc.id];
+          const isOpen = expandedIds[tc.id] ?? isFailed;
           return (
-            <div key={tc.id} className={`rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden ${isRunning ? `border-l-2 ${meta.borderCls} tool-breath` : isFailed ? 'border-l-2 border-l-rose-500' : ''}`}>
-              <button type="button" onClick={() => setExpandedIds((prev) => ({ ...prev, [tc.id]: !prev[tc.id] }))} className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60">
+            <div key={tc.id} className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setExpandedIds((prev) => ({ ...prev, [tc.id]: !(prev[tc.id] ?? isFailed) }))}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${isFailed ? 'bg-rose-50 text-rose-600 dark:bg-rose-950 dark:text-rose-400' : meta.badgeCls}`}>
                     {meta.label}
