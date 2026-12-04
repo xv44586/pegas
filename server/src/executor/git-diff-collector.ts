@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type { ArtifactRow } from '../storage/repositories/task-repo.js';
+import { controlledGitArgs, readControlledGit, readLocalGit } from './controlled-git.js';
 
 const GIT_TIMEOUT_MS = 8_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
@@ -9,6 +10,8 @@ const MAX_DIFF_BYTES = 256 * 1024;
 const MAX_UNTRACKED_FILE_BYTES = 32 * 1024;
 const MAX_UNTRACKED_FILES = 20;
 const MAX_PREVIEW_LINES = 400;
+const OWNED_SNAPSHOT_HEADER = '# Pegas: owned workspace snapshot';
+const UNAVAILABLE_PATCH = '# [Git Diff 预览暂不可用，请打开本地工作区查看完整改动]';
 
 export interface GitWorktreeEntry {
   path: string;
@@ -20,6 +23,7 @@ export interface GitRunBaseline {
   repoRoot: string;
   baseHead: string | null;
   worktrees: Map<string, GitWorktreeEntry>;
+  ownedScope?: string;
 }
 
 export interface DiffFileStat {
@@ -37,7 +41,10 @@ export interface ParsedDiffArtifact {
   files: DiffFileStat[];
   lines: string[];
   truncated: boolean;
+  ownedSnapshot?: true;
 }
+
+type GitReader = (cwd: string, args: string[]) => string | null;
 
 function runGit(cwd: string, args: string[]): string | null {
   try {
@@ -96,28 +103,51 @@ export function parseWorktreePorcelain(output: string): Map<string, GitWorktreeE
   return entries;
 }
 
-export function captureGitBaseline(workDir: string): GitRunBaseline | null {
+function readWorktreeEntry(path: string, readGit = runGit): GitWorktreeEntry {
+  const head = readGit(path, ['rev-parse', 'HEAD'])?.trim() || null;
+  const branch = readGit(path, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
+  return { path, head, branch: branch === 'HEAD' ? null : branch };
+}
+
+function readOwnedScope(path: string, readGit: GitReader): string | null {
+  const gitDirectories = readGit(path, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])?.trimEnd().split('\n');
+  if (gitDirectories?.length !== 2) return null;
+  try {
+    return JSON.stringify([path, ...gitDirectories].map((directory) => {
+      const real = realpathSync(directory);
+      const { dev, ino } = statSync(real, { bigint: true });
+      return [real, String(dev), String(ino)];
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export function captureGitBaseline(workDir: string, ownedWorktreeOnly = false, workspaceBaseHead?: string): GitRunBaseline | null {
   if (!workDir || !existsSync(workDir)) return null;
-  const top = runGit(workDir, ['rev-parse', '--show-toplevel'])?.trim();
+  const readGit: GitReader = ownedWorktreeOnly ? (cwd, args) => {
+    try { return readLocalGit(cwd, args); } catch { return null; }
+  } : runGit;
+  const top = readGit(workDir, ['rev-parse', '--show-toplevel'])?.trim();
   if (!top) return null;
   const repoRoot = safeRealpath(top);
-  const baseHead = runGit(repoRoot, ['rev-parse', 'HEAD'])?.trim() || null;
+  const entry = readWorktreeEntry(repoRoot, readGit);
+  const baseHead = workspaceBaseHead ?? entry.head;
+  if (ownedWorktreeOnly) {
+    if (repoRoot !== safeRealpath(workDir) || !baseHead) return null;
+    const ownedScope = readOwnedScope(repoRoot, readGit);
+    if (!ownedScope) return null;
+    return { repoRoot, baseHead, worktrees: new Map([[repoRoot, { ...entry, head: baseHead }]]), ownedScope };
+  }
   const wtOut = runGit(repoRoot, ['worktree', 'list', '--porcelain']) ?? '';
   const worktrees = parseWorktreePorcelain(wtOut);
-  if (!worktrees.has(repoRoot)) {
-    const branch = runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
-    worktrees.set(repoRoot, { path: repoRoot, head: baseHead, branch: branch === 'HEAD' ? null : branch });
-  }
+  if (!worktrees.has(repoRoot)) worktrees.set(repoRoot, entry);
   return { repoRoot, baseHead, worktrees };
 }
 
-function listUntrackedFiles(cwd: string): string[] {
-  const out = runGit(cwd, ['ls-files', '--others', '--exclude-standard']);
-  if (!out) return [];
-  return out
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
+function listUntrackedFiles(cwd: string, readGit: GitReader): string[] {
+  const out = readGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
+  return out?.split('\0').filter(Boolean) ?? [];
 }
 
 function buildUntrackedDiffBlocks(cwd: string, files: string[]): string {
@@ -126,15 +156,26 @@ function buildUntrackedDiffBlocks(cwd: string, files: string[]): string {
     const fullPath = join(cwd, relPath);
     if (!existsSync(fullPath)) continue;
     try {
-      const stat = statSync(fullPath);
-      if (!stat.isFile()) continue;
-      if (stat.size > MAX_UNTRACKED_FILE_BYTES) {
-        blocks.push(
-          `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[新增文件过大已省略: ${stat.size} bytes]\n`,
-        );
-        continue;
+      const real = realpathSync(fullPath);
+      if (!real.startsWith(cwd + sep) || !lstatSync(fullPath).isFile()) continue;
+      const file = openSync(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      let buf: Buffer;
+      try {
+        const stat = fstatSync(file);
+        if (!stat.isFile()) continue;
+        if (stat.size > MAX_UNTRACKED_FILE_BYTES) {
+          blocks.push(
+            `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[新增文件过大已省略: ${stat.size} bytes]\n`,
+          );
+          continue;
+        }
+        buf = Buffer.alloc(MAX_UNTRACKED_FILE_BYTES + 1);
+        const bytesRead = readSync(file, buf);
+        if (bytesRead > MAX_UNTRACKED_FILE_BYTES) continue;
+        buf = buf.subarray(0, bytesRead);
+      } finally {
+        closeSync(file);
       }
-      const buf = readFileSync(fullPath);
       if (buf.includes(0)) {
         blocks.push(`diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary files /dev/null and b/${relPath} differ\n`);
         continue;
@@ -182,37 +223,33 @@ function sanitizeFileSlug(input: string): string {
 function collectSingleWorktreeDiff(params: {
   entry: GitWorktreeEntry;
   baseRef: string | null;
+  readGit: GitReader;
+  ownedWorktreeOnly?: boolean;
 }): { patchText: string; fileCount: number; branch: string | null } | null {
-  const { entry, baseRef } = params;
+  const { entry, baseRef, readGit, ownedWorktreeOnly } = params;
   if (!existsSync(entry.path)) return null;
 
-  const headRef = runGit(entry.path, ['rev-parse', 'HEAD'])?.trim() || null;
-  const branchRaw = runGit(entry.path, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
+  const headRef = readGit(entry.path, ['rev-parse', 'HEAD'])?.trim() || null;
+  const branchRaw = readGit(entry.path, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
   const branch = entry.branch ?? (branchRaw && branchRaw !== 'HEAD' ? branchRaw : null);
 
   let effectiveBase = baseRef;
-  if (effectiveBase && headRef && effectiveBase !== headRef) {
-    const mb = runGit(entry.path, ['merge-base', effectiveBase, headRef])?.trim();
+  if (!ownedWorktreeOnly && effectiveBase && headRef && effectiveBase !== headRef) {
+    const mb = readGit(entry.path, ['merge-base', effectiveBase, headRef])?.trim();
     if (mb) effectiveBase = mb;
   }
 
-  let trackedDiff = '';
-  if (effectiveBase) {
-    trackedDiff = runGit(entry.path, ['diff', '--no-color', effectiveBase]) ?? '';
-  } else if (headRef) {
-    trackedDiff = runGit(entry.path, ['diff', '--no-color', headRef]) ?? '';
-  } else {
-    trackedDiff = runGit(entry.path, ['diff', '--no-color', '--cached']) ?? '';
-  }
-
-  const untracked = listUntrackedFiles(entry.path);
+  const diffBase = effectiveBase ?? headRef ?? '--cached';
+  const trackedDiffResult = readGit(entry.path, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', diffBase, '--']);
+  const trackedDiff = trackedDiffResult ?? (ownedWorktreeOnly ? UNAVAILABLE_PATCH : '');
+  const untracked = listUntrackedFiles(entry.path, readGit);
   const untrackedDiff = untracked.length > 0 ? buildUntrackedDiffBlocks(entry.path, untracked) : '';
   const combinedBody = [trackedDiff.trimEnd(), untrackedDiff.trimEnd()].filter(Boolean).join('\n\n');
-  if (!combinedBody) return null;
+  if (!combinedBody && !ownedWorktreeOnly) return null;
 
   const commits =
     effectiveBase && headRef && effectiveBase !== headRef
-      ? (runGit(entry.path, ['log', '--oneline', `${effectiveBase}..${headRef}`]) ?? '')
+      ? (readGit(entry.path, ['log', '--oneline', `${effectiveBase}..${headRef}`]) ?? '')
           .split('\n')
           .map((l) => l.trim())
           .filter(Boolean)
@@ -220,6 +257,7 @@ function collectSingleWorktreeDiff(params: {
       : [];
 
   const headerLines = [
+    ownedWorktreeOnly ? OWNED_SNAPSHOT_HEADER : null,
     branch ? `# Branch: ${branch}` : null,
     `# Worktree: ${entry.path}`,
     effectiveBase && headRef
@@ -230,7 +268,7 @@ function collectSingleWorktreeDiff(params: {
     ...commits.map((c) => `# Commit: ${c}`),
   ].filter((line): line is string => Boolean(line));
 
-  let patchText = `${headerLines.join('\n')}\n\n${combinedBody}\n`;
+  let patchText = `${headerLines.join('\n')}\n\n${combinedBody || '工作区与初始提交一致。'}\n`;
   if (Buffer.byteLength(patchText, 'utf-8') > MAX_DIFF_BYTES) {
     const truncated = Buffer.from(patchText, 'utf-8').subarray(0, MAX_DIFF_BYTES).toString('utf-8');
     patchText = `${truncated}\n\n# [Diff 超过 ${Math.round(MAX_DIFF_BYTES / 1024)} KB 上限已截断]\n`;
@@ -246,8 +284,25 @@ export function collectRunGitDiffArtifacts(params: {
   artifactsDir: string;
   taskId: string;
   runId: string;
+  ownedWorktreeOnly?: boolean;
 }): ArtifactRow[] {
-  const { baseline, workDir, artifactsDir, taskId, runId } = params;
+  const { baseline, workDir, artifactsDir, taskId, runId, ownedWorktreeOnly } = params;
+  const normalizedWorkDir = safeRealpath(workDir);
+  let readGit = runGit;
+  if (ownedWorktreeOnly) {
+    if (!baseline?.baseHead || !baseline.ownedScope || baseline.repoRoot !== normalizedWorkDir) return [];
+    try {
+      const args = controlledGitArgs(normalizedWorkDir);
+      readGit = (cwd, command) => {
+        if (cwd !== normalizedWorkDir) return null;
+        try { return readControlledGit([...args, ...command]); } catch { return null; }
+      };
+      const top = readGit(normalizedWorkDir, ['rev-parse', '--show-toplevel'])?.trim();
+      if (!top || safeRealpath(top) !== normalizedWorkDir || readOwnedScope(normalizedWorkDir, readGit) !== baseline.ownedScope) return [];
+    } catch {
+      return [];
+    }
+  }
   const repoRoot = baseline?.repoRoot ?? (() => {
     if (!workDir || !existsSync(workDir)) return null;
     const top = runGit(workDir, ['rev-parse', '--show-toplevel'])?.trim();
@@ -255,34 +310,27 @@ export function collectRunGitDiffArtifacts(params: {
   })();
   if (!repoRoot) return [];
 
-  const normalizedWorkDir = safeRealpath(workDir);
-  const afterOut = runGit(repoRoot, ['worktree', 'list', '--porcelain']) ?? '';
-  const afterWorktrees = parseWorktreePorcelain(afterOut);
+  const afterWorktrees = ownedWorktreeOnly
+    ? new Map([[repoRoot, readWorktreeEntry(repoRoot, readGit)]])
+    : parseWorktreePorcelain(runGit(repoRoot, ['worktree', 'list', '--porcelain']) ?? '');
   if (!afterWorktrees.has(repoRoot)) {
-    const head = runGit(repoRoot, ['rev-parse', 'HEAD'])?.trim() || null;
-    const branchRaw = runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
-    afterWorktrees.set(repoRoot, {
-      path: repoRoot,
-      head,
-      branch: branchRaw && branchRaw !== 'HEAD' ? branchRaw : null,
-    });
+    afterWorktrees.set(repoRoot, readWorktreeEntry(repoRoot));
   }
 
   const candidates: Array<{ entry: GitWorktreeEntry; baseRef: string | null }> = [];
   for (const [wtPath, afterEntry] of afterWorktrees.entries()) {
     const beforeEntry = baseline?.worktrees.get(wtPath);
-    if (!beforeEntry) {
+    if (ownedWorktreeOnly) {
+      if (!afterEntry.head || afterEntry.branch !== beforeEntry?.branch) return [];
+      candidates.push({ entry: afterEntry, baseRef: baseline!.baseHead });
+    } else if (!beforeEntry) {
       // Newly created worktree during this run (e.g. agent ran `git worktree add`)
       candidates.push({ entry: afterEntry, baseRef: baseline?.baseHead ?? null });
     } else if (afterEntry.head !== beforeEntry.head) {
-      // Existing worktree received new commits during this run
       candidates.push({ entry: afterEntry, baseRef: beforeEntry.head });
     } else if (wtPath === normalizedWorkDir || wtPath === repoRoot) {
-      // Run's working directory (check for uncommitted edits)
-      const status = runGit(wtPath, ['status', '--porcelain'])?.trim();
-      if (status) {
-        candidates.push({ entry: afterEntry, baseRef: beforeEntry.head });
-      }
+      const status = readGit(wtPath, ['status', '--porcelain'])?.trim();
+      if (status) candidates.push({ entry: afterEntry, baseRef: beforeEntry.head });
     }
   }
 
@@ -294,14 +342,14 @@ export function collectRunGitDiffArtifacts(params: {
   const artifacts: ArtifactRow[] = [];
 
   candidates.forEach((candidate, idx) => {
-    const result = collectSingleWorktreeDiff(candidate);
+    const result = collectSingleWorktreeDiff({ ...candidate, readGit, ownedWorktreeOnly });
     if (!result) return;
     const slug = sanitizeFileSlug(result.branch ?? `change-${idx + 1}`);
     const filePath = join(outDir, `git-diff-${idx + 1}-${slug}.diff`);
     writeFileSync(filePath, result.patchText, { encoding: 'utf-8', mode: 0o600 });
-    const titleParts = ['代码变更'];
+    const titleParts = [result.fileCount > 0 ? '代码变更' : result.patchText.includes(UNAVAILABLE_PATCH) ? 'Diff 预览暂不可用' : '工作区无改动'];
     if (result.branch) titleParts.push(result.branch);
-    titleParts.push(`${result.fileCount} 个文件`);
+    if (result.fileCount > 0) titleParts.push(`${result.fileCount} 个文件`);
     artifacts.push({
       id: `art-diff-${runId}-${idx + 1}`,
       taskId,
@@ -323,6 +371,7 @@ export function persistRunGitDiffArtifacts(params: {
   artifactsDir: string;
   taskId: string;
   runId: string;
+  ownedWorktreeOnly?: boolean;
   insertArtifact: (artifact: ArtifactRow) => void;
 }): void {
   try {
@@ -372,8 +421,14 @@ export function readParsedDiffArtifact(filePath: string, artifactsDir: string): 
     const files = parseDiffStats(raw);
     const diffStartIdx = allLines.findIndex((l) => l.startsWith('diff --git '));
     const diffBodyLines = diffStartIdx >= 0 ? allLines.slice(diffStartIdx) : allLines;
-    const truncated = diffBodyLines.length > MAX_PREVIEW_LINES || raw.includes('上限已截断]');
-    const lines = diffBodyLines.slice(0, MAX_PREVIEW_LINES);
+    const truncated = diffBodyLines.length > MAX_PREVIEW_LINES || raw.includes('上限已截断]')
+      || allLines.includes(UNAVAILABLE_PATCH);
+    const ownedSnapshot = allLines[0] === OWNED_SNAPSHOT_HEADER;
+    const bodyStart = ownedSnapshot && diffStartIdx < 0 ? allLines.indexOf('') + 1 : 0;
+    const lines = diffBodyLines.slice(bodyStart, bodyStart + MAX_PREVIEW_LINES);
+    if (diffStartIdx >= 0 && allLines.includes(UNAVAILABLE_PATCH)) {
+      lines.unshift(UNAVAILABLE_PATCH);
+    }
 
     return {
       branch,
@@ -384,6 +439,7 @@ export function readParsedDiffArtifact(filePath: string, artifactsDir: string): 
       files,
       lines,
       truncated,
+      ...(ownedSnapshot ? { ownedSnapshot: true } : {}),
     };
   } catch {
     return null;

@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { DecisionContext, Project, Run, RunTriggerKind, Task } from '@pegas/contracts';
+import type { DecisionContext, Project, RunTriggerKind, Task } from '@pegas/contracts';
 
 export interface RunOptions {
   grantedDirs?: string[];
@@ -15,11 +14,12 @@ export interface RunOptions {
   triggerInstruction?: string | null;
   consumedFollowUpEventIds?: string[];
 }
+import type { SseHub } from '../api/sse-hub.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
-import type { WorktreeManager } from './worktree-manager.js';
 
 export function expandHome(raw: string): string {
   const t = raw.trim();
@@ -118,48 +118,6 @@ export function maybeConvertBlockedToIntervention(summary: string): Extract<Exec
   };
 }
 
-export async function resolveRunWorkDir(params: {
-  task: Task;
-  project: Project | null;
-  homeDir: string;
-  worktrees?: WorktreeManager;
-  runId: string;
-  resumeRun?: Run;
-  candidateWorktreeRoot?: string;
-}): Promise<{ workDir: string; branchName: string | null }> {
-  const { task, project, homeDir, worktrees, runId, resumeRun, candidateWorktreeRoot } = params;
-  if (resumeRun) {
-    if (resumeRun.taskId !== task.id || !resumeRun.worktreePath || !existsSync(resumeRun.worktreePath)) {
-      throw new Error('上轮工作目录已不可用，无法安全续跑。');
-    }
-    return { workDir: resumeRun.worktreePath, branchName: resumeRun.branchName };
-  }
-  if (worktrees && task.workspaceMode.kind === 'git_worktree') {
-    const wt = await worktrees.create({
-      repoPath: expandHome(task.workspaceMode.repoPath),
-      taskId: task.id,
-      runId,
-      baseBranch: task.workspaceMode.baseBranch,
-      bootstrapCmd: candidateWorktreeRoot ? null : project?.worktreeBootstrapCmd ?? null,
-    });
-    return { workDir: wt.worktreePath, branchName: wt.branchName };
-  }
-  const rawWorkDir = task.workspaceMode.kind === 'directory'
-    ? task.workspaceMode.targetPath
-    : project?.workspacePaths.find((w) => w.isPrimary)?.path;
-  if (candidateWorktreeRoot && !rawWorkDir) {
-    const workDir = join(candidateWorktreeRoot, 'standalone', createHash('sha256').update(task.id).digest('hex'));
-    mkdirSync(workDir, { recursive: true, mode: 0o700 });
-    return { workDir, branchName: null };
-  }
-  const workDir = expandHome(rawWorkDir ?? homeDir);
-  if (!existsSync(workDir)) {
-    if (candidateWorktreeRoot) throw new Error('任务工作目录不可用，请重新选择。');
-    return { workDir: homeDir, branchName: null };
-  }
-  return { workDir, branchName: null };
-}
-
 export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorLlmBinding | undefined {
   if (!settings) return undefined;
   const stored = settings.getStored();
@@ -219,4 +177,15 @@ export function buildFallbackAssembledContext(
     },
     snapshotPath: null,
   };
+}
+
+export function recordRunFailure(tasks: TaskRepository, ops: OpsRepository, sse: SseHub, task: Task, runId: string, executorId: string, error: string): void {
+  const taskId = task.id;
+  const recorded = tasks.markRunFailed(runId, error, {
+    taskId, executorId, executionMode: task.executionMode ?? 'standard', expectedActiveRunId: task.activeRunId,
+  });
+  if (!recorded) return;
+  ops.appendAudit({ taskId, runId, entryType: 'run_failed', summary: error.slice(0, 300), detail: { error } });
+  sse.broadcast({ type: 'task_updated', taskId, status: tasks.getTask(taskId)?.status ?? 'failed' });
+  sse.broadcast({ type: 'timeline_updated', eventId: `run-failed:${runId}`, taskId });
 }

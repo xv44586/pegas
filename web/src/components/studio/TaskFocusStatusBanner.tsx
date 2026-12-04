@@ -39,7 +39,7 @@ export const CumulativeFilesDrawer: React.FC<CumulativeFilesDrawerProps> = ({ fi
         <div className="space-y-1">
           {files.map((f) => (
             <div
-              key={f.path}
+              key={JSON.stringify([f.workspace, f.path])}
               className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] t-xs t-mono"
               style={{ background: 'var(--bg-surface)', color: 'var(--ink)' }}
             >

@@ -1,3 +1,5 @@
+import type { SseHub } from '../api/sse-hub.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { SseMessage, ToolCategory, ToolStructuredResult } from '@pegas/contracts';
 
 export function classifyToolCategory(toolName: string): ToolCategory {
@@ -195,4 +197,22 @@ export function toRunToolSseMessage(params: {
     structured: parsed.structured,
     exitCode: params.exitCode ?? 0,
   };
+}
+
+export function flushAbortedToolCalls(
+  sse: SseHub,
+  ops: OpsRepository,
+  taskId: string,
+  runId: string,
+  openCalls: Map<string, { toolName: string; argsPreview: string }>,
+  error: string,
+): void {
+  for (const [callId, { toolName, argsPreview }] of openCalls) {
+    sse.broadcast(toRunToolSseMessage({ taskId, runId, callId, phase: 'end', toolName, argsPreview, outputPreview: error, exitCode: 1 }));
+    ops.appendAudit({
+      taskId, runId, entryType: 'tool_call', summary: `${toolName} ${argsPreview} [aborted]`,
+      detail: { ok: false, exitCode: 1, outputPreview: error.slice(0, 400) },
+    });
+  }
+  openCalls.clear();
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -67,6 +67,54 @@ function makeRun(id: string, taskId: string, overrides: Partial<Run> = {}): Run 
 }
 
 describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
+  it('keeps standalone candidate tasks separate and honors an explicitly selected plain directory', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-v3-private-workdir-'));
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: '{{SECRET_evo03_local}}', PEGAS_V3_PI_RPC: '1' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const projects = new ProjectRepository(tx);
+    const ops = new OpsRepository(tx);
+    const executors = new ExecutorRegistry();
+    const selected = join(home, 'selected');
+    mkdirSync(selected);
+    const starts = new Map<string, string>();
+    executors.register({
+      id: 'mock',
+      async healthCheck() { return { ok: true }; },
+      async startRun(request) {
+        starts.set(request.taskId, request.workingDirectory);
+        return {
+          pgid: null,
+          async *events() { yield { type: 'completed', summary: 'Fixture complete.' }; },
+          async steer() {},
+          async resolveApproval() {},
+          async cancel() {},
+        };
+      },
+    });
+    const manager = new RunManager(config, projects, tasks, ops, executors, new SseHub());
+    try {
+      for (const [id, mode] of [
+        ['standalone-1', { kind: 'none' }],
+        ['standalone-2', { kind: 'none' }],
+        ['explicit-directory', { kind: 'directory', targetPath: selected }],
+      ] satisfies Array<[string, Task['workspaceMode']]>) {
+        const task = { ...makeTask(id, `run-${id}`), workspaceMode: mode };
+        tasks.insertTask(task);
+        await manager.startRun(task, `run-${id}`);
+        await vi.waitFor(() => expect(tasks.getTask(id)?.status).toBe('completed'));
+      }
+      const privateRoot = join(realpathSync(config.worktreesDir), 'standalone');
+      expect(starts.get('standalone-1')).toMatch(privateRoot + '/');
+      expect(starts.get('standalone-2')).toMatch(privateRoot + '/');
+      expect(starts.get('standalone-1')).not.toBe(starts.get('standalone-2'));
+      expect(starts.get('explicit-directory')).toBe(realpathSync(selected));
+    } finally {
+      tx.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('PortAllocator.allocatePair rolls back on 1-port exhaustion and release() is idempotent', () => {
     // 3 ports total: pair1 takes (4100, 4101), leaving only 4102
     const allocator = new PortAllocator(4100, 4102);

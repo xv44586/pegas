@@ -1,0 +1,200 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { Project, Run, Task } from '@pegas/contracts';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { ProjectRepository } from '../storage/repositories/project-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { readLocalGit } from './controlled-git.js';
+import { expandHome, type RunOptions } from './run-manager-helpers.js';
+import type { WorktreeManager } from './worktree-manager.js';
+
+interface Workspace {
+  workDir: string;
+  branchName: string | null;
+  baseHead?: string;
+}
+
+interface WorkspaceSource {
+  path: string;
+  gitCommonDir: string | null;
+  identity: string;
+}
+
+interface WorkspaceBinding extends Workspace {
+  taskId: string;
+  projectId: string | null;
+  source: WorkspaceSource;
+  identity: string;
+  stopped?: boolean;
+}
+
+function directoryIdentity(path: string): string {
+  const stat = statSync(path, { bigint: true });
+  if (!stat.isDirectory()) throw new Error('事项工作目录不可用，请重新选择。');
+  return `${stat.dev}:${stat.ino}`;
+}
+
+function selectedPath(task: Task, project: Project | null): string | undefined {
+  if (task.workspaceMode.kind === 'git_worktree') return task.workspaceMode.repoPath;
+  if (task.workspaceMode.kind === 'directory') return task.workspaceMode.targetPath;
+  return project?.workspacePaths.find((w) => w.isPrimary)?.path;
+}
+
+function getCandidateSource(task: Task, project: Project | null, root: string): WorkspaceSource {
+  if (task.projectId && (!project || project.archivedAt)) throw new Error('事项项目不可用，请重新选择。');
+  const selected = selectedPath(task, project);
+  if (!selected && task.projectId) throw new Error('事项项目没有主工作目录，请重新选择。');
+  if (!selected) {
+    const directory = join(realpathSync(root), 'standalone', createHash('sha256').update(task.id).digest('hex'));
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const path = realpathSync(directory);
+    if (path !== directory) {
+      throw new Error('独立事项工作目录不可用。');
+    }
+    return { path, gitCommonDir: null, identity: directoryIdentity(path) };
+  }
+  try {
+    const canonical = realpathSync(expandHome(selected));
+    const identity = directoryIdentity(canonical);
+    // Recognize a configured Git root via its repository marker, including linked worktrees.
+    if (!existsSync(join(canonical, '.git')) && task.workspaceMode.kind !== 'git_worktree') {
+      for (let parent = dirname(canonical); parent !== dirname(parent); parent = dirname(parent)) {
+        if (existsSync(join(parent, '.git'))) throw new Error('请选择 Git 仓库根目录。');
+      }
+      return { path: canonical, gitCommonDir: null, identity };
+    }
+    const top = readLocalGit(canonical, ['rev-parse', '--show-toplevel']).trim();
+    if (!top || realpathSync(top) !== canonical) throw new Error('请选择 Git 仓库根目录。');
+    const common = realpathSync(readLocalGit(canonical, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
+    return { path: canonical, gitCommonDir: common, identity: directoryIdentity(common) };
+  } catch (error) {
+    if (error instanceof Error && error.message === '请选择 Git 仓库根目录。') throw error;
+    throw new Error('事项工作目录不可用，请重新选择。', { cause: error });
+  }
+}
+
+function matchesSource(left: WorkspaceSource, right: WorkspaceSource): boolean {
+  return left.path === right.path && left.gitCommonDir === right.gitCommonDir && left.identity === right.identity;
+}
+
+function bindingMatchesDisk(binding: WorkspaceBinding, root: string): boolean {
+  const { workDir, branchName, source } = binding;
+  try {
+    if (realpathSync(workDir) !== workDir || directoryIdentity(workDir) !== binding.identity) return false;
+    if (!branchName) return workDir === source.path && !source.gitCommonDir;
+    if (!source.gitCommonDir || dirname(workDir) !== realpathSync(root)) return false;
+    const top = readLocalGit(workDir, ['rev-parse', '--show-toplevel']).trim();
+    const common = readLocalGit(workDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
+    const branch = readLocalGit(workDir, ['symbolic-ref', '--short', 'HEAD']).trim();
+    return Boolean(top && common && realpathSync(top) === workDir && realpathSync(common) === source.gitCommonDir && branch === branchName);
+  } catch {
+    return false;
+  }
+}
+
+async function candidateWorkspace(params: {
+  task: Task; project: Project | null; root: string; worktrees?: WorktreeManager; runId: string;
+  previous: Run | null; previousBinding: WorkspaceBinding | null; strictResume: boolean;
+}): Promise<WorkspaceBinding> {
+  const { task, project, root, worktrees, runId, previous, previousBinding, strictResume } = params;
+  const source = getCandidateSource(task, project, root);
+  if (previous?.taskId === task.id && !previous.worktreeCleanedAt && previousBinding?.taskId === task.id
+    && previousBinding.projectId === task.projectId && previousBinding.workDir === previous.worktreePath
+    && previousBinding.branchName === previous.branchName && matchesSource(source, previousBinding.source)
+    && bindingMatchesDisk(previousBinding, root)) return previousBinding;
+  if (strictResume) throw new Error('上轮工作目录归属已变化或目录不可用，请重新选择工作区。');
+
+  let workDir = source.path;
+  let branchName: string | null = null;
+  if (source.gitCommonDir) {
+    if (!worktrees) throw new Error('事项工作区服务不可用。');
+    const workspace = await worktrees.create({
+      repoPath: source.path, taskId: task.id, runId, controlledCheckout: true,
+      baseBranch: task.workspaceMode.kind === 'git_worktree' ? task.workspaceMode.baseBranch : 'HEAD',
+    });
+    workDir = realpathSync(workspace.worktreePath);
+    branchName = workspace.branchName;
+  }
+  const baseHead = branchName ? readLocalGit(workDir, ['rev-parse', 'HEAD']).trim() : undefined;
+  return { taskId: task.id, projectId: task.projectId, source, workDir, branchName, baseHead, identity: directoryIdentity(workDir) };
+}
+
+async function legacyWorkspace(task: Task, project: Project | null, runId: string, resumeRun: Run | null, home: string, worktrees?: WorktreeManager): Promise<Workspace> {
+  if (resumeRun) {
+    if (resumeRun.taskId !== task.id || !resumeRun.worktreePath || !existsSync(resumeRun.worktreePath)) {
+      throw new Error('上轮工作目录已不可用，无法安全续跑。');
+    }
+    return { workDir: resumeRun.worktreePath, branchName: resumeRun.branchName };
+  }
+  if (worktrees && task.workspaceMode.kind === 'git_worktree') {
+    const workspace = await worktrees.create({
+      repoPath: expandHome(task.workspaceMode.repoPath), taskId: task.id, runId,
+      baseBranch: task.workspaceMode.baseBranch, bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
+    });
+    return { workDir: workspace.worktreePath, branchName: workspace.branchName };
+  }
+  const raw = task.workspaceMode.kind === 'git_worktree' ? project?.workspacePaths.find((w) => w.isPrimary)?.path : selectedPath(task, project);
+  const workDir = expandHome(raw ?? home);
+  return { workDir: existsSync(workDir) ? workDir : home, branchName: null };
+}
+
+export async function prepareRunWorkspace(params: {
+  task: Task; runId: string; runOpts?: RunOptions; homeDir: string; candidateRoot?: string;
+  tasks: TaskRepository; projects: ProjectRepository; ops: OpsRepository; worktrees?: WorktreeManager;
+}): Promise<(Workspace & { project: Project | null }) | null> {
+  const { task, runId, runOpts, homeDir, candidateRoot, tasks, projects, ops, worktrees } = params;
+  const project = task.projectId ? projects.getById(task.projectId) : null;
+  const getCurrent = () => {
+    const current = tasks.getTask(task.id);
+    return current?.activeRunId === runId && current.status === 'running' ? current : null;
+  };
+  const sameSelection = (current: Task) => current.projectId === task.projectId
+    && JSON.stringify(current.workspaceMode) === JSON.stringify(task.workspaceMode);
+  const strictResume = Boolean(runOpts?.resumeFromRunId);
+  if (!candidateRoot) {
+    const resume = runOpts?.resumeFromRunId ? tasks.getRun(runOpts.resumeFromRunId) : null;
+    if (strictResume && !resume) throw new Error('上轮运行记录已不可用，无法安全续跑。');
+    const result = await legacyWorkspace(task, project, runId, resume, homeDir, worktrees);
+    if (result.branchName) tasks.setRunWorkspace(runId, result.workDir, result.branchName);
+    return { ...result, project };
+  }
+
+  const current = getCurrent();
+  if (!current) return null;
+  if (!sameSelection(current)) throw new Error('事项工作区在派发前已变化，请重新运行。');
+  const previousId = runOpts?.resumeFromRunId ?? (runOpts?.triggerKind === 'rework_child' ? runOpts.parentRunId : null);
+  const previous = previousId ? tasks.getRun(previousId) : null;
+  const previousBinding = previous ? ops.getKv<WorkspaceBinding>(`run.workspace.${previous.id}`) : null;
+  const canReuse = previous && previousBinding?.stopped;
+  const binding = await candidateWorkspace({
+    task, project, root: candidateRoot, worktrees, runId, strictResume,
+    previous: canReuse ? previous : null,
+    previousBinding: canReuse ? previousBinding : null,
+  });
+  if (!bindingMatchesDisk(binding, candidateRoot)) throw new Error('事项工作区在派发前已变化，请重新运行。');
+  const latest = getCurrent();
+  // Creation can finish after cancellation or rebinding. Keep the original Run's directory discoverable.
+  recordWorkspace(tasks, ops, runId, { ...binding, stopped: !latest });
+  if (!latest) return null;
+  const latestProject = latest.projectId ? projects.getById(latest.projectId) : null;
+  if (!sameSelection(latest) || !matchesSource(binding.source, getCandidateSource(latest, latestProject, candidateRoot))) {
+    noteWorkspaceStopped(ops, runId);
+    throw new Error('事项工作区在派发前已变化，请重新运行。');
+  }
+  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject };
+}
+
+function recordWorkspace(tasks: TaskRepository, ops: OpsRepository, runId: string, binding: WorkspaceBinding): void {
+  ops.inTransaction(() => {
+    tasks.setRunWorkspace(runId, binding.workDir, binding.branchName);
+    ops.setKv(`run.workspace.${runId}`, binding);
+  });
+}
+
+export function noteWorkspaceStopped(ops: OpsRepository, runId: string | null | undefined): void {
+  if (!runId) return;
+  const key = `run.workspace.${runId}`;
+  const binding = ops.getKv<WorkspaceBinding>(key);
+  if (binding && !binding.stopped) ops.setKv(key, { ...binding, stopped: true });
+}

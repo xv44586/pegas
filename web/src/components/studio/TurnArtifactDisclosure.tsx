@@ -60,15 +60,16 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
     }
     return [{
       key: art.id,
-      label: art.filePath || art.title,
+      label: art.diff?.ownedSnapshot ? art.title : art.filePath || art.title,
       add: 0,
       del: 0,
       meta: art.kind,
-      truncatedArtifact: false,
+      truncatedArtifact: Boolean(art.diff?.truncated),
       lines: art.diff?.lines ?? [],
     }];
   });
 
+  const hasIncompleteSnapshot = artifacts.some((art) => art.diff?.ownedSnapshot && art.diff.truncated);
   const previewNames = fileEntries.slice(0, 3).map((f) => f.label.split('/').pop() || f.label).join(' · ');
 
   return (
@@ -93,6 +94,11 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
           {listOpen ? <ChevronDown size={13} strokeWidth={1.7} /> : <ChevronRight size={13} strokeWidth={1.7} />}
         </span>
       </button>
+      {hasIncompleteSnapshot && (
+        <p className="m-0 px-3 py-1.5 t-xs" style={{ color: 'var(--ink-2)' }}>
+          Diff 预览不完整，可在本地工作区查看其余改动。
+        </p>
+      )}
 
       {/* L1: File list -> L2: Colorized per-file diff hunk */}
       {listOpen && (

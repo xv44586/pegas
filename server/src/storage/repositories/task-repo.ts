@@ -303,7 +303,7 @@ export class TaskRepository {
   }
 
 
-  setRunWorkspace(runId: string, worktreePath: string, branchName: string): void {
+  setRunWorkspace(runId: string, worktreePath: string, branchName: string | null): void {
     this.tx.db.prepare('UPDATE runs SET worktree_path = ?, branch_name = ? WHERE id = ?')
       .run(worktreePath, branchName, runId);
   }

@@ -26,13 +26,14 @@ import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, resolveExecutorLlmBinding, resolveExecutorStateDir, resolveRunWorkDir, type RunOptions } from './run-manager-helpers.js';
+import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, recordRunFailure, resolveExecutorLlmBinding, resolveExecutorStateDir, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
-import { toRunToolSseMessage } from './tool-result-parser.js';
+import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
 import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
+import { noteWorkspaceStopped, prepareRunWorkspace } from './run-workspace.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -100,7 +101,7 @@ export class RunManager {
         const prevHandle = this.#activeHandles.get(task.id);
         if (prevHandle) {
           this.#activeHandles.delete(task.id);
-          await prevHandle.cancel().catch(() => undefined); // Best-effort preemption of previous run
+          await this.#stopWorkspaceWorker(prevHandle, prevRunId).catch(() => undefined);
         }
         if (prevRunId) this.#slots.release(task.id, prevRunId);
       }
@@ -165,19 +166,16 @@ export class RunManager {
         this.tasks.updateTaskExecutor(task.id, execId);
       }
 
-      const project = task.projectId ? this.projects.getById(task.projectId) : null;
-      const resumeRun = this.tasks.listRunsByTask(task.id).find((run) => run.id === runOpts?.resumeFromRunId);
-      if (runOpts?.resumeFromRunId && !resumeRun) throw new Error('上轮运行记录已不可用，无法安全续跑。');
-      const { workDir, branchName } = await resolveRunWorkDir({
-        task, project, homeDir: this.config.homeDir, worktrees: this.worktrees, runId, resumeRun,
-        candidateWorktreeRoot: this.config.piRpcBinary ? this.config.worktreesDir : undefined,
+      const workspace = await prepareRunWorkspace({
+        task, runId, runOpts, tasks: this.tasks, projects: this.projects, ops: this.ops, worktrees: this.worktrees,
+        homeDir: this.config.homeDir, candidateRoot: this.config.piRpcBinary ? this.config.worktreesDir : undefined,
       });
-      if (branchName) this.tasks.setRunWorkspace(runId, workDir, branchName);
-      if (this.#cancelledRuns.has(runId) || this.tasks.getTask(task.id)?.activeRunId !== runId) {
+      if (!workspace || this.#cancelledRuns.has(runId) || this.tasks.getTask(task.id)?.activeRunId !== runId) {
         this.#cleanupRunState(task.id, runId);
         return;
       }
-      const gitBaseline = captureGitBaseline(workDir);
+      const { workDir, branchName, project } = workspace;
+      const gitBaseline = captureGitBaseline(workDir, Boolean(this.config.piRpcBinary), workspace.baseHead);
       const projectRoots = projectArtifactRoots(workDir, runOpts?.grantedDirs);
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
@@ -216,7 +214,7 @@ export class RunManager {
       startedHandle = handle;
 
       if (this.#cancelledRuns.has(runId)) {
-        await handle.cancel().catch(() => undefined); // Run cancelled while adapter was starting
+        await this.#stopWorkspaceWorker(handle, runId).catch(() => undefined);
         if (issuedCap) this.bridge?.revokeCapability(runId);
         allocated.release();
         this.#cleanupRunState(task.id, runId);
@@ -254,15 +252,7 @@ export class RunManager {
   }
 
   #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
-    const taskId = task.id;
-    if (this.#cancelledRuns.has(runId)) return;
-    const recorded = this.tasks.markRunFailed(runId, error, {
-      taskId, executorId, executionMode: task.executionMode ?? 'standard', expectedActiveRunId: task.activeRunId,
-    });
-    if (!recorded) return;
-    this.ops.appendAudit({ taskId, runId, entryType: 'run_failed', summary: error.slice(0, 300), detail: { error } });
-    this.sse.broadcast({ type: 'task_updated', taskId, status: this.tasks.getTask(taskId)?.status ?? 'failed' });
-    this.sse.broadcast({ type: 'timeline_updated', eventId: `run-failed:${runId}`, taskId });
+    if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId, error);
   }
 
   async steer(taskId: string, instruction: string): Promise<boolean> {
@@ -307,12 +297,17 @@ export class RunManager {
       if (!opts?.skipTaskStatusUpdate) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
       const handle = this.#activeHandles.get(taskId);
       if (handle && canCancelHandle) {
-        await handle.cancel().catch(() => undefined);
+        await this.#stopWorkspaceWorker(handle, liveRunId).catch(() => undefined);
         if (this.#activeHandles.get(taskId) === handle) this.#activeHandles.delete(taskId);
       }
       if (liveRunId && canCancelHandle) this.#slots.release(taskId, liveRunId);
       this.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
     });
+  }
+
+  async #stopWorkspaceWorker(handle: ExecutorHandle, runId: string | null | undefined): Promise<void> {
+    await handle.cancel();
+    if (this.config.piRpcBinary) noteWorkspaceStopped(this.ops, runId);
   }
 
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
@@ -330,7 +325,6 @@ export class RunManager {
     }
     for (let i = 0; i < Math.max(1, entries.length); i += 1) this.sleepGuard?.release();
   }
-
   async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null, projectRoots: string[]): Promise<void> {
     const projectDeclarations: unknown[] = [];
     const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
@@ -344,19 +338,15 @@ export class RunManager {
     );
     const publishProgress = (warning = false) => publishBudgetProgress(this.tasks, this.sse, task, runId, budget, warning);
 
-    const flushOpenCallsAsFailed = (errMsg: string) => {
-      for (const [cid, meta] of openCalls.entries()) {
-        this.sse.broadcast(toRunToolSseMessage({
-          taskId: task.id, runId, callId: cid, phase: 'end',
-          toolName: meta.toolName, argsPreview: meta.argsPreview, outputPreview: errMsg, exitCode: 1,
-        }));
-        this.ops.appendAudit({
-          taskId: task.id, runId, entryType: 'tool_call',
-          summary: `${meta.toolName} ${meta.argsPreview} [aborted]`,
-          detail: { ok: false, exitCode: 1, outputPreview: errMsg.slice(0, 400) },
-        });
-      }
-      openCalls.clear();
+    const flushOpenCallsAsFailed = (error: string) => flushAbortedToolCalls(this.sse, this.ops, task.id, runId, openCalls, error);
+    const preserveDiff = () => persistRunGitDiffArtifacts({
+      baseline: gitBaseline, workDir, artifactsDir: this.config.artifactsDir, taskId: task.id, runId,
+      ownedWorktreeOnly: Boolean(this.config.piRpcBinary),
+      insertArtifact: (artifact) => this.tasks.insertArtifact(artifact),
+    });
+    const preserveFailedDiff = () => {
+      const current = this.tasks.getTask(task.id);
+      if (this.config.piRpcBinary && current?.activeRunId === runId && current.status === 'running') preserveDiff();
     };
 
     try {
@@ -367,6 +357,7 @@ export class RunManager {
           const current = this.tasks.getTask(task.id);
           if (current?.activeRunId !== runId || current.status !== 'running') continue;
         }
+        if (this.config.piRpcBinary && (rawEv.type === 'completed' || rawEv.type === 'failed')) noteWorkspaceStopped(this.ops, runId);
         if (rawEv.type === 'completed' && !this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
@@ -398,10 +389,10 @@ export class RunManager {
             { runUsd, runToolSteps: budget.steps, dailyUsd },
           );
           if (!verdict.ok) {
-            await handle.cancel().catch((error: unknown) => console.warn(`[pegas-v2] budget stop could not cancel ${runId}:`, error));
+            await this.#stopWorkspaceWorker(handle, runId).catch((error: unknown) => console.warn(`[pegas-v2] budget stop could not cancel ${runId}:`, error));
             flushOpenCallsAsFailed(verdict.message);
             if (verdict.reason === 'run_steps' && !this.#cancelledRuns.has(runId)) parkBudget();
-            else this.#recordFailure(task, runId, task.executorId, verdict.message);
+            else { preserveFailedDiff(); this.#recordFailure(task, runId, task.executorId, verdict.message); }
             return;
           }
           const warning = budget.takeWarning();
@@ -433,7 +424,7 @@ export class RunManager {
             ops: this.ops, tasks: this.tasks, sse: this.sse, artifactsDir: this.config.artifactsDir,
             watchdog: this.watchdog, alwaysOn: this.alwaysOn, onNotify: this.onNotify,
           }, task, runId, ev, completedSteps);
-          await handle.cancel();
+          await this.#stopWorkspaceWorker(handle, runId);
           break;
         } else if (ev.type === 'artifact_produced') {
           recordRunArtifact(this.tasks, task.id, runId, ev, projectDeclarations);
@@ -455,7 +446,7 @@ export class RunManager {
             parkBudget();
             return;
           }
-          persistRunGitDiffArtifacts({ baseline: gitBaseline, workDir, artifactsDir: this.config.artifactsDir, taskId: task.id, runId, insertArtifact: (a) => this.tasks.insertArtifact(a) });
+          preserveDiff();
           const { turnChecks, usageReceipt } = telemetry.finalize({ executorId: task.executorId, summary: markdown, toolSteps: budget.steps, budgetLimit: budget.limit });
           if (turnChecks.status !== 'pass') {
             this.ops.appendAudit({ taskId: task.id, runId, entryType: 'turn_checks', summary: `Turn checks ${turnChecks.status}: ${turnChecks.checks.map((c) => c.code).join(', ')}`, detail: { turnChecks } });
@@ -474,6 +465,7 @@ export class RunManager {
           });
         } else if (ev.type === 'failed') {
           flushOpenCallsAsFailed(ev.error);
+          preserveFailedDiff();
           this.#recordFailure(task, runId, task.executorId, ev.error);
           return;
         }
@@ -481,6 +473,7 @@ export class RunManager {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       flushOpenCallsAsFailed(msg);
+      preserveFailedDiff();
       this.#recordFailure(task, runId, task.executorId, msg);
     } finally {
       const wasCancelled = this.#cancelledRuns.has(runId);

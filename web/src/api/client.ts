@@ -138,6 +138,7 @@ export interface UsageBreakdownRow {
 }
 
 export interface TaskArtifactDiffPayload {
+  ownedSnapshot?: true;
   branch?: string;
   worktreePath?: string;
   baseRef?: string;

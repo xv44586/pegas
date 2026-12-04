@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Run, Task } from '@pegas/contracts';
-import type { TaskDetailPayload } from '../web/src/api/client.js';
+import type { TaskArtifactPayload, TaskDetailPayload } from '../web/src/api/client.js';
 import { auditRowsToActivity, groupActivityEntries } from '../web/src/components/studio/run-activity-grouping.js';
 import { buildTaskTurns, collectCumulativeFiles } from '../web/src/components/studio/turn-aggregator.js';
 
@@ -212,4 +212,23 @@ describe('V5 turn-aggregator & dynamic dispatch activity', () => {
     const segments = groupActivityEntries(entries);
     expect(segments.map((s) => s.kind)).toEqual(['tool_batch', 'dispatch', 'tool_batch']);
   });
+});
+
+it('shows the latest owned snapshot for each workspace, including a later clean snapshot', () => {
+  const snapshot = (id: number, workspace: string, changed: boolean): TaskArtifactPayload => ({
+    id: `art-${id}`, kind: 'diff', runId: `run-${id}`, title: 'Fixture diff', filePath: `/artifacts/${id}.diff`, mimeType: 'text/x-diff',
+    createdAt: `2026-12-01T10:00:0${id}.000Z`, diff: {
+      ownedSnapshot: true, worktreePath: workspace, branch: `pegas/${workspace}`,
+      commits: [], files: changed ? [{ path: 'src/app.ts', add: id, del: 0 }] : [], lines: [], truncated: false,
+    },
+  });
+  const first = snapshot(1, '/worktrees/first', true);
+  const second = snapshot(2, '/worktrees/second', true);
+  expect(collectCumulativeFiles([second, first]).map(({ workspace, add }) => [workspace, add])).toEqual([
+    ['/worktrees/first', 1], ['/worktrees/second', 2],
+  ]);
+  const reverted = snapshot(3, '/worktrees/first', false);
+  expect(collectCumulativeFiles([reverted, first, second]).map(({ workspace, add }) => [workspace, add])).toEqual([
+    ['/worktrees/second', 2],
+  ]);
 });
