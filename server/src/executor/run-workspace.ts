@@ -18,7 +18,7 @@ import type { PegasConfig } from '../config.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import { readLocalGit } from './controlled-git.js';
+import { isUnchangedProjectTree, readLocalGit } from './controlled-git.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
@@ -454,8 +454,10 @@ export async function prepareWorkspaceControls(params: {
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
     limits,
   }) : undefined;
-  const decorate = task.projectId && config.piRpcBinary && approvalPolicy !== 'read_only' ? await enableProjectCheck({
+  const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
     config, ops, taskId: task.id, runId, projectId: task.projectId,
+    readOnlyWorkspaceUnchanged: approvalPolicy === 'read_only' ? () => !workspace.branchName || Boolean(workspace.baseHead
+      && workspace.authorizeToolWorkspace && isUnchangedProjectTree(workspace.authorizeToolWorkspace, workspace.baseHead)) : undefined,
     authorize: () => {
       const project = scope?.authorize();
       if (!project?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');

@@ -97,6 +97,7 @@ interface CheckContext {
   revokeTools: () => void;
   publishProgress: (text: string) => void;
   skipForBudget: (summary: string) => boolean;
+  readOnlyWorkspaceUnchanged?: () => boolean;
 }
 
 type CheckReport = {
@@ -209,6 +210,11 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             continue;
           }
           if (controller.signal.aborted) return;
+          if (context.readOnlyWorkspaceUnchanged) {
+            if (context.readOnlyWorkspaceUnchanged()) yield event;
+            else yield { type: 'failed', error: '只读权限下无法确认项目改动已检查。已有改动保留在事项 Diff 中。' };
+            continue;
+          }
           context.revokeTools();
           yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
           if (controller.signal.aborted) return;

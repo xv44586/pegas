@@ -39,3 +39,15 @@ export function controlledGitArgs(cwd: string, hooksPath?: string): string[] {
 export function readControlledGit(args: string[]): string {
   return execFileSync('git', args, { ...options, stdio: [...options.stdio], env: controlledGitEnv() });
 }
+
+export function isUnchangedProjectTree(authorize: () => string, baseHead: string): boolean {
+  try {
+    const root = authorize();
+    return readLocalGit(root, ['rev-parse', 'HEAD']).trim() === baseHead
+      && readControlledGit([...controlledGitArgs(root), '--no-optional-locks', 'status',
+        '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']) === ''
+      && authorize() === root;
+  } catch {
+    return false;
+  }
+}

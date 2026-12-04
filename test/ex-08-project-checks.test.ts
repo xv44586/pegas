@@ -8,7 +8,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
-import type { ExecutorHandle, ExecutorEvent } from '../server/src/executor/adapter.js';
+import type { ExecutionRequest, ExecutorHandle, ExecutorEvent } from '../server/src/executor/adapter.js';
 import { snapshotProjectSource } from '../server/src/executor/check-source-snapshot.js';
 import * as docker from '../server/src/executor/project-check-docker.js';
 import { enableProjectCheck, projectCheckRecovery, recoverInterruptedProjectChecks } from '../server/src/executor/project-checks.js';
@@ -86,10 +86,12 @@ describe('EX-08 isolated project checks', () => {
   });
 
   it.each([
-    { label: 'read-only', setting: 'read_only', inherited: false, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
-    { label: 'inherited read-only', setting: 'ask', inherited: true, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
-    { label: 'writable', setting: 'ask', inherited: false, effective: 'ask', status: 'failed', checks: 1, deliveries: 0 },
-  ] as const)('honors $label delivery policy when a project has a check profile', async ({ setting, inherited, effective, status, checks, deliveries }) => {
+    { label: 'read-only', setting: 'read_only', inherited: false, changed: null, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
+    { label: 'inherited read-only', setting: 'ask', inherited: true, changed: null, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
+    { label: 'read-only with untracked changes', setting: 'read_only', inherited: false, changed: 'untracked', effective: 'read_only', status: 'failed', checks: 0, deliveries: 0 },
+    { label: 'read-only with committed changes', setting: 'read_only', inherited: false, changed: 'committed', effective: 'read_only', status: 'failed', checks: 0, deliveries: 0 },
+    { label: 'writable', setting: 'ask', inherited: false, changed: null, effective: 'ask', status: 'failed', checks: 1, deliveries: 0 },
+  ] as const)('honors $label delivery policy when a project has a check profile', async ({ setting, inherited, changed, effective, status, checks, deliveries }) => {
     await usingTemporaryDirectory(async (area) => {
       const config = loadConfig({ PEGAS_HOME: join(area, 'data'), PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1' });
       const source = join(area, 'source');
@@ -125,16 +127,32 @@ describe('EX-08 isolated project checks', () => {
           ops.setKv(`run.workspace_policy.${runOptions.parentRunId}`, 'read_only');
         }
         const executors = new ExecutorRegistry();
-        const startRun = vi.fn(async () => ({
-          ...fixtureWorker,
-          async *events(): AsyncGenerator<ExecutorEvent> { yield { type: 'completed', summary: 'Inspection complete.' }; },
-        }));
+        const startRun = vi.fn(async ({ workingDirectory }: ExecutionRequest) => {
+          // Simulate another process changing the owned tree after the baseline is recorded.
+          if (changed) {
+            await writeFile(join(workingDirectory, 'unverified.txt'), 'An unverified project change.\n');
+            if (changed === 'committed') {
+              execFileSync('git', ['-C', workingDirectory, 'add', 'unverified.txt']);
+              execFileSync('git', ['-C', workingDirectory, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Unverified']);
+            }
+          }
+          return {
+            ...fixtureWorker,
+            async *events(): AsyncGenerator<ExecutorEvent> { yield { type: 'completed', summary: 'Inspection complete.' }; },
+          };
+        });
         executors.register({ id: 'pi', startRun, async healthCheck() { return { ok: true }; } });
         const manager = new RunManager(config, projects, tasks, ops, executors, new SseHub(),
           undefined, undefined, new WorktreeManager(config.worktreesDir), undefined, settings);
         await manager.startRun(task, 'run-fixture', undefined, undefined, 'human', runOptions);
         await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe(status));
         expect(startRun).toHaveBeenCalledWith(expect.objectContaining({ approvalPolicy: effective }));
+        if (changed) {
+          expect(tasks.getRun('run-fixture')?.errorMessage).toContain('无法确认项目改动已检查');
+          expect(tasks.listArtifactsByTask(task.id)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'diff', runId: 'run-fixture' }),
+          ]));
+        }
         expect(tx.db.prepare("SELECT count(*) AS count FROM run_audit_entries WHERE entry_type = 'project_check'").get()?.count).toBe(checks);
         expect(tx.db.prepare("SELECT count(*) AS count FROM timeline_events WHERE kind = 'delivery_card'").get()?.count).toBe(deliveries);
       } finally {
