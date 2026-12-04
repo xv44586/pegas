@@ -326,6 +326,8 @@ Worker 端口成对申请，失败撤销已占用端口。Git 工作区隔离初
 
 风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
 
+书桌挂起审批的事项、Run、摘要锁、等待快照及通知在同一事务提交，旧巡检退出时保留人工已提交的决定。审批放行时校验持久化摘要和当前挂起轮次。启动时让无法核验的旧审批过期并隐藏陈旧通知，原事项回到可重试状态，书桌按当前规则重新检查。
+
 参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，在 `config.json` 与项目级配置中通过 PermissionPolicyConfigSchema（packages/contracts/src/security.ts）支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
 
 * **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
@@ -408,7 +410,7 @@ pegas-v2/
 
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
-在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入零外部依赖的纯 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
+在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
 
 * **新文件零容忍、旧文件只降不升**：未登记在基线中的新文件默认上限为 `0`；历史存量文件通过 `--freeze <rule>` 冻结基线，清理后通过 `--tighten [rule]` 只降不升收紧并自动移除归零条目。
-* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；详单见 `docs/tasks/eng-06-ratchets-governance.md`。
+* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；桌面主进程与 preload 纳入 `no-explicit-any` 和 `no-ts-suppress`，复用仓库的 TypeScript 解析器区分类型关键字与同名值。详单见 `docs/tasks/eng-06-ratchets-governance.md`。

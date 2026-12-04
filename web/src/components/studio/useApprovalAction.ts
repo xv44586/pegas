@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react';
 import { ApiError, pegasApi } from '../../api/client.js';
 
+export const UNVERIFIED_APPROVAL_NOTICE = '审批摘要无法验证。请拒绝这项旧审批，再重新发起事项。';
+
 export function formatApprovalError(err: unknown): { message: string; isConflictOrHandled: boolean } {
   if (err instanceof ApiError) {
     const code = err.code ?? '';
+    if (code === 'approval_lock_missing') return { message: UNVERIFIED_APPROVAL_NOTICE, isConflictOrHandled: true };
     if (code === 'approval_run_changed') {
       return { message: '事项已离开此审批轮次，正在同步最新状态…', isConflictOrHandled: true };
     }

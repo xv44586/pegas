@@ -194,6 +194,7 @@ export const ApprovalRequestSchema = z.object({
   summary: z.string(),
   payloadPreview: z.string(),
   payloadDigest: z.string().optional(),
+  approvalLockMissing: z.literal(true).optional(),
   status: ApprovalStatusSchema,
   resolutionNote: z.string().nullable().default(null),
   consumedByRunId: z.string().nullable().default(null),
