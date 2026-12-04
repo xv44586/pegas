@@ -84,20 +84,24 @@ async function main(): Promise<void> {
   }
 
   for (const orphan of tasks.listOrphanActiveTasks()) {
-    const now = new Date().toISOString();
+    const message = 'Interrupted by server restart before run persisted; ready to retry.';
+    if (!orphan.activeRunId) {
+      tasks.markRunFailed(`run-${randomUUID()}`, message, { ...orphan, taskId: orphan.id, expectedActiveRunId: null });
+      continue;
+    }
     tx.run(() => {
       tasks.updateTaskStatus(orphan.id, 'failed');
       tasks.insertTimelineEvent({
         id: `ev-orphan-${randomUUID().slice(0, 8)}`,
         taskId: orphan.id,
-        runId: orphan.activeRunId,
+        runId: null,
         sourceChannel: 'scheduler',
         externalMessageId: null,
         kind: 'run_failed',
-        content: 'Interrupted by server restart before run persisted; ready to retry.',
+        content: message,
         steerConsumedByRunId: null,
-        metadata: { orphanRecovery: true },
-        createdAt: now,
+        metadata: { orphanRecovery: true, interruptedRunId: orphan.activeRunId },
+        createdAt: new Date().toISOString(),
       });
     });
   }
@@ -196,12 +200,13 @@ async function main(): Promise<void> {
       parentRunId?: string | null;
       triggerInstruction?: string | null;
     }>(`resume.payload.${run.id}`);
-    if (!payload || !payload.resumeNote) {
-      ops.deleteKv(`resume.payload.${run.id}`);
-      tasks.markRunFailed(run.id, 'Missing continuation parameters on restart; ready to retry.');
+    if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
+      ops.inTransaction(() => {
+        ops.deleteKv(`resume.payload.${run.id}`);
+        tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
+      });
       continue;
     }
-    ops.deleteKv(`resume.payload.${run.id}`);
     void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
       durableQueue: true,
       maxToolSteps: payload.maxToolSteps,
