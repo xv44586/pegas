@@ -87,6 +87,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>(routingV3 ? 'steer' : 'append');
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<string | null>(null);
+  const [feedbackOrigin, setFeedbackOrigin] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingRequest = useRef<{ payload: string; id: string; expectedRunId: string | null } | null>(null);
 
@@ -155,6 +156,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     if (!text || sending) return;
     setSending(true);
     setSendFeedback(null);
+    setFeedbackOrigin(null);
     try {
       if (routingV3) {
         const payload = JSON.stringify([task.id, text, steerMode]);
@@ -165,8 +167,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           taskId: task.id, clientMessageId: pendingRequest.current.id, deliveryIntent: steerMode, expectedRunId: pendingRequest.current.expectedRunId,
         });
         const feedback = res.deliveryState === 'dispatching' ? '正在投递插话。'
-          : res.queued ? '已排队。' : res.steerAccepted ? '插话已送达当前轮。' : null;
+          : res.queued ? '已排队。' : res.steerApplied ? '本轮已应用插话。' : res.steerAccepted ? '本轮已接收插话。' : null;
         setSendFeedback(res.reply ?? feedback);
+        setFeedbackOrigin(res.originEventId ?? null);
         if (res.task && res.task.id !== task.id) onOpenOtherTask(res.task.id, res.task);
         else if (archived) onUnarchive(task.id);
         pendingRequest.current = null;
@@ -321,7 +324,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               ))}
             </div>
           )}
-          {sendFeedback && <div className="t-xs px-1" style={{ color: 'var(--brand)' }}>{sendFeedback}</div>}
+          {sendFeedback && !activeDetail?.events.some((event) => event.id === feedbackOrigin && event.metadata.followUpMode) && (
+            <div className="t-xs px-1" style={{ color: 'var(--brand)' }}>{sendFeedback}</div>
+          )}
           <div className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <textarea
               ref={textareaRef}

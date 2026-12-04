@@ -1,6 +1,7 @@
 import React, { useId, useRef, useState } from 'react';
 import type { RoutingClarificationChoice, Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
+import type { RoutedMessageReceipt } from '../../api/message-types.js';
 
 export interface RoutingClarificationState {
   originEventId: string;
@@ -19,7 +20,7 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
   const latestRequest = useRef<{ selection: string; id: string } | null>(null);
   const [choice, setChoice] = useState<{ value: string; runId?: string | null }>({ value: '' });
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ task: Task | null; reply?: string | null; queued?: boolean; steerAccepted?: boolean } | null>(null);
+  const [result, setResult] = useState<RoutedMessageReceipt | null>(null);
   const [error, setError] = useState('');
   const resolvedTask = result?.task ?? tasks.find((task) => task.id === state.taskId);
   const resolved = state.status === 'consumed' || Boolean(result);
@@ -49,7 +50,7 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
       <p id={labelId} className="t-body">{event.content}</p>
       {resolved ? (
         <div className="flex flex-wrap items-center gap-2 t-sm">
-          <span role="status">{result?.reply || state.disposition || (result?.queued ? '已排队' : result?.steerAccepted ? '插话已送达' : '已处理')}</span>
+          <span role="status">{state.disposition || result?.reply || (result?.queued ? '已排队' : result?.steerApplied ? '插话已应用' : result?.steerAccepted ? '插话已送达' : '已处理')}</span>
           {resolvedTask && <button type="button" className="btn-sec px-3 py-1.5" onClick={() => onOpenTask(resolvedTask)}>打开「{resolvedTask.title}」</button>}
         </div>
       ) : event.sourceChannel === 'telegram' ? (

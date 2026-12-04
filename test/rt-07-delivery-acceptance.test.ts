@@ -93,7 +93,7 @@ describe('RT-07 candidate delivery acceptance', () => {
     });
   });
 
-  it('keeps a direct steer discoverable before awaiting the Worker', async () => {
+  it('keeps a direct steer discoverable and blocks acceptance after an unproven acknowledgment', async () => {
     const received = Promise.withResolvers<void>();
     const acknowledge = Promise.withResolvers<boolean>();
     await withServer(async ({ tasks, post, deliver }) => {
@@ -103,6 +103,7 @@ describe('RT-07 candidate delivery acceptance', () => {
       expect(tasks.claimQueuedRun(taskId, runId)).toBe(true);
       const path = `/v1/tasks/${taskId}`;
       const steering = post(path + '/steer', { mode: 'steer', instruction: 'Include an extra check', expectedRunId: runId });
+      let eventId: string;
       try {
         await received.promise;
         deliver(runId, true);
@@ -112,9 +113,13 @@ describe('RT-07 candidate delivery acceptance', () => {
         expect(tasks.getTask(taskId)?.mergedAt).toBeNull();
       } finally {
         acknowledge.resolve(true);
-        expect((await steering).status).toBe(200);
+        const receipt = await steering;
+        expect(receipt.status).toBe(200);
+        ({ eventId } = await receipt.json());
       }
       expect(tasks.listPendingFollowUps(taskId, true)).toEqual([]);
+      expect((await post(path + '/merge', { expectedRunId: runId })).status).toBe(409);
+      expect((await post(`${path}/followups/${eventId}`, { action: 'cancel' })).status).toBe(200);
       expect((await post(path + '/merge', { expectedRunId: runId })).status).toBe(200);
     }, async () => {
       received.resolve();

@@ -18,6 +18,7 @@ import { RoleProfileLoader } from './domain/profile-loader.js';
 import { SearchAndUsageService } from './domain/search-and-usage.js';
 import { SettingsService } from './domain/settings-service.js';
 import { TaskWatchdog } from './domain/task-watchdog.js';
+import { observeSteering } from './domain/steering-evidence.js';
 import { BuiltinAgentAdapter } from './executor/adapters/builtin-agent-adapter.js';
 import { createClaudeCodeAdapter } from './executor/adapters/claude-code-adapter.js';
 import { createCodexAdapter } from './executor/adapters/codex-adapter.js';
@@ -34,7 +35,7 @@ import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
-import { isQueuedRoutedRun, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
+import { isQueuedRoutedRun, recoverCompletedFollowUps, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -122,6 +123,7 @@ async function startService(
   mcpHub.buildCapabilityInstructions();
 
   bridge.setRepositories(memories, tasks);
+  bridge.setHandlers({ onSteeringEvidence: (body, scope) => observeSteering({ tasks, ops, sse }, scope, body) });
   if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
@@ -230,6 +232,7 @@ async function startService(
     for (const run of outstandingRuns.filter(isQueuedRoutedRun)) {
       void recoverRoutedRun(config, tasks, runManager, run, ops).catch((err: unknown) => console.error(`[pegas-router] recovery failed for ${run.id}:`, err));
     }
+    if (config.piRpcBinary) recoverCompletedFollowUps(tx, runManager);
     for (const run of queuedResumedRuns) {
       if (!run.taskId) continue;
       const task = tasks.getTask(run.taskId);

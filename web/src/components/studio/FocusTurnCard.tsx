@@ -6,6 +6,11 @@ import { LiveActivityStream } from './RunActivityStream.js';
 import type { ThreadTurn } from './turn-aggregator.js';
 import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 
+const followUpLabels: Record<string, string> = {
+  cancelled: '已取消', queued: '跟进已排队', dispatching: '正在投递插话', accepted: '已接收插话',
+  requesting: '已接收插话', applied: '本轮已应用插话', unknown: '插话送达待确认', consumed_by_next_run: '已接续追加',
+};
+
 export interface FocusTurnCardProps {
   turn: ThreadTurn;
   liveDelta?: string;
@@ -146,6 +151,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
                 </div>
                 <div className="flex items-center gap-1.5 px-1 t-xs" style={{ color: 'var(--ink-3)' }}>
                   <span
+                    role="status"
                     className="px-1.5 py-0.5 rounded-full font-medium"
                     style={
                       fu.status === 'cancelled'
@@ -155,13 +161,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
                           : { background: 'var(--brand-soft)', color: 'var(--brand)' }
                     }
                   >
-                    {fu.status === 'cancelled'
-                      ? '已取消'
-                      : fu.status === 'queued'
-                        ? '排队中（本轮完接续）'
-                        : fu.mode === 'append'
-                          ? '已接续追加'
-                          : '实时插话'}
+                    {followUpLabels[fu.status] ?? (fu.mode === 'append' ? '已接续追加' : '实时插话')}
                   </span>
                   {fu.sourceChannel === 'telegram' && <span>Telegram</span>}
                   {fu.createdAt && <span className="t-num">{formatTime(fu.createdAt)}</span>}

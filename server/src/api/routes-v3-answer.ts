@@ -73,7 +73,7 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     const settle = ({ body }: Receipt) => {
       deps.tasks.updateTimelineEventMetadata(id, { routingClarification: {
         ...pending.state, status: 'consumed', answerEventId, taskId: body.task?.id,
-        disposition: body.reply ?? (body.queued ? '已排队' : body.steerAccepted ? '插话已送达' : body.deliveryState === 'dispatching' ? '正在投递' : '已处理'),
+        disposition: body.reply ?? (body.queued ? '已排队' : body.steerApplied ? '插话已应用' : body.steerAccepted ? '插话已送达' : body.deliveryState === 'dispatching' ? '正在投递' : '已处理'),
       } });
     };
     return {

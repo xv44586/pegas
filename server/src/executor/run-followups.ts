@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
+import type { PegasConfig } from '../config.js';
+import { sanitizeSteerText } from '../domain/steering-evidence.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import type { AssembledContext, ExecutorHandle } from './adapter.js';
+import { recoverRoutedRun, routedFollowUpKey, routedRunPrefix, type RoutedFollowUps } from '../scheduler/routed-message-runs.js';
+import { SteerUnavailableError, type AssembledContext, type ExecutorHandle } from './adapter.js';
 import type { RunOptions } from './run-manager-helpers.js';
 
 export async function forwardLiveInstruction(
@@ -13,11 +16,17 @@ export async function forwardLiveInstruction(
   bridge: LocalBridgeServer | undefined,
   taskId: string,
   instruction: string,
+  eventId?: string,
 ): Promise<boolean> {
-  const outboundInstruction = new SessionPrivacyRedactor().redact(instruction);
+  const outboundInstruction = eventId ? sanitizeSteerText(instruction) : new SessionPrivacyRedactor().redact(instruction);
   bridge?.enqueueSteer(taskId, outboundInstruction);
   if (!handle) return false;
-  await handle.steer(outboundInstruction);
+  try {
+    await handle.steer(outboundInstruction, eventId);
+  } catch (error) {
+    if (error instanceof SteerUnavailableError) return false;
+    throw error;
+  }
   return true;
 }
 
@@ -37,6 +46,7 @@ export interface FollowUpRunDeps {
   tasks: TaskRepository;
   ops: OpsRepository;
   sse: SseHub;
+  config: PegasConfig;
   cancelTask: (
     taskId: string,
     terminalStatus?: 'cancelled' | 'superseded',
@@ -96,10 +106,32 @@ export async function supersedeAndRerunTask(
 }
 
 export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, finishedRunId: string): void {
-  const pending = deps.tasks.listPendingFollowUps(taskId, true);
-  if (pending.length === 0) return;
+  const queued = deps.ops.inTransaction(() => queueFollowUpRun(deps, taskId, finishedRunId));
+  if (!queued) return;
+  const { task, eventIds, runId, instruction, attachments } = queued;
+  deps.sse.broadcast({ type: 'task_updated', taskId, status: task.status });
+  for (const eventId of eventIds) deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+  if (deps.requireUnaccepted) {
+    const run = deps.tasks.getRun(runId)!;
+    void recoverRoutedRun(deps.config, deps.tasks, { startRun: deps.startRun, cancel: deps.cancelTask }, run, deps.ops);
+    return;
+  }
+  void deps.startRun(task, runId, instruction, attachments.length > 0 ? attachments : undefined, 'human', {
+    parentRunId: finishedRunId, triggerKind: 'rework_child', triggerInstruction: instruction, consumedFollowUpEventIds: eventIds,
+  });
+}
+
+function queueFollowUpRun(deps: FollowUpRunDeps, taskId: string, finishedRunId: string) {
   const latest = deps.tasks.getTask(taskId);
-  if (!latest || latest.status !== 'completed' || (deps.requireUnaccepted && latest.mergedAt)) return;
+  if (!latest || latest.status !== 'completed' || latest.activeRunId !== finishedRunId || (deps.requireUnaccepted && latest.mergedAt)) return;
+  const finishedTurnId = deps.tasks.getRun(finishedRunId)?.turnId ?? finishedRunId;
+  const pending = deps.tasks.listPendingFollowUps(taskId, true).filter((event) => {
+    if (!deps.requireUnaccepted) return true;
+    const parentId = event.metadata.queuedForAfterRunId;
+    if (event.metadata.followUpMode !== 'append' || typeof parentId !== 'string') return false;
+    return (deps.tasks.getRun(parentId)?.turnId ?? parentId) === finishedTurnId;
+  });
+  if (pending.length === 0) return;
   const combined = pending
     .map((ev) => {
       const meta = ev.metadata as { followUpInstruction?: string };
@@ -124,31 +156,22 @@ export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, fini
 
   if (!combined && collectedAttachments.length === 0) return;
   const effectiveInstr = combined || `已追加 ${collectedAttachments.length} 个附件，请继续处理。`;
-  const nextRunId = `run-${randomUUID().slice(0, 8)}`;
-  deps.tasks.incrementReopened(taskId, nextRunId);
-  const reopened = deps.tasks.getTask(taskId);
-  if (!reopened) return;
+  const runId = deps.requireUnaccepted ? `${routedRunPrefix}${randomUUID()}` : `run-${randomUUID().slice(0, 8)}`;
   const eventIds = pending.map((ev) => ev.id);
+  const { nextTask } = deps.tasks.claimTaskReopen(taskId, runId, {
+    expectedActiveRunId: finishedRunId, requireUnaccepted: deps.requireUnaccepted, targetStatus: deps.requireUnaccepted ? 'queued' : 'running',
+  });
+  if (deps.requireUnaccepted) {
+    deps.tasks.writeAheadQueuedRun(nextTask, runId, { parentRunId: finishedRunId, triggerKind: 'rework_child', triggerInstruction: effectiveInstr });
+    deps.tasks.markFollowUpsConsumed(eventIds, runId);
+    deps.ops.setKv(routedFollowUpKey(runId), { originalRunId: runId, eventIds } satisfies RoutedFollowUps);
+  }
   deps.ops.appendAudit({
     taskId,
     runId: finishedRunId,
     entryType: 'followup_auto_reopen',
-    summary: `Auto-started next run ${nextRunId} from ${pending.length} queued follow-up(s)`,
-    detail: { nextRunId, eventIds, attachmentCount: collectedAttachments.length },
+    summary: `Queued next run ${runId} from ${pending.length} follow-up(s)`,
+    detail: { nextRunId: runId, eventIds, attachmentCount: collectedAttachments.length },
   });
-  deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-  deps.sse.broadcast({ type: 'timeline_updated', eventId: `followup-reopen:${nextRunId}`, taskId });
-  void deps.startRun(
-    reopened,
-    nextRunId,
-    effectiveInstr,
-    collectedAttachments.length > 0 ? collectedAttachments : undefined,
-    'human',
-    {
-      parentRunId: finishedRunId,
-      triggerKind: 'rework_child',
-      triggerInstruction: effectiveInstr,
-      consumedFollowUpEventIds: eventIds,
-    },
-  );
+  return { task: nextTask, eventIds, runId, instruction: effectiveInstr, attachments: collectedAttachments };
 }

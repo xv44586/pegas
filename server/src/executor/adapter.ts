@@ -46,6 +46,7 @@ export interface ExecutionRequest {
   allowedConnectionIds: string[];
   managedToolsPath: string;
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
+  steeringEvidence?: boolean;
   budgetLimits: { maxUsd: number; maxToolSteps: number };
 }
 
@@ -76,6 +77,7 @@ export type ExecutorEvent =
     }
   | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean; decisionContext?: DecisionContext }
   | { type: 'artifact_produced'; kind: ArtifactKind; title: string; filePath: string; mimeType: string }
+  | { type: 'steer_deferred'; eventIds: string[] }
   | { type: 'completed'; summary: string }
   | { type: 'failed'; error: string };
 
@@ -83,10 +85,12 @@ export interface ExecutorHandle {
   readonly pgid: number;
   readonly requiresStopConfirmation?: true;
   events(): AsyncIterable<ExecutorEvent>;
-  steer(instruction: string): Promise<void>;
+  steer(instruction: string, eventId?: string): Promise<void>;
   resolveApproval(approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<void>;
   cancel(): Promise<void>;
 }
+
+export class SteerUnavailableError extends Error {}
 
 export interface ExecutorAdapter {
   readonly id: ExecutorId;

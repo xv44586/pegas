@@ -5,12 +5,14 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
-import type { ExecutionRequest, ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../adapter.js';
+import { steerFrame } from '../../domain/steering-evidence.js';
+import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, type ExecutorEvent, type ExecutorHandle } from '../adapter.js';
 import { resolveStandardProviderSpec } from '../llm-binding.js';
 import { buildCliTaskPrompt, buildEnrichedPath } from './cli-subprocess-adapter.js';
 import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
+import { buildPiSteeringExtension } from './pi-steering-extension.js';
 import { buildPiWorkspaceExtension, piWorkspaceTools } from './pi-workspace-extension.js';
 
 const execFileAsync = promisify(execFile);
@@ -71,9 +73,12 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
   const tools = request.workspaceToolReceipt ? piWorkspaceTools(request.approvalPolicy === 'read_only') : [];
   const extensionFile = join(agentDir, 'pegas-workspace.mjs');
   const readyFile = join(agentDir, 'pegas-workspace-ready.json');
+  const steeringFile = join(agentDir, 'pegas-steering.mjs');
+  const steeringReady = join(agentDir, 'pegas-steering-ready');
   try {
     await writeFile(join(agentDir, 'models.json'), JSON.stringify(buildPiModelsJson(binding)), { mode: 0o600 });
     if (tools.length > 0) await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile), { mode: 0o600, flag: 'wx' });
+    if (request.steeringEvidence) await writeFile(steeringFile, buildPiSteeringExtension(steeringReady), { mode: 0o600, flag: 'wx' });
   } catch {
     await rm(agentDir, { recursive: true, force: true });
     throw new Error('Pi RPC could not prepare its model configuration.');
@@ -83,13 +88,14 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
     '--agent-dir', agentDir, '--session-dir', sessionDir,
     '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates',
     ...(tools.length > 0 ? ['--no-builtin-tools', '-e', extensionFile] : ['--no-tools']),
+    ...(request.steeringEvidence ? ['-e', steeringFile] : []),
     ...(resumeFile ? ['--session', resumeFile] : []),
   ], {
     cwd: request.workingDirectory,
     detached: process.platform !== 'win32',
     env: {
       ...processEnv(), HOME: agentDir, USERPROFILE: agentDir, [spec.apiKeyEnv]: binding.apiKey || 'local-gateway',
-      ...(tools.length > 0 ? { PEGAS_RUN_CAP_FILE: request.capabilityFilePath } : {}),
+      ...(tools.length > 0 || request.steeringEvidence ? { PEGAS_RUN_CAP_FILE: request.capabilityFilePath } : {}),
     },
     stdio: ['pipe', 'pipe', 'ignore'],
   });
@@ -144,17 +150,25 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
     child.stdin.write(JSON.stringify({ id, type, message }) + '\n');
   };
   const masker = new PrivacyMasker();
+  const trackedSteers = new Set<string>();
   let nextSteer = 0;
   let consumed = false;
   return {
     pgid: pid,
     cancel,
-    async steer(instruction) {
-      if (!active || !child.stdin.writable) throw new Error('Pi is no longer accepting live instructions.');
+    async steer(instruction, eventId) {
+      if (!active || !child.stdin.writable || (eventId && !request.steeringEvidence)) {
+        throw new SteerUnavailableError('Pi is no longer accepting live instructions.');
+      }
+      const message = eventId ? `[[pegas-steer-v1:${request.runId}:${eventId}]]\n${instruction}` : masker.mask(instruction);
+      if (eventId) {
+        if (!steerFrame.test(message)) throw new Error('Pi steering requires a valid event identity.');
+        trackedSteers.add(eventId);
+      }
       const id = `steer-${++nextSteer}`;
       await new Promise<void>((resolve, reject) => {
         pendingSteers.set(id, { resolve, reject });
-        send(id, 'steer', masker.mask(instruction));
+        send(id, 'steer', message);
       });
     },
     async resolveApproval() {
@@ -169,6 +183,15 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
       let settled = false;
       let summary = '';
       let settledNormally = false;
+      let deferredSteers: string[] = [];
+      let checkingQueue = false;
+      let queueDeadline: ReturnType<typeof setTimeout> | undefined;
+      const checkRemainingSteers = () => {
+        if (settled && !checkingQueue && !child.stdin.writableEnded && pendingSteers.size === 0) {
+          checkingQueue = true;
+          send('remaining-steers', 'clear_queue');
+        }
+      };
       let activeTool: z.infer<typeof toolEventSchema> | null = null;
       const reportedCalls = new Set<string>();
       try {
@@ -187,6 +210,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
                 const ready = await readFile(readyFile, 'utf8');
                 if (ready !== JSON.stringify([...tools].sort())) throw new Error('Pi did not load its workspace tools.');
               }
+              if (request.steeringEvidence && await readFile(steeringReady, 'utf8') !== '1') throw new Error('Pi did not load steering evidence.');
               await recordPiSessionBinding(sessionDir, state.sessionId, state.sessionFile, binding);
               sessionId = state.sessionId;
               yield { type: 'session_bound', sessionRef: sessionId };
@@ -203,12 +227,27 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
                 throw new Error('Pi rejected the run prompt.');
               }
               accepted = active = true;
+            } else if (reply.id === 'remaining-steers' && checkingQueue) {
+              checkingQueue = false;
+              clearTimeout(queueDeadline);
+              clearTimeout(queueDeadline);
+              const queue = z.array(z.string()).safeParse(reply.data?.steering);
+              if (reply.success && reply.command === 'clear_queue' && queue.success) {
+                deferredSteers = queue.data.flatMap((message) => {
+                  const tag = steerFrame.exec(message);
+                  const eventId = tag?.[2];
+                  return eventId && tag?.[1] === request.runId && trackedSteers.has(eventId) ? [eventId] : [];
+                });
+              }
+              child.stdin.end();
             } else {
               const pending = pendingSteers.get(reply.id);
               if (pending) {
                 pendingSteers.delete(reply.id);
                 if (reply.success && reply.command === 'steer' && reply.data?.disposition === 'queued') pending.resolve();
+                else if (!reply.success && reply.command === 'steer') pending.reject(new SteerUnavailableError('Pi rejected the instruction.'));
                 else pending.reject(new Error('Pi did not accept the live instruction.'));
+                if (queueDeadline) checkRemainingSteers();
               }
             }
           } else if (event.type === 'message_end' && accepted && !settled && event.message?.role === 'assistant') {
@@ -227,7 +266,13 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
           } else if (event.type === 'agent_settled' && accepted && !settled) {
             active = false;
             settled = event.aborted === false;
-            child.stdin.end();
+            if (settled && trackedSteers.size > 0) {
+              queueDeadline = setTimeout(() => {
+                checkingQueue = false;
+                child.stdin.end();
+              }, 1500);
+              checkRemainingSteers();
+            } else child.stdin.end();
           } else if (event.type === 'tool_execution_start') {
             const started = toolEventSchema.parse(event);
             if (!accepted || settled || activeTool || !tools.some((name) => name === started.toolName)) {
@@ -261,6 +306,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
           yield { type: 'failed', error: 'Pi RPC ended without a complete model reply.' };
           return;
         }
+        if (deferredSteers.length > 0) yield { type: 'steer_deferred', eventIds: deferredSteers };
         yield { type: 'completed', summary };
       } catch {
         if (!cancelling) {
@@ -268,6 +314,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
           yield { type: 'failed', error: 'Pi RPC returned an invalid or incomplete response.' };
         }
       } finally {
+        clearTimeout(queueDeadline);
         await cancel();
       }
     },

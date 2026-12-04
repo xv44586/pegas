@@ -9,7 +9,7 @@ import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
-import { dispatchRoutedSteer } from './routes-message-followups.js';
+import { dispatchRoutedSteer, handleRoutedFollowUpRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import type { ServerDeps } from './server.js';
 
@@ -140,6 +140,9 @@ export async function handleExtendedRoutes(
     const body = (await readJson(req)) as { action?: 'cancel' | 'supersede_now' | 'switch_to_append' };
     const ev = deps.tasks.getTimelineEventById(eventId);
     if (!ev || ev.taskId !== taskId) throw new HttpError(404, 'not_found', 'Follow-up event not found.');
+    if (ev.kind !== 'user_message' || ev.steerConsumedByRunId || !['queued', 'steered'].includes(String(ev.metadata.followUpStatus))) {
+      throw new HttpError(409, 'followup_already_handled', '该指令已处理，请查看当前事项。');
+    }
     const current = deps.tasks.getTask(taskId);
     if (deps.config.piRpcBinary) assertTaskUnaccepted(current);
     const canDismiss = body.action === 'cancel' && current && TERMINAL_TASK_STATUSES.has(current.status);
@@ -274,14 +277,7 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'reopen') {
-      const body = (await readJson(req)) as {
-        instruction?: string;
-        executorId?: string;
-        expectedFailedRunId?: string;
-        expectedRunId?: string | null;
-        mode?: 'retry_sibling' | 'rework_child';
-        baseRunId?: string;
-      };
+      const body = (await readJson(req)) as TaskReopenInput;
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const isFailedRetry = body.expectedFailedRunId !== undefined;
       if (isFailedRetry && !body.expectedFailedRunId) {
@@ -290,6 +286,7 @@ export async function handleExtendedRoutes(
       const expectedRunId = isFailedRetry
         ? body.expectedFailedRunId
         : (body.expectedRunId !== undefined ? body.expectedRunId : task.activeRunId);
+      if (handleRoutedFollowUpRetry(deps, res, taskId, body)) return true;
       const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, newRunId, {
         executorId: body.executorId,
         expectedActiveRunId: expectedRunId,

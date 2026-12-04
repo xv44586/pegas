@@ -191,9 +191,10 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
 }
 
 function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
-  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string };
+  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string };
   const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
-  const status = typeof meta.followUpStatus === 'string'
+  const status = meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
+    : typeof meta.followUpStatus === 'string'
     ? meta.followUpStatus
     : ev.steerConsumedByRunId ? 'consumed' : mode === 'append' ? 'queued' : 'steered';
   return { id: ev.id, content: ev.content, mode, status, sourceChannel: ev.sourceChannel, createdAt: ev.createdAt };
@@ -279,7 +280,7 @@ export function buildTaskTurns(
     const byWindow = [...userMsgs].reverse().find((m) => {
       if (usedAsPrimaryIds.has(m.id)) return false;
       const meta = (m.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string };
-      if (meta.followUpMode === 'steer' || meta.followUpStatus === 'cancelled') return false;
+      if (isFollowUpEvent(m) || meta.followUpStatus === 'cancelled') return false;
       if (m.runId && runToTurnIdx.has(m.runId) && runToTurnIdx.get(m.runId)! < idx) return false;
       return m.createdAt <= firstRun.createdAt && (!prevGroupStart || m.createdAt > prevGroupStart);
     });
@@ -295,8 +296,8 @@ export function buildTaskTurns(
     const meta = (m.metadata ?? {}) as { queuedForAfterRunId?: string };
     const turnIdxByTurnId = m.turnId ? runGroups.findIndex((g) => g.some((r) => r.turnId === m.turnId)) : -1;
     const targetIdx =
-      (turnIdxByTurnId >= 0 ? turnIdxByTurnId : undefined)
-      ?? (m.steerConsumedByRunId && runToTurnIdx.has(m.steerConsumedByRunId) ? runToTurnIdx.get(m.steerConsumedByRunId)! : undefined)
+      (m.steerConsumedByRunId ? runToTurnIdx.get(m.steerConsumedByRunId) : undefined)
+      ?? (turnIdxByTurnId >= 0 ? turnIdxByTurnId : undefined)
       ?? (m.runId && runToTurnIdx.has(m.runId) ? runToTurnIdx.get(m.runId)! : undefined)
       ?? (meta.queuedForAfterRunId && runToTurnIdx.has(meta.queuedForAfterRunId) ? runToTurnIdx.get(meta.queuedForAfterRunId)! : undefined)
       ?? findTurnIdxByTimestamp(runGroups, m.createdAt);

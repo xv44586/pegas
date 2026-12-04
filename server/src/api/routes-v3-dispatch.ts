@@ -6,7 +6,7 @@ import { resolveContinueTransition, taskReadbackScope } from '../domain/task-tra
 import { recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
 import { dispatchRoutedSteer } from './routes-message-followups.js';
 import { assertCurrentTarget, readTaskResult } from './routes-v3-message.js';
-import { commitRoutingReceipt, refreshRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingSource } from './routes-v3-clarification.js';
+import { commitRoutingReceipt, projectRoutingReceipt, refreshRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
 
@@ -178,11 +178,14 @@ export async function dispatchV3Message(
       receipt.body.deliveryState = changed ? 'not_delivered' : 'unknown';
       receipt.body.reply = changed ? error.message : '未能确认插话是否送达。请查看当前轮进展。';
     }
-    deps.tx.run(() => {
-      refreshRoutingReceipt(deps, message.request, receipt);
-      settle?.(receipt);
+    const finalReceipt = deps.tx.run(() => {
+      const projected = projectRoutingReceipt(deps, receipt);
+      refreshRoutingReceipt(deps, message.request, projected);
+      settle?.(projected);
+      return projected;
     });
     for (const eventId of [originEventId, ...extraEvents]) deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId: task.id });
+    return finalReceipt;
   } else if (receipt.body.queued && receipt.body.followUpMode !== 'append' && task.activeRunId) {
     const run = deps.tasks.getRun(task.activeRunId);
     if (run && deps.runManager) void recoverRoutedRun(deps.config, deps.tasks, deps.runManager, run, deps.ops);

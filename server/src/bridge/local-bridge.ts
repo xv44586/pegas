@@ -20,6 +20,7 @@ interface RunCapability {
 }
 
 export interface LocalBridgeHandlers {
+  onSteeringEvidence?: (body: unknown, scope: { taskId: string; runId: string }) => unknown;
   onHandback?: (input: BridgeHandbackInput, runId: string) => Promise<unknown>;
   onScheduleFollowUp?: (input: { taskId: string | null; delaySeconds: number; prompt: string; priority: 'urgent' | 'normal' | 'digest' | 'silent' }, runId: string) => unknown;
 }
@@ -216,6 +217,14 @@ export class LocalBridgeServer {
         };
         if (cap.requireLiveRun) requireCurrentRun();
 
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/steering-evidence') {
+          if (!cap.requireLiveRun || !cap.taskId || !this.#handlers.onSteeringEvidence) {
+            throw new HttpError(403, 'steering_evidence_unavailable', 'This Run cannot report steering evidence.');
+          }
+          const result = this.#handlers.onSteeringEvidence(body, { taskId: cap.taskId, runId: cap.runId });
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          return;
+        }
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/workspace') {
           if (!cap.workspaceTools) throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace tools.');
           const result = cap.workspaceTools.run(body);

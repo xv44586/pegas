@@ -18,6 +18,7 @@ export interface Reply {
   followUpMode?: 'steer' | 'append' | 'supersede';
   queued?: boolean;
   steerAccepted?: boolean;
+  steerApplied?: boolean;
   deliveryState?: 'dispatching' | 'unknown' | 'not_delivered';
   routerTrace: RouterTrace;
 }
@@ -56,15 +57,20 @@ export function readRoutingReceipt(deps: ClarificationDeps, request?: RequestKey
   const previous = deps.ops?.getKv<{ fingerprint: string; receipt: Receipt }>(request.key);
   if (!previous) return;
   if (previous.fingerprint !== request.fingerprint) throw new HttpError(409, 'message_id_conflict', '同一消息标识已用于另一条消息。');
-  const { receipt } = previous;
-  if (receipt.body.deliveryState !== 'dispatching') return receipt;
+  return projectRoutingReceipt(deps, previous.receipt);
+}
+
+export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, receipt: Receipt): Receipt {
+  if (receipt.body.followUpMode !== 'steer' && receipt.body.deliveryState !== 'dispatching') return receipt;
   const origin = deps.tasks.getTimelineEventById(receipt.body.originEventId);
   const body = { ...receipt.body };
   const status = origin?.metadata.v3SteerStatus;
-  if (status === 'accepted') {
+  if (status === 'accepted' || status === 'requesting' || status === 'applied') {
     delete body.deliveryState;
+    body.reply = null;
     body.queued = false;
     body.steerAccepted = true;
+    if (status === 'applied') body.steerApplied = true;
   } else if (status === 'unknown') {
     body.deliveryState = 'unknown';
     body.reply = '未能确认插话是否送达。请查看当前轮进展。';

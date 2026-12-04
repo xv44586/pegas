@@ -1,21 +1,58 @@
+import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import type { AssembledContext } from '../executor/adapter.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { HttpError } from '../domain/errors.js';
+import { sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
+import { queueRoutedFollowUpRetry, recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
 import type { ServerDeps } from './server.js';
 
+export interface TaskReopenInput {
+  instruction?: string;
+  executorId?: string;
+  expectedFailedRunId?: string;
+  expectedRunId?: string | null;
+  mode?: 'retry_sibling' | 'rework_child';
+  baseRunId?: string;
+}
+
+export function handleRoutedFollowUpRetry(deps: ServerDeps, res: ServerResponse, taskId: string, body: TaskReopenInput): boolean {
+  const { config, tasks, ops, runManager, sse } = deps;
+  if (!config.piRpcBinary || !ops || !body.expectedFailedRunId || body.instruction?.trim() || body.mode === 'rework_child'
+    || (body.baseRunId && body.baseRunId !== body.expectedFailedRunId)) return false;
+  if (!runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
+  const retry = queueRoutedFollowUpRetry({ config, tasks, ops }, taskId, body.expectedFailedRunId, `${routedRunPrefix}${randomUUID()}`, body.executorId);
+  if (!retry) return false;
+  const { task, run } = retry;
+  sse.broadcast({ type: 'task_updated', taskId, status: 'queued' });
+  void recoverRoutedRun(config, tasks, runManager, run, ops);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, task, runId: run.id, parentRunId: run.parentRunId, triggerKind: run.triggerKind }));
+  return true;
+}
+
 export async function dispatchRoutedSteer(deps: ServerDeps, task: Task, instruction: string, eventId: string): Promise<boolean> {
+  deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerDigest: steerDigest(sanitizeSteerText(instruction)) });
   let accepted: boolean;
   try {
-    accepted = (await deps.runManager?.steer(task.id, instruction, task.activeRunId)) ?? false;
+    accepted = (await deps.runManager?.steer(task.id, instruction, task.activeRunId, eventId)) ?? false;
   } catch {
-    deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerStatus: 'unknown' });
+    const current = deps.tasks.getTimelineEventById(eventId)?.metadata;
+    if (current?.v3SteerStatus === 'applied' || current?.v3SteerStatus === 'requesting') return true;
+    if (current?.followUpMode === 'append') return false;
+    if (current?.v3SteerStatus === 'dispatching') deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerStatus: 'unknown' });
     deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId: task.id });
     throw new HttpError(409, 'steer_delivery_unknown', '未能确认插话是否送达。请查看事项当前进展再决定是否重发。');
   }
+  const current = deps.tasks.getTimelineEventById(eventId)?.metadata;
+  if (current?.v3SteerStatus === 'applied' || current?.v3SteerStatus === 'requesting') return true;
+  if (current?.followUpMode === 'append') return false;
+  if (current?.v3SteerStatus === 'unknown' && accepted) {
+    throw new HttpError(409, 'steer_delivery_unknown', '未能确认插话是否送达。请查看事项当前进展再决定是否重发。');
+  }
   const latest = deps.tasks.getTask(task.id);
-  if (!accepted && (!latest || latest.activeRunId !== task.activeRunId || !['running', 'queued'].includes(latest.status))) {
+  if (!accepted && (!latest || latest.mergedAt || latest.activeRunId !== task.activeRunId || ['failed', 'cancelled'].includes(latest.status))) {
     deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerStatus: null, followUpStatus: 'cancelled' });
     deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId: task.id });
     throw new HttpError(409, 'route_target_changed', '这件事项已切换执行轮次。请看一下当前状态再发送。');
@@ -23,6 +60,7 @@ export async function dispatchRoutedSteer(deps: ServerDeps, task: Task, instruct
   deps.tasks.updateTimelineEventMetadata(eventId, accepted
     ? { v3SteerStatus: 'accepted', followUpStatus: 'steered', steered: true }
     : { v3SteerStatus: null, followUpMode: 'append', followUpStatus: 'queued', steered: false });
+  if (!accepted && latest?.status === 'completed' && latest.activeRunId) deps.runManager?.drainQueuedFollowUps(latest.id, latest.activeRunId);
   return accepted;
 }
 

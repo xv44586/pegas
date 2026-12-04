@@ -149,7 +149,8 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
   - RPC 使用严格 `\n`（LF-only）JSONL 分帧，**严禁使用 Node `readline`**（会在 `U+2028`/`U+2029` 误断行）；手写纯 `\n` Buffer 分帧器或复用官方 `RpcClient`。
   - Prompt 与附件路径通过 RPC `prompt` 命令下发（不使用 CLI `@file`）。
   - Phase 0 实测候选 Pi 版本的工具串行设置、挂起与退出事件顺序、Session 恢复、`steer` 送达事件和 `usage` 字段。将版本与实际命令写入验收证据。
-  - 初版单个 Run 内串行执行工具，不同事项按 `3 + 1` 槽位并行。插话送达发生在当前工具结束与下一次模型调用之间。界面区分已接收、已应用和已转排队，用户需要立即打断时可显式中止重跑。
+  - 初版单个 Run 内串行执行工具，不同事项按 `3 + 1` 槽位并行。运行中的插话由 Pi 接收后排队，已派发的同批工具可以继续执行。Pegas 在确认模型请求包含该指令且收到有效模型回复后显示已应用到本轮。确认尚未提交给模型的插话可转下一轮，送达结果不明时保留待确认。用户需要立即打断时可显式中止重跑。
+  - 受信扩展在普通模型请求和 Session 摘要前去除内部标识。恢复 Session 时只保留已证实应用的历史插话。正常结束时先等已发送的插话 RPC 结算，再清查留在队列中的原事件。SQLite 提交后续 Run 时一次性认领其追加事件。审批续跑沿用同一交付轮的追加，显式改跑建立新轮，旧追加等待用户处置。
 
 Pi 默认并行执行同一批工具，单个调用的 `terminate` 无法保证整批停止。长时间等待审批时，Pegas 将挂起状态交给服务端持久化，确认执行器退出后归还槽位。可对照 [Pi 工具事件](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#tool-call-events)和 [Pi 插话协议](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md#steer)。
 

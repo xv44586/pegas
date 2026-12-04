@@ -7,6 +7,7 @@ import type { PegasConfig } from '../config.js';
 import { checkBudget } from '../domain/budget-guard.js';
 import { publishWorkerDelivery } from '../domain/conversation-delivery.js';
 import { HttpError } from '../domain/errors.js';
+import { finishSteering } from '../domain/steering-evidence.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { parseProjectDelivery, PROJECT_ARTIFACT_INSTRUCTION, projectArtifactRoots } from '../domain/project-artifacts.js';
@@ -209,6 +210,7 @@ export class RunManager {
         runId, taskId: task.id, workerProfile: effectiveTask.workerProfile,
         executionMode: effectiveTask.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding,
+        steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge),
         approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
@@ -263,15 +265,15 @@ export class RunManager {
     if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId, error);
   }
 
-  async steer(taskId: string, instruction: string, expectedRunId?: string | null): Promise<boolean> {
+  async steer(taskId: string, instruction: string, expectedRunId?: string | null, eventId?: string): Promise<boolean> {
     if (expectedRunId !== undefined && (this.tasks.getTask(taskId)?.activeRunId !== expectedRunId
       || this.#activeRunIds.get(taskId) !== expectedRunId)) return false;
-    return forwardLiveInstruction(this.#activeHandles.get(taskId), this.config.piRpcBinary ? undefined : this.bridge, taskId, instruction);
+    return forwardLiveInstruction(this.#activeHandles.get(taskId), this.config.piRpcBinary ? undefined : this.bridge, taskId, instruction, eventId);
   }
 
   #followUpDeps() {
     return {
-      tasks: this.tasks, ops: this.ops, sse: this.sse, requireUnaccepted: Boolean(this.config.piRpcBinary),
+      tasks: this.tasks, ops: this.ops, sse: this.sse, config: this.config, requireUnaccepted: Boolean(this.config.piRpcBinary),
       cancelTask: this.cancel.bind(this),
       startRun: this.startRun.bind(this),
     };
@@ -279,7 +281,7 @@ export class RunManager {
   supersedeAndRerun(taskId: string, instruction: string, followUpEventIds: string[] = [], expectedActiveRunId?: string | null, attachments?: AssembledContext['attachments']) {
     return supersedeAndRerunTask(this.#followUpDeps(), taskId, instruction, followUpEventIds, expectedActiveRunId, attachments);
   }
-  #drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }
+  drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }
 
   async resolveApproval(taskId: string, approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<boolean> {
     return forwardLiveApproval(this.#activeHandles.get(taskId), approvalId, decision, note);
@@ -363,7 +365,9 @@ export class RunManager {
         }
         if (this.config.piRpcBinary && (rawEv.type === 'completed' || rawEv.type === 'failed')) noteWorkspaceStopped(this.ops, runId);
         if (rawEv.type === 'completed' && !this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
-        if (ev.type === 'session_bound') {
+        if (ev.type === 'steer_deferred') {
+          finishSteering(this.#followUpDeps(), { taskId: task.id, runId }, ev.eventIds);
+        } else if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
           const capturedBudget = budget.captureText(ev.text);
@@ -399,7 +403,7 @@ export class RunManager {
           const warning = budget.takeWarning();
           if (warning) {
             publishProgress(true);
-            await handle.steer(warning).catch((error: unknown) => console.warn(`[pegas-v2] budget warning for ${runId}:`, error));
+            void handle.steer(warning).catch((error: unknown) => console.warn(`[pegas-v2] budget warning for ${runId}:`, error));
           }
         } else if (ev.type === 'tool_end') {
           const started = openCalls.get(ev.callId);
@@ -485,8 +489,9 @@ export class RunManager {
       this.sleepGuard?.release();
       releasePorts();
       this.#slots.release(task.id, runId);
+      if (this.config.piRpcBinary) finishSteering(this.#followUpDeps(), { taskId: task.id, runId });
       if (completedNormally && !wasCancelled) {
-        this.#drainQueuedFollowUps(task.id, runId);
+        this.drainQueuedFollowUps(task.id, runId);
       }
     }
   }

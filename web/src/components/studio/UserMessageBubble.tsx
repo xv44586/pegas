@@ -36,7 +36,8 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
     attachments?: UploadedAttachment[];
     followUpMode?: 'append' | 'steer' | 'supersede';
     followUpStatus?: 'queued' | 'steered' | 'consumed_by_next_run' | 'consumed_by_steer' | 'cancelled' | 'superseded';
-    v3SteerStatus?: 'dispatching' | 'accepted' | 'unknown';
+    queuedForAfterRunId?: string | null;
+    v3SteerStatus?: 'dispatching' | 'accepted' | 'requesting' | 'applied' | 'unknown';
     routingClarificationId?: string;
   };
 
@@ -191,21 +192,23 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             </div>
           );
         }
-        if (meta.v3SteerStatus && status !== 'consumed_by_steer' && status !== 'consumed_by_next_run') {
+        if (meta.v3SteerStatus && status !== 'consumed_by_next_run') {
           const title = cleanTaskTitle(linkedTask.title);
-          const label = meta.v3SteerStatus === 'accepted' ? `插话已送达「${title}」`
+          const label = meta.v3SteerStatus === 'applied' ? `「${title}」本轮已应用插话`
+            : meta.v3SteerStatus === 'accepted' || meta.v3SteerStatus === 'requesting' ? `「${title}」已接收插话`
             : meta.v3SteerStatus === 'unknown' ? `「${title}」的插话送达待确认` : `正在向「${title}」投递插话`;
-          const canDismiss = meta.v3SteerStatus !== 'accepted' && ['completed', 'failed', 'cancelled'].includes(linkedTask.status);
+          const canDismiss = meta.v3SteerStatus === 'unknown' && ['completed', 'failed', 'cancelled'].includes(linkedTask.status);
           return (
             <div className="flex flex-wrap justify-end gap-2 t-xs">
-              <button type="button" className="btn-sec px-2.5 py-1" onClick={() => onOpenTask?.(linkedTask)}>{label}</button>
+              <button type="button" className="btn-sec px-2.5 py-1" onClick={() => onOpenTask?.(linkedTask)}><span role="status">{label}</span></button>
               {canDismiss && <button type="button" disabled={acting} className="btn-sec px-2.5 py-1"
                 onClick={() => void handleFollowUpAction('cancel')}>放弃跟进</button>}
             </div>
           );
         }
-        if (isRunning && isPending) {
+        if (isPending) {
           const isQueued = status === 'queued' || meta.followUpMode === 'append';
+          const canRerun = isRunning && (!meta.queuedForAfterRunId || meta.queuedForAfterRunId === linkedTask.activeRunId);
           return (
             <div
               className="max-w-full flex flex-wrap items-center justify-end gap-1.5 px-2.5 py-1 rounded-full t-xs"
@@ -219,11 +222,11 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
                 <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isQueued ? 'var(--warn)' : 'var(--brand)' }} />
                 <span className="truncate">
                   {isQueued
-                    ? `⏳ 已排队，等「${cleanTaskTitle(linkedTask.title)}」本轮完成后自动执行`
+                    ? `「${cleanTaskTitle(linkedTask.title)}」跟进已排队`
                     : `↳ 已插话至「${cleanTaskTitle(linkedTask.title)}」（若本轮未消费将自动接续下轮）`}
                 </span>
               </button>
-              <button
+              {canRerun && <button
                 type="button"
                 disabled={acting}
                 onClick={() => void handleFollowUpAction('supersede_now')}
@@ -231,7 +234,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
                 style={{ color: 'var(--brand)' }}
               >
                 立刻中止并改跑
-              </button>
+              </button>}
               <button
                 type="button"
                 disabled={acting}
@@ -254,7 +257,9 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           >
             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isRunning ? 'var(--brand)' : 'var(--ok)' }} />
             <span className="truncate">
-              {isRunning
+              {status === 'consumed_by_next_run'
+                ? `已转入「${cleanTaskTitle(linkedTask.title)}」的后续轮次`
+                : isRunning
                 ? `↳ 已插话至运行中的「${cleanTaskTitle(linkedTask.title)}」`
                 : `↳ 已追加至「${cleanTaskTitle(linkedTask.title)}」`}
             </span>

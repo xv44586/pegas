@@ -17,5 +17,6 @@ export interface RoutedMessageReceipt {
   replyEventId?: string;
   queued?: boolean;
   steerAccepted?: boolean;
+  steerApplied?: boolean;
   deliveryState?: string;
 }
