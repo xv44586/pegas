@@ -7,7 +7,7 @@ import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
-import { CumulativeFilesDrawer, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
+import { CumulativeFilesDrawer, readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { TaskDeliverySelection, useTaskDelivery } from './TaskDeliverySelection.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 import { WorkerClarificationCard } from './WorkerClarificationCard.js';
@@ -76,6 +76,7 @@ export interface TaskFocusViewProps {
   onBack: () => void;
   backLabel: string;
   onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
+  onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenArchive?: (task: Task) => void;
   onToggleArchive: (taskId: string) => void;
   onUnarchive: (taskId: string) => void;
@@ -83,7 +84,7 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, initialDetail, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
+  task, initialDetail, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(initialDetail ?? null);
   const [loading, setLoading] = useState(!initialDetail);
@@ -105,7 +106,6 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const activeDetail = detail?.task.id === task.id ? detail : null;
   const displayedTask = activeDetail && activeDetail.task.updatedAt >= task.updatedAt ? activeDetail.task : task;
   const taskApproval = selectFocusApproval(displayedTask, approvals, routingV3);
-  const isRunning = displayedTask.status === 'running' || displayedTask.status === 'queued';
   const selection = useTaskDelivery(task.id, selectedDelivery?.id);
   const refreshDetail = useCallback((isCancelled?: () => boolean) =>
     pegasApi.getTaskDetail(task.id)
@@ -153,21 +153,15 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   };
 
   const turns = useMemo(
-    () => buildTaskTurns(task, activeDetail, liveSlice.activity, liveSlice.tools),
-    [task, activeDetail, liveSlice.activity, liveSlice.tools],
+    () => buildTaskTurns(displayedTask, activeDetail, liveSlice.activity, liveSlice.tools),
+    [displayedTask, activeDetail, liveSlice.activity, liveSlice.tools],
   );
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
-  const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === displayedTask.activeRunId));
-  const statusTurn = activeTurn ?? (routingV3 || isRunning ? null : turns[turns.length - 1]);
-  const needsAnswer = displayedTask.status === 'clarifying';
+  const { isRunning, needsAnswer, headline, deliveryId } = readFocusRunSummary(displayedTask, activeDetail, turns, taskApproval, routingV3);
   const pendingQuestion = needsAnswer && activeDetail?.pendingWorkerQuestion?.runId === displayedTask.activeRunId
     ? activeDetail.pendingWorkerQuestion : null;
-  const activeDirection = activeTurn?.followUpMessages.findLast((message) => message.status === 'redirected');
-  const progress = activeTurn?.activity.findLast((entry) => entry.kind === 'note' && entry.runId === displayedTask.activeRunId);
-  const statusHeadline = (needsAnswer ? '答复后从当前工作区继续。' : taskApproval?.summary) || statusTurn?.errorMessage || statusTurn?.summary
-    || (isRunning && progress?.kind === 'note' ? progress.text : null)
-    || activeDirection?.content || task.clarifiedGoal || task.intent;
   const redirects = collectPendingApprovalRedirects(displayedTask, activeDetail?.events);
+  const webRedirect = redirects.get('web');
 
   const handleSend = async () => {
     const text = draft.trim();
@@ -281,19 +275,23 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             task={displayedTask}
             acceptanceRunId={activeDetail?.acceptanceRunId}
             turnCount={turns.length}
-            headline={statusHeadline}
+            headline={headline}
             archived={archived}
             isRunning={isRunning}
             recovery={activeDetail ?? undefined}
             onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
             taskApproval={taskApproval}
+            approvalRedirect={webRedirect && <ApprovalRedirectCard key={webRedirect.id} event={webRedirect}
+              task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
             onRefresh={() => { void refreshDetail(); onRefresh(); }}
           />
+          {[...redirects.values()].filter((event) => event.sourceChannel !== 'web').map((event) =>
+            <ApprovalRedirectCard key={event.id} event={event} task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
           {pendingQuestion && <WorkerClarificationCard key={pendingQuestion.id} event={pendingQuestion} task={displayedTask}
             onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
-          {[...redirects.values()].map((event) => <ApprovalRedirectCard key={event.id} event={event} task={displayedTask}
-            onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
-          {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={statusHeadline} />}
+          {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={headline}
+            onOpenDelivery={deliveryId && selectedDelivery?.id !== deliveryId
+              ? () => onOpenDelivery(task.id, deliveryId) : undefined} />}
           {selectedDelivery && <TaskDeliverySelection key={selectedDelivery.id} selection={selection}
             detail={activeDetail} activeRunId={displayedTask.activeRunId} turns={turns} onClose={selectedDelivery.onClose} />}
           {loading && !activeDetail ? (
@@ -328,8 +326,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
                   approvalHistory={activeDetail?.approvalHistory}
                   displayedResultRunId={selection.delivery?.runId}
                   activeRunId={routingV3 ? displayedTask.activeRunId : undefined}
+                  collapseRunningProcess={routingV3}
                   liveDelta={resolveTurnLiveDelta(
-                    turn, task.activeRunId, liveSlice.liveDelta, liveSlice.liveDeltaRunId,
+                    turn, displayedTask.activeRunId, liveSlice.liveDelta, liveSlice.liveDeltaRunId,
                   )}
                 />
               ))}

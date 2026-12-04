@@ -293,6 +293,7 @@ export const App: React.FC = () => {
                 backLabel={backLabel}
                 onBack={closeTaskFocus}
                 onOpenOtherTask={openOtherTaskFocus}
+                onOpenDelivery={openDelivery}
                 onOpenArchive={setArchiveModalTask}
                 onToggleArchive={toggleArchiveTask}
                 onUnarchive={unarchiveTask}
@@ -305,7 +306,7 @@ export const App: React.FC = () => {
                 tasks={tasks}
                 livenessByTask={livenessByTask}
                 outboxItems={outboxItems}
-                onOpenTask={openTaskFocus}
+                onOpenTask={(id, deliveryId) => routingV3 && deliveryId ? openDelivery(id, deliveryId) : navigate(id)}
                 onRefresh={refresh}
                 onRefreshInbox={refreshInbox}
               />

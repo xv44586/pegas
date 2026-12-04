@@ -1,6 +1,5 @@
 import React from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
-import type { Task } from '@pegas/contracts';
 import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
@@ -22,7 +21,7 @@ export interface InboxDetailPaneProps {
   formatTime: (iso: string) => string;
   onBack?: () => void;
   onThreadAction: (action: 'read' | 'unread' | 'archive' | 'unarchive', ids: string[]) => void;
-  onOpenTask: (task: Task) => void;
+  onOpenTask: (taskId: string, deliveryId?: string) => void;
   onRefresh: () => void;
 }
 
@@ -60,14 +59,14 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
         {backButton}
         {isWorkspaceEditApproval(activeItem.approval.id) ? (
           <WorkspaceEditDecisionCard key={activeItem.id} approval={activeItem.approval} title={activeItem.title} onRefresh={onRefresh}
-            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined} />
+            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!.id) : undefined} />
         ) : activeItem.approval.actionKind === 'budget_override' && activeItem.approval.id.startsWith('budget:') ? (
           <BudgetDecisionCard
             key={activeItem.id}
             approval={activeItem.approval}
             title={activeItem.title}
             onRefresh={onRefresh}
-            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined}
+            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!.id) : undefined}
           />
         ) : (
           <DecisionCard
@@ -130,7 +129,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 },
               },
             ]}
-            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined}
+            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!.id) : undefined}
           />
         )}
       </div>
@@ -166,7 +165,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
               },
             },
           ]}
-          onOpenArchive={() => onOpenTask(activeItem.task)}
+          onOpenArchive={() => onOpenTask(activeItem.task.id)}
         />
       </div>
     );
@@ -190,10 +189,10 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
               id: 'focus',
               label: '进入聚焦回复',
               variant: 'primary',
-              onClick: async () => { onOpenTask(activeItem.task); },
+              onClick: async () => { onOpenTask(activeItem.task.id); },
             },
           ]}
-          onOpenArchive={() => onOpenTask(activeItem.task)}
+          onOpenArchive={() => onOpenTask(activeItem.task.id)}
         />
       </div>
     );
@@ -217,7 +216,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
             { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id); onRefresh(); } },
             { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id, undefined, 'builtin'); onRefresh(); } },
           ]}
-          onOpenArchive={() => onOpenTask(activeItem.task)}
+          onOpenArchive={() => onOpenTask(activeItem.task.id)}
         />
       </div>
     );
@@ -294,13 +293,15 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 <MailOpen size={13} strokeWidth={1.6} /> 标为未读
               </button>
             )}
-            {activeItem.task && (
+            {activeItem.taskId && (
               <button
                 type="button"
-                onClick={() => onOpenTask(activeItem.task!)}
+                onClick={() => onOpenTask(activeItem.taskId!, activeItem.latest.kind === 'delivery_card'
+                  ? activeItem.latest.timelineEventId ?? undefined
+                  : undefined)}
                 className="btn-ink px-3 py-1 t-sm"
               >
-                完整档案
+                {activeItem.latest.kind === 'delivery_card' && activeItem.latest.timelineEventId ? '查看这轮交付' : '打开事项'}
               </button>
             )}
           </div>
@@ -330,6 +331,12 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                   <span className="t-num" style={{ color: 'var(--ink-3)' }}>{formatTime(m.createdAt)}</span>
                 </div>
                 <p className="t-sm line-clamp-3">{inboxPreview(m)}</p>
+                {m.id !== activeItem.latest.id && m.kind === 'delivery_card' && m.taskId && m.timelineEventId && (
+                  <button type="button" className="t-sm font-medium hover:underline"
+                    onClick={() => onOpenTask(m.taskId!, m.timelineEventId!)}>
+                    查看这轮交付
+                  </button>
+                )}
               </div>
             ))}
           </div>

@@ -1,11 +1,18 @@
 import { createRequire } from 'node:module';
-import type { Task, TimelineEvent } from '@pegas/contracts';
-import { describe, expect, it } from 'vitest';
+import type { Run, Task, TimelineEvent } from '@pegas/contracts';
+import { describe, expect, it, vi } from 'vitest';
 import { ConversationFeedItem } from '../web/src/components/studio/ConversationFeedItem.js';
+import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
+import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
 import { selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
 import { buildConversationFeed, deliveryReceiptText } from '../web/src/components/studio/conversation-feed.js';
 import type { TaskDetailPayload } from '../web/src/api/client.js';
+
+vi.mock('../web/src/api/live-task-store.js', async (load) => {
+  const store = await load<typeof import('../web/src/api/live-task-store.js')>();
+  return { ...store, useTaskLiveSlice: (id: string) => store.liveTaskStore.getTaskSlice(id) };
+});
 
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
 const { createElement } = requireWeb('react') as typeof import('../web/node_modules/@types/react');
@@ -134,5 +141,58 @@ describe('V3 conversation delivery receipts', () => {
     expect(selectFocusApproval(task, [old, current], true)).toBe(current);
     expect(selectFocusApproval(task, [old], true)).toBeNull();
     expect(selectFocusApproval({ ...task, status: 'completed' }, [current], true)).toBeNull();
+  });
+
+  it('reads the authoritative detail Run and keeps longer execution traces behind a disclosure', () => {
+    const task: Task = {
+      id: 'task-one', projectId: null, title: '配送规则', intent: '修复配送规则', clarifiedGoal: null,
+      workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+      executorId: 'pi', status: 'waiting_approval', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+      activeRunId: 'run-old', createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:05:00Z',
+    };
+    const nextTask: Task = { ...task, status: 'running', activeRunId: 'run-current', updatedAt: '2026-12-01T10:10:00Z' };
+    const previous: Run = {
+      id: 'run-old', taskId: task.id, executorId: 'pi', executionMode: 'standard', triggerKind: 'initial',
+      status: 'waiting_approval', pgid: null, leaseExpiresAt: null, branchName: null, worktreePath: null,
+      worktreeCleanedAt: null, executorSessionRef: null, contextSnapshotPath: null, summary: '已处理的旧审批',
+      errorMessage: null, startedAt: task.createdAt, finishedAt: task.updatedAt, createdAt: task.createdAt,
+    };
+    const current: Run = { ...previous, id: 'run-current', parentRunId: previous.id, triggerKind: 'resume_child',
+      status: 'running', summary: null, startedAt: nextTask.updatedAt, finishedAt: null, createdAt: nextTask.updatedAt };
+    const detail: TaskDetailPayload = { task: nextTask, runs: [previous, current], artifacts: [], events: [], audit: [
+      { id: 1, runId: previous.id, entryType: 'progress_note', summary: '旧轮过程细节', createdAt: task.updatedAt },
+      { id: 2, runId: current.id, entryType: 'progress_note', summary: '正在验证新的配送规则', createdAt: nextTask.updatedAt },
+    ] };
+    const noop = () => undefined;
+    const render = (initialDetail: TaskDetailPayload) => renderToStaticMarkup(createElement(TaskFocusView, {
+      task, initialDetail, projects: [], approvals: [], archived: false, routingV3: true, backLabel: '返回',
+      onBack: noop, onOpenOtherTask: noop, onToggleArchive: noop, onUnarchive: noop, onRefresh: noop, onOpenDelivery: noop,
+    }));
+    const running = render(detail);
+    expect(running).toContain('正在验证新的配送规则');
+    expect(running).not.toContain('已处理的旧审批');
+    expect(running).not.toContain('旧轮过程细节');
+    expect(running).toContain('aria-expanded="false"');
+    const completed = render({ ...detail, task: { ...nextTask, status: 'completed' },
+      runs: [previous, { ...current, status: 'succeeded', summary: '已核对配送规则' }], acceptanceRunId: current.id });
+    expect(completed).toContain('查看本轮交付');
+    const missing = render({ ...detail, task: { ...nextTask, status: 'completed' },
+      runs: [previous, { ...current, status: 'succeeded' }], acceptanceRunId: null });
+    expect(missing).not.toContain('查看本轮交付');
+  });
+
+  it('leaves the approval preview and rejection input collapsed on the initial decision card', () => {
+    const markup = renderToStaticMarkup(createElement(WorkspaceEditDecisionCard, {
+      title: '更新配送说明', onRefresh: () => undefined,
+      approval: { id: 'workspace-edit:long', taskId: 'task-one', runId: 'run-current',
+        actionKind: 'system_change', summary: '修改说明', approvalDigest: 'locked',
+        payloadPreview: JSON.stringify({ target: 'docs/shipping.txt', before: '原始片段\n'.repeat(80), after: '修改片段\n'.repeat(80) }),
+        createdAt: '2026-12-01T10:00:00Z' },
+    }));
+    expect(markup).toContain('<details class="t-sm"><summary');
+    expect(markup).toContain('查看修改前后');
+    expect(markup).toContain('修改片段');
+    expect(markup).toContain('附理由拒绝');
+    expect(markup).not.toContain('<input');
   });
 });

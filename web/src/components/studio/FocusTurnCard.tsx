@@ -18,6 +18,7 @@ export interface FocusTurnCardProps {
   approvalHistory?: ResolvedApproval[];
   displayedResultRunId?: string | null;
   activeRunId?: string | null;
+  collapseRunningProcess?: boolean;
   liveDelta?: string;
 }
 
@@ -28,10 +29,11 @@ function formatTime(iso: string): string {
 }
 
 export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
-  turn, approvalHistory, liveDelta, displayedResultRunId, activeRunId,
+  turn, approvalHistory, liveDelta, displayedResultRunId, activeRunId, collapseRunningProcess,
 }) => {
   const [processOpen, setProcessOpen] = useState(false);
   const isRunning = turn.status === 'running';
+  const showInlineProcess = isRunning && !collapseRunningProcess;
   const durationLabel = formatDurationChinese(turn.durationMs);
   const stepCount = turn.activity.length;
   const shownResult = displayedResultRunId && turn.primaryRun?.id === displayedResultRunId;
@@ -85,21 +87,21 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
           </div>
         )}
 
-        {/* Execution Process: Running stays visible inline; Completed folds at L0 -> L3 in-place */}
-        {isRunning ? (
+        {isRunning && (
           <div className="space-y-2.5">
             <div className="inline-flex items-center gap-2 t-sm font-medium" style={{ color: 'var(--brand)' }}>
               <Loader2 size={14} strokeWidth={1.8} className="animate-spin shrink-0" />
               <span>正在执行中…</span>
             </div>
-            {turn.activity.length > 0 && <LiveActivityStream entries={turn.activity} />}
+            {showInlineProcess && stepCount > 0 && <LiveActivityStream entries={turn.activity} />}
             {liveDelta && liveDelta.trim() && (
               <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
                 <MarkdownView text={liveDelta} />
               </div>
             )}
           </div>
-        ) : triggerLabel && stepCount > 0 ? (
+        )}
+        {!showInlineProcess && triggerLabel && stepCount > 0 && (
           <div className="space-y-2.5">
             <button
               type="button"
@@ -119,7 +121,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
               </div>
             )}
           </div>
-        ) : null}
+        )}
 
         {/* Error Banner if Failed */}
         {turn.status === 'failed' && turn.errorMessage && !shownFailure && (

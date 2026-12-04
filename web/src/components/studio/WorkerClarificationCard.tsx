@@ -72,8 +72,16 @@ export function WorkerClarificationCard({ event, task, onRefresh }: {
 
   return <section className="studio-card p-4 space-y-3" aria-labelledby={`${id}-title`}>
     <h3 id={`${id}-title`} className="t-sm font-medium">{title}</h3>
-    <p id={`${id}-question`} className="t-body m-0 whitespace-pre-wrap break-words">{event.content}</p>
-    {!answered && !closed && <p className="t-sm m-0" style={{ color: 'var(--ink-2)' }}>{state.reason}</p>}
+    <div role="region" aria-label="澄清问题" tabIndex={0}
+      className="max-h-[min(6rem,15vh)] overflow-auto overscroll-contain">
+      <p id={`${id}-question`} className="t-body m-0 whitespace-pre-wrap break-words">{event.content}</p>
+    </div>
+    {!answered && !closed && <details className="t-sm text-[var(--ink-2)]">
+      <summary className="cursor-pointer" aria-label="查看完整澄清原因">
+        <span className="inline-block max-w-[calc(100%-1.5em)] truncate align-bottom">{state.reason}</span>
+      </summary>
+      <p tabIndex={0} className="mt-1 mb-0 max-h-28 overflow-auto overscroll-contain whitespace-pre-wrap break-words">{state.reason}</p>
+    </details>}
     {task && !answered && !closed && (
       <form aria-labelledby={`${id}-title`} onSubmit={(e) => void answer(e)} className="space-y-2">
         <label htmlFor={`${id}-reply`} className="t-sm">你的答复</label>

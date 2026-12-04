@@ -42,16 +42,23 @@ export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenAr
   return <DecisionCard
     badge="文件修改待批准"
     title={title}
-    fallbackBackground="当前事项已暂停，等待你决定这次修改。"
+    fallbackBackground=""
     fallbackDecision={preview?.target ?? approval.summary}
     fallbackImpact="批准后应用这次修改并续跑。附理由拒绝会按理由调整，中止会结束事项。"
-    fields={preview ? <dl className="studio-well p-3 space-y-1 m-0 t-sm">
-      <dt>修改前</dt>
-      <dd className="m-0"><pre className="m-0 t-mono whitespace-pre-wrap break-words">{preview.before}</pre></dd>
-      <dt className="pt-2">修改后</dt>
-      <dd className="m-0"><pre className="m-0 t-mono whitespace-pre-wrap break-words">{preview.after || '删除上述片段'}</pre></dd>
-    </dl> : <p className="t-sm">无法读取本次操作详情。</p>}
-    noteLabel="拒绝理由（仅附理由拒绝时填写）"
+    fields={preview ? <details className="t-sm">
+      <summary className="cursor-pointer font-medium">查看修改前后</summary>
+      <div role="region" aria-label="修改前后全文" tabIndex={0}
+        className="studio-well mt-2 max-h-[min(10rem,25vh)] overflow-auto overscroll-contain p-3">
+        <dl className="space-y-1 m-0">
+          <dt>修改前</dt>
+          <dd className="m-0"><pre className="m-0 t-mono whitespace-pre-wrap break-words">{preview.before}</pre></dd>
+          <dt className="pt-2">修改后</dt>
+          <dd className="m-0"><pre className="m-0 t-mono whitespace-pre-wrap break-words">{preview.after || '删除上述片段'}</pre></dd>
+        </dl>
+      </div>
+    </details> : <p className="t-sm">无法读取本次操作详情。</p>}
+    noteLabel="拒绝理由"
+    deferRejectionNote
     actions={actions}
     onOpenArchive={onOpenArchive}
   />;

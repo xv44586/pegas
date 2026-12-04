@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ShieldAlert, ShieldCheck, Shield } from 'lucide-react';
 import type { DecisionContext } from '@pegas/contracts';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
@@ -21,6 +21,7 @@ export interface DecisionCardProps {
   rawCommand?: string;
   notePlaceholder?: string;
   noteLabel?: string;
+  deferRejectionNote?: boolean;
   fields?: React.ReactNode;
   visual?: VisualEvidenceItem;
   actions: DecisionAction[];
@@ -38,6 +39,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   rawCommand,
   notePlaceholder,
   noteLabel,
+  deferRejectionNote,
   fields,
   visual,
   actions,
@@ -45,13 +47,19 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 }) => {
   const [showRaw, setShowRaw] = useState(false);
   const noteId = useId();
+  const noteInput = useRef<HTMLInputElement>(null);
+  const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [confirmedLabel, setConfirmedLabel] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (noteOpen) noteInput.current?.focus();
+  }, [noteOpen]);
+
   const risk = decisionContext?.riskLevel ?? 'medium';
-  const bg = decisionContext?.background || fallbackBackground || '来自当前后台任务执行链路';
+  const bg = decisionContext?.background || (fallbackBackground ?? '来自当前后台任务执行链路');
   const decision = decisionContext?.decision || fallbackDecision || title;
   const impact = decisionContext?.impact || fallbackImpact || '确认后将立即恢复或调整当前后台任务执行';
   const raw = decisionContext?.rawDetail || rawCommand;
@@ -64,6 +72,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         : { label: '需确认 · 中风险', color: 'var(--warn)', bg: 'var(--warn-soft)', Icon: Shield };
 
   const handleAction = async (act: DecisionAction) => {
+    if (deferRejectionNote && act.id === 'reject' && !noteOpen) {
+      setActionError('');
+      setNoteOpen(true);
+      return;
+    }
     setBusyId(act.id);
     setActionError('');
     try {
@@ -122,10 +135,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
 
       {/* 3-Second Decision Context Recessed Well */}
       <dl className="studio-well p-3.5 grid grid-cols-[52px_1fr] gap-y-2 gap-x-3 m-0 t-sm">
-        <dt className="font-medium" style={{ color: 'var(--ink-3)' }}>背景</dt>
-        <dd className="m-0" style={{ color: 'var(--ink)' }}>{bg}</dd>
+        {bg && <>
+          <dt className="font-medium" style={{ color: 'var(--ink-3)' }}>背景</dt>
+          <dd className="m-0" style={{ color: 'var(--ink)' }}>{bg}</dd>
+        </>}
         <dt className="font-medium" style={{ color: 'var(--ink-3)' }}>决策</dt>
-        <dd className="m-0 font-medium" style={{ color: 'var(--ink)' }}>{decision}</dd>
+        <dd className="m-0 min-w-0 break-words font-medium" style={{ color: 'var(--ink)' }}>{decision}</dd>
         <dt className="font-medium" style={{ color: 'var(--ink-3)' }}>影响</dt>
         <dd className="m-0" style={{ color: risk === 'high' ? 'var(--danger)' : risk === 'low' ? 'var(--ok)' : 'var(--ink-2)' }}>
           {impact}
@@ -157,11 +172,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
       )}
 
       {fields}
-      {(noteLabel || notePlaceholder) && (
+      {(noteLabel || notePlaceholder) && (!deferRejectionNote || noteOpen) && (
         <div className="space-y-1">
           {noteLabel && <label htmlFor={noteId} className="block t-sm">{noteLabel}</label>}
           <input
             id={noteId}
+            ref={noteInput}
             type="text"
             value={note}
             onChange={(e) => { setNote(e.target.value); setActionError(''); }}
@@ -181,13 +197,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               key={act.id}
               type="button"
               disabled={busyId !== null}
+              aria-expanded={deferRejectionNote && act.id === 'reject' ? noteOpen : undefined}
               onClick={() => void handleAction(act)}
               className={`px-4 py-1.5 t-sm font-medium tr-fast ${
                 act.variant === 'primary' ? 'btn-ink' : 'btn-sec'
               }`}
               style={act.variant === 'danger' ? { color: 'var(--danger)' } : undefined}
             >
-              {busyId === act.id ? '处理中…' : act.label}
+              {busyId === act.id ? '处理中…' : noteOpen && act.id === 'reject' ? '提交拒绝' : act.label}
             </button>
           ))}
         </div>

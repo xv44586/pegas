@@ -6,7 +6,7 @@ import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
-import type { CumulativeFileItem } from './turn-aggregator.js';
+import type { CumulativeFileItem, ThreadTurn } from './turn-aggregator.js';
 
 const STATUS_META: Record<Task['status'], { label: string; color: string; bg: string; owner: string }> = {
   running: { label: '进行中', color: 'var(--brand)', bg: 'var(--brand-soft)', owner: 'Pegas 执行中' },
@@ -26,6 +26,27 @@ export function selectFocusApproval(task: Task, approvals: PendingApprovalItem[]
     const expectedStatus = approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval';
     return task.status === expectedStatus && Boolean(task.activeRunId) && approval.runId === task.activeRunId;
   }) ?? null;
+}
+
+export function readFocusRunSummary(
+  task: Task, detail: TaskDetailPayload | null, turns: ThreadTurn[], approval: PendingApprovalItem | null, routingV3: boolean,
+) {
+  const runId = task.activeRunId;
+  const isRunning = task.status === 'running' || task.status === 'queued';
+  const needsAnswer = task.status === 'clarifying';
+  const activeTurn = turns.find((turn) => turn.primaryRun?.id === runId);
+  const statusTurn = activeTurn ?? (routingV3 || isRunning ? null : turns[turns.length - 1]);
+  const direction = activeTurn?.followUpMessages.findLast((message) => message.status === 'redirected');
+  const progress = activeTurn?.activity.findLast((entry) => entry.kind === 'note' && entry.runId === runId);
+  const liveProgress = isRunning && progress?.kind === 'note' ? progress.text : null;
+  const headline = (needsAnswer ? '答复后从当前工作区继续。' : approval?.summary)
+    || (routingV3 && liveProgress) || statusTurn?.errorMessage || statusTurn?.summary
+    || liveProgress || direction?.content || task.clarifiedGoal || task.intent;
+  const deliveryId = task.status === 'completed' && runId
+    ? detail?.events.findLast((event) => event.kind === 'delivery_card' && event.taskId === task.id && event.runId === runId)?.id
+      ?? (detail?.acceptanceRunId === runId ? `delivery:${runId}` : null)
+    : null;
+  return { isRunning, needsAnswer, headline, deliveryId };
 }
 
 export interface CumulativeFilesDrawerProps {
@@ -77,6 +98,7 @@ export interface TaskFocusStatusBannerProps {
   recovery?: Pick<TaskDetailPayload, 'retryRunId' | 'cuaReview'>;
   onRevise?: () => void;
   taskApproval: PendingApprovalItem | null;
+  approvalRedirect?: React.ReactNode;
   onRefresh: () => void;
 }
 
@@ -90,6 +112,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   recovery,
   onRevise,
   taskApproval,
+  approvalRedirect,
   onRefresh,
 }) => {
   const { submittingId, notice: approvalFeedback, setNotice: setApprovalFeedback, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
@@ -185,6 +208,70 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     await resolveApprovalAction(taskApproval.id, decision, { payloadDigest: taskApproval.payloadDigest });
   };
 
+  const approvalCard = <>
+      {taskApproval && isBudgetApproval && (
+        <BudgetDecisionCard
+          approval={taskApproval}
+          title={cleanTaskTitle(task.title)}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {taskApproval && isWorkspaceEdit && <WorkspaceEditDecisionCard key={taskApproval.id} approval={taskApproval}
+        title={cleanTaskTitle(task.title)} onRefresh={onRefresh} />}
+
+      {taskApproval && !isBudgetApproval && !isWorkspaceEdit && (
+        <div
+          className="rounded-[14px] border p-3.5 space-y-2.5"
+          style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-line)' }}
+        >
+          <div className="flex items-start gap-2">
+            <ShieldAlert size={16} strokeWidth={1.9} style={{ color: 'var(--warn)' }} className="shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>{taskApproval.summary}</div>
+              {taskApproval.payloadPreview && (
+                <pre
+                  className="t-xs t-mono whitespace-pre-wrap break-all rounded-[8px] px-2.5 py-1.5"
+                  style={{ background: 'var(--bg-surface)', color: 'var(--ink-2)' }}
+                >
+                  {taskApproval.payloadPreview}
+                </pre>
+              )}
+              <div className="t-xs" style={{ color: 'var(--ink-3)' }}>
+                {taskApproval.approvalLockMissing ? UNVERIFIED_APPROVAL_NOTICE : taskApproval.decisionContext?.impact || '批准后将在当前轮次继续执行；拒绝后本次操作不会执行并暂停当前事项。'}
+              </div>
+            </div>
+          </div>
+          {approvalFeedback && (
+            <div className="t-xs font-medium" style={{ color: 'var(--warn)' }}>{approvalFeedback}</div>
+          )}
+          <div className="flex items-center gap-2">
+            {!taskApproval.approvalLockMissing && (
+              <button
+                type="button"
+                disabled={resolving}
+                onClick={() => void handleResolveApproval('approved')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] t-xs font-semibold text-white tr-fast disabled:opacity-50"
+                style={{ background: 'var(--brand)' }}
+              >
+                {resolving ? <Loader2 size={12} className="animate-spin" /> : <Check size={13} strokeWidth={2.2} />}
+                <span>{taskApproval.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={resolving}
+              onClick={() => void handleResolveApproval('rejected')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] btn-sec t-xs disabled:opacity-50"
+            >
+              <X size={13} strokeWidth={2} />
+              <span>{taskApproval.actionKind === 'human_intervention' ? '中止任务' : '拒绝'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+  </>;
+
   return (
     <div className="space-y-3">
       {/* Compact 2-Line Task Status Strip (Codex Audit P2) */}
@@ -254,67 +341,13 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
       </div>
 
       {/* Inline Decision Card when Blocked: reuse BudgetDecisionCard for budget_override */}
-      {taskApproval && isBudgetApproval && (
-        <BudgetDecisionCard
-          approval={taskApproval}
-          title={cleanTaskTitle(task.title)}
-          onRefresh={onRefresh}
-        />
-      )}
-
-      {taskApproval && isWorkspaceEdit && <WorkspaceEditDecisionCard key={taskApproval.id} approval={taskApproval}
-        title={cleanTaskTitle(task.title)} onRefresh={onRefresh} />}
-
-      {taskApproval && !isBudgetApproval && !isWorkspaceEdit && (
-        <div
-          className="rounded-[14px] border p-3.5 space-y-2.5"
-          style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-line)' }}
-        >
-          <div className="flex items-start gap-2">
-            <ShieldAlert size={16} strokeWidth={1.9} style={{ color: 'var(--warn)' }} className="shrink-0 mt-0.5" />
-            <div className="min-w-0 space-y-1">
-              <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>{taskApproval.summary}</div>
-              {taskApproval.payloadPreview && (
-                <pre
-                  className="t-xs t-mono whitespace-pre-wrap break-all rounded-[8px] px-2.5 py-1.5"
-                  style={{ background: 'var(--bg-surface)', color: 'var(--ink-2)' }}
-                >
-                  {taskApproval.payloadPreview}
-                </pre>
-              )}
-              <div className="t-xs" style={{ color: 'var(--ink-3)' }}>
-                {taskApproval.approvalLockMissing ? UNVERIFIED_APPROVAL_NOTICE : taskApproval.decisionContext?.impact || '批准后将在当前轮次继续执行；拒绝后本次操作不会执行并暂停当前事项。'}
-              </div>
-            </div>
-          </div>
-          {approvalFeedback && (
-            <div className="t-xs font-medium" style={{ color: 'var(--warn)' }}>{approvalFeedback}</div>
-          )}
-          <div className="flex items-center gap-2">
-            {!taskApproval.approvalLockMissing && (
-              <button
-                type="button"
-                disabled={resolving}
-                onClick={() => void handleResolveApproval('approved')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] t-xs font-semibold text-white tr-fast disabled:opacity-50"
-                style={{ background: 'var(--brand)' }}
-              >
-                {resolving ? <Loader2 size={12} className="animate-spin" /> : <Check size={13} strokeWidth={2.2} />}
-                <span>{taskApproval.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={resolving}
-              onClick={() => void handleResolveApproval('rejected')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] btn-sec t-xs disabled:opacity-50"
-            >
-              <X size={13} strokeWidth={2} />
-              <span>{taskApproval.actionKind === 'human_intervention' ? '中止任务' : '拒绝'}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {approvalRedirect}
+      {approvalRedirect && taskApproval ? (
+        <details className="t-sm">
+          <summary className="cursor-pointer">查看原审批（仍有效）</summary>
+          <div className="mt-2">{approvalCard}</div>
+        </details>
+      ) : approvalCard}
     </div>
   );
 };

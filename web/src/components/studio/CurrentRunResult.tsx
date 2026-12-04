@@ -22,18 +22,20 @@ export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: st
   return { check: check?.summary, output, failedCheck, diffs };
 }
 
-export function CurrentRunResult({ detail, runId, headline }: {
+export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
   detail: TaskDetailPayload | null;
   runId: string | null;
   headline: string;
+  onOpenDelivery?: () => void;
 }) {
   const result = readCurrentRunResult(detail, runId);
-  if (!result) return null;
+  if (!result && !onOpenDelivery) return null;
   return (
     <section aria-label="本轮结果" className="space-y-2 text-[var(--ink-2)]">
-      {result.check && !headline.startsWith(result.check) && <p className="t-sm">{result.check}</p>}
-      {result.failedCheck && <p className="break-words t-sm text-[var(--danger)]">{result.failedCheck}</p>}
-      {result.output && (
+      {onOpenDelivery && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={onOpenDelivery}>查看本轮交付</button>}
+      {result?.check && !headline.startsWith(result.check) && <p className="t-sm">{result.check}</p>}
+      {result?.failedCheck && <p className="break-words t-sm text-[var(--danger)]">{result.failedCheck}</p>}
+      {result?.output && (
         <details className="t-sm">
           <summary className="cursor-pointer">查看本轮检查输出</summary>
           <pre aria-label="本轮检查输出" role="region" tabIndex={0}
@@ -42,7 +44,7 @@ export function CurrentRunResult({ detail, runId, headline }: {
           </pre>
         </details>
       )}
-      {result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
+      {result && result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
     </section>
   );
 }

@@ -32,7 +32,7 @@ export interface InboxPageProps {
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   outboxItems: OutboxMessageRecord[];
   initialTab?: InboxTab;
-  onOpenTask: (task: Task) => void;
+  onOpenTask: (taskId: string, deliveryId?: string) => void;
   onRefresh: () => void;
   onRefreshInbox?: () => void;
 }
@@ -228,7 +228,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
       {tab === 'briefing' ? (
         <div className="flex-1 overflow-hidden">
-          <BriefingPage tasks={tasks} onOpenTask={onOpenTask} />
+          <BriefingPage tasks={tasks} onOpenTask={(task) => onOpenTask(task.id)} />
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-hidden">
