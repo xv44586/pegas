@@ -11,6 +11,7 @@ import type { DeskRepository } from '../storage/repositories/desk-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { RoleProfileLoader } from './profile-loader.js';
+import { recordApprovalLock } from './approval-lock.js';
 import { writeProgressCheckpoint } from './progress-checkpoint.js';
 import { scanSingleDeskDir, type DeskTriggerEvent } from './desk-watcher.js';
 
@@ -196,52 +197,60 @@ export class DeskRunner {
           const nowIso = new Date().toISOString();
           const parkTaskId = `task-${randomUUID().slice(0, 8)}`;
           const parkRunId = `run-${randomUUID().slice(0, 8)}`;
-          this.tasks.insertTask({
-            id: parkTaskId,
-            projectId: null,
-            title: `[书桌审批] ${desk.name} (${scan.subdir})`,
-            intent: `书桌巡检「${desk.name}/${scan.subdir}」触发权限审批：${item.summary}`,
-            clarifiedGoal: `目录：${scan.targetDir}\n产物目录：${join(scan.targetDir, desk.output_dirname)}\n规则 (${desk.rules_filename})：\n${scan.ruleText.slice(0, 1200)}\n待审操作：${item.summary}`,
-            workspaceMode: { kind: 'directory', targetPath: scan.targetDir },
-            workerProfile: desk.role_id,
-            executionMode: 'standard',
-            executorId: execId,
-            status: 'waiting_approval',
-            mergedAt: null,
-            reopenedCount: 0,
-            upstreamTaskIds: [],
-            activeRunId: parkRunId,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
-          this.tasks.insertRun({
-            id: parkRunId,
-            taskId: parkTaskId,
-            executorId: execId,
-            executionMode: 'standard',
-            status: 'waiting_approval',
-            pgid: null,
-            leaseExpiresAt: null,
-            branchName: null,
-            worktreePath: scan.targetDir,
-            worktreeCleanedAt: null,
-            executorSessionRef: null,
-            contextSnapshotPath: null,
-            summary: item.summary,
-            errorMessage: null,
-            startedAt: nowIso,
-            finishedAt: nowIso,
-            createdAt: nowIso,
-          });
-          this.ops.createApproval({
-            id: item.approvalId,
-            taskId: parkTaskId,
-            runId: parkRunId,
-            actionKind: item.actionKind,
-            summary: `[书桌:${desk.name}] ${item.summary}`,
-            payloadPreview: item.payloadPreview,
-            status: 'pending',
-            createdAt: nowIso,
+          const approvalSummary = `[书桌:${desk.name}] ${item.summary}`;
+          this.ops.inTransaction(() => {
+            this.tasks.insertTask({
+              id: parkTaskId,
+              projectId: null,
+              title: `[书桌审批] ${desk.name} (${scan.subdir})`,
+              intent: `书桌巡检「${desk.name}/${scan.subdir}」触发权限审批：${item.summary}`,
+              clarifiedGoal: `目录：${scan.targetDir}\n产物目录：${join(scan.targetDir, desk.output_dirname)}\n规则 (${desk.rules_filename})：\n${scan.ruleText.slice(0, 1200)}\n待审操作：${item.summary}`,
+              workspaceMode: { kind: 'directory', targetPath: scan.targetDir },
+              workerProfile: desk.role_id,
+              executionMode: 'standard',
+              executorId: execId,
+              status: 'waiting_approval',
+              mergedAt: null,
+              reopenedCount: 0,
+              upstreamTaskIds: [],
+              activeRunId: parkRunId,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            this.tasks.insertRun({
+              id: parkRunId,
+              taskId: parkTaskId,
+              executorId: execId,
+              executionMode: 'standard',
+              status: 'waiting_approval',
+              pgid: null,
+              leaseExpiresAt: null,
+              branchName: null,
+              worktreePath: scan.targetDir,
+              worktreeCleanedAt: null,
+              executorSessionRef: null,
+              contextSnapshotPath: null,
+              summary: item.summary,
+              errorMessage: null,
+              startedAt: nowIso,
+              finishedAt: nowIso,
+              createdAt: nowIso,
+            });
+            this.ops!.createApproval({
+              id: item.approvalId,
+              taskId: parkTaskId,
+              runId: parkRunId,
+              actionKind: item.actionKind,
+              summary: approvalSummary,
+              payloadPreview: item.payloadPreview,
+              status: 'pending',
+              createdAt: nowIso,
+            });
+            recordApprovalLock(this.ops!, item.approvalId, {
+              actionKind: item.actionKind,
+              summary: approvalSummary,
+              payloadPreview: item.payloadPreview,
+            });
           });
           writeProgressCheckpoint(this.config.artifactsDir, {
             taskId: parkTaskId,

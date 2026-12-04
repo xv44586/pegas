@@ -251,10 +251,15 @@ export async function tryHandleV23Routes(
     }
     let cancelled = false;
     if (kind === 'approval' && deps.ops) {
-      const resolved = deps.ops.resolveApproval(id, 'rejected', 'Cancelled from /waiting queue');
+      const resolved = deps.ops.inTransaction(() => {
+        const appr = deps.ops!.resolveApproval(id, 'rejected', 'Cancelled from /waiting queue');
+        if (!appr) return null;
+        deps.deskRepo?.resolveApprovalSnapshot(appr.runId, 'rejected', 'Cancelled from /waiting queue');
+        deps.tasks?.updateTaskStatus(appr.taskId, 'cancelled');
+        return appr;
+      });
       if (resolved) {
         cancelled = true;
-        deps.tasks?.updateTaskStatus(resolved.taskId, 'cancelled');
         deps.sse?.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'cancelled' });
       }
     } else if (kind === 'continuation' && deps.tasks) {

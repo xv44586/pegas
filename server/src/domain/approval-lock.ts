@@ -80,6 +80,7 @@ export function verifyApprovalLock(
   options?: {
     expectedDigest?: string | null;
     candidate?: Partial<ApprovalPayloadLockInput>;
+    allowUnlocked?: boolean;
   },
 ): { ok: boolean; expectedDigest: string | null; actualDigest: string; reason?: string } {
   const actualDigest = computeApprovalDigest({
@@ -90,6 +91,15 @@ export function verifyApprovalLock(
 
   const stored = getApprovalLock(ops, approval.id);
   const lockedDigest = stored?.sha256 ?? null;
+
+  if (lockedDigest === null && !options?.allowUnlocked) {
+    return {
+      ok: false,
+      expectedDigest: null,
+      actualDigest,
+      reason: 'missing_approval_lock',
+    };
+  }
 
   if (lockedDigest && lockedDigest !== actualDigest) {
     return {

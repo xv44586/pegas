@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
+import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService, type PublicRuntimeSettings } from '../server/src/domain/settings-service.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
@@ -208,6 +209,7 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
         status: 'pending',
         createdAt: new Date().toISOString(),
       });
+      recordApprovalLock(ops, 'appr-test-1', { actionKind: 'install_capability', summary: 'Install python-docx', payloadPreview: 'pip install python-docx' });
       const apprs = await fetch(`${base}/v1/approvals`, { headers });
       expect(((await apprs.json()) as { approvals: unknown[] }).approvals).toHaveLength(1);
       const resolveRes = await fetch(`${base}/v1/approvals/appr-test-1/resolve`, {
