@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startRendererServer } from './renderer-server.js';
 import {
   appendDesktopLog,
   inheritLoginShellPath,
@@ -25,15 +27,18 @@ interface ElectronEvent {
 
 interface ElectronWebFrameMain {
   url: string;
+  parent: ElectronWebFrameMain | null;
 }
 
 interface ElectronIpcMainEvent {
   returnValue: unknown;
   senderFrame?: ElectronWebFrameMain | null;
+  sender: ElectronWebContents;
 }
 
 interface ElectronIpcMainInvokeEvent {
   senderFrame?: ElectronWebFrameMain | null;
+  sender: ElectronWebContents;
 }
 
 interface ElectronDisplay {
@@ -82,7 +87,6 @@ interface ElectronBrowserWindow {
   destroy: () => void;
   getBounds: () => WindowBounds;
   loadURL: (url: string) => Promise<void>;
-  loadFile: (filePath: string) => Promise<void>;
   on: (event: 'close', listener: (event: ElectronEvent) => void) => void;
 }
 
@@ -217,7 +221,7 @@ function tryParseOrigin(rawUrl: string | undefined): string | null {
 function resolveServerEntry(): string {
   const resourcesPath = (process as ElectronProcess).resourcesPath;
   return app.isPackaged && resourcesPath
-    ? join(resourcesPath, 'server', 'dist', 'index.js')
+    ? join(resourcesPath, 'server', 'dist', 'index.mjs')
     : join(__dirname, '..', '..', 'server', 'dist', 'index.js');
 }
 
@@ -238,15 +242,22 @@ function bootstrap(): void {
   const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
-  const devWebUrl = process.env.PEGAS_DESKTOP_DEV_URL;
-  const builtWebDir = join(__dirname, '..', '..', 'web', 'dist');
-  const builtIndex = join(builtWebDir, 'index.html');
+  const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
+  const resourcesPath = (process as ElectronProcess).resourcesPath;
+  const builtWebDir = app.isPackaged && resourcesPath
+    ? join(resourcesPath, 'web', 'dist')
+    : join(__dirname, '..', '..', 'web', 'dist');
 
-  const allowedOrigins = new Set<string>(['http://127.0.0.1:4311', 'http://localhost:4311']);
+  let rendererUrl: string | undefined;
+  let rendererServer: Server | undefined;
+  const allowedOrigins = new Set<string>();
   const apiOrigin = tryParseOrigin(endpoint.apiBaseUrl);
-  const devOrigin = tryParseOrigin(devWebUrl);
-  if (apiOrigin) allowedOrigins.add(apiOrigin);
-  if (devOrigin) allowedOrigins.add(devOrigin);
+  let devOrigin = tryParseOrigin(devWebUrl);
+
+  function isTrustedMainFrame(event: ElectronIpcMainInvokeEvent): boolean {
+    const frame = event.senderFrame;
+    return event.sender === mainWindow?.webContents && frame?.parent === null && isAllowedNavigationUrl(frame.url, allowedOrigins);
+  }
 
   function startLocalServer(): void {
     if (endpoint.mode === 'remote') return;
@@ -297,6 +308,7 @@ function bootstrap(): void {
   }
 
   function showOrCreateWindow(): void {
+    if (!rendererUrl) return;
     if (idleDestroyTimer) {
       clearTimeout(idleDestroyTimer);
       idleDestroyTimer = null;
@@ -329,21 +341,15 @@ function bootstrap(): void {
       return { action: 'deny' };
     });
 
-    // P0: Block navigation outside allowlisted origins / packaged web bundle
+    // Keep the preload attached to the application's own renderer.
     mainWindow.webContents.on('will-navigate', (event: ElectronEvent, url: string) => {
-      if (!isAllowedNavigationUrl(url, allowedOrigins, builtWebDir)) {
+      if (!isAllowedNavigationUrl(url, allowedOrigins)) {
         event.preventDefault();
         if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
       }
     });
 
-    if (devWebUrl) {
-      void mainWindow.loadURL(devWebUrl);
-    } else if (existsSync(builtIndex)) {
-      void mainWindow.loadFile(builtIndex);
-    } else {
-      void mainWindow.loadURL('http://127.0.0.1:4311');
-    }
+    void mainWindow.loadURL(rendererUrl).catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
 
     mainWindow.on('close', (e: ElectronEvent) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -391,7 +397,7 @@ function bootstrap(): void {
 
   ipcMain.handle('pegas:get-config', (event: ElectronIpcMainInvokeEvent) => {
     const senderUrl = event.senderFrame?.url;
-    if (!isAllowedNavigationUrl(senderUrl, allowedOrigins, builtWebDir)) {
+    if (!isTrustedMainFrame(event)) {
       appendDesktopLog('ERROR', `Blocked pegas:get-config from untrusted frame: ${senderUrl ?? '<empty>'}`, HOME_DIR);
       throw new Error('Rejected pegas:get-config from untrusted sender frame');
     }
@@ -404,7 +410,7 @@ function bootstrap(): void {
 
   ipcMain.on('pegas:get-config-sync', (event: ElectronIpcMainEvent) => {
     const senderUrl = event.senderFrame?.url;
-    if (!isAllowedNavigationUrl(senderUrl, allowedOrigins, builtWebDir)) {
+    if (!isTrustedMainFrame(event)) {
       appendDesktopLog('ERROR', `Blocked pegas:get-config-sync from untrusted frame: ${senderUrl ?? '<empty>'}`, HOME_DIR);
       event.returnValue = {
         apiBaseUrl: '',
@@ -420,15 +426,27 @@ function bootstrap(): void {
     };
   });
 
-  ipcMain.on('pegas:notify', (_ev: ElectronIpcMainEvent, rawPayload: unknown) => {
+  ipcMain.on('pegas:notify', (event: ElectronIpcMainEvent, rawPayload: unknown) => {
+    if (!isTrustedMainFrame(event)) return;
     const payload = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as NotifyPayload;
     if (Notification.isSupported()) {
       new Notification({ title: payload.title ?? 'Pegas', body: payload.body ?? '' }).show();
     }
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     appendDesktopLog('INFO', `Pegas Desktop starting (mode=${endpoint.mode}, url=${endpoint.apiBaseUrl})`, HOME_DIR);
+    if (devWebUrl) {
+      rendererUrl = devWebUrl;
+    } else if (app.isPackaged || existsSync(join(builtWebDir, 'index.html'))) {
+      const renderer = await startRendererServer(builtWebDir);
+      rendererServer = renderer.server;
+      rendererUrl = renderer.url;
+    } else {
+      rendererUrl = 'http://127.0.0.1:4311';
+      devOrigin = rendererUrl;
+    }
+    allowedOrigins.add(new URL(rendererUrl).origin);
     configureSessionSecurity();
     startLocalServer();
     setupMenuAndTray();
@@ -437,12 +455,16 @@ function bootstrap(): void {
       appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
     });
+  }).catch((err: unknown) => {
+    appendDesktopLog('ERROR', `Desktop startup failed: ${String(err)}`, HOME_DIR);
+    app.quit();
   });
 
   app.on('activate', () => showOrCreateWindow());
   app.on('before-quit', () => {
     isQuitting = true;
     globalShortcut.unregisterAll();
+    rendererServer?.close();
     if (serverChild && !serverChild.killed) {
       serverChild.kill('SIGTERM');
     }

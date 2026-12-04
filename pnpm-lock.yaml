@@ -25,13 +25,6 @@ importers:
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.19.4)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
 
   desktop:
-    dependencies:
-      '@pegas/contracts':
-        specifier: workspace:*
-        version: link:../packages/contracts
-      '@pegas/server':
-        specifier: workspace:*
-        version: link:../server
     devDependencies:
       electron:
         specifier: ^35.0.0
@@ -39,6 +32,9 @@ importers:
       electron-builder:
         specifier: ^25.1.8
         version: 25.1.8(electron-builder-squirrel-windows@25.1.8)
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
       typescript:
         specifier: ^5.8.0
         version: 5.9.3

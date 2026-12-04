@@ -2,7 +2,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 export interface WindowBounds {
   x?: number;
@@ -21,17 +20,11 @@ export interface DisplayWorkArea {
 export function isAllowedNavigationUrl(
   rawUrl: string | undefined,
   trustedOrigins: ReadonlySet<string>,
-  allowedFileDir?: string,
 ): boolean {
   if (!rawUrl) return false;
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'file:') {
-      if (!allowedFileDir) return false;
-      const allowedFilePrefix = pathToFileURL(allowedFileDir).href.replace(/\/?$/, '/');
-      return parsed.href.startsWith(allowedFilePrefix);
-    }
-    return trustedOrigins.has(parsed.origin);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && trustedOrigins.has(parsed.origin);
   } catch {
     return false;
   }
@@ -115,7 +108,6 @@ export function resolveDesktopEndpoint(env: NodeJS.ProcessEnv = process.env): {
   if (remoteUrl) {
     return { mode: 'remote', apiBaseUrl: remoteUrl, apiToken: env.PEGAS_API_TOKEN ?? '' };
   }
-  const host = env.PEGAS_HOST ?? '127.0.0.1';
   const port = env.PEGAS_PORT ?? '4310';
-  return { mode: 'local', apiBaseUrl: `http://${host}:${port}`, apiToken: env.PEGAS_API_TOKEN ?? 'pegas-local-dev' };
+  return { mode: 'local', apiBaseUrl: `http://127.0.0.1:${port}`, apiToken: env.PEGAS_API_TOKEN ?? 'pegas-local-dev' };
 }
