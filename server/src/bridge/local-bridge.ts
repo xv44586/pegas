@@ -104,7 +104,7 @@ export class LocalBridgeServer {
       }
     }
     for (const taskId of affectedTaskIds) {
-      const task = this.tasks.getTask(taskId);
+      const task = this.tasks?.getTask(taskId);
       const replacing = task?.activeRunId && task.activeRunId !== runId
         && (task.status === 'running' || task.status === 'queued');
       if (!replacing && ![...this.#caps.values()].some((cap) => cap.taskId === taskId)) {
