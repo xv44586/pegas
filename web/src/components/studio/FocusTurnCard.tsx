@@ -9,6 +9,7 @@ import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 const followUpLabels: Record<string, string> = {
   cancelled: '已取消', queued: '跟进已排队', dispatching: '正在投递插话', accepted: '已接收插话',
   requesting: '已接收插话', applied: '本轮已应用插话', unknown: '插话送达待确认', consumed_by_next_run: '已接续追加',
+  redirected: '已按新指令继续',
 };
 
 export interface FocusTurnCardProps {

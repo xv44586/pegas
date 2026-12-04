@@ -4,6 +4,7 @@ import { applyApprovedWorkspaceEdit, type WorkspaceEdit, type WorkspaceToolScope
 import { verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { resumePayloadKey, runInputKey, type ResumePayload, type RunInput } from '../scheduler/approval-resume.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -68,6 +69,7 @@ export function bindWorkspaceEditTicket(ops: OpsRepository, task: Task, approval
 
 export function applyWorkspaceEditTicket(
   ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, workspace: WorkspaceToolScope | undefined,
+  authorizeLegacyTicketRoot?: WorkspaceToolScope['authorizeExternal'],
 ): string | undefined {
   const key = workspaceEditTicketKey(runId);
   const claim = ops.inTransaction(() => {
@@ -93,7 +95,9 @@ export function applyWorkspaceEditTicket(
   if (ticket.state === 'ready') {
     let result: WorkspaceEditTicket['result'];
     try {
-      result = applyApprovedWorkspaceEdit(claim.workspace, operation);
+      // Pre-snapshot Runs may finish the exact bound write without granting the Worker a secondary root.
+      const scope = authorizeLegacyTicketRoot ? { ...claim.workspace, authorizeExternal: authorizeLegacyTicketRoot } : claim.workspace;
+      result = applyApprovedWorkspaceEdit(scope, operation);
     } catch (error) {
       ops.setKv(key, { ...ticket, state: error instanceof HttpError ? 'not_executed' : 'unknown' });
       if (error instanceof HttpError) throw error;
@@ -115,13 +119,14 @@ export function recoverWorkspaceEditRuns(tx: TransactionManager, ops: OpsReposit
     if (task?.activeRunId !== run.id || task.status !== 'running') continue;
     const key = workspaceEditTicketKey(run.id);
     const ticket = ops.getKv<WorkspaceEditTicket>(key);
-    if (!ticket) continue;
-    if (ticket.state === 'claimed' || ticket.state === 'unknown') {
+    const payload = ops.getKv<ResumePayload>(resumePayloadKey(run.id));
+    const input = ops.getKv<RunInput>(runInputKey(run.id));
+    if (ticket?.state === 'claimed' || ticket?.state === 'unknown') {
       ops.inTransaction(() => {
         ops.setKv(key, { ...ticket, state: 'unknown' });
         tasks.markRunFailed(run.id, '审批操作在中断前已认领，结果待人工核对。Pegas 不会自动再次写入。');
       });
-    } else if ((ticket.state === 'ready' || ticket.state === 'applied') && ops.getKv(`resume.payload.${run.id}`)) {
+    } else if (payload && (ticket?.state === 'ready' || ticket?.state === 'applied' || (!ticket && input?.redirectedGoal))) {
       tx.run(() => {
         const changed = tx.db.prepare(`UPDATE runs SET status = 'queued'
           WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS NULL AND started_at IS NULL

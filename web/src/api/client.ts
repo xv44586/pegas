@@ -19,23 +19,16 @@ import type {
   WorkerSlotStatus,
 } from '@pegas/contracts';
 import { ApiError } from './api-error.js';
-import type { MessageRoutingOptions, RoutedMessageReceipt } from './message-types.js';
+import type { MessageRoutingOptions, RoutedMessageReceipt, UploadedAttachment } from './message-types.js';
 
 export { ApiError } from './api-error.js';
+export type { UploadedAttachment } from './message-types.js';
 
 const TOKEN_KEY = 'pegas_api_token';
 
 export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini';
 export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
 export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
-
-export interface UploadedAttachment {
-  id: string;
-  originalName: string;
-  mimeType: string;
-  sizeBytes: number;
-  path: string;
-}
 
 export interface PublicTelegramSettings {
   enabled: boolean;
@@ -279,6 +272,9 @@ export const pegasApi = {
       `/v1/messages/clarifications/${encodeURIComponent(clarificationId)}/resolve`,
       { method: 'POST', body: JSON.stringify({ clientMessageId, choice }) },
     ),
+  confirmApprovalRedirect: (eventId: string) => apiFetch<{ task: Task; resumedRunId: string }>(
+    `/v1/messages/approval-redirects/${encodeURIComponent(eventId)}/resolve`, { method: 'POST', body: '{}' },
+  ),
   editMessage: (eventId: string, text: string) =>
     apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
       method: 'POST', body: JSON.stringify({ text }),

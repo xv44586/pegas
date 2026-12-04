@@ -27,11 +27,19 @@ interface Workspace {
   baseHead?: string;
   authorizeToolWorkspace?: () => string;
   authorizeExternal?: (alias: string) => string;
+  authorizeLegacyTicketRoot?: (alias: string) => string;
+  externalAliases?: string[];
 }
 
 interface WorkspaceSource {
   path: string;
   gitCommonDir: string | null;
+  identity: string;
+}
+
+interface ExternalDirectory {
+  alias: string;
+  root: string;
   identity: string;
 }
 
@@ -41,6 +49,7 @@ interface WorkspaceBinding extends Workspace {
   source: WorkspaceSource;
   identity: string;
   stopped?: boolean;
+  externalDirectories?: ExternalDirectory[];
 }
 
 function directoryIdentity(path: string): string {
@@ -196,6 +205,19 @@ export async function prepareRunWorkspace(params: {
     noteWorkspaceStopped(ops, runId);
     throw new Error('事项工作区在派发前已变化，请重新运行。');
   }
+  const permitted = strictResume ? previousBinding?.externalDirectories ?? [] : null;
+  const externalDirectories = (latestProject?.workspacePaths ?? []).flatMap(({ alias, isPrimary }) => {
+    if (isPrimary) return [];
+    try {
+      const root = projectExternalRoot(latestProject, alias, homeDir);
+      const identity = directoryIdentity(root);
+      return !permitted || permitted.some((entry) => entry.alias === alias && entry.root === root && entry.identity === identity)
+        ? [{ alias, root, identity }] : [];
+    } catch {
+      return [];
+    }
+  });
+  recordWorkspace(tasks, ops, runId, { ...binding, externalDirectories, stopped: false });
   const authorizeToolWorkspace = binding.branchName ? () => {
     const changed = () => new HttpError(409, 'workspace_changed', 'The current Run no longer owns the workspace.');
     const current = getCurrent();
@@ -216,10 +238,21 @@ export async function prepareRunWorkspace(params: {
     throw changed();
   } : undefined;
   const authorizeExternal = task.projectId ? (alias: string) => {
+    const allowed = externalDirectories.find((entry) => entry.alias === alias);
     const project = projects.getById(task.projectId!);
-    return projectExternalRoot(project, alias, homeDir);
+    try {
+      const root = projectExternalRoot(project, alias, homeDir);
+      if (allowed && allowed.root === root && allowed.identity === directoryIdentity(root)) return root;
+    } catch {
+      // Missing, moved and revoked directories all lose authorization.
+    }
+    throw externalDirectoryDenied();
   } : undefined;
-  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject, authorizeToolWorkspace, authorizeExternal };
+  const authorizeLegacyTicketRoot = strictResume && previousBinding && !previousBinding.externalDirectories && task.projectId
+    ? (alias: string) => projectExternalRoot(projects.getById(task.projectId!), alias, homeDir)
+    : undefined;
+  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject,
+    authorizeToolWorkspace, authorizeExternal, authorizeLegacyTicketRoot, externalAliases: externalDirectories.map((entry) => entry.alias) };
 }
 
 function processGroupGone(pgid: number | null): boolean {
@@ -256,12 +289,22 @@ export async function waitForParkedWorker(
   return false;
 }
 
+function externalDirectoryDenied(): HttpError {
+  return new HttpError(403, 'workspace_path_denied', 'Choose a registered secondary directory in this project.');
+}
+
 function projectExternalRoot(project: Project | null, alias: string, homeDir: string): string {
-  const denied = () => new HttpError(403, 'workspace_path_denied', 'Choose a registered secondary directory in this project.');
+  if (project?.archivedAt) throw externalDirectoryDenied();
   const matches = project?.workspacePaths.filter((path) => path.alias === alias) ?? [];
-  if (matches.length !== 1 || matches[0]!.isPrimary || !isAbsolute(expandHome(matches[0]!.path))) throw denied();
+  if (matches.length !== 1 || matches[0]!.isPrimary || !isAbsolute(expandHome(matches[0]!.path))) throw externalDirectoryDenied();
   const raw = expandHome(matches[0]!.path);
-  const root = realpathSync(raw);
+  let root: string;
+  try {
+    root = realpathSync(raw);
+    if (!statSync(root).isDirectory()) throw externalDirectoryDenied();
+  } catch {
+    throw externalDirectoryDenied();
+  }
   const data = realpathSync(homeDir);
   const contains = (parent: string, path: string) => {
     const child = process.platform === 'linux' ? relative(parent, path) : relative(parent.toLowerCase(), path.toLowerCase());
@@ -270,7 +313,7 @@ function projectExternalRoot(project: Project | null, alias: string, homeDir: st
   const system = ['/etc', '/private/etc', '/System', '/usr', '/proc', '/sys', '/dev', '/private/var/db'];
   if (root === dirname(root) || contains(data, root) || contains(root, data)
     || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
-    || system.some((path) => contains(path, root) || contains(root, path)) || !statSync(root).isDirectory()) throw denied();
+    || system.some((path) => contains(path, root) || contains(root, path))) throw externalDirectoryDenied();
   return root;
 }
 
@@ -325,7 +368,13 @@ export async function prepareWorkspaceControls(params: {
   approvals: { ledger: Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
   const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning } = params;
-  const approvalPolicy = readPolicy();
+  const policy = readPolicy();
+  const run = config.piRpcBinary ? params.approvals.ledger.tasks.getRun(runId) : null;
+  const parentPolicy = run?.triggerKind === 'resume_child' && run.parentRunId ? ops.getKv<ApprovalPolicy>(`run.workspace_policy.${run.parentRunId}`) : null;
+  const policies: ApprovalPolicy[] = ['read_only', 'ask', 'workspace_auto'];
+  const parentRank = parentPolicy ? policies.indexOf(parentPolicy) : -1;
+  const approvalPolicy = parentPolicy && parentRank >= 0 && parentRank < policies.indexOf(policy) ? parentPolicy : policy;
+  if (config.piRpcBinary) ops.setKv(`run.workspace_policy.${runId}`, approvalPolicy);
   const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
     authorizeExternal: workspace.authorizeExternal,
@@ -344,6 +393,8 @@ export async function prepareWorkspaceControls(params: {
     publishProgress: params.publishProgress,
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
-  const editOutcome = applyWorkspaceEditTicket(ops, params.approvals.ledger.tasks, task, runId, workspaceTools);
+  const editOutcome = applyWorkspaceEditTicket(
+    ops, params.approvals.ledger.tasks, task, runId, workspaceTools, workspace.authorizeLegacyTicketRoot,
+  );
   return { approvalPolicy, workspaceTools, decorate, editOutcome };
 }

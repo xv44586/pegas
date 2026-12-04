@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
-import type { Project, Task } from '@pegas/contracts';
+import type { Project, Task, TimelineEvent } from '@pegas/contracts';
 import { ApiError, pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
@@ -8,6 +8,7 @@ import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CumulativeFilesDrawer, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
+import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
 
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
   if (!prev || prev.task.id !== taskId || prev.events.length <= res.events.length) return res;
@@ -147,9 +148,16 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
   const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === displayedTask.activeRunId));
   const statusTurn = activeTurn ?? (isRunning ? null : turns[turns.length - 1]);
-  const statusHeadline = taskApproval
-    ? taskApproval.summary
-    : statusTurn?.errorMessage || statusTurn?.summary || task.clarifiedGoal || task.intent;
+  const activeDirection = activeTurn?.followUpMessages.findLast((message) => message.status === 'redirected');
+  const statusHeadline = taskApproval?.summary || statusTurn?.errorMessage || statusTurn?.summary
+    || activeDirection?.content || task.clarifiedGoal || task.intent;
+  const redirects = new Map<string, TimelineEvent>();
+  if (displayedTask.status === 'waiting_approval') {
+    for (const event of activeDetail?.events ?? []) {
+      const state = approvalRedirectState(event);
+      if (state?.status === 'pending' && state.parentRunId === displayedTask.activeRunId) redirects.set(event.sourceChannel, event);
+    }
+  }
 
   const handleSend = async () => {
     const text = draft.trim();
@@ -169,7 +177,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         const feedback = res.deliveryState === 'dispatching' ? '正在投递插话。'
           : res.queued ? '已排队。' : res.steerApplied ? '本轮已应用插话。' : res.steerAccepted ? '本轮已接收插话。' : null;
         setSendFeedback(res.reply ?? feedback);
-        setFeedbackOrigin(res.originEventId ?? null);
+        setFeedbackOrigin(res.approvalRedirectId ?? res.originEventId ?? null);
         if (res.task && res.task.id !== task.id) onOpenOtherTask(res.task.id, res.task);
         else if (archived) onUnarchive(task.id);
         pendingRequest.current = null;
@@ -273,6 +281,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             taskApproval={taskApproval}
             onRefresh={() => { void refreshDetail(); onRefresh(); }}
           />
+          {[...redirects.values()].map((event) => <ApprovalRedirectCard key={event.id} event={event} task={displayedTask}
+            onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
 
           {loading && !activeDetail ? (
             <div className="py-10 flex items-center justify-center gap-2 t-sm" style={{ color: 'var(--ink-3)' }}>
@@ -324,7 +334,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               ))}
             </div>
           )}
-          {sendFeedback && !activeDetail?.events.some((event) => event.id === feedbackOrigin && event.metadata.followUpMode) && (
+          {sendFeedback && !activeDetail?.events.some((event) => event.id === feedbackOrigin && (event.metadata.followUpMode || event.metadata.approvalRedirect)) && (
             <div className="t-xs px-1" style={{ color: 'var(--brand)' }}>{sendFeedback}</div>
           )}
           <div className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
@@ -342,7 +352,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               }}
               placeholder={
                 taskApproval
-                  ? '待拍板审批需点击上方按钮确认（此处输入将被后端安全拦截）…'
+                  ? routingV3 && displayedTask.status === 'waiting_approval' ? '输入新指令，确认后按新方向继续…' : '请先处理当前待决定事项…'
                   : isRunning ? '补充说明或排队下一轮指令…'
                     : displayedTask.mergedAt ? '输入后续事项的执行要求…' : `继续推进「${cleanTaskTitle(task.title)}」…`
               }

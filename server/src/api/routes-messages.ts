@@ -110,7 +110,7 @@ export async function handlePostMessage(
 
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
-      source: sourceChannel, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
+      source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
       request: clarificationRequest,
     }, () => ({ selection })));
   };

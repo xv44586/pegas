@@ -4,6 +4,7 @@ import { HttpError } from '../domain/errors.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { resolveContinueTransition, taskReadbackScope } from '../domain/task-transition.js';
 import { recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
+import { stageApprovalRedirect } from './routes-approval-redirect.js';
 import { dispatchRoutedSteer } from './routes-message-followups.js';
 import { assertCurrentTarget, readTaskResult } from './routes-v3-message.js';
 import { commitRoutingReceipt, projectRoutingReceipt, refreshRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingSource } from './routes-v3-clarification.js';
@@ -16,6 +17,7 @@ export type V3TaskSelection =
 
 export interface V3DispatchMessage {
   source: RoutingSource;
+  account: string;
   externalMessageId?: string | null;
   text: string;
   rawText: string;
@@ -127,9 +129,13 @@ function stageContinue(
   const transition = resolveContinueTransition(target, message.intent, {
     hasAttachments: message.attachments.length > 0, hasLiveHandle: Boolean(deps.runManager?.hasActiveHandle(target.id)),
   });
-  if (transition === 'reject_paused') {
-    throw new HttpError(409, 'route_target_paused', target.status === 'waiting_approval' ? '请先处理这件事项的审批。' : '请先处理这件事项的预算暂停。');
+  if (target.status === 'waiting_approval') {
+    const proposed = stageApprovalRedirect(deps, target, message.source, message.account,
+      (runId) => recordOrigin(deps, message, target.id, null, { routedTo: 'approval_redirect', approvalRedirectForRunId: runId }, bound));
+    return { statusCode: 200, body: { route: 'task', task: target, reply: proposed.reply, continued: false,
+      originEventId: proposed.originEventId, replyEventId: proposed.id, approvalRedirectId: proposed.id, routerTrace: message.trace } };
   }
+  if (transition === 'reject_paused') throw new HttpError(409, 'route_target_paused', '请先处理这件事项的预算暂停。');
   if (transition === 'require_clarification_reply') throw new HttpError(409, 'clarification_reply_required', '请从这件事项的澄清卡回复。');
   if (transition === 'append_queued' || transition === 'append_running' || transition === 'steer_running') {
     const followUpMode = transition === 'steer_running' ? 'steer' : 'append';

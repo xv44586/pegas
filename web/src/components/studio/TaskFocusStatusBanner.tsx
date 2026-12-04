@@ -3,6 +3,7 @@ import { Check, Loader2, ShieldAlert, Square, X } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
+import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 import type { CumulativeFileItem } from './turn-aggregator.js';
@@ -95,6 +96,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     setApprovalFeedback(null);
   }, [taskApproval?.id]);
 
+  const isWorkspaceEdit = Boolean(taskApproval && isWorkspaceEditApproval(taskApproval.id));
   const isBudgetApproval = Boolean(
     taskApproval && taskApproval.actionKind === 'budget_override' && taskApproval.id.startsWith('budget:'),
   );
@@ -191,7 +193,10 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
         />
       )}
 
-      {taskApproval && !isBudgetApproval && (
+      {taskApproval && isWorkspaceEdit && <WorkspaceEditDecisionCard key={taskApproval.id} approval={taskApproval}
+        title={cleanTaskTitle(task.title)} onRefresh={onRefresh} />}
+
+      {taskApproval && !isBudgetApproval && !isWorkspaceEdit && (
         <div
           className="rounded-[14px] border p-3.5 space-y-2.5"
           style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-line)' }}

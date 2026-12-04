@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { bindWorkspaceEditTicket, isWorkspaceEditApproval } from '../executor/workspace-approval.js';
+import { dispatchQueuedResume, queueApprovalResume } from '../scheduler/approval-resume.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
+import { routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 
 function decodeApprovalId(raw: string): string {
@@ -42,47 +43,44 @@ export async function handleApprovalRoutes(
 
   const apprResolve = /^\/v1\/approvals\/([^/]+)\/resolve$/.exec(path);
   if (method === 'POST' && apprResolve?.[1] && deps.ops) {
+    const { ops, tasks, config, runManager } = deps;
     const approvalId = decodeApprovalId(apprResolve[1]);
     const body = (await readJson(req)) as {
       decision?: 'approved' | 'rejected';
       note?: string;
       expectedPayloadSha256?: string;
       expectedPayloadDigest?: string;
+      sourceChannel?: unknown;
     };
     const decision = body.decision;
+    const source = config.piRpcBinary ? routingSource(req, deps, body.sourceChannel) : 'web';
     if (decision !== 'approved' && decision !== 'rejected') {
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
     }
     const workspaceEdit = isWorkspaceEditApproval(approvalId);
-    const note = typeof body.note === 'string' ? body.note.trim() : '';
+    const resolutionNote = typeof body.note === 'string' ? body.note : null;
+    const note = resolutionNote?.trim() ?? '';
     const shouldResume = decision === 'approved' || (workspaceEdit && Boolean(note));
     if (workspaceEdit && shouldResume && (!deps.config.piRpcBinary || !deps.runManager)) {
       throw new HttpError(503, 'worker_unavailable', 'V3 审批续跑服务暂不可用。');
     }
 
-    let resolvedTask = null as ReturnType<typeof deps.tasks.getTask>;
-    let resumedRunId: string | null = null;
-    let grantedDirs: string[] = [];
-    let prevSessionRef: string | null = null;
-    let prevBranchName: string | null = null;
-    let prevWorktreePath: string | null = null;
-    let persistedResumeNote: string | null = null;
-    let broadcastStatus: 'queued' | 'running' | 'cancelled' | null = null;
-
     const runTx = deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn();
     const resolved = runTx(() => {
-      if (approvalId.startsWith('budget:') && deps.ops!.getPendingApprovalKind(approvalId) === 'budget_override') {
+      if (approvalId.startsWith('budget:') && ops.getPendingApprovalKind(approvalId) === 'budget_override') {
         throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
       }
 
-      const pendingBefore = deps.ops!.getApproval(approvalId);
+      const pendingBefore = ops.getApproval(approvalId);
       if (!pendingBefore) return null;
       if (pendingBefore.status !== 'pending') {
-        if (workspaceEdit) throw new HttpError(409, 'approval_already_resolved', '这项审批已经处理。');
+        if (workspaceEdit || (config.piRpcBinary && pendingBefore.status === 'expired')) {
+          throw new HttpError(409, 'approval_already_resolved', '这项审批已经处理。请查看事项当前状态。');
+        }
         return null;
       }
-      const task = deps.tasks.getTask(pendingBefore.taskId);
-      const parentRun = deps.tasks.getCurrentParkedRun(task, pendingBefore.runId, 'waiting_approval');
+      const task = tasks.getTask(pendingBefore.taskId);
+      const parentRun = tasks.getCurrentParkedRun(task, pendingBefore.runId, 'waiting_approval');
       if (!task || !parentRun) {
         throw new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
       }
@@ -93,7 +91,7 @@ export async function handleApprovalRoutes(
         if (workspaceEdit && (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedDigest))) {
           throw new HttpError(409, 'approval_digest_required', '请打开审批卡核对本次文件修改后再批准。');
         }
-        const lockCheck = verifyApprovalLock(deps.ops!, pendingBefore, {
+        const lockCheck = verifyApprovalLock(ops, pendingBefore, {
           expectedDigest: typeof expectedDigest === 'string' ? expectedDigest : null,
         });
         if (lockCheck.reason === 'missing_approval_lock') {
@@ -105,108 +103,57 @@ export async function handleApprovalRoutes(
         verifiedDigest = lockCheck.actualDigest;
       }
 
-      // Atomically persist the queued resume_child Run before resolving approval so consumed_by_run_id links cleanly
-      if (shouldResume && deps.runManager) {
-        resumedRunId = `run-${randomUUID().slice(0, 8)}`;
-        prevBranchName = parentRun.branchName;
-        prevWorktreePath = parentRun.worktreePath;
-        prevSessionRef = parentRun.executorSessionRef;
-        grantedDirs = workspaceEdit ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
-        const turnId = parentRun.turnId ?? parentRun.id;
+      let resumed: ReturnType<typeof queueApprovalResume> | null = null;
+      if (shouldResume && runManager) {
+        const grantedDirs = workspaceEdit ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
         const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
         const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-        persistedResumeNote = workspaceEdit
+        const resumeNote = workspaceEdit
           ? decision === 'approved' ? '文件修改已获批准，由 Pegas 按绑定的操作执行。' : `前一轮的文件修改被拒绝。用户理由：${note}\n按该理由继续事项，原修改仍需审批。`
           : pendingBefore.actionKind === 'human_intervention'
-            ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
-            : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
-        deps.ops!.setKv(`resume.payload.${resumedRunId}`, {
-          kind: 'approval',
-          resumeNote: persistedResumeNote,
-          resumeFromRunId: pendingBefore.runId,
-          grantedDirs,
-          resumeSessionRef: prevSessionRef,
-          parentRunId: pendingBefore.runId,
-          triggerInstruction: body.note?.trim() || pendingBefore.summary,
+            ? `人工介入已回复${resolutionNote ? `：${resolutionNote}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
+            : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${resolutionNote ? `，备注：${resolutionNote}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+        resumed = queueApprovalResume({ tasks, ops }, task, parentRun, {
+          kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
-        deps.tasks.incrementReopened(task.id, resumedRunId);
-        deps.tasks.updateTaskStatus(task.id, 'queued', resumedRunId);
-        deps.tasks.insertRun({
-          id: resumedRunId,
-          taskId: task.id,
-          turnId,
-          executorId: task.executorId,
-          executionMode: task.executionMode,
-          status: 'queued',
-          parentRunId: pendingBefore.runId,
-          triggerKind: 'resume_child',
-          triggerInstruction: body.note?.trim() || pendingBefore.summary,
-          pgid: null,
-          leaseExpiresAt: null,
-          branchName: prevBranchName,
-          worktreePath: prevWorktreePath,
-          worktreeCleanedAt: null,
-          executorSessionRef: prevSessionRef,
-          contextSnapshotPath: null,
-          summary: null,
-          errorMessage: null,
-          startedAt: null,
-          finishedAt: null,
-          createdAt: new Date().toISOString(),
-        });
-        if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(deps.ops!, task, pendingBefore, resumedRunId);
-        resolvedTask = deps.tasks.getTask(task.id);
-        broadcastStatus = 'queued';
+        if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);
       }
 
-      const appr = deps.ops!.resolveApproval(approvalId, decision, body.note ?? null, resumedRunId);
+      const appr = ops.resolveApproval(approvalId, decision, resolutionNote, resumed?.run.id ?? null);
       if (!appr) {
         throw new HttpError(404, 'not_found', 'Approval not found.');
       }
 
-      deps.deskRepo?.resolveApprovalSnapshot(appr.runId, decision, body.note ?? null);
+      deps.deskRepo?.resolveApprovalSnapshot(appr.runId, decision, resolutionNote);
       const inboxEv = deps.alwaysOn?.enqueueInbox({
-        sourceChannel: 'web',
+        sourceChannel: source,
         eventType: 'approval_reply',
         batchKey: `task:${appr.taskId}`,
         dedupeKey: `approval:${appr.id}:${decision}`,
         taskId: appr.taskId,
-        payload: { kind: 'approval_reply', approvalId: appr.id, decision, note: body.note ?? null },
+        payload: { kind: 'approval_reply', approvalId: appr.id, decision, note: resolutionNote },
       });
       if (inboxEv) deps.alwaysOn?.ackInboxBatch([inboxEv.id]);
 
-      if (decision === 'approved' && !broadcastStatus) {
-        deps.tasks.updateTaskStatus(appr.taskId, 'running');
-        broadcastStatus = 'running';
-      } else if (decision === 'rejected' && !resumedRunId) {
-        deps.tasks.finishRun(parentRun.id, 'cancelled', null, body.note ?? 'Rejected by user.');
-        deps.tasks.updateTaskStatus(appr.taskId, 'cancelled');
-        broadcastStatus = 'cancelled';
+      const status = resumed ? 'queued' : decision === 'approved' ? 'running' : 'cancelled';
+      if (!resumed) {
+        if (status === 'cancelled') tasks.finishRun(parentRun.id, 'cancelled', null, resolutionNote ?? 'Rejected by user.');
+        tasks.updateTaskStatus(appr.taskId, status);
       }
 
-      return appr;
+      return { approval: appr, resumed, status };
     });
 
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
 
-    if (resumedRunId && resolvedTask && deps.runManager) {
-      deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'queued' });
-      const resumeNote = persistedResumeNote ?? resolved.summary;
-      void deps.runManager.startRun(resolvedTask, resumedRunId, resumeNote, undefined, 'human', {
-        durableQueue: true,
-        resumeFromRunId: resolved.runId,
-        grantedDirs: grantedDirs.length > 0 ? grantedDirs : undefined,
-        resumeSessionRef: prevSessionRef,
-        parentRunId: resolved.runId,
-        triggerKind: 'resume_child',
-        triggerInstruction: body.note?.trim() || resolved.summary,
-      });
-    } else if (broadcastStatus) {
-      deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: broadcastStatus });
+    deps.sse.broadcast({ type: 'task_updated', taskId: resolved.approval.taskId, status: resolved.status });
+    if (resolved.resumed && runManager) {
+      void dispatchQueuedResume({ config, tasks, ops, runManager }, resolved.resumed.run)
+        .catch((error: unknown) => console.error('[pegas] Approval resume dispatch failed.', error));
     }
 
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ approval: resolved, resumedRunId }));
+    res.end(JSON.stringify({ approval: resolved.approval, resumedRunId: resolved.resumed?.run.id ?? null }));
     return true;
   }
 

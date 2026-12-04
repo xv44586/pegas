@@ -1,5 +1,13 @@
 import type { DeliveryIntent, Task } from '@pegas/contracts';
 
+export interface UploadedAttachment {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  path: string;
+}
+
 export interface MessageRoutingOptions {
   taskId?: string;
   replyToTaskId?: string;
@@ -15,6 +23,7 @@ export interface RoutedMessageReceipt {
   continued?: boolean;
   originEventId?: string;
   replyEventId?: string;
+  approvalRedirectId?: string;
   queued?: boolean;
   steerAccepted?: boolean;
   steerApplied?: boolean;

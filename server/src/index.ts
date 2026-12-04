@@ -8,6 +8,7 @@ import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel } from './channels/telegram/bot.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
+import { dispatchQueuedResume } from './scheduler/approval-resume.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
@@ -27,7 +28,7 @@ import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
 import { createPiAdapter } from './executor/adapters/pi-adapter.js';
 import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
-import { recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
+import { isWorkspaceEditApproval, recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
 import { PortAllocator } from './executor/port-allocator.js';
 import { projectCheckRecovery, recoverInterruptedProjectChecks } from './executor/project-checks.js';
 import { ExecutorRegistry } from './executor/registry.js';
@@ -236,36 +237,8 @@ async function startService(
     }
     if (config.piRpcBinary) recoverCompletedFollowUps(tx, runManager);
     for (const run of queuedResumedRuns) {
-      if (!run.taskId) continue;
-      const task = tasks.getTask(run.taskId);
-      if (!task) continue;
-      const payload = ops.getKv<{
-        kind?: 'approval' | 'budget';
-        resumeNote?: string;
-        maxToolSteps?: number;
-        resumeFromRunId?: string | null;
-        grantedDirs?: string[];
-        resumeSessionRef?: string | null;
-        parentRunId?: string | null;
-        triggerInstruction?: string | null;
-      }>(`resume.payload.${run.id}`);
-      if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
-        ops.inTransaction(() => {
-          ops.deleteKv(`resume.payload.${run.id}`);
-          tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
-        });
-        continue;
-      }
-      void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
-        durableQueue: true,
-        maxToolSteps: payload.maxToolSteps,
-        resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
-        grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
-        resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
-        parentRunId: payload.parentRunId ?? run.parentRunId,
-        triggerKind: 'resume_child',
-        triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
-      }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
+      void dispatchQueuedResume({ config, tasks, ops, runManager }, run)
+        .catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
     }
   };
 
@@ -283,7 +256,11 @@ async function startService(
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
         const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
         if (allowApproval || allowDelivery || allowOther) {
-          const messageId = await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
+          const dedupeKey = msg.dedupeKey;
+          const showEditHint = config.piRpcBinary && allowApproval && dedupeKey?.startsWith('apr:')
+            && isWorkspaceEditApproval(dedupeKey.slice(4));
+          const hint = showEditHint ? '\n回复「查看修改」可核对本次文件修改。' : '';
+          const messageId = await tgBot.sendText(msg.summaryText + hint, { urgent: msg.priority === 'urgent' });
           return { externalId: config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId) : String(messageId) };
         }
       }

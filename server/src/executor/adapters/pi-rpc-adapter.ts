@@ -8,7 +8,7 @@ import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import { steerFrame } from '../../domain/steering-evidence.js';
 import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, type ExecutorEvent, type ExecutorHandle } from '../adapter.js';
 import { resolveStandardProviderSpec } from '../llm-binding.js';
-import { buildCliTaskPrompt, buildEnrichedPath } from './cli-subprocess-adapter.js';
+import { buildCliTaskPrompt, buildEnrichedPath, formatPromptAttachments } from './cli-subprocess-adapter.js';
 import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
@@ -215,9 +215,11 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
               sessionId = state.sessionId;
               yield { type: 'session_bound', sessionRef: sessionId };
               if (cancelling) return;
+              const taskAndHistory = request.context.sections?.taskAndHistory;
               const prompt = [
                 request.context.sections?.manualAndPinned,
-                request.context.sections?.taskAndHistory ?? buildCliTaskPrompt(request.context),
+                taskAndHistory ?? buildCliTaskPrompt(request.context),
+                taskAndHistory ? formatPromptAttachments(request.context.attachments, taskAndHistory) : null,
                 tools.length > 0 ? 'Use the registered workspace tools for local file operations.'
                   : 'This Pi candidate has no execution tools. Answer from the context provided.',
                 request.workspaceAliases?.length ? `Registered secondary directory aliases: ${JSON.stringify(request.workspaceAliases)}. Use root with the exact alias. Edits there and edits of SKILL.md require approval.` : null,

@@ -193,7 +193,8 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
 function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
   const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string };
   const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
-  const status = meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
+  const status = ev.metadata.approvalRedirectRunId ? 'redirected'
+    : meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
     : typeof meta.followUpStatus === 'string'
     ? meta.followUpStatus
     : ev.steerConsumedByRunId ? 'consumed' : mode === 'append' ? 'queued' : 'steered';
@@ -208,7 +209,7 @@ export function buildTaskTurns(
 ): ThreadTurn[] {
   const runs = sortRunsForTurns(detail?.runs ?? []);
   const userMsgs = (detail?.events ?? [])
-    .filter((e) => e.kind === 'user_message')
+    .filter((e) => e.kind === 'user_message' && (!e.metadata.approvalRedirectForRunId || e.metadata.approvalRedirectRunId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const allArtifacts = detail?.artifacts ?? [];
 
@@ -262,7 +263,7 @@ export function buildTaskTurns(
 
   const isFollowUpEvent = (m: TimelineEvent): boolean => {
     const mode = ((m.metadata ?? {}) as { followUpMode?: string }).followUpMode;
-    return mode === 'steer' || mode === 'append';
+    return mode === 'steer' || mode === 'append' || Boolean(m.metadata.approvalRedirectForRunId);
   };
 
   // First pass: pick each turn's primary opening user_message safely
@@ -293,10 +294,11 @@ export function buildTaskTurns(
   const followUpsByTurn: TurnFollowUpMessage[][] = runGroups.map(() => []);
   for (const m of userMsgs) {
     if (usedAsPrimaryIds.has(m.id)) continue;
-    const meta = (m.metadata ?? {}) as { queuedForAfterRunId?: string };
+    const meta = (m.metadata ?? {}) as { queuedForAfterRunId?: string; approvalRedirectRunId?: string };
     const turnIdxByTurnId = m.turnId ? runGroups.findIndex((g) => g.some((r) => r.turnId === m.turnId)) : -1;
     const targetIdx =
-      (m.steerConsumedByRunId ? runToTurnIdx.get(m.steerConsumedByRunId) : undefined)
+      (meta.approvalRedirectRunId ? runToTurnIdx.get(meta.approvalRedirectRunId) : undefined)
+      ?? (m.steerConsumedByRunId ? runToTurnIdx.get(m.steerConsumedByRunId) : undefined)
       ?? (turnIdxByTurnId >= 0 ? turnIdxByTurnId : undefined)
       ?? (m.runId && runToTurnIdx.has(m.runId) ? runToTurnIdx.get(m.runId)! : undefined)
       ?? (meta.queuedForAfterRunId && runToTurnIdx.has(meta.queuedForAfterRunId) ? runToTurnIdx.get(meta.queuedForAfterRunId)! : undefined)

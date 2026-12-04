@@ -6,9 +6,10 @@ import type { PegasConfig } from '../config.js';
 import { sanitizeSteerText } from '../domain/steering-evidence.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { UploadedAttachment } from '../api/upload-and-telegram.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { recoverRoutedRun, routedFollowUpKey, routedRunPrefix, type RoutedFollowUps } from '../scheduler/routed-message-runs.js';
-import { SteerUnavailableError, type AssembledContext, type ExecutorHandle } from './adapter.js';
+import { SteerUnavailableError, type ExecutorHandle } from './adapter.js';
 import type { RunOptions } from './run-manager-helpers.js';
 
 export async function forwardLiveInstruction(
@@ -57,7 +58,7 @@ export interface FollowUpRunDeps {
     task: Task,
     runId: string,
     instruction?: string,
-    attachments?: AssembledContext['attachments'],
+    attachments?: UploadedAttachment[],
     priority?: 'human',
     runOpts?: RunOptions,
   ) => Promise<void>;
@@ -69,7 +70,7 @@ export async function supersedeAndRerunTask(
   instruction: string,
   followUpEventIds: string[] = [],
   expectedActiveRunId?: string | null,
-  attachments?: AssembledContext['attachments'],
+  attachments?: UploadedAttachment[],
 ): Promise<{ task: Task; runId: string } | null> {
   const nextRunId = `run-${randomUUID().slice(0, 8)}`;
   const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, nextRunId, {
@@ -142,10 +143,10 @@ function queueFollowUpRun(deps: FollowUpRunDeps, taskId: string, finishedRunId: 
     .filter(Boolean)
     .join('\n\n');
 
-  const collectedAttachments: NonNullable<AssembledContext['attachments']> = [];
+  const collectedAttachments: UploadedAttachment[] = [];
   const seenAtt = new Set<string>();
   for (const ev of pending) {
-    const meta = ev.metadata as { attachments?: AssembledContext['attachments'] };
+    const meta = ev.metadata as { attachments?: UploadedAttachment[] };
     if (!Array.isArray(meta.attachments)) continue;
     for (const att of meta.attachments) {
       if (!att || !att.path || seenAtt.has(att.path)) continue;

@@ -190,9 +190,12 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
     if (!taskId) continue;
 
     if (item.kind === 'event' && item.ev.kind === 'user_message') {
-      lastUserByTask.set(taskId, { index: i, key, preview: makePreview(item.ev.content) });
+      if (!item.ev.metadata.approvalRedirectForRunId || item.ev.metadata.approvalRedirectRunId) {
+        lastUserByTask.set(taskId, { index: i, key, preview: makePreview(item.ev.content) });
+      }
       continue;
     }
+    if (item.kind === 'event' && item.ev.metadata.approvalRedirect) continue;
 
     latestKeyByTask.set(taskId, key);
     const linked = taskById.get(taskId);

@@ -30,6 +30,7 @@ import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { decodeRouteParam, isAuthorized, readJson } from './http-utils.js';
 import { handlePostMessage } from './routes-messages.js';
 import { handleRoutingAnswer } from './routes-v3-answer.js';
+import { confirmApprovalRedirect } from './routes-approval-redirect.js';
 import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
 import type { SseHub } from './sse-hub.js';
@@ -261,6 +262,12 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       const routingAnswer = /^\/v1\/messages\/clarifications\/([^/]+)\/resolve$/.exec(url.pathname);
       if (req.method === 'POST' && routingAnswer?.[1]) {
         await handleRoutingAnswer(req, res, deps, decodeRouteParam(routingAnswer[1], 'clarificationId'), await readJson(req));
+        return;
+      }
+
+      const approvalRedirect = /^\/v1\/messages\/approval-redirects\/([^/]+)\/resolve$/.exec(url.pathname);
+      if (req.method === 'POST' && approvalRedirect?.[1]) {
+        confirmApprovalRedirect(req, res, deps, decodeRouteParam(approvalRedirect[1], 'proposalId'), await readJson(req));
         return;
       }
 

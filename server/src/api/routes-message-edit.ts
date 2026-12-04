@@ -25,6 +25,9 @@ export async function handleEditMessage(
   }
 
   const origMeta = (original.metadata ?? {}) as Record<string, unknown>;
+  if (deps.config.piRpcBinary && origMeta.approvalRedirectForRunId) {
+    throw new HttpError(409, 'approval_redirect_edit_unavailable', '这条指令已绑定改方向确认。请发送一条新指令。');
+  }
   if (deps.config.piRpcBinary && (origMeta.routedTo === 'routing_answer' || (origMeta.routingClarificationId && !original.taskId))) {
     throw new HttpError(409, 'clarification_edit_unavailable', '这条消息已绑定路由澄清。请从原澄清卡选择归属。');
   }

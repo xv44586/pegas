@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
-import type { AssembledContext } from '../executor/adapter.js';
+import type { UploadedAttachment } from './upload-and-telegram.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { HttpError } from '../domain/errors.js';
 import { sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
@@ -71,7 +71,7 @@ export async function handleRunningTaskContinue(params: {
   subAction: string;
   instruction: string;
   finalTrace: RouterTrace;
-  attachments?: AssembledContext['attachments'];
+  attachments?: UploadedAttachment[];
   recordContinue: (derived?: Task, extraMeta?: Record<string, unknown>) => string;
 }): Promise<void> {
   const { deps, res, target, subAction, instruction, finalTrace, attachments, recordContinue } = params;

@@ -15,11 +15,13 @@ export function buildCliTaskPrompt(context: AssembledContext): string {
     });
     sections.push(`## 上游 / 前序任务交付上下文\n${lines.join('\n')}`);
   }
-  const missingAtts = context.attachments.filter((a) => !context.taskBrief.includes(a.path));
-  if (missingAtts.length > 0) {
-    sections.push(`## 附件\n${missingAtts.map((a) => `- ${a.originalName}: ${a.path}`).join('\n')}`);
-  }
-  return new PrivacyMasker().mask(sections.join('\n\n'));
+  sections.push(formatPromptAttachments(context.attachments, context.taskBrief));
+  return new PrivacyMasker().mask(sections.filter(Boolean).join('\n\n'));
+}
+
+export function formatPromptAttachments(attachments: AssembledContext['attachments'], taskText: string): string {
+  const refs = (attachments ?? []).filter((attachment) => !taskText.includes(attachment.path));
+  return refs.length ? `## 附件\n${refs.map((attachment) => `- ${attachment.originalName}: ${attachment.path}`).join('\n')}` : '';
 }
 
 export interface CliAdapterProfile {

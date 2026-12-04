@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunPriority, Task, WorkerSlotStatus } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import type { UploadedAttachment } from '../api/upload-and-telegram.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import { checkBudget } from '../domain/budget-guard.js';
@@ -19,7 +20,7 @@ import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import type { AssembledContext, ExecutorHandle } from './adapter.js';
+import type { ExecutorHandle } from './adapter.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
@@ -34,7 +35,7 @@ import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-c
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
 import { noteWorkspaceStopped, prepareRunWorkspace, prepareWorkspaceControls, waitForParkedWorker } from './run-workspace.js';
-import { workspaceEditTicketKey } from './workspace-approval.js';
+import { claimDurableRun, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -89,7 +90,7 @@ export class RunManager {
     if (releaseSlot) this.#slots.release(taskId, runId);
   }
 
-  async startRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
+  async startRun(task: Task, runId: string, instruction?: string, attachments?: UploadedAttachment[], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
     if (this.config.piRpcBinary && runOpts?.resumeFromRunId && !await waitForParkedWorker(this.#approvalDeps(), task.id, runId, runOpts.resumeFromRunId,
       () => this.#slots.stopped)) return;
     const acquired = await this.#withTaskGate(task.id, async () => {
@@ -134,7 +135,7 @@ export class RunManager {
     if (acquired && !this.#slots.stopped) await this.#executeRun(task, runId, instruction, attachments, runOpts);
   }
 
-  async #executeRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], runOpts?: RunOptions): Promise<void> {
+  async #executeRun(task: Task, runId: string, instruction?: string, attachments?: UploadedAttachment[], runOpts?: RunOptions): Promise<void> {
     let allocated: { api: number; web: number; release: () => void } | null = null;
     let issuedCap = false;
     let sleepAcquired = false;
@@ -142,11 +143,7 @@ export class RunManager {
     let execId = task.executorId;
     try {
       if (runOpts?.durableQueue) {
-        const claimed = this.ops.inTransaction(() => {
-          if (!this.tasks.claimQueuedRun(task.id, runId)) return false;
-          if (runOpts.triggerKind === 'resume_child' && !this.ops.getKv(workspaceEditTicketKey(runId))) this.ops.deleteKv(`resume.payload.${runId}`);
-          return true;
-        });
+        const claimed = claimDurableRun(this.ops, this.tasks, task.id, runId, runOpts.triggerKind);
         if (!claimed) {
           this.#cleanupRunState(task.id, runId);
           return;
@@ -190,9 +187,10 @@ export class RunManager {
         } },
       });
       if (editOutcome) instruction = [instruction, editOutcome].filter(Boolean).join('\n\n');
-      const mergedGoal = instruction
-        ? (task.clarifiedGoal ? `${task.clarifiedGoal}\n\n[继续指令] ${instruction}` : instruction)
-        : task.clarifiedGoal;
+      const input = this.config.piRpcBinary ? this.ops.getKv<RunInput>(runInputKey(runId)) : null;
+      if (this.config.piRpcBinary) this.ops.setKv(runInputKey(runId), { ...input, attachments: attachments ?? [] } satisfies RunInput);
+      const goal = input?.redirectedGoal ?? task.clarifiedGoal;
+      const mergedGoal = instruction && goal ? `${goal}\n\n[继续指令] ${instruction}` : instruction ?? goal;
       const effectiveTask: Task = { ...task, clarifiedGoal: `${mergedGoal ?? task.intent}\n\n${PROJECT_ARTIFACT_INSTRUCTION}\n\n${budget.instruction}` };
       const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
       const progressMarkdown = approvalResumeProgress(this.tasks, task.id, runOpts?.resumeFromRunId) ?? readProgressCheckpoint(this.config.artifactsDir, task.id);
@@ -214,7 +212,7 @@ export class RunManager {
         workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge),
         approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
-        workspaceAliases: workspaceTools ? project?.workspacePaths.filter((path) => !path.isPrimary).map((path) => path.alias) : undefined,
+        workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
         capabilityFilePath, mcpHubUrl, context: assembled.context,
@@ -278,7 +276,7 @@ export class RunManager {
       startRun: this.startRun.bind(this),
     };
   }
-  supersedeAndRerun(taskId: string, instruction: string, followUpEventIds: string[] = [], expectedActiveRunId?: string | null, attachments?: AssembledContext['attachments']) {
+  supersedeAndRerun(taskId: string, instruction: string, followUpEventIds: string[] = [], expectedActiveRunId?: string | null, attachments?: UploadedAttachment[]) {
     return supersedeAndRerunTask(this.#followUpDeps(), taskId, instruction, followUpEventIds, expectedActiveRunId, attachments);
   }
   drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }

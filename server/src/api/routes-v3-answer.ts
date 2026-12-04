@@ -66,7 +66,7 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     stage: 0, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null, finalAction: answer.choice.action,
   };
   const receipt = await dispatchV3Message(deps, {
-    source, text: origin.content, rawText, attachments, intent: state.intent, trace, request,
+    source, account, text: origin.content, rawText, attachments, intent: state.intent, trace, request,
   }, () => {
     const pending = lookupPending();
     const answerEventId = `ev-${randomUUID()}`;

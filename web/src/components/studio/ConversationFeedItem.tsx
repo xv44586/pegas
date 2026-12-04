@@ -17,6 +17,7 @@ import {
 } from './conversation-feed.js';
 import { describeWatchdogNotice } from './watchdog-notice.js';
 import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
+import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
 
 export interface ConversationFeedItemProps {
   item: FeedItem;
@@ -87,6 +88,11 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   if (item.kind === 'task') return renderLive(item.task, false);
 
   const ev = item.ev;
+  if (approvalRedirectState(ev)) {
+    return <div data-feed-key={itemKey} className={wrapClass}>
+      <ApprovalRedirectCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
+    </div>;
+  }
   const isSuperseded = Boolean(ev.taskId && latestKeyByTask.get(ev.taskId) && latestKeyByTask.get(ev.taskId) !== itemKey);
 
   const clarification = ev.metadata?.routingClarification as RoutingClarificationState | undefined;

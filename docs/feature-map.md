@@ -23,6 +23,7 @@
 | `RT-06` | 附件入站（图片 / 截图粘贴 / PDF / Office / 代码文件） | `Usable` | 后端 `~/.pegas/inbox-files/` 与上传校验已建，前端 `ComposerBar.tsx` 已实现附件按钮、拖拽与剪贴板粘贴上传 | `test/audit-regressions.test.ts`、`pnpm --filter @pegas/web build` | 补充多模态图片视觉直传测试与预览优化 |
 | `RT-07` | Router 决策到 Web/Telegram 控制与 Worker 执行闭环 | `Usable` | Web 与 Telegram 共用 `/v1/messages`。Stage 0 核验明确目标。V3 候选采用严格三选一，查询从已有事项回读，稳定消息标识可重放回执。路由澄清回复绑定来源和原卡，事务内消费并处理原消息及上传引用。候选服务重启后恢复排队 Run。 | `test/router-stage0.test.ts`、`test/router-dispatch.test.ts`、`test/rt-07-v3-routing.test.ts`、`test/rt-07-delivery-acceptance.test.ts`、[V3 候选范围](tasks/rt-07-v3-three-way-router.md) | 首批真实模型语料、聊天流式直出、真实 Telegram 渠道和审批改方向验收 |
 | `RT-08` | 主对话与事项详情可区分插话已接收、已应用、待确认和排队接续 | `Usable` | V3 候选中 `pi-rpc-adapter.ts` 与受信扩展建立原消息及当前 Run 的模型应用证据，`steering-evidence.ts` 持久化回执。`run-followups.ts` 和 `routed-message-runs.ts` 处理同轮追加、重启和失败重试。主对话与详情从原事件投影状态。 | `test/rt-08-v3-steering.test.ts`、`test/followup-append-queue.test.ts`、`scripts/verify-v3-steering.mjs`、[V3 实测](tasks/rt-08-v3-steer-application.md) | Phase 1 用首批日常模型与实际桌面复验 AC-2.1。Telegram 回执按钮随跨端验收验证。 |
+| `RT-09` | 审批挂起时确认放弃原申请并继续同一事项 | `Usable` | [原指令确认](../server/src/api/routes-approval-redirect.ts)与批准共用当前审批事务。[续跑](../server/src/scheduler/approval-resume.ts)保留已确认目标及附件引用，工作目录授权按原运行与当前项目配置的交集判定。Web 与 Telegram 从原提案确认。 | [回归测试](../test/rt-09-v3-approval-redirect.test.ts)、[浏览器与真实 Pi 证据](tasks/rt-09-v3-approval-redirect.md#候选证据) | 实际桌面与 Telegram 跨端验收。Pi 已收到附件引用，受管附件正文读取仍待接入。 |
 
 ---
 

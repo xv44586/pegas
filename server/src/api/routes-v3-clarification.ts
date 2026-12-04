@@ -14,6 +14,7 @@ export interface Reply {
   originEventId: string;
   replyEventId?: string;
   clarificationId?: string;
+  approvalRedirectId?: string;
   continued?: boolean;
   followUpMode?: 'steer' | 'append' | 'supersede';
   queued?: boolean;
@@ -61,6 +62,19 @@ export function readRoutingReceipt(deps: ClarificationDeps, request?: RequestKey
 }
 
 export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, receipt: Receipt): Receipt {
+  if (receipt.body.approvalRedirectId && receipt.body.task) {
+    const prompt = deps.tasks.getTimelineEventById(receipt.body.approvalRedirectId);
+    const state = prompt?.metadata.approvalRedirect as { status?: unknown; parentRunId?: unknown; resumedRunId?: unknown } | undefined;
+    const task = deps.tasks.getTask(receipt.body.task.id);
+    if (task && state?.status === 'confirmed') {
+      return { ...receipt, body: { ...receipt.body, task, continued: true, reply: '已放弃原审批并提交新指令。',
+        queued: task.status === 'queued' && task.activeRunId === state.resumedRunId } };
+    }
+    if (task && state && (task.status !== 'waiting_approval' || task.activeRunId !== state.parentRunId)) {
+      return { ...receipt, body: { ...receipt.body, task, reply: '原审批已处理，请查看事项当前状态。' } };
+    }
+    return receipt;
+  }
   if (receipt.body.followUpMode !== 'steer' && receipt.body.deliveryState !== 'dispatching') return receipt;
   const origin = deps.tasks.getTimelineEventById(receipt.body.originEventId);
   const body = { ...receipt.body };
