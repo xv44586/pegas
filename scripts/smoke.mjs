@@ -49,7 +49,6 @@ async function main() {
   const port = await allocatePort();
   const apiToken = 'pegas-smoke-token';
   const baseUrl = `http://127.0.0.1:${port}`;
-  const tsxCli = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const distEntry = join(ROOT, 'server', 'dist', 'index.js');
   const srcEntry = join(ROOT, 'server', 'src', 'index.ts');
 
@@ -60,7 +59,7 @@ async function main() {
     return;
   }
 
-  const spawnArgs = useDist ? [distEntry] : [tsxCli, srcEntry];
+  const spawnArgs = useDist ? [distEntry] : ['--import', 'tsx', srcEntry];
   const logs = [];
   const child = spawn(process.execPath, spawnArgs, {
     cwd: ROOT,
@@ -122,7 +121,7 @@ async function main() {
       exitPromise,
       new Promise((_, reject) => setTimeout(() => reject(new Error('Server did not exit within 5s after SIGTERM')), 5000)),
     ]);
-    if (outcome.code !== 0 && outcome.signal !== 'SIGTERM') {
+    if (outcome.code !== 0 || outcome.signal !== null) {
       throw new Error(`Unexpected exit outcome: ${JSON.stringify(outcome)}`);
     }
 
