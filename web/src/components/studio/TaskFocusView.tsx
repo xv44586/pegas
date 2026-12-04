@@ -2,13 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
+import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CumulativeFilesDrawer, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
-import { buildTaskTurns, collectCumulativeFiles, type ThreadTurn } from './turn-aggregator.js';
-
-const NON_TERMINAL_RUN_STATUSES = new Set(['queued', 'running', 'waiting_approval']);
+import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
   if (!prev || prev.task.id !== taskId || prev.events.length <= res.events.length) return res;
@@ -21,9 +20,6 @@ function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload,
     || (prevNewest.createdAt === resOldestAt && (!resOldestId || prevNewest.id >= resOldestId))
     || res.events.some((ev) => prev.events.some((p) => p.id === ev.id));
   if (!overlaps) return res;
-  const byId = new Map(prev.events.map((e) => [e.id, e]));
-  for (const ev of res.events) byId.set(ev.id, ev);
-  const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const keepOlderCursor = Boolean(
     prev.oldestEventAt && res.oldestEventAt
     && (prev.oldestEventAt < res.oldestEventAt
@@ -31,25 +27,38 @@ function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload,
   );
   return {
     ...res,
-    events: merged,
+    events: mergeTimelineEvents(prev.events, res.events),
     hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
     oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
     oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
   };
 }
 
-function resolveTurnLiveDelta(
-  turn: ThreadTurn,
-  isLastTurn: boolean,
+export function mergeOlderTaskEvents(
+  detail: TaskDetailPayload | null,
+  cursor: { taskId: string; at: string; id: string },
+  page: Awaited<ReturnType<typeof pegasApi.listTaskEvents>>,
+): TaskDetailPayload | null {
+  if (detail?.task.id !== cursor.taskId
+    || detail.oldestEventAt !== cursor.at || detail.oldestEventId !== cursor.id) return detail;
+  return {
+    ...detail,
+    events: mergeTimelineEvents(detail.events, page.events),
+    hasMoreEvents: page.hasMore,
+    oldestEventAt: page.oldestAt,
+    oldestEventId: page.oldestId,
+  };
+}
+
+export function resolveTurnLiveDelta(
+  turn: { runs: Array<{ id: string }> },
   activeRunId: string | null | undefined,
-  liveDelta: string,
-  liveDeltaRunId?: string,
+  delta: string,
+  deltaRunId?: string,
 ): string | undefined {
-  if (!isLastTurn || !liveDelta) return undefined;
-  if (!liveDeltaRunId) return liveDelta;
-  if (activeRunId) return liveDeltaRunId === activeRunId ? liveDelta : undefined;
-  const lastNonTerminal = [...turn.runs].reverse().find((r) => NON_TERMINAL_RUN_STATUSES.has(r.status));
-  return lastNonTerminal && liveDeltaRunId === lastNonTerminal.id ? liveDelta : undefined;
+  const owner = deltaRunId ?? activeRunId;
+  if (!delta || !owner || (activeRunId && owner !== activeRunId)) return undefined;
+  return turn.runs.some((run) => run.id === owner) ? delta : undefined;
 }
 
 export interface TaskFocusViewProps {
@@ -71,6 +80,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>('append');
@@ -113,18 +123,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
 
   const handleLoadOlderEvents = async () => {
     if (loadingOlder || !activeDetail?.hasMoreEvents || !activeDetail.oldestEventAt || !activeDetail.oldestEventId) return;
+    const cursor = { taskId: task.id, at: activeDetail.oldestEventAt, id: activeDetail.oldestEventId };
     setLoadingOlder(true);
+    setOlderPageError(null);
     try {
-      const page = await pegasApi.listTaskEvents(task.id, {
-        limit: 100, before: activeDetail.oldestEventAt, beforeId: activeDetail.oldestEventId,
-      });
-      setDetail((prev) => {
-        if (!prev || prev.task.id !== task.id) return prev;
-        const byId = new Map(prev.events.map((e) => [e.id, e]));
-        for (const ev of page.events) byId.set(ev.id, ev);
-        const merged = Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-        return { ...prev, events: merged, hasMoreEvents: page.hasMore, oldestEventAt: page.oldestAt, oldestEventId: page.oldestId };
-      });
+      const page = await pegasApi.listTaskEvents(cursor.taskId, { limit: 100, before: cursor.at, beforeId: cursor.id });
+      setDetail((prev) => mergeOlderTaskEvents(prev, cursor, page));
+    } catch {
+      setOlderPageError(cursor.taskId);
     } finally {
       setLoadingOlder(false);
     }
@@ -135,10 +141,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     [task, activeDetail, liveSlice.activity, liveSlice.tools],
   );
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
-  const latestTurn = turns[turns.length - 1] ?? null;
+  const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === task.activeRunId));
+  const statusTurn = activeTurn ?? (isRunning ? null : turns[turns.length - 1]);
   const statusHeadline = taskApproval
     ? taskApproval.summary
-    : latestTurn?.errorMessage || latestTurn?.summary || task.clarifiedGoal || task.intent;
+    : statusTurn?.errorMessage || statusTurn?.summary || task.clarifiedGoal || task.intent;
 
   const handleSend = async () => {
     const text = draft.trim();
@@ -254,12 +261,15 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
                   </button>
                 </div>
               )}
-              {turns.map((turn, i) => (
+              {olderPageError === task.id && (
+                <p role="status" className="text-center t-xs" style={{ color: 'var(--ink-3)' }}>加载失败，请重试。</p>
+              )}
+              {turns.map((turn) => (
                 <FocusTurnCard
                   key={turn.id}
                   turn={turn}
                   liveDelta={resolveTurnLiveDelta(
-                    turn, i === turns.length - 1, task.activeRunId, liveSlice.liveDelta, liveSlice.liveDeltaRunId,
+                    turn, task.activeRunId, liveSlice.liveDelta, liveSlice.liveDeltaRunId,
                   )}
                 />
               ))}

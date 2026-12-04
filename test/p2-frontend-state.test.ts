@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Task, TaskLivenessSnapshot } from '@pegas/contracts';
-import { ApiError } from '../web/src/api/client.js';
+import { ApiError, type TaskDetailPayload } from '../web/src/api/client.js';
 import { LiveTaskStore, liveTaskStore } from '../web/src/api/live-task-store.js';
 import { formatApprovalError } from '../web/src/components/studio/useApprovalAction.js';
-import { applyTaskPatch } from '../web/src/hooks/useWorkspaceData.js';
+import { mergeOlderTaskEvents, resolveTurnLiveDelta } from '../web/src/components/studio/TaskFocusView.js';
+import { seedPendingMigrationIfNeeded } from '../web/src/hooks/useArchivedTasks.js';
+import { applyTaskArchivePatch } from '../web/src/hooks/useWorkspaceData.js';
 
 function makeLiveness(
   taskId: string,
@@ -239,15 +241,50 @@ describe('Wave 3 Batch 3A: Frontend State & LiveTaskStore', () => {
     expect(legacyBudget.isConflictOrHandled).toBe(false);
   });
 
-  it('13a: applyTaskPatch updates existing task in-place and prepends unknown tasks', () => {
+  it('13a: applyTaskArchivePatch updates existing task in-place and prepends unknown tasks', () => {
     const t1 = makeTask('t1', { uiArchivedAt: null });
     const t2 = makeTask('t2', { uiArchivedAt: null });
-    const patched = applyTaskPatch([t1, t2], { ...t2, uiArchivedAt: '2026-12-04T01:00:00.000Z' });
+    const patched = applyTaskArchivePatch([t1, t2], { ...t2, status: 'completed', activeRunId: 'old', uiArchivedAt: '2026-12-04T01:00:00.000Z' });
     expect(patched).toHaveLength(2);
     expect(patched[0]!.id).toBe('t1');
     expect(patched[1]!.uiArchivedAt).toBe('2026-12-04T01:00:00.000Z');
 
-    const prepended = applyTaskPatch(patched, makeTask('t3'));
+    expect(patched[1]).toMatchObject({ status: 'running', activeRunId: t2.activeRunId });
+
+    const prepended = applyTaskArchivePatch(patched, makeTask('t3'));
     expect(prepended.map((t) => t.id)).toEqual(['t3', 't1', 't2']);
   });
+  it('keeps the replacement event window when an old cursor returns', () => {
+    const task = makeTask('task');
+    const at = task.createdAt;
+    const detail: TaskDetailPayload = {
+      task, runs: [], events: [], hasMoreEvents: true, oldestEventAt: at, oldestEventId: 'new', artifacts: [], audit: [],
+    };
+    const page = { events: [], oldestAt: null, oldestId: null, hasMore: false };
+    expect(mergeOlderTaskEvents(detail, { taskId: task.id, at, id: 'old' }, page)).toBe(detail);
+    expect(mergeOlderTaskEvents(detail, { taskId: task.id, at, id: 'new' }, page)).toMatchObject({
+      hasMoreEvents: false, oldestEventId: null,
+    });
+  });
+
+  it('migrates local-only archives and discards stale 2.7 archive copies', () => {
+    const data = new Map([['pegas:archived-tasks:v1', '["legacy-task"]']]);
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value); },
+    };
+    expect([...seedPendingMigrationIfNeeded(storage)]).toEqual(['legacy-task']);
+    data.set('pegas:archived-tasks:migrated-v27', '1');
+    expect(seedPendingMigrationIfNeeded(storage).size).toBe(0);
+    expect(JSON.parse(data.get('pegas:archived-tasks:pending-migrate:v1')!)).toEqual([]);
+  });
+
+  it('keeps streamed output on the turn that owns the active run', () => {
+    const resumedTurn = { runs: [{ id: 'run-resumed' }] };
+    const unrelatedTurn = { runs: [{ id: 'run-later' }] };
+    expect(resolveTurnLiveDelta(resumedTurn, 'run-resumed', 'Streaming result', 'run-resumed')).toBe('Streaming result');
+    expect(resolveTurnLiveDelta(unrelatedTurn, 'run-resumed', 'Streaming result', 'run-resumed')).toBeUndefined();
+    expect(resolveTurnLiveDelta(resumedTurn, 'run-later', 'Stale result', 'run-resumed')).toBeUndefined();
+  });
+
 });

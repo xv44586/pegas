@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -356,6 +358,66 @@ describe('P0 Runtime & Storage Invariants (Batch 1A)', () => {
     }
   });
 
+  it('finds orphan tasks even when an older queued run exists', () => {
+    const tx = new TransactionManager(':memory:');
+    try {
+      const tasks = new TaskRepository(tx, new PrivacyMasker());
+      tasks.insertTask(makeTask('orphan', 'missing'));
+      tasks.insertRun(makeRun('older', 'orphan', 'queued'));
+      expect(tasks.listOrphanActiveTasks().map((task) => task.id)).toEqual(['orphan']);
+    } finally {
+      tx.close();
+    }
+  });
+
+  it('boots twice with a missing active run and records one retryable failure', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-orphan-'));
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'local-test' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    try {
+      tasks.insertTask(makeTask('dangling', 'missing-run'));
+      tasks.insertTask(makeTask('never-persisted', null));
+      for (let boot = 0; boot < 2; boot += 1) {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+          env: { ...process.env, PEGAS_HOME: home, PEGAS_API_TOKEN: 'local-test', PEGAS_HOST: '127.0.0.1', PEGAS_PORT: '0' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const exited = once(child, 'exit');
+        let output = '';
+        child.stdout.on('data', (chunk) => { output += String(chunk); });
+        child.stderr.on('data', (chunk) => { output += String(chunk); });
+        try {
+          await vi.waitFor(() => expect(output).toContain('listening'), { timeout: 3000 });
+        } finally {
+          child.kill('SIGTERM');
+          expect(await exited).toEqual([0, null]);
+        }
+      }
+      expect(tasks.getTask('dangling')).toMatchObject({ status: 'failed', activeRunId: 'missing-run' });
+      expect(tasks.listTaskEventsPage('dangling', 10).events).toMatchObject([
+        { kind: 'run_failed', runId: null, metadata: { interruptedRunId: 'missing-run' } },
+      ]);
+      const retryId = tasks.getTask('never-persisted')?.activeRunId;
+      expect(tasks.getTask('never-persisted')?.status).toBe('failed');
+      expect(tasks.getRun(retryId!)).toMatchObject({ status: 'failed' });
+    } finally {
+      tx.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('stops granting queued slots during shutdown', () => {
+    const slots = new WorkerSlotScheduler(1, 0);
+    const onGranted = vi.fn();
+    expect(slots.tryAcquire('busy', 'busy-run', 'human')).toBe('regular');
+    slots.enqueue('waiting', 'waiting-run', 'human', onGranted);
+    slots.stop();
+    slots.release('busy', 'busy-run');
+    expect(onGranted).not.toHaveBeenCalled();
+    expect(slots.tryAcquire('new', 'new-run', 'human')).toBeNull();
+  });
+
   it('treats duplicate durableQueue startRun with the same runId as idempotent without self-cancellation', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-durable-idem-'));
     const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'durable-idem-test', PEGAS_MAX_CONCURRENT_WORKERS: '2' });
@@ -405,11 +467,13 @@ describe('P0 Runtime & Storage Invariants (Batch 1A)', () => {
     try {
       const task = makeTask('task-durable-1', 'run-dup-1', 'queued');
       tasks.insertTask(task);
-      tasks.insertRun(makeRun('run-dup-1', task.id, 'queued'));
+      tasks.insertRun({ ...makeRun('run-dup-1', task.id, 'queued'), triggerKind: 'resume_child' });
+      ops.setKv('resume.payload.run-dup-1', { resumeNote: 'resume' });
 
       // Fire first durableQueue startRun; it acquires slot immediately (before #activeRunIds or while in healthCheck)
-      const firstPromise = runManager.startRun(task, 'run-dup-1', 'resume', undefined, 'human', { durableQueue: true });
+      const firstPromise = runManager.startRun(task, 'run-dup-1', 'resume', undefined, 'human', { durableQueue: true, triggerKind: 'resume_child' });
       await healthCheckEntered.promise;
+      expect(ops.getKv('resume.payload.run-dup-1')).toBeNull();
 
       // Second durableQueue startRun with the same runId must short-circuit idempotently and NOT cancel run-dup-1
       await runManager.startRun(task, 'run-dup-1', 'resume', undefined, 'human', { durableQueue: true });

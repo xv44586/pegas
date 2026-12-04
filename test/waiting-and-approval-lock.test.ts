@@ -226,6 +226,15 @@ describe('AO-09 Unified /waiting Queue & SHA-256 Approval Parameter Lock', () =>
       });
       expect(okResolve.status).toBe(200);
 
+      const cancelContinuation = (expectedRunId: string) => fetch(`${base}/v1/ops/waiting/cancel`, {
+        method: 'POST', headers, body: JSON.stringify({ kind: 'continuation', id: 'task-cont-1', expectedRunId }),
+      });
+      expect((await cancelContinuation('older-run')).status).toBe(409);
+      tasks.updateTaskStatus('task-cont-1', 'running', 'run-cont-2');
+      expect((await cancelContinuation('run-cont-1')).status).toBe(409);
+      expect(tasks.getTask('task-cont-1')).toMatchObject({ status: 'running', activeRunId: 'run-cont-2' });
+      tasks.updateTaskStatus('task-cont-1', 'waiting_continue', 'run-cont-1');
+
       // Unified cancel for schedule, outbox, and continuation
       for (const item of [
         { kind: 'schedule', id: sched.id },
