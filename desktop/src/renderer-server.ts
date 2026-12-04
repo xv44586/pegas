@@ -13,7 +13,7 @@ const contentTypes = new Map([
   ['.woff2', 'font/woff2'],
 ]);
 
-export async function startRendererServer(webDir: string): Promise<{ server: Server; url: string }> {
+export async function startRendererServer(webDir: string, preferredPort = 0): Promise<{ server: Server; url: string }> {
   const root = await realpath(webDir);
   await readFile(resolve(root, 'index.html'));
 
@@ -49,19 +49,25 @@ export async function startRendererServer(webDir: string): Promise<{ server: Ser
     })();
   });
 
-  await new Promise<void>((accept, reject) => {
-    server.once('error', reject);
-    server.listen(0, HOST, () => {
+  const listen = (port: number) => new Promise<number>((accept, reject) => {
+    const ready = () => {
+      server.off('error', fail);
       const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        server.close();
-        reject(new Error('Failed to bind desktop renderer.'));
-        return;
-      }
-      hostHeader = `${HOST}:${addr.port}`;
-      server.off('error', reject);
-      accept();
-    });
+      if (addr && typeof addr !== 'string') accept(addr.port);
+      else reject(new Error('Failed to bind desktop renderer.'));
+    };
+    const fail = (err: Error) => {
+      server.off('listening', ready);
+      reject(err);
+    };
+    server.once('error', fail);
+    server.once('listening', ready);
+    server.listen(port, HOST);
   });
+  const port = await listen(preferredPort).catch((err: NodeJS.ErrnoException) => {
+    if (preferredPort && err.code === 'EADDRINUSE') return listen(0);
+    throw err;
+  });
+  hostHeader = `${HOST}:${port}`;
   return { server, url: `http://${hostHeader}/` };
 }

@@ -11,8 +11,10 @@ import {
   appendDesktopLog,
   inheritLoginShellPath,
   isAllowedNavigationUrl,
+  loadRendererPort,
   loadWindowBounds,
   resolveDesktopEndpoint,
+  saveRendererPort,
   saveWindowBounds,
   validateWindowBounds,
   type DisplayWorkArea,
@@ -439,8 +441,10 @@ function bootstrap(): void {
     if (devWebUrl) {
       rendererUrl = devWebUrl;
     } else if (app.isPackaged || existsSync(join(builtWebDir, 'index.html'))) {
-      const renderer = await startRendererServer(builtWebDir);
+      const preferredPort = loadRendererPort(HOME_DIR);
+      const renderer = await startRendererServer(builtWebDir, preferredPort);
       rendererServer = renderer.server;
+      if (!preferredPort) saveRendererPort(HOME_DIR, Number(new URL(renderer.url).port));
       rendererUrl = renderer.url;
     } else {
       rendererUrl = 'http://127.0.0.1:4311';

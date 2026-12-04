@@ -18,7 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startRendererServer } from '../desktop/src/renderer-server.js';
-import { isAllowedNavigationUrl, resolveDesktopEndpoint } from '../desktop/src/shell-helpers.js';
+import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort } from '../desktop/src/shell-helpers.js';
 import noExplicitAnyRule from '../scripts/checks/ratchets/no-explicit-any.mjs';
 import noTsSuppressRule from '../scripts/checks/ratchets/no-ts-suppress.mjs';
 
@@ -157,6 +157,21 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     expect((await fetch(`${url}assets/sibling.txt`)).status).toBe(404);
     expect((await fetch(`${url}v1/settings`)).status).toBe(404);
     expect((await fetch(url, { method: 'POST' })).status).toBe(405);
+  });
+
+  it('reuses the saved renderer origin after restart and handles a port collision', async () => {
+    const root = createTempDir('pegas-renderer-port-');
+    writeFileSync(path.join(root, 'index.html'), '<main>Pegas</main>');
+    const first = await startRendererServer(root, loadRendererPort(root));
+    saveRendererPort(root, Number(new URL(first.url).port));
+    servers.push(first.server);
+    const fallback = await startRendererServer(root, loadRendererPort(root));
+    servers.push(fallback.server);
+    expect(fallback.url).not.toBe(first.url);
+    await new Promise<void>((done) => first.server.close(() => done()));
+    const restored = await startRendererServer(root, loadRendererPort(root));
+    servers.push(restored.server);
+    expect(restored.url).toBe(first.url);
   });
 
   it('starts the bundled server outside the workspace and accepts REST and SSE from a loopback renderer', async () => {

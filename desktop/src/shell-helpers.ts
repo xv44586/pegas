@@ -99,6 +99,19 @@ export function appendDesktopLog(level: 'INFO' | 'ERROR', message: string, homeD
   return logFile;
 }
 
+export function loadRendererPort(homeDir: string): number {
+  try {
+    const port = Number(readFileSync(join(homeDir, 'desktop-renderer-port'), 'utf8'));
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveRendererPort(homeDir: string, port: number): void {
+  writeFileSync(join(homeDir, 'desktop-renderer-port'), String(port), { mode: 0o600 });
+}
+
 export function resolveDesktopEndpoint(env: NodeJS.ProcessEnv = process.env): {
   mode: 'local' | 'remote';
   apiBaseUrl: string;
