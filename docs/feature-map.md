@@ -90,8 +90,8 @@
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
-| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出 | `pnpm smoke` | — |
-| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke` | `.github/workflows/ci.yml` | 推送至远程启用分支保护门禁 |
+| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出。本次覆盖编译产物冒烟验证。 | `pnpm smoke --dist` | — |
+| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke`。本次覆盖构建门禁与 Web 分包。 | `pnpm build` | 推送至远程启用分支保护门禁 |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁 | `test/ratchets.test.ts`、`test/architecture-guard.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
 
 ---
@@ -100,7 +100,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run | `test/durable-scheduler.test.ts`、`test/v23-always-on-and-security.test.ts`、`test/executor-and-bridge.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
+| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run。异步消息的事项及待运行记录同事务保存并可重启恢复，Telegram 按确认回执与安全错误信息处理退避或死信，迁移 012 索引化计划到期查询并保留原发生键。 | `test/ao-01-always-on-delivery.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
