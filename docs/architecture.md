@@ -254,6 +254,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **4.3 大模型四协议接入、Context Inspector、Token 账本与正则脱敏（吸收 yetone/magpie）**
 
+Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项目、历史与前序交付。降级上下文也使用同一脱敏器。
+
 * **路由模型绑定**：渠道池保存时选定路由渠道，Stage 1 使用该渠道的默认模型。`PUT /v1/settings` 可同时显式提供 `routerModel` 覆盖默认值。只更新其他设置时保留覆盖值，继承渠道默认值的路由模型随该默认值更新。
 * **四协议统一接入（`openai-chat` / `openai-responses` / `anthropic` / `gemini`）**：支持一键接入本机 [Magpie](https://github.com/yetone/magpie) 网关（`127.0.0.1:3425`）、自动 URL 归一化、实时拉取 `/models`、草稿直测连通性、`models.dev` 元数据快照、**5 分钟前缀缓存粘性**与按错误类型分级冷却；**严禁凭本地估算把 502/超时改写成 `context_length_exceeded`**。  
 * **Context Inspector 五段拆解**：`context-snapshot.json` 展示 `systemPrompt / manualAndPinned / toolsAndMcp / taskAndHistory / toolResults` 五段占用、`fillRatio`、`cacheHitRatio`，严格标注 `counted` vs `estimated`，且解耦模型真实窗口与 `compactAtTokens`。  

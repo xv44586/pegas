@@ -39,7 +39,7 @@ export class ContextAssembler {
   }): { context: AssembledContext; snapshotPath: string } {
     const userManual = readCappedFile(join(this.memoryDir, 'manual.md'), 1800);
     const userPinned = readCappedFile(join(this.memoryDir, 'pinned.md'), 1500);
-    const userPreferences = [userManual, userPinned].filter(Boolean).join('\n\n');
+    const userPreferences = this.masker.mask([userManual, userPinned].filter(Boolean).join('\n\n'));
 
     let projectSummary: string | null = null;
     const nativeInstructionHints: string[] = [];
@@ -48,9 +48,10 @@ export class ContextAssembler {
     if (params.project) {
       const pManual = readCappedFile(join(this.projectsDir, params.project.id, 'manual.md'), 2400);
       const pPinned = readCappedFile(join(this.projectsDir, params.project.id, 'pinned.md'), 3000);
-      projectSummary = [`Project: ${params.project.name}`, params.project.description, pManual, pPinned]
+      const rawProjectSummary = [`Project: ${params.project.name}`, params.project.description, pManual, pPinned]
         .filter(Boolean)
         .join('\n\n');
+      projectSummary = this.masker.mask(rawProjectSummary);
 
       for (const ws of params.project.workspacePaths) {
         if (!ws.isPrimary) secondaryReadOnlyPaths.push(ws.path);
@@ -61,13 +62,17 @@ export class ContextAssembler {
       }
     }
 
-    const taskBrief = params.task.clarifiedGoal ?? params.task.intent;
-    const upstreamDeliveries = params.upstreamDeliveries ?? [];
+    const taskBrief = this.masker.mask(params.task.clarifiedGoal ?? params.task.intent);
+    const upstreamDeliveries = (params.upstreamDeliveries ?? []).map((u) => ({
+      ...u,
+      title: this.masker.mask(u.title),
+      summary: this.masker.mask(u.summary),
+    }));
     const upstreamText = upstreamDeliveries.map((u) => `${u.title}: ${u.summary}`).join('\n');
     const pastMessagesText = (params.pastMessages ?? []).length > 0
-      ? (params.pastMessages ?? []).map((m) => `- [${m.sentAt}] (${m.kind}) ${m.summaryText}`).join('\n')
+      ? this.masker.mask((params.pastMessages ?? []).map((m) => `- [${m.sentAt}] (${m.kind}) ${m.summaryText}`).join('\n'))
       : '';
-    const progressText = (params.progressMarkdown ?? '').trim();
+    const progressText = this.masker.mask((params.progressMarkdown ?? '').trim());
 
     const profileHeader = params.profile
       ? [
@@ -81,19 +86,19 @@ export class ContextAssembler {
           'Follow user manual.md rules first, execute tools cleanly, and return a concise Markdown final summary.',
         ].join('\n');
 
-    const systemPromptText = params.systemPromptText ?? profileHeader;
-    const toolsAndMcpText = params.toolsAndMcpText ?? BUILTIN_TOOLS_PROMPT;
-    const manualAndPinnedText = [
+    const systemPromptText = this.masker.mask(params.systemPromptText ?? profileHeader);
+    const toolsAndMcpText = this.masker.mask(params.toolsAndMcpText ?? BUILTIN_TOOLS_PROMPT);
+    const manualAndPinnedText = this.masker.mask([
       userPreferences ? `## User Memory (manual.md + pinned.md)\n${userPreferences}` : '',
       projectSummary ? `## Project Context & Memory\n${projectSummary}` : '',
-    ].filter(Boolean).join('\n\n');
-    const taskAndHistoryText = [
+    ].filter(Boolean).join('\n\n'));
+    const taskAndHistoryText = this.masker.mask([
       `## User Task Input\n${taskBrief}`,
       progressText ? `## Previous Progress Checkpoint (progress.md)\n${progressText}` : '',
       pastMessagesText ? `## Past Messages (Already Sent — Do Not Repeat)\n${pastMessagesText}` : '',
       nativeInstructionHints.length > 0 ? `## Native Repo Instructions\n${nativeInstructionHints.join('\n')}` : '',
       upstreamText ? `## Upstream Deliveries\n${upstreamText}` : '',
-    ].filter(Boolean).join('\n\n');
+    ].filter(Boolean).join('\n\n'));
 
     const userPrefTok = estimateTokens(userPreferences);
     const projSumTok = estimateTokens(projectSummary ?? '');

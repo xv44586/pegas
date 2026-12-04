@@ -15,6 +15,7 @@ export interface RunOptions {
   triggerInstruction?: string | null;
   consumedFollowUpEventIds?: string[];
 }
+import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
@@ -185,15 +186,21 @@ export function buildFallbackAssembledContext(
   attachments?: AssembledContext['attachments'],
   upstreamDeliveries?: AssembledContext['upstreamDeliveries'],
 ): { context: AssembledContext; snapshotPath: string | null } {
+  const masker = new PrivacyMasker();
+  const maskedUpstream = (upstreamDeliveries ?? []).map((u) => ({
+    ...u,
+    title: masker.mask(u.title),
+    summary: masker.mask(u.summary),
+  }));
   return {
     context: {
       userPreferences: '',
-      projectSummary: project ? `${project.name}: ${project.description}` : null,
+      projectSummary: project ? masker.mask(`${project.name}: ${project.description}`) : null,
       nativeInstructionHints: [],
       secondaryReadOnlyPaths: [],
-      taskBrief: effectiveTask.clarifiedGoal ?? effectiveTask.intent,
+      taskBrief: masker.mask(effectiveTask.clarifiedGoal ?? effectiveTask.intent),
       attachments: attachments ?? [],
-      upstreamDeliveries: upstreamDeliveries ?? [],
+      upstreamDeliveries: maskedUpstream,
       tokenBreakdown: {
         systemPrompt: 0,
         manualAndPinned: 0,
