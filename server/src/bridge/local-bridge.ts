@@ -57,11 +57,16 @@ export class LocalBridgeServer {
   constructor(
     private readonly socketPath: string,
     private readonly tmpDir: string,
-    private readonly memories: MemoryRepository,
-    private readonly tasks: TaskRepository,
+    private memories?: MemoryRepository,
+    private tasks?: TaskRepository,
     handlers?: LocalBridgeHandlers,
   ) {
     if (handlers) this.#handlers = handlers;
+  }
+
+  setRepositories(memories: MemoryRepository, tasks: TaskRepository): void {
+    this.memories = memories;
+    this.tasks = tasks;
   }
 
   setHandlers(handlers: LocalBridgeHandlers): void {
@@ -122,6 +127,11 @@ export class LocalBridgeServer {
           res.end(JSON.stringify({ error: 'unauthorized' }));
           return;
         }
+        const { memories, tasks } = this;
+        if (!memories || !tasks) {
+          res.writeHead(503).end();
+          return;
+        }
         const chunks: Buffer[] = [];
         let total = 0;
         for await (const chunk of req) {
@@ -153,13 +163,13 @@ export class LocalBridgeServer {
         const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
-          const items = this.memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
+          const items = memories.searchActive(String(body.query ?? ''), cap.projectId, 5);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
         }
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-tasks') {
-          const items = this.tasks.listTasks(20).filter((t) => t.status === 'completed');
+          const items = tasks.listTasks(20).filter((t) => t.status === 'completed');
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
@@ -247,8 +257,8 @@ export class LocalBridgeServer {
     }
     this.#caps.clear();
     this.#steerQueues.clear();
-    if (!this.#server) return;
-    await new Promise<void>((resolve) => this.#server!.close(() => resolve()));
-    if (existsSync(this.socketPath)) unlinkSync(this.socketPath);
+    const server = this.#server;
+    this.#server = null;
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }

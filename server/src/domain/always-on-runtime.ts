@@ -18,6 +18,8 @@ export class AlwaysOnRuntime {
     private readonly pollIntervalMs = 2_000,
   ) {}
 
+  get isBusy(): boolean { return this.#busy; }
+
   start(): void {
     if (this.#timer) return;
     this.#timer = setInterval(() => {

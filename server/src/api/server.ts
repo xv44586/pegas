@@ -8,6 +8,7 @@ import { FeedbackRepository } from '../storage/repositories/feedback-repo.js';
 import { tryHandleDeliveryFile } from './routes-delivery-file.js';
 import { tryHandleFeedbackRoutes } from './routes-feedback.js';
 import { tryHandleV23Routes } from './routes-v23.js';
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { PEGAS_VERSION, ProjectSchema } from '@pegas/contracts';
 import type { PegasConfig } from '../config.js';
@@ -55,12 +56,26 @@ export interface ServerDeps {
   deskRunner?: DeskRunner;
   watchdog?: TaskWatchdog;
   feedbackRepo?: FeedbackRepository;
+  releaseId?: string | null;
+  staged?: boolean;
+  onDrainChange?: (draining: boolean) => void;
+  activeBackgroundWork?: () => number;
 }
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
-  let draining = false;
+  let draining = deps.staged ?? false;
+  let activeWrites = 0;
+  const instanceId = randomUUID();
+  const upgradeStatus = () => {
+    const slots = deps.runManager?.getSlotStatus();
+    const activeRuns = slots
+      ? slots.activeRegular + slots.activeHumanEmergency + slots.queuedHuman + slots.queuedBackground
+      : deps.tasks.listZombieRuns().length;
+    return { instanceId, releaseId: deps.releaseId ?? null, pid: process.pid, draining, activeRuns, activeWrites,
+      activeBackground: deps.activeBackgroundWork?.() ?? 0 };
+  };
   const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
 
   let sharedRouter: PureRouterService | null = null;
@@ -77,6 +92,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
   };
 
   const server = createServer(async (req, res) => {
+    let countedWrite = false;
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const origin = req.headers.origin;
@@ -92,7 +108,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         const executorHealthy = await deps.executors.anyHealthy();
         const ok = schemaVersion >= 1 && executorHealthy;
         res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok, version: PEGAS_VERSION, schemaVersion, executorHealthy, draining }));
+        res.end(JSON.stringify({ ok, version: PEGAS_VERSION, schemaVersion, executorHealthy, draining, releaseId: deps.releaseId ?? null }));
         return;
       }
 
@@ -100,23 +116,39 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         throw new HttpError(401, 'unauthorized', 'Valid Bearer token required.');
       }
 
-      if (req.method === 'POST' && url.pathname === '/internal/drain') {
-        draining = true;
-        deps.sse.closeAll();
-        const activeRuns = deps.runManager?.activeCount() ?? deps.tasks.listZombieRuns().length;
+      if (req.method === 'GET' && url.pathname === '/internal/upgrade-status') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ draining: true, activeRuns }));
+        res.end(JSON.stringify(upgradeStatus()));
         return;
       }
 
-      if (
-        draining &&
-        req.method &&
-        WRITE_METHODS.has(req.method) &&
-        url.pathname !== '/healthz' &&
-        !url.pathname.startsWith('/internal/')
-      ) {
-        throw new HttpError(503, 'server_draining', 'Server is draining and not accepting write requests.');
+      if (req.method === 'POST' && url.pathname === '/internal/drain') {
+        if (!draining) {
+          draining = true;
+          deps.onDrainChange?.(true);
+          deps.sse.closeAll();
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(upgradeStatus()));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/internal/resume') {
+        const body = await readJson(req) as { instanceId?: string } | null;
+        if (body?.instanceId !== instanceId) throw new HttpError(409, 'instance_changed', 'Service instance changed.');
+        if (draining) {
+          deps.onDrainChange?.(false);
+          draining = false;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(upgradeStatus()));
+        return;
+      }
+
+      if (req.method && WRITE_METHODS.has(req.method)) {
+        if (draining) throw new HttpError(503, 'server_draining', 'Server is draining and not accepting write requests.');
+        countedWrite = true;
+        activeWrites += 1;
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/sse') {
@@ -291,6 +323,8 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       console.error('[pegas-v2] unhandled error:', err);
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'internal_error', message: 'Internal server error.' }));
+    } finally {
+      if (countedWrite) activeWrites -= 1;
     }
   });
 

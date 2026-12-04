@@ -1,26 +1,18 @@
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
-import type { ServerResponse } from 'node:http';
+import { request as httpRequest, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  ApprovalRequestSchema,
-  PermissionPolicyConfigSchema,
-  SseMessageSchema,
-  TimelineEventMetadataSchema,
-  type Task,
-} from '../packages/contracts/src/index.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
-import { AutoGuardPipeline } from '../server/src/domain/auto-guard.js';
-import type { LlmClient } from '../server/src/domain/llm-client.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { PureRouterService } from '../server/src/domain/router-service.js';
 import { MAX_TAINT_SCAN_CHARS, RunTaintTracker } from '../server/src/domain/taint-tracker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -93,7 +85,7 @@ function makeTask(id: string, status: Task['status'] = 'running', title = `Task 
   };
 }
 
-describe('Wave 2 Batch 2C — Routing Snapshot, SSE Hardening, Strict CORS & Taint Security', () => {
+describe('Upgrade drain and activation', () => {
   it('closes SSE on drain and rejects writes with 503 while draining', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-p1-cors-drain-'));
     tempDirs.push(dir);
@@ -149,6 +141,14 @@ describe('Wave 2 Batch 2C — Routing Snapshot, SSE Hardening, Strict CORS & Tai
       const healthAfterDrain = await fetch(`${base}/healthz`);
       expect(healthAfterDrain.status).toBe(200);
       expect(await healthAfterDrain.json()).toMatchObject({ draining: true });
+      const state = await fetch(`${base}/internal/upgrade-status`, { headers: authHeaders });
+      const instance = await state.json() as { instanceId: string; draining: boolean };
+      expect(instance).toMatchObject({ instanceId: expect.any(String), draining: true });
+      const resumed = await fetch(`${base}/internal/resume`, {
+        method: 'POST', headers: authHeaders, body: JSON.stringify({ instanceId: instance.instanceId }),
+      });
+      expect(resumed.status).toBe(200);
+      expect(await resumed.json()).toMatchObject({ draining: false });
       const getProjects = await fetch(`${base}/v1/projects`, { headers: authHeaders });
       expect(getProjects.status).toBe(200);
     } finally {
@@ -156,4 +156,69 @@ describe('Wave 2 Batch 2C — Routing Snapshot, SSE Hardening, Strict CORS & Tai
       tx.close();
     }
   });
+  it('counts a starting worker and an already admitted write during drain', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-drain-start-'));
+    tempDirs.push(dir);
+    const fixtureToken = 'drain-fixture';
+    const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: fixtureToken });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const projects = new ProjectRepository(tx);
+    const ops = new OpsRepository(tx);
+    const sse = new SseHub();
+    const executors = new ExecutorRegistry();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    executors.register({
+      id: 'mock',
+      async healthCheck() {
+        entered.resolve();
+        await release.promise;
+        return { ok: true };
+      },
+      async startRun() { throw new Error('fixture stopped before executor start'); },
+    });
+    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const stopBackground = vi.fn();
+    const { server } = createApiServer({ config, tx, tasks, projects, executors, sse, runManager, onDrainChange: stopBackground });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { authorization: `Bearer ${fixtureToken}`, 'content-type': 'application/json' };
+    const readStatus = async () => (await fetch(`${base}/internal/upgrade-status`, { headers })).json();
+
+    const task = makeTask('task-starting');
+    task.activeRunId = 'run-starting';
+    tasks.insertTask(task);
+    const starting = runManager.startRun(task, 'run-starting');
+    const pending = httpRequest(`${base}/v1/projects`, {
+      method: 'POST', headers: { ...headers, 'content-length': 2 },
+    });
+    const response = new Promise<number>((resolve, reject) => {
+      pending.on('error', reject);
+      pending.on('response', (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+    });
+    pending.write('{');
+    try {
+      await entered.promise;
+      await vi.waitFor(async () => expect(await readStatus()).toMatchObject({ activeRuns: 1, activeWrites: 1 }));
+      expect(runManager.activeCount()).toBe(0);
+      const drain = await fetch(`${base}/internal/drain`, { method: 'POST', headers });
+      expect(await drain.json()).toMatchObject({ draining: true, activeRuns: 1, activeWrites: 1 });
+      expect(stopBackground).toHaveBeenCalledWith(true);
+      pending.end('}');
+      expect(await response).toBe(400);
+      await runManager.cancel(task.id);
+      release.resolve();
+      await starting;
+      expect(await readStatus()).toMatchObject({ draining: true, activeRuns: 0, activeWrites: 0 });
+    } finally {
+      pending.destroy();
+      release.resolve();
+      await starting;
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+      tx.close();
+    }
+  });
+
 });

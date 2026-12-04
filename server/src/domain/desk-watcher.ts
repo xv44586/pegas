@@ -137,6 +137,8 @@ export class DeskWatcher {
     private readonly onObserve?: (event: DeskTriggerEvent) => void,
   ) {}
 
+  get activeScans(): number { return this.#runningKeys.size; }
+
   start(): number {
     const recovered = this.repo.recoverInterruptedSnapshots(Date.now());
     for (const desk of this.repo.listDesks()) {

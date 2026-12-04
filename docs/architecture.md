@@ -323,10 +323,12 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 
-升级切换会在可用时排空旧进程并验证新进程的健康检查。回滚恢复发布指针和 SQLite 备份；停止和重启动作用显式配置。
+升级器先构建独立候选、安装冻结的生产依赖，再暂停旧服务。排空状态包含正在启动及排队的 Worker、已进入的 HTTP 写入和后台工作。排空中断且旧进程仍存活时，恢复同一实例的读写。
 
-* **Fail-Closed 鉴权 \+ 宿主机沙箱**：清洗 `SSH_AUTH_SOCK/GH_TOKEN/GITHUB_TOKEN` 等环境，macOS `sandbox-exec` / Linux `bwrap` 硬阻断子进程读写 `pegas.sqlite` 与 `config.json`；下载接口 `fs.realpath` 校验 \+ `nosniff`；出站请求做 SSRF 防护与公网 IP Pinning。  
-* **`pegas-upgrade.mjs`（\~120 行外部脚本）**：`~/.pegas/runtime/.upgrade.lock` 互斥锁 → `POST /internal/drain` 优雅排空 → `releases/<sha>` 独立实体化构建 → `VACUUM INTO` 备份与 `schema_version` 记录 → 切 `current` 软链并探测 `/healthz` → 15 秒失败自动停进程并原子回滚库与 `previous`。
+* **停机与备份**：由部署方配置 `PEGAS_STOP_CMD` 与 `PEGAS_RESTART_CMD`。启动或回退命令通过 `PEGAS_RELEASE_DIR` 获得目标目录。确认旧实例和 HTTP 监听均已退出后，升级器短暂占用该数据目录的 Bridge socket，再做 SQLite 备份和切换。服务必须在打开 SQLite 之前持有同一个 socket。
+* **候选验证**：候选由编译产物旁的发布 ID 标识。验证期间关闭写入和后台调度。就绪后更新 `previous` 并按进程身份开放候选写入。
+* **失败恢复**：只在确认候选已停止且处于验证期间时替换数据库。保留失败候选的 SQLite 与 WAL，保留原备份。无法确定数据库所有权或激活结果时保留恢复状态和升级锁。旧版服务可用 `--skip-drain` 显式走停机路径，同样执行停机确认。通过独立方式启动的旧服务需要配置 `PEGAS_ROLLBACK_CMD` 恢复原实例。
+* **Fail-Closed 鉴权与宿主机沙箱**：清洗 Worker 环境中的宿主凭据，限制 SQLite 与配置的访问范围。出站请求受目标和网络策略约束。
 
 # **8\. 目录结构与 4 阶段落地里程碑**
 
