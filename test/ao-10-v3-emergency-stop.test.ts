@@ -221,6 +221,56 @@ describe('AO-10 emergency stop', () => {
     } finally { db.close(); }
   });
 
+  it.skipIf(process.platform === 'win32').each(['late Worker identity', 'unknown Worker identity', 'unknown tool identity'])(
+    'only recovers a started Worker after restart with complete process proof (%s)', async scenario => {
+      const { deps, db, a, b } = await fixture();
+      const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+      const exited = once(worker, 'exit');
+      const stopResult = Promise.withResolvers<void>();
+      const runId = a.activeRunId!;
+      deps.runs.stopEmergencyRuns.mockReturnValue(stopResult.promise);
+      if (scenario === 'unknown tool identity') vi.spyOn(deps.bridge, 'emergencyProcessGroups').mockReturnValue([undefined]);
+      try {
+        await once(worker, 'spawn');
+        const stop = new EmergencyStop(deps);
+        expect(stop.stop().phase).toBe('stopping');
+        expect(readEmergencyStop(deps.ops)?.groupProof?.complete).toBe(false);
+        if (scenario !== 'unknown Worker identity') {
+          deps.tasks.insertRun({ ...deps.tasks.getRun(runId)!, pgid: worker.pid! });
+        }
+        stopResult.reject(new Error('Worker exit acknowledgement unavailable'));
+        await stop.whenIdle();
+        const restart = new TransactionManager(deps.config.dbPath);
+        try {
+          const reopened = { ...deps, ops: new OpsRepository(restart), tasks: new TaskRepository(restart, new PrivacyMasker()) };
+          const restarted = new EmergencyStop(reopened);
+          expect(restarted.status().phase).toBe('stop_failed');
+          await expect(restarted.recheckFromDesktop()).rejects.toThrow('未完成核验');
+          expect(reopened.restoreQueue).not.toHaveBeenCalled();
+          expect(reopened.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+          worker.kill('SIGTERM');
+          await exited;
+          if (scenario !== 'late Worker identity') {
+            await expect(restarted.recheckFromDesktop()).rejects.toThrow('未完成核验');
+            expect(reopened.restoreQueue).not.toHaveBeenCalled();
+            return;
+          }
+          await restarted.recheckFromDesktop();
+          expect(reopened.tasks.getRun(runId)?.status).toBe('failed');
+          expect(reopened.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+          expect(readEmergencyStop(reopened.ops)?.groupProof).toMatchObject({ complete: true, groups: [worker.pid] });
+          expect(reopened.restoreQueue).not.toHaveBeenCalled();
+          expect(restarted.resumeFromDesktop().phase).toBe('running');
+          expect(reopened.restoreQueue).toHaveBeenCalledOnce();
+        } finally { restart.close(); }
+      } finally {
+        worker.kill('SIGTERM');
+        await exited;
+        db.close();
+      }
+    },
+  );
+
   it('records a user review only for the stopped matching CUA Run and never starts a retry', async () => {
     const { deps, db, a, b } = await fixture();
     const stop = new EmergencyStop(deps);

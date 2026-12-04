@@ -16,9 +16,13 @@ const stateKey = 'ops.emergency_stop';
 const interrupted = '全局急停已中断此轮。已完成的外部动作需先核对，再决定是否逐件重试。';
 const confirmationTimeoutMs = 4_000;
 
+function validProcessGroup(pgid: number | null | undefined): pgid is number {
+  return typeof pgid === 'number' && Number.isSafeInteger(pgid) && pgid > 1 && pgid !== process.pid;
+}
+
 type StopState = {
   id: string; phase: 'stopping' | 'stopped' | 'stop_failed'; affected: InterruptedRun[];
-  groupProof?: { groups: number[]; complete: boolean };
+  groupProof?: { groups: number[]; complete: boolean; toolGroupsComplete?: boolean };
 };
 type Dependencies = {
   ops: OpsRepository; tasks: TaskRepository; sse: SseHub; config: PegasConfig;
@@ -36,7 +40,7 @@ export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository):
   const saved = readEmergencyStop(ops);
   if (saved || process.platform === 'win32') return saved;
   const affected = tasks.listWorkerExitCandidates().flatMap(({ id, pgid, taskId }) => {
-    if (!taskId || !pgid || pgid === process.pid) return [];
+    if (!taskId || !validProcessGroup(pgid)) return [];
     if (processGroupExists(pgid)) return [{ runId: id, taskId, pgid }];
     noteWorkspaceStopped(ops, id);
     return [];
@@ -82,10 +86,12 @@ export class EmergencyStop {
     if (this.#state?.phase !== 'stopped' && !this.#pending && !this.#restartUnverified) {
       this.deps.bridge.pauseForEmergencyStop();
       const affected = this.deps.runs.pauseForEmergencyStop();
-      const candidates = [...affected.map(run => run.pgid), ...this.deps.bridge.emergencyProcessGroups()];
-      const groups = candidates.filter((pid): pid is number => typeof pid === 'number' && pid > 1);
+      const toolGroups = this.deps.bridge.emergencyProcessGroups();
+      const toolGroupsComplete = toolGroups.every(validProcessGroup);
+      const candidates = [...affected.map(run => run.pgid), ...toolGroups];
+      const groups = candidates.filter(validProcessGroup);
       const complete = process.platform !== 'win32' && candidates.length === groups.length;
-      stateToStop = { id: this.#state?.id ?? randomUUID(), phase: 'stopping', affected, groupProof: { groups, complete } };
+      stateToStop = { id: this.#state?.id ?? randomUUID(), phase: 'stopping', affected, groupProof: { groups, complete, toolGroupsComplete } };
       this.#state = stateToStop;
     }
     try {
@@ -117,12 +123,26 @@ export class EmergencyStop {
   async recheckFromDesktop() {
     const state = this.#state;
     if (state?.phase !== 'stop_failed' || this.#pending) return;
-    if (!state.groupProof?.complete || state.groupProof.groups.some(pid => processGroupExists(pid))) {
+    const groups = this.#recoveryGroups(state);
+    if (!groups || groups.some(pid => processGroupExists(pid))) {
       throw new HttpError(409, 'stop_unconfirmed', this.status().message);
     }
     await this.deps.bridge.confirmStoppedForRecovery();
     await confirmProjectChecksStopped(this.deps.config, this.deps.ops);
-    if (this.#state === state) this.#finishStop(state);
+    if (this.#state === state) this.#finishStop({ ...state, groupProof: { ...state.groupProof, groups, complete: true } });
+  }
+
+  #recoveryGroups(state: StopState): number[] | null {
+    const proof = state.groupProof;
+    if (!proof || process.platform === 'win32') return null;
+    if (proof.complete) return proof.groups;
+    if (!proof.toolGroupsComplete) return null;
+    const workers = state.affected.map(({ runId, taskId, pgid }) => {
+      if (validProcessGroup(pgid)) return pgid;
+      const run = this.deps.tasks.getRun(runId);
+      return run?.taskId === taskId ? run.pgid : null;
+    });
+    return workers.every(validProcessGroup) ? [...new Set([...proof.groups, ...workers])] : null;
   }
 
   whenIdle() { return this.#pending; }
