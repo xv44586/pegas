@@ -122,8 +122,8 @@ export async function handleExtendedRoutes(
   const taskArchiveRoute = /^\/v1\/tasks\/([^/]+)\/archive$/.exec(path);
   if (method === 'POST' && taskArchiveRoute?.[1]) {
     const taskId = decodeRouteParam(taskArchiveRoute[1], 'taskId');
-    const body = (await readJson(req)) as { archived?: boolean };
-    const updated = deps.tasks.setTaskUiArchived(taskId, Boolean(body.archived));
+    const body = (await readJson(req)) as { archived?: boolean; legacyMigration?: boolean };
+    const updated = deps.tasks.setTaskUiArchived(taskId, Boolean(body.archived), body.archived === true && body.legacyMigration === true);
     if (!updated) throw new HttpError(404, 'not_found', 'Task not found.');
     deps.sse.broadcast({ type: 'task_updated', taskId: updated.id, status: updated.status });
     res.writeHead(200, { 'content-type': 'application/json' });

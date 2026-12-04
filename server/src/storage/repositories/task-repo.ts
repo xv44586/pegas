@@ -62,7 +62,7 @@ export class TaskRepository {
     const rows = this.tx.db.prepare(`
       SELECT t.* FROM tasks t
       WHERE t.status IN ('running', 'queued')
-        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.id AND r.status IN ('running', 'queued'))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = t.active_run_id AND r.task_id = t.id AND r.status IN ('running', 'queued'))
       ORDER BY t.updated_at DESC
     `).all() as Array<Record<string, unknown>>;
     return rows.map(mapTask);
@@ -125,10 +125,21 @@ export class TaskRepository {
     this.tx.db.prepare('UPDATE tasks SET merged_at = ?, updated_at = ? WHERE id = ?').run(now, now, taskId);
   }
 
-  setTaskUiArchived(taskId: string, archived: boolean): Task | null {
-    const val = archived ? new Date().toISOString() : null;
-    this.tx.db.prepare('UPDATE tasks SET ui_archived_at = ? WHERE id = ?').run(val, taskId);
-    return this.getTask(taskId);
+  setTaskUiArchived(taskId: string, archived: boolean, legacyMigration = false): Task | null {
+    return this.tx.run(() => {
+      const task = this.getTask(taskId);
+      if (!task) return null;
+      const key = `ui.archive.preference.${taskId}`;
+      if (legacyMigration && (task.uiArchivedAt || this.tx.db.prepare('SELECT 1 FROM kv_state WHERE key = ?').get(key))) {
+        return task;
+      }
+      const now = new Date().toISOString();
+      if (!legacyMigration) {
+        this.tx.db.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, 'true', ?) ON CONFLICT(key) DO NOTHING").run(key, now);
+      }
+      this.tx.db.prepare('UPDATE tasks SET ui_archived_at = ? WHERE id = ?').run(archived ? now : null, taskId);
+      return this.getTask(taskId);
+    });
   }
 
   claimTaskReopen(
@@ -265,6 +276,17 @@ export class TaskRepository {
 
   updateRunSessionRef(runId: string, sessionRef: string): void {
     this.tx.db.prepare('UPDATE runs SET executor_session_ref = ? WHERE id = ?').run(sessionRef, runId);
+  }
+
+  getRun(id: string): Run | null {
+    const row = this.tx.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapRun(row) : null;
+  }
+
+  getCurrentParkedRun(task: Task | null, runId: string, status: 'waiting_approval' | 'waiting_continue'): Run | null {
+    if (task?.status !== status || task.activeRunId !== runId) return null;
+    const run = this.getRun(runId);
+    return run?.taskId === task.id && run.status === 'waiting_approval' ? run : null;
   }
 
   listRunsByTask(taskId: string): Run[] {
