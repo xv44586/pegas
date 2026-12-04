@@ -1,3 +1,4 @@
+import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -24,14 +25,6 @@ export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: 
   }
   if (task.status === 'waiting_continue') {
     throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
-  }
-}
-
-function decodeRouteParam(raw: string, name: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    throw new HttpError(400, 'invalid_route_param', `Invalid URL encoding for ${name}.`);
   }
 }
 
@@ -461,9 +454,10 @@ export async function handleExtendedRoutes(
   // DELETE /v1/projects/:id (archive)
   const projDel = /^\/v1\/projects\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && projDel?.[1]) {
-    deps.projects.archive(projDel[1]);
+    const projId = decodeRouteParam(projDel[1], 'projectId');
+    deps.projects.archive(projId);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, archivedId: projDel[1] }));
+    res.end(JSON.stringify({ ok: true, archivedId: projId }));
     return true;
   }
 

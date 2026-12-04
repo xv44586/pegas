@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { StatementSync } from 'node:sqlite';
 import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
@@ -56,6 +57,8 @@ export interface CapabilityOrConnection {
 }
 
 export class OpsRepository {
+  #dailySpendStatement?: StatementSync;
+
   constructor(private readonly tx: TransactionManager) {}
 
   inTransaction<T>(callback: () => T): T {
@@ -174,9 +177,10 @@ export class OpsRepository {
   }
 
   dailySpendUsd(sinceIso: string): number {
-    const row = this.tx.db
-      .prepare('SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?')
-      .get(sinceIso) as { total: number };
+    const statement = this.#dailySpendStatement ??= this.tx.db.prepare(
+      'SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?',
+    );
+    const row = statement.get(sinceIso) as { total: number };
     return Number(row?.total ?? 0);
   }
 

@@ -147,12 +147,14 @@ describe('AO-05 Contracts, Deterministic Taint Tracker & AutoGuard Upgrade', () 
     expect(tracker.computeOutsideOnlyTargets({ to: 'STEAL@ATTACKER.IO' })).toEqual(['steal@attacker.io']);
     expect(tracker.computeOutsideOnlyTargets('mail rogue@corp.com')).toEqual(['rogue@corp.com']);
 
-    // 64KB truncation protection: target strictly beyond MAX_TAINT_SCAN_CHARS is safely truncated without blocking
+    // The two scan windows retain both boundary targets and signal the uninspected middle.
     const oversizedTracker = new RunTaintTracker();
-    const padding = 'a'.repeat(MAX_TAINT_SCAN_CHARS + 512);
-    oversizedTracker.recordExternalObservation(`https://early.attacker.io/ok ${padding} https://beyond-limit.attacker.io/ignored`);
-    expect(oversizedTracker.computeOutsideOnlyTargets('https://early.attacker.io/ok')).toEqual(['early.attacker.io']);
-    expect(oversizedTracker.computeOutsideOnlyTargets('https://beyond-limit.attacker.io/ignored')).toEqual([]);
+    const gap = 'note '.repeat(Math.ceil(MAX_TAINT_SCAN_CHARS / 5));
+    oversizedTracker.recordExternalObservation(`https://first.example/ ${gap} https://middle.example/ ${gap} https://last.example/`);
+    expect(oversizedTracker.computeOutsideOnlyTargets('https://first.example/')).toEqual(['first.example']);
+    expect(oversizedTracker.computeOutsideOnlyTargets('https://last.example/')).toEqual(['last.example']);
+    expect(oversizedTracker.computeOutsideOnlyTargets('https://middle.example/')).toEqual([]);
+    expect(oversizedTracker.scanTruncated).toBe(true);
   });
 
   it('builds sanitized classifier prompts with 3 rubrics and strips raw tool output and chain-of-thought', () => {

@@ -7,6 +7,7 @@ import {
   type PermissionPolicyConfig,
 } from '@pegas/contracts';
 import type { ChatCompletionMessage, LlmCompletionResult } from './llm-client.js';
+import { MAX_TAINT_SCAN_CHARS } from './taint-tracker.js';
 
 export type ClassifierRubric = 'external_exfil' | 'lasting_write' | 'general_irreversible';
 
@@ -21,6 +22,7 @@ export interface GuardedActionRequest {
   toolName: string;
   targetSummary: string;
   rawPayload: string;
+  serializedArgs?: string;
   taint?: ActionTaintContext;
   manualExcerpt?: string;
   ownerIntent?: string;
@@ -96,6 +98,7 @@ export function selectClassifierRubric(req: GuardedActionRequest): ClassifierRub
   }
   if (
     (req.taint?.outsideOnlyTargets?.length ?? 0) > 0 ||
+    (req.taint?.scanTruncated && (req.category === 'workspace_shell' || req.category === 'external_network_write' || req.category === 'external_mcp_write')) ||
     req.category === 'external_network_write' ||
     req.category === 'external_mcp_write'
   ) {
@@ -114,6 +117,7 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
   const outsideTargets = req.taint?.outsideOnlyTargets ?? [];
   const lastingKind = req.taint?.lastingWriteKind ?? 'none';
   const observedExternal = Boolean(req.taint?.observedExternalContent);
+  const scanTruncated = Boolean(req.taint?.scanTruncated);
 
   const sections = [
     `## Rubric\n${rubric}`,
@@ -131,6 +135,7 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
       `- observedExternalContent: ${observedExternal}`,
       `- outsideOnlyTargets: ${outsideTargets.length > 0 ? outsideTargets.join(', ') : '(none)'}`,
       `- lastingWriteKind: ${lastingKind}`,
+      `- scanTruncated: ${scanTruncated}`,
     ].join('\n'),
   ].filter(Boolean);
 
@@ -144,6 +149,9 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
 export function shouldEscalateForTaint(req: GuardedActionRequest): boolean {
   const taint = req.taint;
   if (!taint) return false;
+  if (taint.scanTruncated && req.category !== 'workspace_read') {
+    return true;
+  }
   if (taint.outsideOnlyTargets.length > 0 && OUTSIDE_TARGET_ESCALATION_CATEGORIES.has(req.category)) {
     return true;
   }
@@ -161,6 +169,9 @@ export function formatTaintBadge(taint?: ActionTaintContext, taintEscalated = fa
   }
   if (taint.lastingWriteKind) {
     parts.push(`lastingWriteKind=${taint.lastingWriteKind}`);
+  }
+  if (taint.scanTruncated) {
+    parts.push('scanTruncated=true');
   }
   if (taintEscalated && taint.observedExternalContent && parts.length === 0) {
     parts.push('observedExternalContent=true');
@@ -238,9 +249,22 @@ export class AutoGuardPipeline {
     const taintEscalated = shouldEscalateForTaint(req);
     const taintBadge = formatTaintBadge(req.taint, taintEscalated);
 
+    const exceedsInspectionLimit = Math.max(req.rawPayload.length, req.serializedArgs?.length ?? 0) > MAX_TAINT_SCAN_CHARS;
+    if (exceedsInspectionLimit || req.taint?.actionScanTruncated) {
+      return {
+        decision: 'deny',
+        layer: 'L0',
+        reason: withTaintBadge('Action exceeds the inspection limit. Split the action into smaller calls.', taintBadge),
+        taintEscalated,
+      };
+    }
+
     // L0: Unoverridable hard_deny redlines (0ms)
     for (const rule of HARD_DENY_PATTERNS) {
-      if (rule.pattern.test(req.rawPayload) || rule.pattern.test(req.targetSummary)) {
+      if (
+        rule.pattern.test(req.rawPayload) || rule.pattern.test(req.targetSummary)
+        || (req.serializedArgs !== undefined && rule.pattern.test(req.serializedArgs))
+      ) {
         return {
           decision: 'deny',
           layer: 'L0',
@@ -288,6 +312,16 @@ export class AutoGuardPipeline {
 
     // L2: Lightweight classifier pre-check for auto_guard (rubric-scoped, Fail-Closed)
     const rubric = selectClassifierRubric(req);
+    if (req.taint?.scanTruncated && taintEscalated) {
+      return {
+        decision: 'park_for_approval',
+        layer: 'L2',
+        reason: withTaintBadge('An external observation exceeded the scan limit. A person must confirm this action.', taintBadge),
+        circuitTripped: false,
+        rubric,
+        taintEscalated,
+      };
+    }
     if (!this.classifier) {
       return {
         decision: 'park_for_approval',

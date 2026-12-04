@@ -17,6 +17,19 @@ export interface DisplayWorkArea {
   height: number;
 }
 
+export function isAllowedNavigationUrl(
+  rawUrl: string | undefined,
+  trustedOrigins: ReadonlySet<string>,
+): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && trustedOrigins.has(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
 export function inheritLoginShellPath(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
@@ -86,6 +99,19 @@ export function appendDesktopLog(level: 'INFO' | 'ERROR', message: string, homeD
   return logFile;
 }
 
+export function loadRendererPort(homeDir: string): number {
+  try {
+    const port = Number(readFileSync(join(homeDir, 'desktop-renderer-port'), 'utf8'));
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveRendererPort(homeDir: string, port: number): void {
+  writeFileSync(join(homeDir, 'desktop-renderer-port'), String(port), { mode: 0o600 });
+}
+
 export function resolveDesktopEndpoint(env: NodeJS.ProcessEnv = process.env): {
   mode: 'local' | 'remote';
   apiBaseUrl: string;
@@ -95,7 +121,6 @@ export function resolveDesktopEndpoint(env: NodeJS.ProcessEnv = process.env): {
   if (remoteUrl) {
     return { mode: 'remote', apiBaseUrl: remoteUrl, apiToken: env.PEGAS_API_TOKEN ?? '' };
   }
-  const host = env.PEGAS_HOST ?? '127.0.0.1';
   const port = env.PEGAS_PORT ?? '4310';
-  return { mode: 'local', apiBaseUrl: `http://${host}:${port}`, apiToken: env.PEGAS_API_TOKEN ?? 'pegas-local-dev' };
+  return { mode: 'local', apiBaseUrl: `http://127.0.0.1:${port}`, apiToken: env.PEGAS_API_TOKEN ?? 'pegas-local-dev' };
 }

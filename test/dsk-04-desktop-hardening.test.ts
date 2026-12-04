@@ -1,0 +1,263 @@
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startRendererServer } from '../desktop/src/renderer-server.js';
+import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort } from '../desktop/src/shell-helpers.js';
+import noExplicitAnyRule from '../scripts/checks/ratchets/no-explicit-any.mjs';
+import noTsSuppressRule from '../scripts/checks/ratchets/no-ts-suppress.mjs';
+
+const REPO_ROOT = process.cwd();
+const UPGRADE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'pegas-upgrade.mjs');
+
+const tempDirs: string[] = [];
+const servers: Server[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function createFakeRepo(version = '2.7.3'): string {
+  const dir = createTempDir('pegas-upgrade-repo-');
+  mkdirSync(path.join(dir, 'packages'), { recursive: true });
+  mkdirSync(path.join(dir, 'server'), { recursive: true });
+  mkdirSync(path.join(dir, 'web'), { recursive: true });
+  mkdirSync(path.join(dir, 'desktop'), { recursive: true });
+  writeFileSync(path.join(dir, 'desktop', 'package.json'), JSON.stringify({ name: '@pegas/desktop', version }, null, 2));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'pegas-v2', version }, null, 2));
+  writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n  - 'server'\n  - 'web'\n  - 'desktop'\n");
+  writeFileSync(path.join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  return dir;
+}
+
+async function startMockServer(
+  handler: (url: string, method: string, auth: string | undefined) => { status: number; body: Record<string, unknown> },
+): Promise<{ baseUrl: string; server: Server }> {
+  const server = createServer((req, res) => {
+    const result = handler(req.url ?? '/', req.method ?? 'GET', req.headers.authorization);
+    res.writeHead(result.status, {
+      'content-type': 'application/json',
+      connection: 'close',
+    });
+    res.end(JSON.stringify(result.body));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Failed to bind mock HTTP server');
+  return { baseUrl: `http://127.0.0.1:${addr.port}`, server };
+}
+
+function runUpgrade(opts: {
+  cwd: string;
+  home: string;
+  baseUrl: string;
+  token?: string;
+  args?: string[];
+  extraEnv?: Record<string, string>;
+}): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PEGAS_HOME: opts.home,
+    PEGAS_BASE_URL: opts.baseUrl,
+    PEGAS_SKIP_BUILD: '1',
+    PEGAS_RELEASE_SHA: 'abc1234',
+    PEGAS_HEALTHZ_ATTEMPTS: '2',
+    PEGAS_HEALTHZ_INTERVAL_MS: '20',
+    ...opts.extraEnv,
+  };
+  if (opts.token !== undefined) {
+    env.PEGAS_API_TOKEN = opts.token;
+  } else {
+    delete env.PEGAS_API_TOKEN;
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [UPGRADE_SCRIPT, ...(opts.args ?? [])], {
+      cwd: opts.cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf-8'); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf-8'); });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ status: code, stdout, stderr }));
+  });
+}
+
+function symlinkExists(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const srv = servers.pop();
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && existsSync(dir)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage', () => {
+  it('trusts only the exact HTTP renderer origin and uses loopback for the local API', () => {
+    const trustedOrigins = new Set(['http://127.0.0.1:4900']);
+    expect(isAllowedNavigationUrl('http://127.0.0.1:4900/chat', trustedOrigins)).toBe(true);
+    expect(isAllowedNavigationUrl('http://127.0.0.1:4310/settings', trustedOrigins)).toBe(false);
+    expect(isAllowedNavigationUrl('file:///web/dist/index.html', trustedOrigins)).toBe(false);
+    expect(isAllowedNavigationUrl('https://example.invalid', trustedOrigins)).toBe(false);
+    expect(isAllowedNavigationUrl(undefined, trustedOrigins)).toBe(false);
+    expect(resolveDesktopEndpoint({ PEGAS_HOST: '192.0.2.12', PEGAS_PORT: '5010' }).apiBaseUrl).toBe('http://127.0.0.1:5010');
+  });
+
+  it('serves the packaged app and assets on a loopback origin and isolates neighboring files', async () => {
+    const root = createTempDir('pegas-desktop-web-');
+    const web = path.join(root, 'web');
+    mkdirSync(path.join(web, 'assets'), { recursive: true });
+    writeFileSync(path.join(web, 'index.html'), '<main>Pegas</main>');
+    writeFileSync(path.join(web, 'assets', 'entry.js'), 'export {};');
+    writeFileSync(path.join(root, 'sibling.txt'), 'outside');
+    symlinkSync(path.join(root, 'sibling.txt'), path.join(web, 'assets', 'sibling.txt'));
+    const { server, url } = await startRendererServer(web);
+    servers.push(server);
+    expect(new URL(url).hostname).toBe('127.0.0.1');
+    expect(await (await fetch(url)).text()).toBe('<main>Pegas</main>');
+    const js = await fetch(`${url}assets/entry.js`);
+    expect(js.headers.get('content-type')).toMatch(/javascript/);
+    expect(await js.text()).toBe('export {};');
+    expect((await fetch(`${url}assets/sibling.txt`)).status).toBe(404);
+    expect((await fetch(`${url}v1/settings`)).status).toBe(404);
+    expect((await fetch(url, { method: 'POST' })).status).toBe(405);
+  });
+
+  it('reuses the saved renderer origin after restart and handles a port collision', async () => {
+    const root = createTempDir('pegas-renderer-port-');
+    writeFileSync(path.join(root, 'index.html'), '<main>Pegas</main>');
+    const first = await startRendererServer(root, loadRendererPort(root));
+    saveRendererPort(root, Number(new URL(first.url).port));
+    servers.push(first.server);
+    const fallback = await startRendererServer(root, loadRendererPort(root));
+    servers.push(fallback.server);
+    expect(fallback.url).not.toBe(first.url);
+    await new Promise<void>((done) => first.server.close(() => done()));
+    const restored = await startRendererServer(root, loadRendererPort(root));
+    servers.push(restored.server);
+    expect(restored.url).toBe(first.url);
+  });
+
+  it('starts the bundled server outside the workspace and accepts REST and SSE from a loopback renderer', async () => {
+    const root = createTempDir('pkg-');
+    const resources = path.join(root, 'server');
+    await promisify(execFile)(process.execPath, ['desktop/scripts/stage-server.mjs', resources]);
+    const web = path.join(root, 'web');
+    mkdirSync(web);
+    writeFileSync(path.join(web, 'index.html'), '<main>Pegas</main>');
+    const renderer = await startRendererServer(web);
+    servers.push(renderer.server);
+    const lease = createServer().listen(0, '127.0.0.1');
+    await once(lease, 'listening');
+    const port = (lease.address() as { port: number }).port;
+    await new Promise<void>((done) => lease.close(() => done()));
+
+    const fixtureToken = 'desktop-integration';
+    const base = `http://127.0.0.1:${port}`;
+    const child = spawn(process.execPath, [path.join(resources, 'index.mjs')], {
+      cwd: root,
+      env: { ...process.env, PEGAS_HOME: path.join(root, 'h'), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(port), PEGAS_API_TOKEN: fixtureToken },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const exited = once(child, 'exit');
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+
+    try {
+      await vi.waitFor(async () => {
+        expect(child.exitCode, stderr).toBeNull();
+        const response = await fetch(`${base}/healthz`);
+        expect(await response.json()).toMatchObject({ ok: true, schemaVersion: expect.any(Number) });
+      }, { timeout: 2500 });
+      const origin = new URL(renderer.url).origin;
+      const preflight = await fetch(`${base}/v1/settings`, {
+        method: 'OPTIONS',
+        headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'authorization,content-type' },
+      });
+      expect(preflight.headers.get('access-control-allow-origin')).toBe(origin);
+      const headers = { origin, authorization: `Bearer ${fixtureToken}` };
+      expect((await fetch(`${base}/v1/settings`, { headers })).status).toBe(200);
+      const sse = await fetch(`${base}/v1/sse`, { headers });
+      expect(sse.status).toBe(200);
+      expect(sse.headers.get('access-control-allow-origin')).toBe(origin);
+      expect(sse.headers.get('content-type')).toContain('text/event-stream');
+      await sse.body?.cancel();
+    } finally {
+      child.kill('SIGTERM');
+      expect(await exited).toEqual([0, null]);
+    }
+  }, 7000);
+
+  it('enforces sandbox: true, will-navigate, CSP dedup, IPC senderFrame checks, permission handler, single-instance exit(0), and zero explicit any in desktop/src/main.ts', () => {
+    const mainSrc = readFileSync(path.join(REPO_ROOT, 'desktop', 'src', 'main.ts'), 'utf-8');
+    expect(mainSrc).toContain('sandbox: true');
+    expect(mainSrc).toContain('preload.cjs');
+    expect(mainSrc).toContain("on('will-navigate'");
+    expect(mainSrc).toContain('Content-Security-Policy');
+    expect(mainSrc).toContain("headerName.toLowerCase() === 'content-security-policy'");
+    expect(mainSrc).toContain('event.senderFrame?.url');
+    expect(mainSrc).toContain('setPermissionRequestHandler');
+    expect(mainSrc).toContain('app.exit(0)');
+    expect(mainSrc).toContain('app.isPackaged');
+    expect(mainSrc).toContain('resourcesPath');
+
+    const anyResult = noExplicitAnyRule.count(mainSrc);
+    expect(anyResult.count, `Found explicit any on lines: ${anyResult.lines.join(', ')}`).toBe(0);
+    const suppressResult = noTsSuppressRule.count(mainSrc);
+    expect(suppressResult.count).toBe(0);
+  });
+
+  it('removes createRequire and process.env reads from desktop/src/preload.ts and uses controlled IPC', () => {
+    const preloadSrc = readFileSync(path.join(REPO_ROOT, 'desktop', 'src', 'preload.ts'), 'utf-8');
+    expect(preloadSrc).not.toContain('createRequire');
+    expect(preloadSrc).not.toContain('process.env');
+    expect(preloadSrc).toContain("ipcRenderer.invoke('pegas:get-config')");
+    expect(preloadSrc).toContain('removeListener');
+    expect(noExplicitAnyRule.count(preloadSrc).count).toBe(0);
+
+    const desktopPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'desktop', 'package.json'), 'utf-8')) as {
+      build?: { extraResources?: Array<{ from?: string; to?: string }> };
+    };
+    const extraResources = desktopPkg.build?.extraResources ?? [];
+    expect(extraResources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: '../web/dist', to: 'web/dist' }),
+      expect.objectContaining({ from: 'dist/server-runtime', to: 'server/dist' }),
+    ]));
+  });
+});
