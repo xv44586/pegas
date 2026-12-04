@@ -206,7 +206,8 @@ export class SettingsService {
           enabled: incoming.enabled ?? prev?.enabled ?? true,
         };
       });
-    } else if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.protocol !== undefined || patch.provider !== undefined || patch.model !== undefined) {
+    } else if (patch.baseUrl !== undefined || patch.apiKey !== undefined || patch.protocol !== undefined || patch.provider !== undefined
+      || patch.model !== undefined || patch.authMode !== undefined || patch.customHeaders !== undefined) {
       const activeIdx = Math.max(0, nextProviders.findIndex((p) => p.id === cur.activeChatProviderId));
       const prev = nextProviders[activeIdx]!;
       const nextUrl = (patch.baseUrl ?? prev.baseUrl).trim();

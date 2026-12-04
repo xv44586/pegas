@@ -168,18 +168,21 @@ describe('V3 route selection through the production messages endpoint', () => {
   it('uses new Router credentials and headers even when the selected model stays the same', async () => {
     await withRouterFixture(async ({ send, model, setModelSettings }) => {
       const checks: boolean[] = [];
-      const configureAndRoute = async (apiKey: string, header: string) => {
-        expect((await setModelSettings({ apiKey, customHeaders: { 'x-probe-lane': header } })).status).toBe(200);
+      const configureAndRoute = async (patch: Parameters<SettingsService['update']>[0], auth: string | undefined, header: string) => {
+        expect((await setModelSettings(patch)).status).toBe(200);
         model((_prompt, used) => {
-          checks.push(used.authorization === 'Bearer ' + apiKey && used['x-probe-lane'] === header);
+          checks.push(used.authorization === auth && used['x-probe-lane'] === header);
           return { action: 'create_task', projectId: null, title: '备忘', goal: '整理清单', confidence: 0.98 };
         });
         expect((await send({ text: '整理一份清单 ' + checks.length })).status).toBe(201);
       };
-      await configureAndRoute('old-' + 'X'.repeat(8), 'one');
-      await configureAndRoute('new-' + 'Y'.repeat(8), 'one');
-      await configureAndRoute('new-' + 'Y'.repeat(8), 'two');
-      expect(checks).toEqual([true, true, true]);
+      const original = 'old-' + 'X'.repeat(8);
+      const rotated = 'new-' + 'Y'.repeat(8);
+      await configureAndRoute({ apiKey: original, customHeaders: { 'x-probe-lane': 'one' } }, 'Bearer ' + original, 'one');
+      await configureAndRoute({ apiKey: rotated }, 'Bearer ' + rotated, 'one');
+      await configureAndRoute({ customHeaders: { 'x-probe-lane': 'two' } }, 'Bearer ' + rotated, 'two');
+      await configureAndRoute({ authMode: 'none' }, undefined, 'two');
+      expect(checks).toEqual([true, true, true, true]);
     });
   });
 
