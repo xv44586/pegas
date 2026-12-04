@@ -325,6 +325,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
                 <FocusTurnCard
                   key={turn.id}
                   turn={turn}
+                  approvalHistory={activeDetail?.approvalHistory}
                   displayedResultRunId={selection.delivery?.runId}
                   activeRunId={routingV3 ? displayedTask.activeRunId : undefined}
                   liveDelta={resolveTurnLiveDelta(

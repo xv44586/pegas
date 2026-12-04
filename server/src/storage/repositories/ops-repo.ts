@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
-import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
+import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog, ResolvedApproval } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
 // Match the expression indexed by Migration 012 without changing raw occurrence stamps.
@@ -158,6 +158,15 @@ export class OpsRepository {
       .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC")
       .all() as Array<Record<string, unknown>>;
     return rows.map(mapApproval);
+  }
+
+  listResolvedApprovalsForTask(taskId: string): ResolvedApproval[] {
+    return this.tx.db.prepare(`
+      SELECT id, run_id AS runId, summary, status, resolved_at AS resolvedAt
+      FROM approvals WHERE task_id = ? AND action_kind != 'budget_override'
+        AND status IN ('approved', 'rejected', 'expired')
+      ORDER BY resolved_at ASC, id ASC
+    `).all(taskId) as unknown as ResolvedApproval[];
   }
 
   recordUsage(u: UsageInsert): void {

@@ -2,6 +2,7 @@ interface PegasDesktopConfig {
   apiBaseUrl: string;
   apiToken: string;
   platform?: string;
+  nativeApprovalNotifications?: boolean;
 }
 
 interface ElectronPreloadModule {
@@ -31,6 +32,7 @@ function parseDesktopConfig(raw: unknown): PegasDesktopConfig {
   return {
     apiBaseUrl: typeof record.apiBaseUrl === 'string' ? record.apiBaseUrl : DEFAULT_CONFIG.apiBaseUrl,
     apiToken: typeof record.apiToken === 'string' ? record.apiToken : DEFAULT_CONFIG.apiToken,
+    nativeApprovalNotifications: record.nativeApprovalNotifications === true,
     ...(typeof record.platform === 'string' ? { platform: record.platform } : {}),
   };
 }
@@ -52,6 +54,7 @@ const initialConfig = loadInitialConfigSync();
 
 contextBridge.exposeInMainWorld('pegasDesktop', {
   isDesktop: true,
+  nativeApprovalNotifications: initialConfig.nativeApprovalNotifications === true,
   platform: initialConfig.platform ?? process.platform,
   apiBaseUrl: initialConfig.apiBaseUrl,
   apiToken: initialConfig.apiToken,

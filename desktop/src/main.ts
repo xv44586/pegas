@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { startRendererServer } from './renderer-server.js';
 import {
   appendDesktopLog,
@@ -93,6 +94,7 @@ interface ElectronBrowserWindow {
 }
 
 interface ElectronBrowserWindowOptions extends WindowBounds {
+  show?: boolean;
   minWidth: number;
   minHeight: number;
   title: string;
@@ -126,17 +128,13 @@ interface ElectronTray {
   on: (event: 'click', listener: () => void) => void;
 }
 
-interface ElectronNotification {
-  show: () => void;
-}
-
 interface ElectronApp {
   isPackaged: boolean;
   requestSingleInstanceLock: () => boolean;
   exit: (exitCode?: number) => void;
   quit: () => void;
   whenReady: () => Promise<void>;
-  on: (event: 'second-instance' | 'activate' | 'before-quit', listener: () => void) => void;
+  on: (event: 'second-instance' | 'activate' | 'window-all-closed' | 'before-quit', listener: () => void) => void;
 }
 
 interface ElectronIpcMain {
@@ -160,7 +158,7 @@ interface ElectronModule {
     createEmpty: () => ElectronNativeImage;
   };
   Notification: {
-    new (options: { title: string; body: string }): ElectronNotification;
+    new (options: { title: string; body: string }): NativeApprovalNotification;
     isSupported: () => boolean;
   };
   powerMonitor: {
@@ -252,6 +250,7 @@ function bootstrap(): void {
 
   let rendererUrl: string | undefined;
   let rendererServer: Server | undefined;
+  let approvalNotifications: ReturnType<typeof startDesktopApprovalNotifications> | undefined;
   const allowedOrigins = new Set<string>();
   const apiOrigin = tryParseOrigin(endpoint.apiBaseUrl);
   let devOrigin = tryParseOrigin(devWebUrl);
@@ -309,16 +308,23 @@ function bootstrap(): void {
     });
   }
 
-  function showOrCreateWindow(): void {
-    if (!rendererUrl) return;
+  function showOrCreateWindow(taskId?: string): void {
+    if (isQuitting || !rendererUrl) return;
+    const targetUrl = taskId ? approvalTaskUrl(rendererUrl, taskId) : rendererUrl;
+    if (!isAllowedNavigationUrl(targetUrl, allowedOrigins)) return;
     if (idleDestroyTimer) {
       clearTimeout(idleDestroyTimer);
       idleDestroyTimer = null;
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+      if (taskId) {
+        void openApprovalWindow(mainWindow, targetUrl, () => !isQuitting)
+          .catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
+      } else if (!isApprovalNavigationPending(mainWindow)) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
       return;
     }
     const displays = screen.getAllDisplays().map((d: ElectronDisplay) => d.workArea);
@@ -329,6 +335,7 @@ function bootstrap(): void {
       minWidth: 900,
       minHeight: 620,
       title: 'Pegas',
+      show: !taskId,
       webPreferences: {
         preload: join(__dirname, 'preload.cjs'),
         contextIsolation: true,
@@ -351,7 +358,8 @@ function bootstrap(): void {
       }
     });
 
-    void mainWindow.loadURL(rendererUrl).catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
+    const load = taskId ? openApprovalWindow(mainWindow, targetUrl, () => !isQuitting) : mainWindow.loadURL(targetUrl);
+    void load.catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
 
     mainWindow.on('close', (e: ElectronEvent) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -397,17 +405,17 @@ function bootstrap(): void {
 
   app.on('second-instance', () => showOrCreateWindow());
 
+  const rendererConfig = () => ({
+    apiBaseUrl: endpoint.apiBaseUrl, apiToken: endpoint.apiToken, platform: process.platform,
+    nativeApprovalNotifications: Boolean(approvalNotifications),
+  });
   ipcMain.handle('pegas:get-config', (event: ElectronIpcMainInvokeEvent) => {
     const senderUrl = event.senderFrame?.url;
     if (!isTrustedMainFrame(event)) {
       appendDesktopLog('ERROR', `Blocked pegas:get-config from untrusted frame: ${senderUrl ?? '<empty>'}`, HOME_DIR);
       throw new Error('Rejected pegas:get-config from untrusted sender frame');
     }
-    return {
-      apiBaseUrl: endpoint.apiBaseUrl,
-      apiToken: endpoint.apiToken,
-      platform: process.platform,
-    };
+    return rendererConfig();
   });
 
   ipcMain.on('pegas:get-config-sync', (event: ElectronIpcMainEvent) => {
@@ -421,11 +429,7 @@ function bootstrap(): void {
       };
       return;
     }
-    event.returnValue = {
-      apiBaseUrl: endpoint.apiBaseUrl,
-      apiToken: endpoint.apiToken,
-      platform: process.platform,
-    };
+    event.returnValue = rendererConfig();
   });
 
   ipcMain.on('pegas:notify', (event: ElectronIpcMainEvent, rawPayload: unknown) => {
@@ -453,9 +457,18 @@ function bootstrap(): void {
     allowedOrigins.add(new URL(rendererUrl).origin);
     configureSessionSecurity();
     startLocalServer();
+    if (Notification.isSupported()) {
+      const notifyApproval = createApprovalNotifier(
+        (options) => new Notification(options),
+        showOrCreateWindow,
+        () => appendDesktopLog('ERROR', 'Native approval notification could not be displayed.', HOME_DIR),
+      );
+      approvalNotifications = startDesktopApprovalNotifications(endpoint, notifyApproval);
+    }
     setupMenuAndTray();
     showOrCreateWindow();
     powerMonitor.on('resume', () => {
+      approvalNotifications?.reconnect();
       appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
     });
@@ -465,8 +478,10 @@ function bootstrap(): void {
   });
 
   app.on('activate', () => showOrCreateWindow());
+  app.on('window-all-closed', () => { /* Keep the tray and approval subscription available. */ });
   app.on('before-quit', () => {
     isQuitting = true;
+    approvalNotifications?.stop();
     globalShortcut.unregisterAll();
     rendererServer?.close();
     if (serverChild && !serverChild.killed) {

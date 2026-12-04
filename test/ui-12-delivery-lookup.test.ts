@@ -11,6 +11,7 @@ import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
@@ -20,8 +21,9 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
   const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: token });
   const tx = new TransactionManager(config.dbPath);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const ops = new OpsRepository(tx);
   const { server } = createApiServer({
-    config, tx, tasks, projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub(),
+    config, tx, tasks, ops, projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub(),
   });
   const first = '2026-12-04T00:00:00.000Z';
   const task: Task = {
@@ -52,6 +54,17 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
       tasks.insertTimelineEvent(delivery);
       tasks.insertTimelineEvent({ ...delivery, id: 'partial-delivery', runId: 'partial-run', metadata: { partial: true } });
       tasks.insertTimelineEvent({ ...delivery, id: 'unrelated-run-delivery', runId: 'other-run' });
+      const request = {
+        id: 'former-approval', taskId: task.id, runId: run.id, actionKind: 'system_change',
+        summary: '修改工作区文件', payloadPreview: '内部写入参数', status: 'pending', createdAt: first,
+      } as const;
+      ops.createApproval(request);
+      ops.resolveApproval(request.id, 'rejected', '内部操作说明');
+      ops.createApproval({ ...request, id: 'still-pending' });
+      ops.createApproval({ ...request, id: 'budget-result', actionKind: 'budget_override' });
+      ops.resolveApproval('budget-result', 'approved', '{"action":"accept_partial"}');
+      ops.createApproval({ ...request, id: 'other-approval', taskId: 'other-task', runId: 'other-run' });
+      ops.resolveApproval('other-approval', 'approved', null);
       for (let index = 0; index < 105; index += 1) {
         tasks.insertTimelineEvent({
           ...delivery, id: 'message-' + index, runId: null, kind: 'user_message',
@@ -67,6 +80,11 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
     const page = await (await fetch(`${base}/${task.id}/events`, { headers })).json() as { events: TimelineEvent[]; hasMore: boolean };
     expect(page.hasMore).toBe(true);
     expect(page.events.some((event) => event.id === delivery.id)).toBe(false);
+    const current = await (await fetch(`${base}/${task.id}`, { headers })).json();
+    expect(current.approvalHistory).toEqual([{
+      id: 'former-approval', runId: run.id, summary: '修改工作区文件', status: 'rejected',
+      resolvedAt: expect.any(String),
+    }]);
     expect((await fetch(path(task.id, delivery.id))).status).toBe(401);
 
     const original = await fetch(path(task.id, delivery.id), { headers });

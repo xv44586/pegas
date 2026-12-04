@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, ChevronRight, Cpu, Loader2, Send } from 'lucide-react';
+import type { ResolvedApproval } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
 import { formatDurationChinese } from './run-activity-grouping.js';
 import { LiveActivityStream } from './RunActivityStream.js';
@@ -14,6 +15,7 @@ const followUpLabels: Record<string, string> = {
 
 export interface FocusTurnCardProps {
   turn: ThreadTurn;
+  approvalHistory?: ResolvedApproval[];
   displayedResultRunId?: string | null;
   activeRunId?: string | null;
   liveDelta?: string;
@@ -25,13 +27,16 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, liveDelta, displayedResultRunId, activeRunId }) => {
+export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
+  turn, approvalHistory, liveDelta, displayedResultRunId, activeRunId,
+}) => {
   const [processOpen, setProcessOpen] = useState(false);
   const isRunning = turn.status === 'running';
   const durationLabel = formatDurationChinese(turn.durationMs);
   const stepCount = turn.activity.length;
   const shownResult = displayedResultRunId && turn.primaryRun?.id === displayedResultRunId;
   const shownFailure = activeRunId && turn.primaryRun?.id === activeRunId;
+  const decisions = approvalHistory?.filter((approval) => turn.runs.some((run) => run.id === approval.runId)) ?? [];
   const artifacts = turn.artifacts.filter((artifact) => !(displayedResultRunId && artifact.runId === displayedResultRunId)
     && !(activeRunId && artifact.runId === activeRunId && artifact.kind === 'diff' && artifact.diff));
   const triggerLabel = durationLabel
@@ -144,6 +149,20 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
 
         {/* Per-Turn Artifacts / Diffs (L0 -> L1 -> L2) */}
         <TurnArtifactDisclosure artifacts={artifacts} />
+
+        {decisions.length > 0 && (
+          <ul aria-label="本轮审批记录" className="space-y-1.5 text-[var(--ink-2)]">
+            {decisions.map((decision) => (
+              <li key={decision.id} className="flex flex-wrap gap-x-2 break-words t-xs">
+                <span className="font-medium">
+                  {decision.status === 'approved' ? '已批准' : decision.status === 'rejected' ? '已拒绝' : '已结束'}
+                </span>
+                <span>{decision.summary}</span>
+                {decision.resolvedAt && <time dateTime={decision.resolvedAt}>{formatTime(decision.resolvedAt)}</time>}
+              </li>
+            ))}
+          </ul>
+        )}
 
         {/* Live Steers & Queued Append Instructions attached to this Turn */}
         {turn.followUpMessages.length > 0 && (

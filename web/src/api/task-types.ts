@@ -1,4 +1,4 @@
-import type { ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
+import type { ProjectArtifactMetadata, ResolvedApproval, Run, Task, TimelineEvent } from '@pegas/contracts';
 
 export interface TaskArtifactDiffPayload {
   ownedSnapshot?: true;
@@ -28,6 +28,7 @@ export interface TaskDetailPayload {
   task: Task;
   acceptanceRunId?: string | null;
   retryRunId?: string | null;
+  approvalHistory?: ResolvedApproval[];
   pendingWorkerQuestion?: TimelineEvent | null;
   runs: Run[];
   events: TimelineEvent[];

@@ -295,6 +295,8 @@ V3 主对话的交付回执附带 `delivery=<eventId>`。详情通过 `GET /v1/t
 
 Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导航与 IPC，preload 通过受控配置接口提供连接信息。安装包内 Web 资源由绑定 127.0.0.1 的持久化渲染端口提供，IPC 仅对该渲染器的主窗口主 frame 开放。后端运行包与 SQLite 迁移随安装资源分发。桌面 workspace 的类型检查纳入构建门禁。
 
+Electron 的审批通知由主进程经受鉴权 SSE 触发，建立连接和系统唤醒时查询当前待办并按审批 ID 去重。窗口销毁后由托盘保持主进程存活。点击系统通知时从受信渲染地址构造事项深链，新页面加载后再显示窗口。可操作审批继续校验当前 Run，已经处理的审批按原 Run 展示只读记录。
+
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
 在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），与 `pnpm check` 并行作为 CI 门禁，由 `pnpm ratchets:check` 单独运行。

@@ -90,6 +90,7 @@ export function createSseNotificationTracker(
       }
 
       if (msg.type === 'approval_requested') {
+        if (getDesktopBridge()?.nativeApprovalNotifications) return;
         if (notifiedApprovals.has(msg.approvalId)) return;
         notifiedApprovals.add(msg.approvalId);
         notifyFn('Pegas 待你拍板', msg.summary);

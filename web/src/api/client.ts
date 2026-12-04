@@ -125,6 +125,7 @@ export interface UsageBreakdownRow {
 
 export interface PegasDesktopBridge {
   isDesktop?: boolean;
+  nativeApprovalNotifications?: boolean;
   platform?: string;
   apiBaseUrl?: string;
   apiToken?: string;

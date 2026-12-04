@@ -77,6 +77,7 @@ export async function handleExtendedRoutes(
         task,
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
         retryRunId,
+        approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
         runs,
         events: eventPage.events,
         pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),

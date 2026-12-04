@@ -122,6 +122,20 @@ describe('Client notifications (Desktop bridge & Browser fallback) + Watchdog ta
     expect(sent[2]).toEqual({ title: 'Pegas 待你拍板', body: '允许写入文件？' });
   });
 
+  it('keeps watchdog notifications in the renderer while handing desktop approvals to the main process', () => {
+    vi.stubGlobal('window', { pegasDesktop: { nativeApprovalNotifications: true } });
+    try {
+      const notify = vi.fn();
+      const tracker = createSseNotificationTracker(notify);
+      tracker.handleMessage({ type: 'approval_requested', approvalId: 'approval-desktop', taskId: 'task-1', summary: '审批' });
+      expect(notify).not.toHaveBeenCalled();
+      tracker.handleMessage({ type: 'run_liveness', snapshot: makeSnapshot({ health: 'stalled' }) });
+      expect(notify).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('derives WatchdogNoticeCard view model for stalled, recovered, completed, and ambient task_card events', () => {
     const baseTask: Task = {
       id: 'task-1',
