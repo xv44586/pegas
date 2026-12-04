@@ -1,10 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import type { LocalBridgeServer } from '../bridge/local-bridge.js';
+import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import type { AssembledContext } from './adapter.js';
+import type { AssembledContext, ExecutorHandle } from './adapter.js';
 import type { RunOptions } from './run-manager-helpers.js';
+
+export async function forwardLiveInstruction(
+  handle: ExecutorHandle | undefined,
+  bridge: LocalBridgeServer | undefined,
+  taskId: string,
+  instruction: string,
+): Promise<boolean> {
+  const outboundInstruction = new SessionPrivacyRedactor().redact(instruction);
+  bridge?.enqueueSteer(taskId, outboundInstruction);
+  if (!handle) return false;
+  await handle.steer(outboundInstruction);
+  return true;
+}
+
+export async function forwardLiveApproval(
+  handle: ExecutorHandle | undefined,
+  approvalId: string,
+  decision: 'approved' | 'rejected',
+  note?: string,
+): Promise<boolean> {
+  if (!handle) return false;
+  const outboundNote = note === undefined ? undefined : new SessionPrivacyRedactor().redact(note);
+  await handle.resolveApproval(approvalId, decision, outboundNote);
+  return true;
+}
 
 export interface FollowUpRunDeps {
   tasks: TaskRepository;

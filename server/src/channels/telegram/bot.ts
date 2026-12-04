@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { OutboxDeliveryError } from '../../domain/errors.js';
+import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
 
@@ -63,7 +64,7 @@ export class TelegramBotChannel {
       proxyUrl: this.#proxyUrl,
       body: {
         chat_id: this.allowedChatId,
-        text,
+        text: new PrivacyMasker().mask(text),
         disable_notification: silent,
         reply_markup: opts?.inlineButtons ? { inline_keyboard: opts.inlineButtons } : undefined,
       },
@@ -83,7 +84,7 @@ export class TelegramBotChannel {
     const field = kind === 'photo' ? 'photo' : 'document';
     const form = new FormData();
     form.append('chat_id', String(this.allowedChatId));
-    form.append('caption', caption.slice(0, 1000));
+    form.append('caption', new PrivacyMasker().mask(caption).slice(0, 1000));
     form.append('disable_notification', String(!urgent && isInQuietHours(new Date().getHours(), this.quietHours)));
     form.append(field, new Blob([readFileSync(filePath)]), basename(filePath));
     await fetch(`${this.#apiBase}/${endpoint}`, { method: 'POST', body: form });
