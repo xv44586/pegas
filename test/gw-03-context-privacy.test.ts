@@ -116,6 +116,8 @@ it.each(['send', 'auto', 'edit'] as const)('redacts full historical messages bef
   const historicalKey = 'HISTORY_PEM_BODY_' + 'C'.repeat(670);
   const openKey = 'UNFINISHED_PEM_BODY_' + 'D'.repeat(40);
   const urlSecret = 'HISTORY_URL_BODY_' + 'Y'.repeat(600);
+  const historyApiKey = 'test_' + 'sk_' + 'H'.repeat(25);
+  const currentApiKey = 'test_' + 'sk_' + 'K'.repeat(25);
   const prompts: string[] = [];
   const routerPrompts: string[] = [];
   const upstreamDiagnostic = 'opaque upstream diagnostic ' + 'T'.repeat(32);
@@ -147,7 +149,7 @@ it.each(['send', 'auto', 'edit'] as const)('redacts full historical messages bef
     seed('history-closed', ['历史上下文', '-----BEGIN' + ' TEST PRIVATE KEY-----', historicalKey,
       '-----END' + ' TEST PRIVATE KEY-----', '凭据后的可用上下文'].join('\n'), 1);
     seed('history-open', ['未闭合私钥前的上下文', '-----BEGIN' + ' PRIVATE KEY-----', openKey].join('\n'), 2);
-    seed('history-url', '链接前的上下文 https://sample-user:' + urlSecret + '@example.invalid/notes', 3);
+    seed('history-url', '链接前的上下文 ' + historyApiKey + ' https://sample-user:' + urlSecret + '@example.invalid/notes', 3);
     seed('original', '编辑前的原消息', 4);
     const send = async (text: string) => {
       const path = entry === 'edit' ? '/v1/messages/original/edit' : '/v1/messages';
@@ -159,13 +161,15 @@ it.each(['send', 'auto', 'edit'] as const)('redacts full historical messages bef
       return response.json();
     };
 
-    const success = await send('现在这一条');
+    const success = await send('现在这一条 ' + currentApiKey);
     expect(success).toMatchObject({ reply: '正常答复' });
     expect(tasks.getTimelineEventById(success.replyEventId)?.content).toBe('正常答复');
     const prompt = prompts[0]!;
     expect.soft(prompt.includes('HISTORY_PEM_BODY_')).toBe(false);
     expect.soft(prompt.includes(openKey)).toBe(false);
     expect.soft(prompt.includes('HISTORY_URL_BODY_')).toBe(false);
+    expect.soft(prompt.includes(historyApiKey)).toBe(false);
+    expect.soft(prompt.includes(currentApiKey)).toBe(false);
     expect.soft(prompt.includes('凭据后的可用上下文')).toBe(true);
     expect(prompt).toContain('未闭合私钥前的上下文');
     expect(prompt).toContain('现在这一条');
@@ -175,7 +179,11 @@ it.each(['send', 'auto', 'edit'] as const)('redacts full historical messages bef
       expect.soft(routerPrompts[0]!.includes('HISTORY_URL_BODY_')).toBe(false);
       expect.soft(routerPrompts[0]!.includes('HISTORY_PEM_BODY_')).toBe(false);
       expect.soft(routerPrompts[0]!.includes(openKey)).toBe(false);
+      expect.soft(routerPrompts[0]!.includes(historyApiKey)).toBe(false);
+      expect.soft(routerPrompts[0]!.includes(currentApiKey)).toBe(false);
       expect(routerPrompts[0]).toContain('链接前的上下文');
+      const storedTrace = JSON.stringify(tasks.getTimelineEventById(success.replyEventId)?.metadata.routerTrace);
+      expect.soft(storedTrace.includes(historyApiKey) || storedTrace.includes(currentApiKey)).toBe(false);
     }
     expect(tasks.getTimelineEventById('history-closed')?.content.includes(historicalKey)).toBe(true);
 

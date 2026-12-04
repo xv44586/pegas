@@ -1,7 +1,7 @@
 import { ROUTER_CONFIDENCE_THRESHOLD, RouterDecisionV3Schema, type Project, type RouterDecisionV3, type Task } from '@pegas/contracts';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { LlmClient } from './llm-client.js';
-import { PrivacyMasker } from './privacy-masker.js';
+import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { RouterTrace } from './router-service.js';
 
 const prompt = [
@@ -34,10 +34,8 @@ export interface RoutingResult {
   trace: RouterTrace;
 }
 
-const masker = new PrivacyMasker();
-const mask = (value: string, limit: number) => masker.mask(value).slice(0, limit);
-
-function createContext(input: RouteContext): string {
+function createContext(input: RouteContext, redactor: SessionPrivacyRedactor): string {
+  const mask = (value: string, limit: number) => redactor.redact(value).slice(0, limit);
   const projects = input.projects.slice(0, 24).map((p) => [p.id, mask(p.name, 48)]);
   const tasks = input.candidateTasks.slice(0, 12).map((task) => ({
     id: task.id, title: mask(task.title, 48), status: task.status, projectId: task.projectId,
@@ -53,12 +51,13 @@ function createContext(input: RouteContext): string {
 }
 
 export async function classifyV3Message(input: RouteContext, llm: LlmClient | null, ops: OpsRepository): Promise<RoutingResult> {
-  const userPrompt = createContext(input);
+  const redactor = new SessionPrivacyRedactor();
+  const userPrompt = createContext(input, redactor);
   const trace: RouterTrace = { stage: 1, systemPrompt: prompt, userPrompt, rawResponse: '', decision: null };
   if (!llm) return { decision: null, trace: { ...trace, parseError: 'Router model is unavailable.' } };
   const start = Date.now();
   const completion = await llm.completeJson([{ role: 'system', content: prompt }, { role: 'user', content: userPrompt }]);
-  trace.rawResponse = mask(completion.content, 4_000);
+  trace.rawResponse = redactor.redact(completion.content).slice(0, 4_000);
   trace.model = `${completion.provider}/${completion.model}`;
   trace.latencyMs = Date.now() - start;
   let decision: RouterDecisionV3 | null = null;

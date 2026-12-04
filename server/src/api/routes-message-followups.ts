@@ -4,7 +4,7 @@ import type { Task } from '@pegas/contracts';
 import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { HttpError } from '../domain/errors.js';
-import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
@@ -169,8 +169,6 @@ export async function handleRunningTaskContinue(params: {
   }));
 }
 
-const routingContextMasker = new PrivacyMasker();
-
 export function loadMessageRoutingSnapshot(
   deps: Pick<ServerDeps, 'tasks' | 'projects'>,
   explicitTaskIds: Array<string | null | undefined>,
@@ -189,20 +187,21 @@ export function loadMessageRoutingSnapshot(
     if (!taskMap.has(t.id)) taskMap.set(t.id, t);
   }
   const candidateTasks = Array.from(taskMap.values()).slice(0, 12);
+  const redactor = new SessionPrivacyRedactor();
   const taskSummaries: Record<string, string> = {};
   for (const t of candidateTasks) {
     const deliv = [...priorEvents].reverse().find((e) => e.taskId === t.id && e.kind === 'delivery_card');
-    if (deliv) taskSummaries[t.id] = routingContextMasker.mask(deliv.content).slice(0, 600);
+    if (deliv) taskSummaries[t.id] = redactor.redact(deliv.content).slice(0, 600);
     else {
       const lastRun = deps.tasks.listRunsByTask(t.id)[0];
       if (lastRun?.summary || lastRun?.errorMessage) {
-        taskSummaries[t.id] = routingContextMasker.mask(lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 600);
+        taskSummaries[t.id] = redactor.redact(lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 600);
       }
     }
   }
   const recentMsgs = priorEvents.map((e) => {
     const role = e.kind === 'user_message' ? '[用户]' : e.kind === 'delivery_card' ? `[任务交付${e.taskId ? ` task=${e.taskId}` : ''}]` : '[助手]';
-    return `${role} ${routingContextMasker.mask(e.content).slice(0, 500)}`;
+    return `${role} ${redactor.redact(e.content).slice(0, 500)}`;
   });
   return { priorEvents, activeProjects, candidateTasks, taskSummaries, recentMsgs };
 }
