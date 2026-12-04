@@ -287,11 +287,11 @@ export const pegasApi = {
     }),
   listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
-  archiveProject: (id: string) => apiFetch<{ ok: boolean }>(`/v1/projects/${id}`, { method: 'DELETE' }),
+  archiveProject: (id: string) => apiFetch<{ ok: boolean; archivedId: string }>(`/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
-  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${id}`),
+  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`),
   listTaskEvents: (id: string, opts?: { limit?: number; before?: string; beforeId?: string }) => {
     const qs = new URLSearchParams();
     if (opts?.limit) qs.set('limit', String(opts.limit));
@@ -306,13 +306,13 @@ export const pegasApi = {
   registerProjectArtifact: (taskId: string, path: string) =>
     apiFetch<{ artifact: TaskArtifactPayload }>(pegasApi.projectArtifactPath(taskId), { method: 'POST', body: JSON.stringify({ path }) }),
   steerTask: (id: string, instruction: string, mode?: 'append' | 'steer' | 'supersede', expectedRunId?: string | null) =>
-    apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${id}/steer`, {
+    apiFetch<{ ok: boolean; steered?: boolean; queued?: boolean; mode?: string }>(`/v1/tasks/${encodeURIComponent(id)}/steer`, {
       method: 'POST',
       body: JSON.stringify({ instruction, ...(mode ? { mode } : {}), ...(expectedRunId !== undefined ? { expectedRunId } : {}) }),
     }),
   resolveFollowUp: (taskId: string, eventId: string, action: 'cancel' | 'supersede_now' | 'switch_to_append') =>
-    apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${taskId}/followups/${eventId}`, { method: 'POST', body: JSON.stringify({ action }) }),
-  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),
+    apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${encodeURIComponent(taskId)}/followups/${encodeURIComponent(eventId)}`, { method: 'POST', body: JSON.stringify({ action }) }),
+  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
   reopenTask: (
     id: string,
     instruction?: string,
@@ -320,15 +320,15 @@ export const pegasApi = {
     expectedFailedRunId?: string,
     opts?: { mode?: 'retry_sibling' | 'rework_child'; baseRunId?: string },
   ) =>
-    apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${id}/reopen`, {
+    apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId, ...opts }),
     }),
-  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${id}/merge`, { method: 'POST', body: '{}' }),
+  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/merge`, { method: 'POST', body: '{}' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveBudget: (id: string, decision: BudgetDecision) =>
-    apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${id}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
+    apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${encodeURIComponent(id)}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
   resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string) =>
-    apiFetch<{ ok?: boolean }>(`/v1/approvals/${id}/resolve`, {
+    apiFetch<{ ok?: boolean }>(`/v1/approvals/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ decision, note, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
     }),

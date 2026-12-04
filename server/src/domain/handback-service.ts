@@ -6,6 +6,7 @@ import type { RunManager } from '../executor/run-manager.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { HttpError } from './errors.js';
 import { runStage0Router } from './router.js';
 import type { SettingsService } from './settings-service.js';
 
@@ -41,6 +42,10 @@ export async function executeWorkerHandback(
 ): Promise<HandbackResult> {
   const now = new Date().toISOString();
   const sourceTask = deps.tasks.getTask(input.taskId);
+  const fromWorker = sourceRunId !== undefined;
+  if (fromWorker && (sourceTask?.activeRunId !== sourceRunId || sourceTask.status !== 'running')) {
+    throw new HttpError(409, 'run_changed', 'Worker handback is bound to the current running task.');
+  }
   const candidateRunId = sourceRunId ?? sourceTask?.activeRunId ?? null;
   const persistedRunId =
     sourceTask && candidateRunId && deps.tasks.listRunsByTask(sourceTask.id).some((r) => r.id === candidateRunId)
@@ -78,7 +83,17 @@ export async function executeWorkerHandback(
   const otherTasks = deps.tasks.listActiveTasks().filter((t) => t.id !== input.taskId);
   const stage0 = runStage0Router({ text: input.message }, activeProjects, otherTasks);
 
-  if (stage0.decision?.action === 'continue_task') {
+  const sourceProjectId = sourceTask?.projectId ?? null;
+  const decision = stage0.decision;
+  const targetTask = decision?.action === 'continue_task' ? otherTasks.find((task) => task.id === decision.taskId) : null;
+  const targetProject = stage0.explicitProjectId ?? stage0.matchedProjectId;
+  const requiresConfirmation = fromWorker && (
+    decision?.action === 'manage_meta'
+    || (decision?.action === 'continue_task' && (!sourceProjectId || targetTask?.projectId !== sourceProjectId))
+    || (targetProject != null && targetProject !== sourceProjectId)
+  );
+
+  if (!requiresConfirmation && stage0.decision?.action === 'continue_task') {
     const targetId = stage0.decision.taskId;
     if (otherTasks.some((t) => t.id === targetId)) {
       await deps.runManager?.steer(targetId, stage0.decision.instruction);
@@ -94,7 +109,7 @@ export async function executeWorkerHandback(
     }
   }
 
-  if (stage0.decision?.action === 'manage_meta') {
+  if (!requiresConfirmation && stage0.decision?.action === 'manage_meta') {
     if (stage0.decision.operation === 'cancel_task' && stage0.decision.taskId) {
       await deps.runManager?.cancel(stage0.decision.taskId);
     } else if (stage0.decision.operation === 'stop_all') {
@@ -119,7 +134,7 @@ export async function executeWorkerHandback(
     stage0.decision?.action === 'create_task' ||
     actionableRe.test(input.message);
 
-  if (shouldCreateTask) {
+  if (!requiresConfirmation && shouldCreateTask) {
     const newTaskId = `task-${randomUUID().slice(0, 8)}`;
     const newRunId = `run-${randomUUID().slice(0, 8)}`;
     const configuredExec = deps.settings?.getStored().defaultExecutor || 'builtin';
@@ -135,7 +150,7 @@ export async function executeWorkerHandback(
           : 'general';
     const newTask: Task = {
       id: newTaskId,
-      projectId: stage0.matchedProjectId ?? null,
+      projectId: fromWorker ? sourceProjectId : stage0.matchedProjectId ?? null,
       title: stage0.decision?.action === 'create_task' ? stage0.decision.title : input.message.slice(0, 60),
       intent: input.message,
       clarifiedGoal: `[Handback from ${input.taskId}: ${input.reason}]\n${input.message}`,
@@ -159,7 +174,9 @@ export async function executeWorkerHandback(
     return { handedBack: true, fromTaskId: input.taskId, reason: input.reason, route: 'task', newTask, reply: null };
   }
 
-  const reply = `已收到来自原任务 (${input.taskId}) 退回的问题「${input.message.slice(0, 80)}」，已转回主对话处理。`;
+  const reply = requiresConfirmation
+    ? `任务 ${input.taskId} 退回了一条需要你确认的消息：「${input.message.slice(0, 80)}」。请在主对话确认后继续。`
+    : `已收到来自原任务 (${input.taskId}) 退回的问题「${input.message.slice(0, 80)}」，已转回主对话处理。`;
   const replyEvId = `ev-${randomUUID().slice(0, 8)}`;
   deps.tasks.insertTimelineEvent({
     id: replyEvId,

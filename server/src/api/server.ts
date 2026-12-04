@@ -26,7 +26,7 @@ import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import { isAuthorized, readJson } from './http-utils.js';
+import { decodeRouteParam, isAuthorized, readJson } from './http-utils.js';
 import { handlePostMessage } from './routes-messages.js';
 import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
@@ -57,6 +57,8 @@ export interface ServerDeps {
   feedbackRepo?: FeedbackRepository;
 }
 
+const LOCAL_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
+
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
   let draining = false;
   const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
@@ -78,10 +80,11 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const origin = req.headers.origin;
-      if (origin && (origin === 'null' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin) || origin.startsWith('file://'))) {
-        res.setHeader('access-control-allow-origin', origin === 'null' ? '*' : origin);
+      if (origin && LOCAL_ORIGIN_RE.test(origin)) {
+        res.setHeader('access-control-allow-origin', origin);
+        res.setHeader('vary', 'Origin');
         res.setHeader('access-control-allow-headers', 'authorization, content-type');
-        res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       }
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
@@ -207,7 +210,8 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       const editMsgMatch = /^\/v1\/messages\/([^/]+)\/edit$/.exec(url.pathname);
       if (req.method === 'POST' && editMsgMatch?.[1]) {
-        await handleEditMessage(req, res, deps, readJson, decodeURIComponent(editMsgMatch[1]));
+        const eventId = decodeRouteParam(editMsgMatch[1], 'messageId');
+        await handleEditMessage(req, res, deps, readJson, eventId);
         return;
       }
 

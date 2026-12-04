@@ -5,21 +5,19 @@
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc src/preload.ts --noEmit --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck",
+    "build": "tsc && tsc src/preload.ts --outDir dist --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck && node -e \"const fs = require('node:fs'); fs.renameSync('dist/preload.js', 'dist/preload.cjs');\"",
     "dev": "pnpm build && electron dist/main.js",
-    "pack": "pnpm build && electron-builder --dir",
-    "dist:mac": "pnpm build && electron-builder --mac dmg",
-    "dist:win": "pnpm build && electron-builder --win nsis"
-  },
-  "dependencies": {
-    "@pegas/contracts": "workspace:*",
-    "@pegas/server": "workspace:*"
+    "pack": "pnpm build:resources && electron-builder --dir",
+    "dist:mac": "pnpm build:resources && electron-builder --mac dmg",
+    "dist:win": "pnpm build:resources && electron-builder --win nsis",
+    "build:resources": "pnpm --filter @pegas/contracts build && pnpm --filter @pegas/web build && pnpm build && node scripts/stage-server.mjs"
   },
   "devDependencies": {
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8",
-    "typescript": "^5.8.0"
+    "typescript": "^5.8.0",
+    "esbuild": "0.25.12"
   },
   "build": {
     "appId": "com.pegas.desktop",
@@ -29,7 +27,23 @@
     },
     "files": [
       "dist/**/*",
-      "../web/dist/**/*"
+      "!dist/server-runtime/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/server-runtime",
+        "to": "server/dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../web/dist",
+        "to": "web/dist",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "mac": {
       "category": "public.app-category.productivity",
