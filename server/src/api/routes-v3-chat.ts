@@ -1,6 +1,8 @@
+import type { ServerResponse } from 'node:http';
+import type { ChatReplyStreamEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { TransactionManager } from '../storage/db.js';
-import { readRoutingReceipt, type Receipt, type RequestKey, type RoutingReceiptDeps } from './routes-v3-clarification.js';
+import { readRoutingReceipt, sendRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingReceiptDeps } from './routes-v3-clarification.js';
 import type { ChatReply } from './routes-message-replies.js';
 
 type ChatDeps = RoutingReceiptDeps & { tx: TransactionManager };
@@ -20,7 +22,7 @@ export function readChatFlight(deps: ChatDeps, request: RequestKey | undefined):
   return flight;
 }
 
-export async function resolveChatReply(
+async function resolveChatReply(
   deps: ChatDeps, request: RequestKey | undefined, generate: () => Promise<ChatReply>, commit: (reply: ChatReply) => Receipt,
 ): Promise<Receipt> {
   if (!request || !deps.ops) return commit(await generate());
@@ -42,5 +44,34 @@ export async function resolveChatReply(
     return await result;
   } finally {
     pending.delete(request.key);
+  }
+}
+
+export async function sendV3ChatReply(
+  deps: ChatDeps, res: ServerResponse, request: RequestKey | undefined, accept: string | undefined,
+  generate: (emit?: (text: string) => void) => Promise<ChatReply>, commit: (reply: ChatReply) => Receipt,
+): Promise<void> {
+  const wantsStream = request && accept?.split(',').some((entry) => entry.trim() === 'text/event-stream');
+  let streaming = false;
+  const packet = (event: ChatReplyStreamEvent<Reply>) => `data: ${JSON.stringify(event)}\n\n`;
+  const emit = (delta: string) => {
+    if (res.destroyed || res.writableEnded) return;
+    if (!streaming) {
+      streaming = true;
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    }
+    if (res.writableLength > 256 * 1024) { res.destroy(); return; }
+    res.write(packet({ type: 'delta', text: delta }));
+  };
+  try {
+    const receipt = await resolveChatReply(deps, request, () => generate(wantsStream ? emit : undefined), commit);
+    if (res.destroyed) return;
+    if (streaming) res.end(packet({ type: 'done', receipt: receipt.body }));
+    else sendRoutingReceipt(res, receipt);
+  } catch (error) {
+    if (!streaming) throw error;
+    if (!res.destroyed) res.end(packet({
+      type: 'error', code: 'chat_reply_interrupted', message: '这次回复未能保存。模型可能已处理请求。请发送新消息重试。',
+    }));
   }
 }

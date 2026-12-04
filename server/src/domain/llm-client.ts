@@ -145,7 +145,7 @@ export class UniversalLlmClient implements LlmClient {
       signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 30_000),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      await response.body?.cancel().catch(() => { /* Keep the provider rejection if cleanup also fails. */ });
       throw new ChatStreamRejected(response.status);
     }
     return readProviderChat(protocol, response, emit);

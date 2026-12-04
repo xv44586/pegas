@@ -24,7 +24,7 @@ import { loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, generateChatReply, recordAssistantReply, type ChatReply } from './routes-message-replies.js';
-import { readChatFlight, resolveChatReply } from './routes-v3-chat.js';
+import { readChatFlight, sendV3ChatReply } from './routes-v3-chat.js';
 import { selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
@@ -220,32 +220,9 @@ export async function handlePostMessage(
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace }));
   };
-  const generateV3Chat = async (history: typeof priorEvents, projects: typeof activeProjects) => {
-    const wantsStream = sourceChannel === 'web' && clarificationRequest
-      && req.headers.accept?.split(',').some((entry) => entry.trim() === 'text/event-stream');
-    let streaming = false;
-    const emit = (delta: string) => {
-      if (res.destroyed || res.writableEnded) return;
-      if (!streaming) {
-        streaming = true;
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-      }
-      if (res.writableLength > 256 * 1024) { res.destroy(); return; }
-      res.write(`data: ${JSON.stringify({ type: 'delta', text: delta })}\n\n`);
-    };
-    try {
-      const receipt = await resolveChatReply(deps, clarificationRequest,
-        () => generateChatReply(deps, history, text, projects, wantsStream ? emit : undefined), commitV3ChatReply);
-      if (res.destroyed) return;
-      if (streaming) res.end(`data: ${JSON.stringify({ type: 'done', receipt: receipt.body })}\n\n`);
-      else sendRoutingReceipt(res, receipt);
-    } catch (error) {
-      if (!streaming) throw error;
-      if (!res.destroyed) res.end(`data: ${JSON.stringify({
-        type: 'error', code: 'chat_reply_interrupted', message: '这次回复未能保存。模型可能已处理请求。请发送新消息重试。',
-      })}\n\n`);
-    }
-  };
+  const generateV3Chat = (history: typeof priorEvents, projects: typeof activeProjects) =>
+    sendV3ChatReply(deps, res, clarificationRequest, sourceChannel === 'web' ? req.headers.accept : undefined,
+      (emit) => generateChatReply(deps, history, text, projects, emit), commitV3ChatReply);
 
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'manage_meta') {
     routerTrace = { ...routerTrace, decision: stage0.decision, finalAction: 'manage_meta' };

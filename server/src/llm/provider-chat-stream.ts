@@ -1,4 +1,4 @@
-import { readEventData } from '@pegas/contracts';
+import { readEventFrames } from '@pegas/contracts';
 import type { LlmProtocol } from '../domain/llm-client.js';
 
 type Frame = Record<string, unknown>;
@@ -48,6 +48,7 @@ function geminiText(candidate: Frame): string {
 }
 
 function completeJson(protocol: LlmProtocol, frame: Frame, emit: (value: string) => void): ProviderChatResult {
+  if (frame.error || frame.type === 'error') return { completed: false };
   let body = '';
   let done = false;
   if (protocol === 'openai-chat') {
@@ -70,6 +71,25 @@ function completeJson(protocol: LlmProtocol, frame: Frame, emit: (value: string)
   return { completed: done, usage: getUsage(protocol, record(protocol === 'gemini' ? frame.usageMetadata : frame.usage)) };
 }
 
+async function readCompatibleJson(body: ReadableStream<Uint8Array>): Promise<Frame> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let length = 0;
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return record(JSON.parse(buffer + decoder.decode()));
+      length += value.byteLength;
+      if (length > 256 * 1024) throw new Error('Model JSON response is too large.');
+      buffer += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => { /* The connection may already be closed. Preserve the parse outcome. */ });
+    reader.releaseLock();
+  }
+}
+
 export async function readProviderChat(
   protocol: LlmProtocol, response: Response, emit: (value: string) => void,
 ): Promise<ProviderChatResult> {
@@ -79,17 +99,18 @@ export async function readProviderChat(
   let stopReason: unknown;
   const anthropicText = new Set<number>();
   try {
-    if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+    if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
       // Some compatible gateways answer a streaming request with JSON.
-      return completeJson(protocol, record(await response.json()), emit);
+      return completeJson(protocol, await readCompatibleJson(response.body), emit);
     }
-    for await (const data of readEventData(response.body)) {
+    for await (const { event, data } of readEventFrames(response.body)) {
+      if (event === 'error') return { completed: false, usage: getUsage(protocol, usage) };
       if (data.trim() === '[DONE]') {
         completed = protocol === 'openai-chat' && stopReason === 'stop';
         break;
       }
       const frame = record(JSON.parse(data));
-      const type = frame.type;
+      const type = frame.type ?? event;
       if (frame.error || type === 'error') return { completed: false, usage: getUsage(protocol, usage) };
       if (protocol === 'openai-chat') {
         const choice = list(frame.choices)[0] ?? {};

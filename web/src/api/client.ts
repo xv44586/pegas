@@ -1,4 +1,4 @@
-import { readEventData, type ChatReplyStreamEvent, type CuaSetupStatus } from '@pegas/contracts';
+import { readEventFrames, type ChatReplyStreamEvent, type CuaSetupStatus } from '@pegas/contracts';
 import type {
   BudgetDecision,
   DecisionContext,
@@ -233,7 +233,7 @@ export const pegasApi = {
     });
     if (!response.headers.get('content-type')?.startsWith('text/event-stream')) return response.json();
     if (response.body) {
-      for await (const data of readEventData(response.body)) {
+      for await (const { data } of readEventFrames(response.body)) {
         const event = JSON.parse(data) as ChatReplyStreamEvent<RoutedMessageReceipt>;
         if (event.type === 'delta') onDelta?.(event.text);
         if (event.type === 'done') return event.receipt;

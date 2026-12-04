@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, AlertTriangle } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   ApiError,
@@ -11,7 +11,7 @@ import {
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { ActiveTaskDock } from '../components/studio/ActiveTaskDock.js';
-import { ConversationFeedItem } from '../components/studio/ConversationFeedItem.js';
+import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
 import { describeWatchdogNotice } from '../components/studio/watchdog-notice.js';
@@ -310,49 +310,24 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             })}
 
             {visibleOptimistic.map((m) => (
-              <div key={m.id} className="flex flex-col items-end gap-1">
-                <div
-                  className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap opacity-85"
-                  style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
-                >
-                  {m.text}
-                </div>
-                {m.preview && (
-                  <div className="self-stretch whitespace-pre-wrap break-words t-body text-[var(--ink)]" aria-busy={m.status === 'sending'}>
-                    {m.preview}
-                  </div>
-                )}
-                {m.status === 'sending' && (
-                  <span role="status" className="t-xs" style={{ color: 'var(--ink-3)' }}>{m.preview ? '正在回复…' : '正在路由…'}</span>
-                )}
-                {m.status === 'error' && (
-                  <div className="flex items-center gap-2 t-sm" style={{ color: 'var(--danger)' }}>
-                    <AlertTriangle size={14} strokeWidth={1.6} />
-                    <span>发送失败：{m.error}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOptimistic((prev) => prev.filter((x) => x.id !== m.id));
-                        if (routingV3 || m.attachments.length > 0) {
-                          void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
-                            explicitTargetId: m.targetTaskId,
-                            explicitSteerMode: m.steerMode,
-                            requestId: m.retryAsNew ? undefined : m.id,
-                            expectedRunId: m.expectedRunId,
-                          });
-                        } else {
-                          setTargetTaskId(m.targetTaskId);
-                          setSteerMode(m.targetTaskId ? m.steerMode : 'append');
-                          setDraft(m.rawText);
-                        }
-                      }}
-                      className="underline"
-                    >
-                      {m.retryAsNew ? '重新发送' : routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
-                    </button>
-                  </div>
-                )}
-              </div>
+              <PendingConversationMessage key={m.id} text={m.text} preview={m.preview} status={m.status} error={m.error}
+                retryLabel={m.retryAsNew ? '重新发送' : routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
+                onRetry={() => {
+                  setOptimistic((prev) => prev.filter((x) => x.id !== m.id));
+                  if (routingV3 || m.attachments.length > 0) {
+                    void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
+                      explicitTargetId: m.targetTaskId,
+                      explicitSteerMode: m.steerMode,
+                      requestId: m.retryAsNew ? undefined : m.id,
+                      expectedRunId: m.expectedRunId,
+                    });
+                  } else {
+                    setTargetTaskId(m.targetTaskId);
+                    setSteerMode(m.targetTaskId ? m.steerMode : 'append');
+                    setDraft(m.rawText);
+                  }
+                }}
+              />
             ))}
 
             <div ref={bottomRef} />

@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readEventData, type ChatReplyStreamEvent } from '../packages/contracts/src/index.js';
+import { readEventFrames, type ChatReplyStreamEvent } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
@@ -42,8 +42,8 @@ const cases: Array<{
   { protocol: 'openai-responses', initial: [{ type: 'response.reasoning_summary_text.delta', delta: 'hidden thought' }],
     delta: delta => ({ type: 'response.output_text.delta', delta }),
     finish: [{ type: 'response.output_text.done', text: 'do not repeat' },
-      { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 7, input_tokens_details: { cached_tokens: 2 } } } }],
-    usage: { input_tokens: 12, output_tokens: 7, cache_read_tokens: 2, cache_write_tokens: 0 } },
+      { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 7, input_tokens_details: { cached_tokens: 2, cache_write_tokens: 3 } } } }],
+    usage: { input_tokens: 12, output_tokens: 7, cache_read_tokens: 2, cache_write_tokens: 3 } },
   { protocol: 'anthropic', initial: [
     { type: 'message_start', message: { usage: { input_tokens: 12, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 1 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } },
@@ -61,6 +61,11 @@ const cases: Array<{
 ];
 
 function writeFrame(response: ServerResponse, item: object | string) {
+  if (typeof item === 'object' && 'type' in item && typeof item.type === 'string' && item.type.startsWith('response.')) {
+    const { type, ...data } = item;
+    response.write(`event: ${type}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`);
+    return;
+  }
   response.write(`data: ${typeof item === 'string' ? item : JSON.stringify(item)}\r\n\r\n`);
 }
 
@@ -130,8 +135,8 @@ describe('RT-07 V3 streamed chat', () => {
       try {
         const response = await sending;
         expect(response.headers.get('content-type')).toContain('text/event-stream');
-        for await (const frame of readEventData(response.body!)) {
-          const item = JSON.parse(frame) as ChatReplyStreamEvent<Receipt>;
+        for await (const { data } of readEventFrames(response.body!)) {
+          const item = JSON.parse(data) as ChatReplyStreamEvent<Receipt>;
           if (item.type === 'delta') {
             if (!parts.length) {
               expect(item.text).toBe(firstText);
@@ -165,7 +170,7 @@ describe('RT-07 V3 streamed chat', () => {
     await runFixture('gemini', gateway => {
       gateway.writeHead(200, { 'content-type': 'text/event-stream' });
       writeFrame(gateway, { candidates: [{ content: { parts: [{ text: firstText + firstSecret }] }, finishReason: 'STOP' }] });
-      writeFrame(gateway, { error: { message: 'opaque provider error' } });
+      gateway.write('event: error\r\ndata: {"message":"opaque provider error"}\r\n\r\n');
       gateway.end();
     }, async ({ send, tx, tasks, requests }) => {
       const response = await send('interrupted');
@@ -177,6 +182,23 @@ describe('RT-07 V3 streamed chat', () => {
       expect(tasks.listTimelineEvents(10).at(-1)?.metadata).toMatchObject({ chatInterrupted: true, chatUsageUnknown: true });
       expect(tx.db.prepare("SELECT * FROM usage_records WHERE source='chat'").all()).toEqual([]);
       await (await send('interrupted')).json();
+      expect(requests).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    ['error alongside would-be text', { error: { message: 'upstream diagnostic' }, choices: [{ message: { content: 'do not publish' } }] }],
+    ['oversized JSON', { choices: [{ message: { content: 'do not publish' } }], filler: 'x'.repeat(257 * 1024) }],
+  ])('does not publish a compatible provider response with %s', async (_case, body) => {
+    await runFixture('openai-chat', gateway => {
+      gateway.writeHead(200, { 'content-type': 'application/json' });
+      gateway.end(JSON.stringify(body));
+    }, async ({ send, requests }) => {
+      const response = await send('invalid-json-body');
+      expect(response.headers.get('content-type')).toContain('application/json');
+      const receipt = await response.json();
+      expect(receipt.reply).toContain('这次模型回复已中断');
+      expect(receipt.reply).not.toContain('do not publish');
       expect(requests).toHaveLength(1);
     });
   });

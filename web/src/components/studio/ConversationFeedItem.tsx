@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
+import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
 import { taskDeliveryHref } from '../../hooks/useTaskLocation.js';
@@ -21,6 +21,36 @@ import { describeWatchdogNotice } from './watchdog-notice.js';
 import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
 import { WorkerClarificationCard, workerClarificationState } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
+
+export function PendingConversationMessage({ text, preview, status, error, retryLabel, onRetry }: {
+  text: string; preview?: string; status: 'sending' | 'saved' | 'error'; error?: string; retryLabel: string; onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div
+        className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap opacity-85"
+        style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
+      >
+        {text}
+      </div>
+      {preview && (
+        <div className="self-stretch whitespace-pre-wrap break-words t-body text-[var(--ink)]" aria-busy={status === 'sending'}>
+          {preview}
+        </div>
+      )}
+      {status === 'sending' && (
+        <span role="status" className="t-xs" style={{ color: 'var(--ink-3)' }}>{preview ? '正在回复…' : '正在路由…'}</span>
+      )}
+      {status === 'error' && (
+        <div className="flex items-center gap-2 t-sm" style={{ color: 'var(--danger)' }}>
+          <AlertTriangle size={14} strokeWidth={1.6} aria-hidden />
+          <span>发送失败：{error}</span>
+          <button type="button" onClick={onRetry} className="underline">{retryLabel}</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface ConversationFeedItemProps {
   item: FeedItem;
