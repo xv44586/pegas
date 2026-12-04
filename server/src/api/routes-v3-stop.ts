@@ -29,7 +29,8 @@ export function stopFromMessage(
     const originEventId = `ev-${randomUUID()}`;
     if (!deps.tasks.insertTimelineEvent({ id: originEventId, taskId: null, runId: null, sourceChannel: source,
       externalMessageId: externalMessageId ?? null, kind: 'user_message', content: '/stop', steerConsumedByRunId: null,
-      metadata: { routerTrace }, createdAt: new Date().toISOString() })) {
+      metadata: { routerTrace, ...(source === 'web' && identity ? { clientMessageId: identity } : {}) },
+      createdAt: new Date().toISOString() })) {
       throw new HttpError(409, 'message_id_conflict', '该来源的消息标识已被使用。');
     }
     const replyEventId = recordAssistantReply(deps, source, routerTrace, '/stop', state.message, null, { replyToEventId: originEventId }, false);

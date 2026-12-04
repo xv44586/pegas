@@ -517,6 +517,48 @@ describe('V3 route selection through the production messages endpoint', () => {
     });
   });
 
+  it('replays one queued message and attachment after the client loses a committed response', async () => {
+    await withRouterFixture(async ({ tasks, send }) => {
+      const target = putTask(tasks, 'task-with-lost-response', 'queued', '核对配送规则', 'run-original');
+      tasks.writeAheadQueuedRun(target, 'run-original');
+      const { attachment } = await (await send({
+        filename: '检查结果.txt', base64: Buffer.from('local fixture').toString('base64'),
+      }, '/v1/uploads')).json();
+      const input = { text: '补一条回归测试', taskId: target.id, expectedRunId: 'run-original',
+        deliveryIntent: 'append', attachments: [{ id: attachment.id }], clientMessageId: 'lost-desktop-ack' };
+      const committed = Promise.withResolvers<{ originEventId: string }>();
+      const proxy = createServer(async (req, res) => {
+        try {
+          const received = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
+          const response = await send(received);
+          expect(response.status).toBe(200);
+          committed.resolve(await response.json());
+        } catch (error) {
+          committed.reject(error);
+        } finally {
+          res.destroy();
+        }
+      });
+      try {
+        const address = await listen(proxy);
+        await expect(fetch(address, { method: 'POST', body: JSON.stringify(input),
+          signal: AbortSignal.timeout(5_000) })).rejects.toThrow();
+        const receipt = await committed.promise;
+        expect(await (await send(input)).json()).toEqual(receipt);
+        expect(tasks.listPendingFollowUps(target.id)).toHaveLength(1);
+        expect(tasks.listTasks()).toHaveLength(1);
+        expect(tasks.listRunsByTask(target.id)).toHaveLength(1);
+        expect(tasks.listTimelineEvents(10, target.id).filter((event) => event.kind === 'user_message')).toEqual([
+          expect.objectContaining({ id: receipt.originEventId, metadata: expect.objectContaining({
+            clientMessageId: input.clientMessageId, attachments: [expect.objectContaining({ id: attachment.id })],
+          }) }),
+        ]);
+      } finally {
+        proxy.close();
+      }
+    });
+  });
+
   it('commits one new task and a recoverable queued Run on concurrent replays', async () => {
     await withRouterFixture(async ({ tasks, send, model, config }) => {
       const decision = { action: 'create_task', projectId: null, title: '安排快递', goal: '安排今天寄件', confidence: 0.95 };
@@ -556,6 +598,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect((await send({ ...first, clientMessageId: 'reply-b' }, path)).status).toBe(409);
       expect(tasks.listTasks()).toHaveLength(1);
       const origin = tasks.getTimelineEventById(prompt.originEventId);
+      expect(origin?.metadata.clientMessageId).toBe('ambiguous-file');
       expect(origin).toMatchObject({ taskId: receipt.task.id, runId: receipt.task.activeRunId, content: expect.stringContaining('先看看这个文件'),
         metadata: { attachments: [expect.objectContaining({ id: attachment.id })] } });
       expect(tasks.getTimelineEventById(prompt.clarificationId)?.metadata.routingClarification).toMatchObject({ status: 'consumed', taskId: receipt.task.id });

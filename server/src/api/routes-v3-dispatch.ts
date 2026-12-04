@@ -20,6 +20,7 @@ export interface V3DispatchMessage {
   source: RoutingSource;
   account: string;
   externalMessageId?: string | null;
+  clientMessageId?: string;
   text: string;
   rawText: string;
   attachments: UploadedAttachment[];
@@ -62,7 +63,9 @@ function recordOrigin(
   const id = `ev-${randomUUID()}`;
   insertEvent(deps, {
     id, taskId, runId, turnId: runId, sourceChannel: message.source, externalMessageId: message.externalMessageId ?? null,
-    kind: 'user_message', content: message.text, steerConsumedByRunId: null, metadata: fields, createdAt: new Date().toISOString(),
+    kind: 'user_message', content: message.text, steerConsumedByRunId: null,
+    metadata: { ...fields, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}) },
+    createdAt: new Date().toISOString(),
   });
   return id;
 }

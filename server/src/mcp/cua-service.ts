@@ -55,6 +55,10 @@ export function cuaRunStillOwned(ops: OpsRepository, runId: string) {
   return own?.runId === runId && !stopped(own);
 }
 
+export function cuaDesktopOccupied(ops: OpsRepository): boolean {
+  return !stopped(ops.getKv<LeaseRecord>(cuaLeaseKey));
+}
+
 export class CuaService {
   #lease?: Lease;
 

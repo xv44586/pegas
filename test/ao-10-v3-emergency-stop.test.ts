@@ -345,8 +345,16 @@ describe('AO-10 emergency stop', () => {
       const url = `http://127.0.0.1:${address.port}`;
       const headers = { authorization: `Bearer ${deps.config.apiToken}`, 'content-type': 'application/json' };
       expect((await fetch(url + '/v1/ops/emergency-stop', { method: 'POST' })).status).toBe(401);
+      const stopStatus = async () => (await fetch(url + '/v1/ops/emergency-stop', { headers })).json();
+      expect(await stopStatus()).toMatchObject({ phase: 'running', cuaOccupied: false });
+      deps.ops.setKv(cuaLeaseKey, { token: 'local-lease', runId: 'ui-cua-run', serverPid: process.pid, proxy: 'none' });
+      expect(await stopStatus()).toEqual({ phase: 'running', message: '队列正在运行。', affectedRuns: 0, cuaOccupied: true });
+      deps.ops.deleteKv(cuaLeaseKey);
+      expect(await stopStatus()).toMatchObject({ phase: 'running', cuaOccupied: false });
       const response = await fetch(url + '/v1/messages', { headers, method: 'POST', body: JSON.stringify({ text: '/stop', mode: 'chat', clientMessageId: 'stop-request' }) });
       expect(response.status).toBe(200);
+      const { originEventId } = await response.json();
+      expect(deps.tasks.getTimelineEventById(originEventId)?.metadata.clientMessageId).toBe('stop-request');
       await stop.whenIdle();
       await expect(sendEmergencyControl(home, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
       expect(stop.status().phase).toBe('stopped');

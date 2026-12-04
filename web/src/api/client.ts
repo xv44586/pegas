@@ -32,6 +32,12 @@ export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'ge
 export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
 export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
 
+export interface EmergencyStatus {
+  phase: 'running' | 'stopping' | 'stopped' | 'stop_failed';
+  message: string;
+  cuaOccupied: boolean;
+}
+
 export interface PublicTelegramSettings {
   enabled: boolean;
   hasBotToken: boolean;
@@ -101,6 +107,8 @@ export interface PendingApprovalItem {
   decisionContext?: DecisionContext;
   payloadDigest?: string;
   approvalLockMissing?: true;
+  taintSource?: { serverId: string; tool: string };
+  operationTool?: 'edit_file' | 'propose_skill' | null;
   createdAt?: string;
 }
 
@@ -187,6 +195,8 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 export const pegasApi = {
+  getEmergencyStatus: (signal: AbortSignal) => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { signal }),
+  emergencyStop: () => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { method: 'POST', signal: AbortSignal.timeout(4000) }),
   healthz: () => apiFetch<{ ok: boolean; schemaVersion: number; executorHealthy: boolean; draining: boolean }>('/healthz'),
   getSettings: () => apiFetch<{ settings: PublicRuntimeSettings; executors: ExecutorHealthItem[]; routingV3?: boolean }>('/v1/settings'),
   updateSettings: (patch: Record<string, unknown>) =>
@@ -222,7 +232,7 @@ export const pegasApi = {
   sendMessage: async (
     text: string,
     mode: 'auto' | 'chat' | 'task' = 'auto',
-    attachments?: UploadedAttachment[],
+    attachments?: Array<Pick<UploadedAttachment, 'id'>>,
     routing?: MessageRoutingOptions,
     onDelta?: (text: string) => void,
   ): Promise<RoutedMessageReceipt> => {

@@ -65,6 +65,15 @@ function loadOperation(ops: OpsRepository, approval: ApprovalRecord, task: Task)
   return request;
 }
 
+export function workspaceApprovalTool(ops: OpsRepository, approval: ApprovalRecord, task: Task): 'edit_file' | 'propose_skill' | undefined {
+  try {
+    return 'kind' in loadOperation(ops, approval, task).operation ? 'propose_skill' : 'edit_file';
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    return undefined;
+  }
+}
+
 export function bindWorkspaceEditTicket(ops: OpsRepository, task: Task, approval: ApprovalRecord, runId: string): void {
   loadOperation(ops, approval, task);
   ops.setKv(workspaceEditTicketKey(runId), { approvalId: approval.id, state: 'ready' } satisfies WorkspaceEditTicket);

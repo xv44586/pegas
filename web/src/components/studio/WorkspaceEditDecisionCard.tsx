@@ -4,7 +4,7 @@ import { DecisionCard, type DecisionAction } from './DecisionCard.js';
 
 export const isWorkspaceEditApproval = (id: string) => id.startsWith('workspace-edit:');
 
-function readPreview(value: string): { target: string; before: string; after: string } | null {
+function readPreview(value: string): { tool?: string; target: string; before: string; after: string } | null {
   try {
     const parsed = JSON.parse(value);
     if (typeof parsed?.target === 'string' && typeof parsed.before === 'string' && typeof parsed.after === 'string') return parsed;
@@ -14,10 +14,17 @@ function readPreview(value: string): { target: string; before: string; after: st
   return null;
 }
 
+export function approvalSourceLabel(approval: PendingApprovalItem, tool?: string): string | undefined {
+  const source = approval.taintSource;
+  return [tool, source && `外部来源 ${source.serverId} / ${source.tool}`].filter(Boolean).join(' · ') || undefined;
+}
+
 export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenArchive }: {
   approval: PendingApprovalItem; title: string; onRefresh: () => void; onOpenArchive?: () => void;
 }) {
   const preview = readPreview(approval.payloadPreview);
+  const tool = approval.operationTool === undefined && typeof preview?.tool === 'string' ? preview.tool : approval.operationTool ?? undefined;
+  const skill = approval.operationTool === 'propose_skill';
   async function decide(decision: 'approved' | 'rejected', note?: string) {
     try {
       await pegasApi.resolveApproval(approval.id, decision, note, approval.payloadDigest);
@@ -28,8 +35,8 @@ export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenAr
     }
   }
   const actions: DecisionAction[] = [];
-  if (preview && approval.payloadDigest && !approval.approvalLockMissing) {
-    actions.push({ id: 'approve', label: '批准这次修改', variant: 'primary', onClick: () => decide('approved') });
+  if (preview && approval.payloadDigest && !approval.approvalLockMissing && approval.operationTool !== null) {
+    actions.push({ id: 'approve', label: skill ? '批准保存 Skill' : '批准这次修改', variant: 'primary', onClick: () => decide('approved') });
   }
   actions.push(
     { id: 'reject', label: '附理由拒绝', variant: 'secondary', onClick: (note) => {
@@ -40,11 +47,14 @@ export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenAr
   );
 
   return <DecisionCard
-    badge="文件修改待批准"
+    badge={skill ? '保存 Skill 待批准' : '文件修改待批准'}
     title={title}
+    meta={approvalSourceLabel(approval, tool)}
     fallbackBackground=""
     fallbackDecision={preview?.target ?? approval.summary}
-    fallbackImpact="批准后应用这次修改并续跑。附理由拒绝会按理由调整，中止会结束事项。"
+    fallbackImpact={approval.operationTool === null ? '原操作已无法核对。你可以中止或附理由退回。'
+      : skill ? '批准后保存 Skill 并续跑。附理由拒绝会按理由调整，中止会结束事项。'
+        : '批准后应用这次修改并续跑。附理由拒绝会按理由调整，中止会结束事项。'}
     fields={preview ? <details className="t-sm">
       <summary className="cursor-pointer font-medium">查看修改前后</summary>
       <div role="region" aria-label="修改前后全文" tabIndex={0}

@@ -42,7 +42,7 @@ const VIEW_LABELS: Record<CoreView, string> = {
 
 export const App: React.FC = () => {
   const { location, navigate, openDelivery, closeDelivery, close: closeTaskFocus } = useTaskLocation();
-  const { view, taskId: focusedTaskId } = location;
+  const { taskId: focusedTaskId } = location;
   const mainRef = useRef<HTMLElement>(null);
   const previousFocus = useRef(focusedTaskId);
   const [railCollapsed, setRailCollapsed] = useState(() =>
@@ -68,6 +68,7 @@ export const App: React.FC = () => {
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,
+    settingsUnavailable,
     defaultExecutor,
     approvalPolicy,
     executors,
@@ -76,6 +77,7 @@ export const App: React.FC = () => {
     patchTask,
     handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
+  const view = routingV3 && location.view === 'desk' ? 'chat' : location.view;
   const {
     task: focusedTask, listedTask, detail: focusedDetail, error: focusError, patchArchive, retry: retryFocus,
   } = useUnlistedTask(focusedTaskId, tasks, focusedTaskVersion);
@@ -166,6 +168,13 @@ export const App: React.FC = () => {
     }
   }, [navigate]);
 
+  if (routingV3 === undefined) return (
+    <main className="h-dvh flex flex-col items-center justify-center gap-3 bg-[var(--bg)] text-[var(--ink)]">
+      <p role="status">{settingsUnavailable ? '暂时无法读取 Pegas 设置。' : '正在连接 Pegas…'}</p>
+      {settingsUnavailable && <button type="button" className="btn-sec px-3 py-1.5" onClick={refresh}>重试连接</button>}
+    </main>
+  );
+
   return (
     <div className="h-dvh w-full flex overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--ink)' }}>
       {!railCollapsed && (
@@ -184,6 +193,7 @@ export const App: React.FC = () => {
         pendingTaskCount={pendingTaskCount}
         tasksHasWarn={taskCounts.decide > 0 || approvals.length > 0}
         deskCount={deskCount}
+        routingV3={routingV3}
         resolvedTheme={theme.resolvedTheme}
         onCollapseRail={() => setRailCollapsed(true)}
         onSelectView={selectView}

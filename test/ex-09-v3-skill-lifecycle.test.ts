@@ -93,6 +93,7 @@ describe('EX-09 V3 Skill lifecycle', () => {
       expect(existsSync(path)).toBe(false);
       expect(snapshotSkills(home)).toEqual([]);
       const { card, url } = await approval();
+      expect(card.operationTool).toBe('propose_skill');
       expect(JSON.parse(card.payloadPreview)).toMatchObject({ target: `skills/${name}/SKILL.md`, before: '', after: content });
       await expect(api(url, { decision: 'approved' })).resolves.toHaveProperty('status', 409);
       const approve = () => api(url, { decision: 'approved', expectedPayloadDigest: card.payloadDigest });

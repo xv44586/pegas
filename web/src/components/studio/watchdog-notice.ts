@@ -23,16 +23,16 @@ export function describeWatchdogNotice(
   const isStalledNotice = meta.reportMode === 'escalate_stalled' || meta.snapshot?.health === 'stalled' || event.content.includes('疑似卡死');
   const title = meta.snapshot?.taskTitle || task?.title || '后台任务';
   const detailText = meta.decisionContext?.background || event.content;
-  const isStillStalled = Boolean(
-    task && task.status === 'running' && (!event.runId || task.activeRunId === event.runId) && liveness?.health === 'stalled',
-  );
+  const isCurrent = Boolean(task && (!event.runId || task.activeRunId === event.runId));
+  const currentHealth = liveness?.runId === task?.activeRunId ? liveness?.health : undefined;
+  const isStillStalled = isCurrent && task?.status === 'running' && currentHealth === 'stalled';
   const statusTag = isStalledNotice
     ? isStillStalled
       ? '待处理'
-      : task?.status === 'completed'
+      : isCurrent && task?.status === 'completed'
         ? '后续已完成'
-        : task?.status === 'running'
-          ? '已恢复活跃'
+        : isCurrent && task?.status === 'running'
+          ? currentHealth ? '已恢复活跃' : '待确认'
           : '历史告警'
     : '长耗时巡检';
 

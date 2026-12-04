@@ -60,6 +60,7 @@ export async function handlePostMessage(
   const rawText = (body.text ?? '').trim();
   const stopCommand = candidate && !requestedAttachments.length && rawText === '/stop';
   const identity = sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId;
+  const clientMessageId = candidate && sourceChannel === 'web' ? body.clientMessageId : undefined;
   const clarificationRequest = stopCommand && sourceChannel === 'telegram' ? telegramStopRequest(account, identity)
     : candidate ? routingClarificationKey(account, identity, {
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
@@ -129,7 +130,7 @@ export async function handlePostMessage(
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
       source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
-      request: clarificationRequest,
+      request: clarificationRequest, clientMessageId,
     }, () => ({ selection, telegramPhotoAccount: requireCurrentPhoto() })));
   };
   const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => candidate
@@ -185,7 +186,7 @@ export async function handlePostMessage(
       externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: text,
       steerConsumedByRunId: null,
       metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments,
-        ...(candidate && sourceChannel === 'web' && body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}) },
+        ...(clientMessageId ? { clientMessageId } : {}) },
       createdAt: now,
     }, task, broadcast);
     deps.alwaysOn?.enqueueInbox({
@@ -276,7 +277,8 @@ export async function handlePostMessage(
       if (result.kind === 'clarify') {
         const receipt = openRoutingClarification(deps, {
           taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
-          steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '', explicitProjectId: stage0.explicitProjectId }, createdAt: now,
+          steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '',
+            explicitProjectId: stage0.explicitProjectId, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
         }, result.clarification, routerTrace, clarificationRequest, { intent: intent.data, account });
         return sendRoutingReceipt(res, receipt);
       }

@@ -14,6 +14,7 @@ export interface StudioLeftRailProps {
   pendingTaskCount: number;
   tasksHasWarn: boolean;
   deskCount: number;
+  routingV3?: boolean;
   resolvedTheme: 'light' | 'dark';
   onCollapseRail: () => void;
   onSelectView: (next: CoreView) => void;
@@ -30,6 +31,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   pendingTaskCount,
   tasksHasWarn,
   deskCount,
+  routingV3 = false,
   resolvedTheme,
   onCollapseRail,
   onSelectView,
@@ -70,14 +72,13 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
         </button>
       </div>
 
-      {/* 4 Core Views */}
       <nav className="flex-1 overflow-y-auto clean-scroll px-2.5 pt-1 space-y-0.5" aria-label="主导航">
         {([
           ['chat', '对话', MessageSquare, 0],
           ['inbox', '收件箱', Inbox, inboxBadgeCount],
           ['tasks', '任务', CheckSquare, pendingTaskCount],
           ['desk', '书桌', RefreshCw, deskCount],
-        ] as const).map(([id, label, Icon, count]) => {
+        ] as const).filter(([id]) => !routingV3 || id !== 'desk').map(([id, label, Icon, count]) => {
           const active = !focused && view === id;
           const isWarnBadge = (id === 'inbox' && inboxHasAction) || (id === 'tasks' && tasksHasWarn);
           return (

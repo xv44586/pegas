@@ -22,6 +22,7 @@ interface LiveRunCardProps {
   liveness?: TaskLivenessSnapshot;
   replyTo?: FeedReplyRef;
   focused?: boolean;
+  routingV3?: boolean;
   onJumpToKey?: (targetKey: string) => void;
   onOpenTask: (task: Task) => void;
   onSteerTask?: (task: Task) => void;
@@ -39,6 +40,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   liveness: propLiveness,
   replyTo,
   focused = false,
+  routingV3 = false,
   onJumpToKey,
   onOpenTask,
   onSteerTask,
@@ -54,7 +56,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   const currentLiveness = liveness?.runId === task.activeRunId ? liveness : undefined;
   const displayTitle = cleanTaskTitle(task.title);
 
-  if (started && currentLiveness?.health === 'stalled') {
+  if (!routingV3 && started && currentLiveness?.health === 'stalled') {
     return (
       <div className="space-y-1.5">
         {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
@@ -80,6 +82,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   return (
     <RunPlanCard
       task={task}
+      routingV3={routingV3}
       projectName={projectName}
       started={started}
       tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}
@@ -99,6 +102,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
 
 interface RunHistoryCardProps {
   event: TimelineEvent;
+  routingV3?: boolean;
   task?: Task;
   replyTo?: FeedReplyRef;
   onJumpToKey?: (targetKey: string) => void;
@@ -106,13 +110,14 @@ interface RunHistoryCardProps {
   onRefresh: () => void;
 }
 
-export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, replyTo, onJumpToKey, onOpenTask, onRefresh }) => {
+export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, routingV3, replyTo, onJumpToKey, onOpenTask, onRefresh }) => {
   const rawTitle = typeof event.metadata.title === 'string' ? event.metadata.title : task?.title ?? '后台任务';
   const title = cleanTaskTitle(rawTitle);
   const executor = typeof event.metadata.executorId === 'string' ? event.metadata.executorId : task?.executorId;
   const openArchive = task ? () => onOpenTask(task) : undefined;
+  const openLabel = routingV3 && event.kind === 'run_failed' ? task?.activeRunId === event.runId ? '查看失败详情' : '查看事项' : '完整档案';
 
-  if (event.kind === 'run_failed' && task?.status === 'failed' && event.runId && task.activeRunId === event.runId) {
+  if (!routingV3 && event.kind === 'run_failed' && task?.status === 'failed' && event.runId && task.activeRunId === event.runId) {
     const { runId } = event;
     const retry = async (note?: string, executorId?: string) => {
       try {
@@ -151,7 +156,9 @@ export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, rep
         {event.kind === 'run_failed' && <p className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>{event.content}</p>}
         {executor && <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{executor}</div>}
       </div>
-      {openArchive && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={openArchive} aria-label={`查看「${title}」的完整档案`}>完整档案</button>}
+      {openArchive && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={openArchive} aria-label={`${openLabel} · ${title}`}>
+        {openLabel}
+      </button>}
     </article>
   );
 };

@@ -1,67 +1,52 @@
-import React from 'react';
-import type { Project, Task } from '@pegas/contracts';
-import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
+import type { Task } from '@pegas/contracts';
+import { ApiError, pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
-import { DecisionCard } from './DecisionCard.js';
-import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
+import { DecisionCard, type DecisionAction } from './DecisionCard.js';
+import { approvalSourceLabel, isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 
-export interface ConversationApprovalsProps {
-  approvals: PendingApprovalItem[];
-  tasks: Task[];
-  projects: Project[];
-  onFocusTask: (task: Task) => void;
-  onRefresh: () => void;
+export function InlineConversationApproval({ approval, task, onOpenTask, onRefresh }: {
+  approval: PendingApprovalItem; task?: Task; onOpenTask: (task: Task) => void; onRefresh: () => void;
+}) {
+  const title = task ? cleanTaskTitle(task.title) : '事项待确认';
+  const openTask = task ? () => onOpenTask(task) : undefined;
+  if (isWorkspaceEditApproval(approval.id)) {
+    return <WorkspaceEditDecisionCard approval={approval} title={title} onRefresh={onRefresh} onOpenArchive={openTask} />;
+  }
+  if (approval.actionKind === 'budget_override') {
+    return <BudgetDecisionCard approval={approval} title={title} onRefresh={onRefresh} onOpenArchive={openTask} />;
+  }
+  const human = approval.actionKind === 'human_intervention';
+  const decide = async (decision: 'approved' | 'rejected', note?: string) => {
+    try {
+      await pegasApi.resolveApproval(approval.id, decision, note, approval.payloadDigest);
+      onRefresh();
+    } catch (error) {
+      if (error instanceof ApiError && [404, 409].includes(error.status)) onRefresh();
+      throw error;
+    }
+  };
+  const actions: DecisionAction[] = [];
+  if (approval.payloadDigest && !approval.approvalLockMissing) {
+    actions.push({ id: 'approve', label: human ? '继续执行' : '批准执行', variant: 'primary', onClick: (note) => decide('approved', note) });
+  }
+  actions.push({ id: 'reject', label: '附理由拒绝', variant: 'secondary', onClick: (note) => {
+    if (!note) throw new Error('请填写拒绝理由。');
+    return decide('rejected', note);
+  } }, { id: 'abort', label: '中止事项', variant: 'danger', onClick: () => decide('rejected') });
+  return <DecisionCard
+    badge={human ? '需要人工介入' : '待批准'}
+    title={title}
+    meta={approvalSourceLabel(approval)}
+    decisionContext={approval.decisionContext}
+    fallbackBackground=""
+    fallbackDecision={approval.summary}
+    fallbackImpact={approval.approvalLockMissing
+      ? '缺少可验证的操作摘要。请中止后重新发起事项。' : '批准后执行已核对的操作。拒绝或中止将结束该事项。'}
+    rawCommand={approval.payloadPreview}
+    noteLabel="拒绝理由"
+    deferRejectionNote
+    actions={actions}
+    onOpenArchive={openTask}
+  />;
 }
-
-export const ConversationApprovals: React.FC<ConversationApprovalsProps> = ({
-  approvals,
-  tasks,
-  projects,
-  onFocusTask,
-  onRefresh,
-}) => {
-  const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name;
-
-  return (
-    <>
-      {approvals.map((a) => {
-        const linked = tasks.find((t) => t.id === a.taskId);
-        const title = linked ? cleanTaskTitle(linked.title) : a.actionKind;
-        if (isWorkspaceEditApproval(a.id)) return <WorkspaceEditDecisionCard key={a.id} approval={a} title={title}
-          onRefresh={onRefresh} onOpenArchive={linked ? () => onFocusTask(linked) : undefined} />;
-        if (a.actionKind === 'budget_override' && a.id.startsWith('budget:')) {
-          return (
-            <BudgetDecisionCard
-              key={a.id}
-              approval={a}
-              title={title}
-              onRefresh={onRefresh}
-              onOpenArchive={linked ? () => onFocusTask(linked) : undefined}
-            />
-          );
-        }
-        const isHuman = a.actionKind === 'human_intervention';
-        return (
-          <DecisionCard
-            key={a.id}
-            badge={isHuman ? '需要人工介入' : '待你授权'}
-            title={title}
-            meta={linked ? `${projectName(linked.projectId) ?? '独立事项'} · ${linked.executorId}` : a.actionKind}
-            decisionContext={a.decisionContext}
-            fallbackBackground={isHuman ? a.summary : `后台任务执行「${a.actionKind}」时命中安全门控，已挂起等待确认。`}
-            fallbackDecision={a.summary}
-            fallbackImpact={isHuman ? '补充说明并继续后将从断点续跑；中止将结束当前任务' : '批准后将从断点自动续跑；拒绝后当前动作被拦截'}
-            rawCommand={a.payloadPreview}
-            notePlaceholder={isHuman ? '补充路径、处理结果或指示后点「继续执行」（可选）…' : undefined}
-            actions={[
-              { id: 'approve', label: isHuman ? '继续执行' : '批准执行', variant: 'primary', onClick: (note) => void pegasApi.resolveApproval(a.id, 'approved', note).then(onRefresh) },
-              { id: 'reject', label: isHuman ? '中止任务' : '拒绝', variant: 'danger', onClick: (note) => void pegasApi.resolveApproval(a.id, 'rejected', note).then(onRefresh) },
-            ]}
-            onOpenArchive={linked ? () => onFocusTask(linked) : undefined}
-          />
-        );
-      })}
-    </>
-  );
-};

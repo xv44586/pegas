@@ -6,7 +6,7 @@ import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
 import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
 import { selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
-import { buildConversationFeed, deliveryReceiptText } from '../web/src/components/studio/conversation-feed.js';
+import { buildConversationFeed, deliveryReceiptText, getFeedItemKey } from '../web/src/components/studio/conversation-feed.js';
 import type { TaskDetailPayload } from '../web/src/api/client.js';
 
 vi.mock('../web/src/api/live-task-store.js', async (load) => {
@@ -26,6 +26,34 @@ function delivery(runId: string, content: string, createdAt: string): TimelineEv
 }
 
 describe('V3 conversation delivery receipts', () => {
+  it('updates repeated warnings and a timed-out Run in the original feed position', () => {
+    const first = { ...delivery('run-alert', '第一次卡死告警', '2026-12-04T12:00:00Z'),
+      id: 'warn-first', kind: 'task_card' as const, metadata: { reportMode: 'escalate_stalled' } };
+    const changed = { ...first, id: 'warn-again', content: '同一轮再次卡死', createdAt: '2026-12-04T12:02:00Z' };
+    const failed = { ...changed, id: 'warn-timeout', kind: 'run_failed' as const, content: '执行超时', createdAt: '2026-12-04T12:03:00Z' };
+    const after = delivery('run-unrelated', '其他事项已交付', '2026-12-04T12:01:00Z');
+    const before = buildConversationFeed([first, after], [], true).feed[0]!;
+    const during = buildConversationFeed([first, after, changed], [], true).feed;
+    const late = { ...changed, id: 'warn-late', createdAt: '2026-12-04T12:04:00Z' };
+    const final = buildConversationFeed([first, after, changed, failed, late], [], true).feed;
+    expect(during).toHaveLength(2);
+    expect(during[0]).toMatchObject({ at: first.createdAt, ev: changed });
+    expect(final).toHaveLength(2);
+    expect(final[0]).toMatchObject({ at: first.createdAt, ev: failed });
+    expect(getFeedItemKey(during[0]!)).toBe(getFeedItemKey(before));
+    expect(getFeedItemKey(final[0]!)).toBe(getFeedItemKey(before));
+  });
+
+  it('places current approvals in the transcript by request time', () => {
+    const approval = { id: 'workspace-edit:example', taskId: 'task-outside-recent', runId: 'run-approve', actionKind: 'system_change',
+      summary: '修改文件需要批准', payloadPreview: '', createdAt: '2026-12-04T12:01:00Z' };
+    const before = delivery('run-before', '旧交付', '2026-12-04T12:00:00Z');
+    const after = delivery('run-after', '新交付', '2026-12-04T12:02:00Z');
+    const { feed } = buildConversationFeed([before, after], [], true, [approval]);
+    expect(feed.map(item => item.kind)).toEqual(['event', 'approval', 'event']);
+    expect(feed[1]).toMatchObject({ approval });
+  });
+
   it('keeps the persisted receipt for each delivery without stacking the legacy rerun report', () => {
     const events = [
       delivery('run-first', '第一轮结果', '2026-12-04T12:00:00Z'),

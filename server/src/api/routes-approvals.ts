@@ -2,12 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
-import { bindWorkspaceEditTicket, isWorkspaceEditApproval } from '../executor/workspace-approval.js';
+import { bindWorkspaceEditTicket, isWorkspaceEditApproval, workspaceApprovalTool } from '../executor/workspace-approval.js';
 import { dispatchQueuedResume, queueParkedResume } from '../scheduler/approval-resume.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import { routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 import { telegramAccount } from '../channels/telegram/account.js';
+import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 
 function decodeApprovalId(raw: string): string {
   try {
@@ -27,7 +28,14 @@ export async function handleApprovalRoutes(
   const method = req.method ?? 'GET';
 
   if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
-    const approvals = listCurrentApprovalRequests(deps.tasks, deps.ops);
+    const { ops } = deps;
+    const current = listCurrentApprovalRequests(deps.tasks, ops);
+    const approvals = deps.config.piRpcBinary ? current.map((approval) => {
+      const taintSource = ops.getKv<ExternalMcpTaint>(taskExternalTaintKey(approval.taskId));
+      const task = isWorkspaceEditApproval(approval.id) ? deps.tasks.getTask(approval.taskId) : null;
+      const operationTool = task ? workspaceApprovalTool(ops, approval, task) ?? null : undefined;
+      return { ...approval, taintSource: taintSource ?? undefined, operationTool };
+    }) : current;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ approvals }));
     return true;

@@ -1,6 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Plus, ArrowUp, SlidersHorizontal, X, Check, Paperclip } from 'lucide-react';
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Plus, ArrowUp, SlidersHorizontal, X, Paperclip } from 'lucide-react';
+import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.js';
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
+import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
+import type { ComposerRecovery } from './studio/conversation-send.js';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type UploadedAttachment } from '../api/client.js';
 
@@ -19,21 +22,17 @@ export interface ComposerBarProps {
   onSteerModeChange?: (mode: 'append' | 'steer' | 'supersede') => void;
   onClearTarget?: () => void;
   onFocusChange?: (focused: boolean) => void;
+  routingV3?: boolean;
   defaultExecutor: string;
   executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
   sending: boolean;
-  onSubmit: (text: string, attachments: UploadedAttachment[]) => void;
+  deliveryNotice?: string;
+  onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery) => void;
   onQuickSetting: (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => Promise<void>;
 }
 
 const ACCEPT_FILES = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.txt,.md,.json,.csv,.yaml,.yml,.ts,.tsx,.js,.jsx,.py,.go,.rs,.sql,.log';
-
-const POLICY_OPTIONS: Array<{ id: ApprovalPolicy; label: string; desc: string }> = [
-  { id: 'read_only', label: '只读探索', desc: '仅允许读取与检索，写入拦截' },
-  { id: 'ask', label: '常规审批', desc: '常规读写放行，高危与越界挂起确认' },
-  { id: 'workspace_auto', label: '工作区自动', desc: '工作区内自动执行（污点外发仍强审）' },
-];
 
 const SLASH_COMMANDS = [
   { token: '/tasks', desc: '查看当前后台任务状态' },
@@ -52,33 +51,34 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   onSteerModeChange,
   onClearTarget,
   onFocusChange,
+  routingV3 = false,
   defaultExecutor,
   executors,
   approvalPolicy,
   sending,
+  deliveryNotice,
   onSubmit,
   onQuickSetting,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputId = useId();
+  const composing = useRef(false);
+  const draftVersion = useRef(0);
   const [attachments, setAttachments] = useState<LocalAttachmentItem[]>([]);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
   const [notice, setNotice] = useState('');
 
-  const sortedExecutors = useMemo(
-    () =>
-      [...executors].sort((a, b) => {
-        const rank = (x: ExecutorHealthItem) => (x.id === 'builtin' ? 2 : x.ok ? 0 : 1);
-        return rank(a) - rank(b);
-      }),
-    [executors],
-  );
+  useLayoutEffect(() => {
+    const input = textareaRef.current;
+    if (input) {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 168)}px`;
+    }
+  }, [draft]);
 
-  const currentPolicy = POLICY_OPTIONS.find((p) => p.id === approvalPolicy) ?? POLICY_OPTIONS[1]!;
-
-  // Keyboard-triggered inline completions for @project, #task, /command
   const completion = useMemo(() => {
     const m = /(?:^|\s)([@#/])([^\s]*)$/.exec(draft);
     if (!m) return null;
@@ -99,12 +99,14 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       return items.length > 0 ? { trigger, items } : null;
     }
     const items = SLASH_COMMANDS
+      .filter((c) => !routingV3 || c.token !== '/team')
       .filter((c) => c.token.slice(1).includes(q))
       .map((c) => ({ value: c.token, label: c.token, sub: c.desc }));
     return items.length > 0 ? { trigger, items } : null;
-  }, [draft, projects, tasks]);
+  }, [draft, projects, tasks, routingV3]);
 
   const applyCompletion = (val: string) => {
+    draftVersion.current++;
     const next = draft.replace(/([@#/][^\s]*)$/, `${val} `);
     onDraftChange(next);
     textareaRef.current?.focus();
@@ -118,6 +120,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const handleFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
+    draftVersion.current++;
     setUploading(true);
     try {
       for (const file of list) {
@@ -132,22 +135,34 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
     }
   };
 
-  const triggerSend = () => {
+  const triggerSend = (mode?: 'append') => {
     const text = draft.trim();
-    if ((!text && attachments.length === 0) || uploading) return;
+    if ((!text && attachments.length === 0) || uploading || composing.current) return;
     const sentAtts = attachments.map((a) => a.attachment);
+    const version = ++draftVersion.current;
     onDraftChange('');
     setAttachments([]);
     setOpenRuntimeMenu(false);
-    if (textareaRef.current) textareaRef.current.style.height = 'auto';
-    onSubmit(text, sentAtts);
+    onSubmit(text, sentAtts, mode, {
+      restore: () => {
+        if (draftVersion.current !== version) return undefined;
+        setAttachments(attachments);
+        return draft;
+      },
+      clearIfUntouched: () => {
+        if (draftVersion.current !== version) return false;
+        setAttachments([]);
+        return true;
+      },
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      e.preventDefault();
-      triggerSend();
-    }
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || composing.current || e.repeat) return;
+    const append = routingV3 && targetTask?.status === 'running' && e.shiftKey && (e.metaKey || e.ctrlKey);
+    if (e.shiftKey && !append) return;
+    e.preventDefault();
+    triggerSend(append ? 'append' : undefined);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -180,7 +195,6 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       }}
     >
       <div className="max-w-[740px] mx-auto relative">
-        {/* Inline @/#// completion popup */}
         {completion && (
           <div
             className="absolute bottom-full left-0 mb-2 w-80 max-w-full rounded-[16px] p-1.5 z-30 space-y-0.5"
@@ -199,70 +213,18 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             ))}
           </div>
         )}
+        {openRuntimeMenu && <ComposerRuntimeMenu
+          routingV3={routingV3} executors={executors} defaultExecutor={defaultExecutor} approvalPolicy={approvalPolicy}
+          onSelectExecutor={(id) => void onQuickSetting({ defaultExecutor: id }).then(() => flashNotice(`已切至 ${id}`))}
+          onSelectPolicy={(id, label) => {
+            setOpenRuntimeMenu(false);
+            void onQuickSetting({ approvalPolicy: id }).then(() => flashNotice(`权限档位：${label}`));
+          }}
+        />}
 
-        {/* Merged Runtime Switcher Popover (Executor + Approval Policy) */}
-        {openRuntimeMenu && (
-          <div
-            className="absolute bottom-full left-10 mb-2 w-80 max-w-[calc(100vw-32px)] rounded-[18px] p-3 z-30 space-y-3"
-            style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
-          >
-            <div className="space-y-1">
-              <div className="px-2 t-sm font-medium" style={{ color: 'var(--ink-3)' }}>默认执行器</div>
-              <div className="grid grid-cols-2 gap-1">
-                {sortedExecutors.map((ex) => {
-                  const active = defaultExecutor === ex.id;
-                  return (
-                    <button
-                      key={ex.id}
-                      type="button"
-                      onClick={() => void onQuickSetting({ defaultExecutor: ex.id }).then(() => flashNotice(`已切至 ${ex.id}`))}
-                      className="px-2.5 py-1.5 rounded-[10px] flex items-center justify-between gap-1.5 t-sm tr-fast"
-                      style={{
-                        background: active ? 'var(--brand-soft)' : 'var(--bg-soft)',
-                        color: active ? 'var(--brand)' : 'var(--ink)',
-                      }}
-                    >
-                      <span className="t-mono truncate flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: ex.ok ? 'var(--ok)' : 'var(--border-strong)' }} />
-                        {ex.id}
-                      </span>
-                      {active && <Check size={13} strokeWidth={2} />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-1 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-              <div className="px-2 t-sm font-medium" style={{ color: 'var(--ink-3)' }}>权限策略档位</div>
-              {POLICY_OPTIONS.map((opt) => {
-                const active = approvalPolicy === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setOpenRuntimeMenu(false);
-                      void onQuickSetting({ approvalPolicy: opt.id }).then(() => flashNotice(`权限档位：${opt.label}`));
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-[10px] text-left tr-fast hover-soft"
-                    style={active ? { background: 'var(--brand-soft)' } : undefined}
-                  >
-                    <div className="flex items-center justify-between t-sm font-medium" style={{ color: active ? 'var(--brand)' : 'var(--ink)' }}>
-                      <span>{opt.label}</span>
-                      {active && <Check size={13} strokeWidth={2} />}
-                    </div>
-                    <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{opt.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Floating Island Composer */}
-        <div
+        <form
           className="rounded-[22px] p-2.5 space-y-2 tr-fast"
+          onSubmit={(event) => { event.preventDefault(); triggerSend(); }}
           style={{
             background: 'var(--bg-surface)',
             boxShadow: dragOver ? '0 0 0 2px var(--brand), var(--shadow-composer)' : 'var(--shadow-composer)',
@@ -290,7 +252,10 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                   <button
                     type="button"
                     aria-label={`移除 ${item.attachment.originalName}`}
-                    onClick={() => setAttachments((prev) => prev.filter((x) => x.attachment.id !== item.attachment.id))}
+                    onClick={() => {
+                      draftVersion.current++;
+                      setAttachments((prev) => prev.filter((x) => x.attachment.id !== item.attachment.id));
+                    }}
                     className="p-0.5 rounded-full hover-soft"
                     style={{ color: 'var(--ink-3)' }}
                   >
@@ -301,15 +266,21 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             </div>
           )}
 
+          <label className="sr-only" htmlFor={inputId}>对话输入</label>
           <textarea
+            id={inputId}
             ref={textareaRef}
             rows={1}
             value={draft}
             onChange={(e) => {
+              draftVersion.current++;
               onDraftChange(e.target.value);
-              e.target.style.height = 'auto';
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 168)}px`;
             }}
+            onCompositionStart={() => {
+              composing.current = true;
+              draftVersion.current++;
+            }}
+            onCompositionEnd={() => { composing.current = false; }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             onFocus={() => onFocusChange?.(true)}
@@ -319,9 +290,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             style={{ color: 'var(--ink)' }}
           />
 
-          {/* Strictly 3 Quiet Controls: (+) Attach, Merged Runtime Pill, Circular Send */}
           <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -352,25 +322,24 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 style={{ color: 'var(--ink-2)' }}
               >
                 <SlidersHorizontal size={13} strokeWidth={1.6} />
-                <span className="t-mono">{defaultExecutor}</span>
-                <span>·</span>
-                <span>{currentPolicy.label}</span>
+                {!routingV3 && <><span className="t-mono">{defaultExecutor}</span><span>·</span></>}
+                <span>{policyLabel(approvalPolicy)}</span>
               </button>
-
+              {routingV3 && <ComposerEmergencyStatus />}
               {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>
 
             <button
-              type="button"
+              type="submit"
               disabled={!canSend}
-              onClick={triggerSend}
               aria-label={sending ? '正在发送' : '发送消息'}
               className="w-8 h-8 rounded-full btn-ink flex items-center justify-center disabled:opacity-35 shrink-0 tr-fast"
             >
               <ArrowUp size={16} strokeWidth={2} />
             </button>
           </div>
-        </div>
+          {deliveryNotice && <p role="status" className="px-1 t-sm text-[var(--ink-2)]">{deliveryNotice}</p>}
+        </form>
       </div>
     </div>
   );

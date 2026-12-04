@@ -21,6 +21,7 @@ import type { SearchAndUsageService, UsageDimension } from '../domain/search-and
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { EmergencyStop } from '../domain/emergency-stop.js';
+import { cuaDesktopOccupied } from '../mcp/cua-service.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { TransactionManager } from '../storage/db.js';
@@ -120,7 +121,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       if (url.pathname === '/v1/ops/emergency-stop' && deps.emergencyStop && (req.method === 'GET' || req.method === 'POST')) {
         const status = req.method === 'POST' ? deps.emergencyStop.stop() : deps.emergencyStop.status();
         res.writeHead(req.method === 'POST' && status.phase === 'stopping' ? 202 : 200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(status));
+        res.end(JSON.stringify({ ...status, cuaOccupied: Boolean(deps.ops && cuaDesktopOccupied(deps.ops)) }));
         return;
       }
 

@@ -21,6 +21,7 @@ import { describeWatchdogNotice } from './watchdog-notice.js';
 import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
 import { WorkerClarificationCard, workerClarificationState } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
+import { InlineConversationApproval } from './ConversationApprovals.js';
 
 export function PendingConversationMessage({ text, preview, status, error, retryLabel, onRetry }: {
   text: string; preview?: string; status: 'sending' | 'saved' | 'error'; error?: string; retryLabel: string; onRetry: () => void;
@@ -108,6 +109,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       <LiveRunCard
         task={task}
         started={started}
+        routingV3={routingV3}
         projectName={projectName(task.projectId)}
         progressEvents={progressByTask.get(task.id) ?? []}
         replyTo={replyTo}
@@ -123,6 +125,12 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   );
 
   if (item.kind === 'task') return renderLive(item.task, false);
+  if (item.kind === 'approval') {
+    const task = tasks.find((candidate) => candidate.id === item.approval.taskId);
+    return <div data-feed-key={itemKey} className={wrapClass}>
+      <InlineConversationApproval approval={item.approval} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+    </div>;
+  }
 
   const ev = item.ev;
   if (workerClarificationState(ev)) {
@@ -170,7 +178,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
     }
     return (
       <div data-feed-key={itemKey} className={wrapClass}>
-        <RunHistoryCard event={ev} task={task} replyTo={replyTo} onJumpToKey={onJumpToKey} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+        <RunHistoryCard event={ev} task={task} routingV3={routingV3} replyTo={replyTo} onJumpToKey={onJumpToKey} onOpenTask={onOpenTask} onRefresh={onRefresh} />
       </div>
     );
   }

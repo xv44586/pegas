@@ -1,8 +1,11 @@
 import type { Task, TimelineEvent } from '@pegas/contracts';
+import type { PendingApprovalItem } from '../../api/client.js';
+import { describeWatchdogNotice } from './watchdog-notice.js';
 
 export type FeedItem =
-  | { kind: 'event'; at: string; ev: TimelineEvent }
-  | { kind: 'task'; at: string; task: Task };
+  | { kind: 'event'; at: string; ev: TimelineEvent; alertKey?: string }
+  | { kind: 'task'; at: string; task: Task }
+  | { kind: 'approval'; at: string; approval: PendingApprovalItem };
 
 export interface FeedReplyRef {
   targetKey: string;
@@ -34,6 +37,8 @@ export function cleanTaskTitle(title: string): string {
 
 export function getFeedItemKey(item: FeedItem): string {
   if (item.kind === 'task') return `task:${item.task.id}`;
+  if (item.kind === 'approval') return `approval:${item.approval.id}`;
+  if (item.alertKey) return item.alertKey;
   const ev = item.ev;
   if (ev.kind === 'user_message') {
     const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
@@ -70,14 +75,18 @@ export function shouldShowSteerReceipt(feed: FeedItem[], idx: number, ev: Timeli
   const next = feed[idx + 1];
   if (!next) return true;
   if (next.kind === 'task') return next.task.id !== ev.taskId;
+  if (next.kind === 'approval') return next.approval.taskId !== ev.taskId;
   return next.ev.taskId !== ev.taskId || next.ev.kind === 'user_message';
 }
 
 function getItemTaskId(item: FeedItem): string | null {
+  if (item.kind === 'approval') return item.approval.taskId;
   return item.kind === 'task' ? item.task.id : (item.ev.taskId ?? null);
 }
 
-export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], routingV3 = false): ConversationFeedModel {
+export function buildConversationFeed(
+  timeline: TimelineEvent[], tasks: Task[], routingV3 = false, approvals: PendingApprovalItem[] = [],
+): ConversationFeedModel {
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const delivGroups = new Map<string, TimelineEvent[]>();
   const progressGroups = new Map<string, TimelineEvent[]>();
@@ -132,6 +141,10 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], 
   };
 
   const items: FeedItem[] = [];
+  const alerts = new Map<string, number>();
+  const warnedRuns = new Set(routingV3 ? timeline.flatMap((event) =>
+    event.runId && event.kind === 'task_card' && describeWatchdogNotice(event).isStalledNotice ? [event.runId] : [],
+  ) : []);
   for (const ev of timeline) {
     if (ev.kind === 'user_message') {
       const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
@@ -149,7 +162,7 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], 
     }
 
     // Consolidate run_failed: show interactive recovery card only when the task is currently failed on this run.
-    if (ev.kind === 'run_failed') {
+    if (ev.kind === 'run_failed' && !(ev.runId && warnedRuns.has(ev.runId))) {
       if (linked) {
         const isCurrentFailure = linked.status === 'failed' && linked.activeRunId === ev.runId;
         if (!isCurrentFailure) continue;
@@ -183,7 +196,33 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], 
       }
     }
 
-    items.push({ kind: 'event', at: ev.createdAt, ev });
+    if (routingV3 && ev.kind === 'auto_guard_circuit' && approvals.some((a) => a.id === ev.metadata?.approvalId)) continue;
+    const isAlert = routingV3 && ev.runId && (ev.kind === 'run_failed'
+      || (ev.kind === 'task_card' && describeWatchdogNotice(ev).isStalledNotice));
+    if (isAlert) {
+      const alertKey = `run-alert:${ev.runId}`;
+      const first = alerts.get(alertKey);
+      if (first !== undefined) {
+        const prior = items[first]!;
+        if (prior.kind === 'event' && (ev.kind === 'run_failed' || prior.ev.kind !== 'run_failed')) {
+          items[first] = { kind: 'event', at: prior.at, ev, alertKey };
+        }
+        continue;
+      }
+      alerts.set(alertKey, items.length);
+      items.push({ kind: 'event', at: ev.createdAt, ev, alertKey });
+    } else {
+      items.push({ kind: 'event', at: ev.createdAt, ev });
+    }
+  }
+
+  if (routingV3) {
+    for (const approval of approvals) {
+      const task = taskById.get(approval.taskId);
+      const expectedStatus = approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval';
+      if (task && (task.status !== expectedStatus || task.activeRunId !== approval.runId)) continue;
+      items.push({ kind: 'approval', at: approval.createdAt ?? task?.updatedAt ?? '', approval });
+    }
   }
 
   for (const task of tasks) {
@@ -240,9 +279,8 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], 
       });
     }
 
-    const updatePreview = item.kind === 'task'
-      ? cleanTaskTitle(item.task.title)
-      : makePreview(item.ev.content || taskTitle || '任务更新');
+    const updatePreview = item.kind === 'task' ? cleanTaskTitle(item.task.title)
+      : makePreview((item.kind === 'approval' ? item.approval.summary : item.ev.content) || taskTitle || '任务更新');
     lastUpdateByTask.set(taskId, { index: i, key, preview: updatePreview });
   }
 

@@ -100,7 +100,8 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const [deskCount, setDeskCount] = useState(0);
   const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
-  const [routingV3, setRoutingV3] = useState(false);
+  const [routingV3, setRoutingV3] = useState<boolean>();
+  const [settingsUnavailable, setSettingsUnavailable] = useState(false);
   const [defaultExecutor, setDefaultExecutor] = useState('builtin');
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
   const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
@@ -210,12 +211,13 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
     pegasApi.getSettings().then((r) => {
+      setSettingsUnavailable(false);
       setHasApiKey(r.settings.hasApiKey);
       setRoutingV3(r.routingV3 === true);
       setDefaultExecutor(r.settings.defaultExecutor);
       setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
       setExecutors(r.executors);
-    }).catch(() => undefined);
+    }).catch(() => setSettingsUnavailable(true));
   }, [refreshTasksOnly, refreshTimelineOnly, refreshApprovalsAndInbox]);
 
   useEffect(() => {
@@ -256,6 +258,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,
+    settingsUnavailable,
     defaultExecutor,
     approvalPolicy,
     executors,

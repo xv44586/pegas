@@ -54,6 +54,7 @@ function botApi() {
   let downloads = 0;
   let metadataReads = 0;
   let failEdits = false;
+  let loseNextSend = false;
   let gateNextSend: (() => Promise<void>) | undefined;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -74,6 +75,11 @@ function botApi() {
       const gate = gateNextSend;
       gateNextSend = undefined;
       await gate?.();
+      if (loseNextSend) {
+        loseNextSend = false;
+        res.destroy();
+        return;
+      }
       messages.set(++count, { chat: body.chat_id, text: body.text, buttons: body.reply_markup?.inline_keyboard ?? [],
         previewDisabled: body.link_preview_options?.is_disabled === true });
       res.end(JSON.stringify({ ok: true, result: { message_id: count } }));
@@ -99,6 +105,7 @@ function botApi() {
   });
   return { server, messages, responses, updates, edits, subscriptions: () => subscriptions,
     photoTraffic: () => ({ metadataReads, downloads }),
+    loseSend: () => { loseNextSend = true; },
     failEditing: (fail: boolean) => { failEdits = fail; },
     holdSend: () => {
       const started = Promise.withResolvers<void>();
@@ -324,6 +331,26 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       const replacement = telegramAccount(token, owner + 1);
       expect(canNotifyTelegramPhotoTask(f.ops, taskId, replacement)).toBe(false);
       expect(() => bindTelegramPhotoTask(f.ops, taskId, replacement)).toThrow(/手机来源已变更/);
+    });
+  });
+
+  it('replays an owner photo after a lost Telegram response without creating another answer or Run', async () => {
+    await exercise(async f => {
+      f.photo(240, f.photoQuestion());
+      f.gateway.loseSend();
+      await expect(f.poll()).rejects.toThrow();
+      const first = f.tasks.listRunsByTask(taskId).find(run => run.triggerKind === 'resume_child');
+      expect(first).toBeDefined();
+      expect(await f.poll()).toBe(1);
+      expect(await f.poll()).toBe(0);
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.tasks.listRunsByTask(taskId).filter(run => run.triggerKind === 'resume_child')).toEqual([first]);
+      expect(f.tasks.listTimelineEvents(20, taskId).filter(event => event.kind === 'user_message')).toHaveLength(1);
+      expect(f.ops.getKv(runInputKey(first!.id))).toMatchObject({
+        attachments: [{ originalName: 'Telegram-240.png', mimeType: 'image/png' }],
+      });
+      expect(f.gateway.photoTraffic()).toEqual({ metadataReads: 1, downloads: 1 });
+      expect(f.gateway.messages.size).toBe(1);
     });
   });
 

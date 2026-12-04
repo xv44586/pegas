@@ -2,12 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
-  ApiError,
-  pegasApi,
   type ApprovalPolicy,
   type ExecutorHealthItem,
   type PendingApprovalItem,
-  type UploadedAttachment,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { ActiveTaskDock } from '../components/studio/ActiveTaskDock.js';
@@ -15,6 +12,7 @@ import { ConversationFeedItem, PendingConversationMessage } from '../components/
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
 import { describeWatchdogNotice } from '../components/studio/watchdog-notice.js';
+import { useConversationSend } from '../components/studio/use-conversation-send.js';
 
 export interface ConversationPageProps {
   timeline: TimelineEvent[];
@@ -38,26 +36,7 @@ export interface ConversationPageProps {
   onRefresh: () => void;
 }
 
-interface OptimisticMsg {
-  id: string;
-  rawText: string;
-  text: string;
-  attachments: UploadedAttachment[];
-  targetTaskId: string | null;
-  expectedRunId?: string | null;
-  steerMode: 'append' | 'steer' | 'supersede';
-  overrideMode: 'auto' | 'task';
-  status: 'sending' | 'saved' | 'error';
-  error?: string;
-  preview?: string;
-  replyEventId?: string;
-  retryAsNew?: boolean;
-}
-
 const EMPTY_TASK_ID_SET = new Set<string>();
-const CONVERSATION_DRAFT_KEY = 'pegas:conversation-draft:v1';
-const loadDraft = (): string => { try { return localStorage.getItem(CONVERSATION_DRAFT_KEY) ?? ''; } catch { return ''; } };
-const saveDraft = (val: string): void => { try { if (val) localStorage.setItem(CONVERSATION_DRAFT_KEY, val); else localStorage.removeItem(CONVERSATION_DRAFT_KEY); } catch { /* ignore */ } };
 
 function formatDayLabel(iso: string): string {
   const ts = Date.parse(iso);
@@ -93,27 +72,16 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   onQuickSetting,
   onRefresh,
 }) => {
-  const [draft, setDraftState] = useState(loadDraft);
-  const [optimistic, setOptimistic] = useState<OptimisticMsg[]>([]);
-  const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
-  const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>('append');
   const [composerFocused, setComposerFocused] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const followsReply = useRef(true);
-
-  const setDraft = (v: string) => {
-    setDraftState(v);
-    saveDraft(v);
-  };
-
+  const {
+    draft, setDraft, composerNotice, targetTask, targetTaskId, steerMode, selectTargetTask,
+    visibleOptimistic, sendingAny, submitDraft, retryMessage, convertToTask, updateMode, clearTarget,
+  } = useConversationSend(tasks, timeline, routingV3, onRefresh, () => { followsReply.current = true; });
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
-  const targetTask = useMemo(
-    () => (targetTaskId ? tasks.find((t) => t.id === targetTaskId) ?? null : null),
-    [targetTaskId, tasks],
-  );
-
   const filteredTimeline = useMemo(() => {
     const taskById = new Map(tasks.map((t) => [t.id, t]));
     return timeline.filter((ev) => {
@@ -124,41 +92,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     });
   }, [timeline, tasks, livenessByTask]);
 
-  const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3), [filteredTimeline, tasks, routingV3]);
-  const savedRequestIds = useMemo(() => new Set(timeline.flatMap((event) =>
-    event.kind === 'user_message' && event.sourceChannel === 'web' && typeof event.metadata.clientMessageId === 'string'
-      ? [event.metadata.clientMessageId]
-      : [],
-  )), [timeline]);
-  const savedEventIds = useMemo(() => new Set(timeline.map((event) => event.id)), [timeline]);
-  const isSaved = (message: OptimisticMsg) => savedRequestIds.has(message.id)
-    || Boolean(message.replyEventId && savedEventIds.has(message.replyEventId));
-  const visibleOptimistic = optimistic.filter((message) => !isSaved(message));
+  const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3, approvals),
+    [filteredTimeline, tasks, routingV3, approvals]);
   const previewLength = visibleOptimistic.reduce((length, message) => length + (message.preview?.length ?? 0), 0);
-
-  useEffect(() => {
-    setOptimistic((messages) => {
-      const pending = messages.filter((message) => !savedRequestIds.has(message.id)
-        && !(message.replyEventId && savedEventIds.has(message.replyEventId)));
-      return pending.length === messages.length ? messages : pending;
-    });
-  }, [savedEventIds, savedRequestIds]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
     if (scroller && previewLength > 0 && followsReply.current) scroller.scrollTop = scroller.scrollHeight;
   }, [previewLength]);
 
-  const selectTargetTask = (task: Task) => {
-    setTargetTaskId((prev) => {
-      if (prev !== task.id) setSteerMode(routingV3 ? 'steer' : 'append');
-      return task.id;
-    });
-  };
-
   useEffect(() => {
     if (followsReply.current) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [optimistic.length]);
+  }, [visibleOptimistic.length]);
 
   const jumpToKey = (targetKey: string) => {
     const container = scrollRef.current;
@@ -172,56 +117,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     }, 1400);
   };
 
-  const sendOptimistic = async (
-    text: string,
-    attachments: UploadedAttachment[],
-    overrideMode: 'auto' | 'task' = 'auto',
-    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null },
-  ) => {
-    const resolvedTargetId = opts?.ignoreTarget ? null : (opts?.explicitTargetId !== undefined ? opts.explicitTargetId : targetTaskId);
-    const activeTarget = resolvedTargetId ? tasks.find((t) => t.id === resolvedTargetId) ?? null : null;
-    const modeToUse = opts?.explicitSteerMode ?? (routingV3 && !resolvedTargetId ? 'steer' : steerMode);
-    const expectedRunId = opts?.requestId ? opts.expectedRunId : activeTarget?.activeRunId;
-    if (!opts?.ignoreTarget) setTargetTaskId(null);
-    const tempId = opts?.requestId ?? `opt-${crypto.randomUUID()}`;
-    const display = text || `已上传 ${attachments.length} 个附件`;
-    followsReply.current = true;
-    setOptimistic((prev) => [
-      ...prev.filter((message) => message.id !== tempId),
-      { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId, expectedRunId, steerMode: modeToUse, overrideMode, status: 'sending' },
-    ]);
-    try {
-      if (routingV3) {
-        const receipt = await pegasApi.sendMessage(text, overrideMode, attachments, {
-          taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
-        }, !resolvedTargetId && overrideMode === 'auto' ? (delta) => {
-          setOptimistic((prev) => prev.map((message) => message.id === tempId
-            ? { ...message, preview: (message.preview ?? '') + delta }
-            : message));
-        } : undefined);
-        setOptimistic((prev) => prev.flatMap((message) => message.id !== tempId ? [message]
-          : message.preview && receipt.reply && receipt.replyEventId
-            ? [{ ...message, preview: receipt.reply, replyEventId: receipt.replyEventId, status: 'saved' as const }]
-            : []));
-      } else if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
-        await pegasApi.steerTask(activeTarget.id, text, modeToUse, activeTarget.activeRunId);
-      } else if (resolvedTargetId) {
-        await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: resolvedTargetId });
-      } else {
-        await pegasApi.sendMessage(text, overrideMode, attachments);
-      }
-      if (!routingV3) setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
-      onRefresh();
-    } catch (err) {
-      const retryAsNew = err instanceof ApiError && err.code === 'chat_reply_interrupted';
-      const msg = retryAsNew ? '这次回复已中断。重新发送会发起一次新的模型请求。'
-        : err instanceof Error ? err.message : String(err);
-      setOptimistic((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'error', error: msg, retryAsNew } : m)));
-      onRefresh();
-    }
-  };
-
-  const sendingAny = optimistic.some((m) => m.status === 'sending');
   let prevDay = '';
 
   return (
@@ -262,9 +157,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
               <div className="py-16 text-center space-y-2">
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
-                <div className="t-sm max-w-md mx-auto" style={{ color: 'var(--ink-3)' }}>
+                {!routingV3 && <div className="t-sm max-w-md mx-auto" style={{ color: 'var(--ink-3)' }}>
                   直接说话，Pegas Router 自动判断归属；点击任务药丸可进入单列多轮聚焦视图。
-                </div>
+                </div>}
               </div>
             )}
 
@@ -302,7 +197,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     onOpenTask={onOpenTask}
                     onOpenDelivery={onOpenDelivery}
                     onSteerTask={selectTargetTask}
-                    onConvertToTask={(text) => void sendOptimistic(text, [], 'task', { ignoreTarget: true })}
+                    onConvertToTask={convertToTask}
                     onRefresh={onRefresh}
                   />
                 </React.Fragment>
@@ -312,21 +207,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             {visibleOptimistic.map((m) => (
               <PendingConversationMessage key={m.id} text={m.text} preview={m.preview} status={m.status} error={m.error}
                 retryLabel={m.retryAsNew ? '重新发送' : routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
-                onRetry={() => {
-                  setOptimistic((prev) => prev.filter((x) => x.id !== m.id));
-                  if (routingV3 || m.attachments.length > 0) {
-                    void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
-                      explicitTargetId: m.targetTaskId,
-                      explicitSteerMode: m.steerMode,
-                      requestId: m.retryAsNew ? undefined : m.id,
-                      expectedRunId: m.expectedRunId,
-                    });
-                  } else {
-                    setTargetTaskId(m.targetTaskId);
-                    setSteerMode(m.targetTaskId ? m.steerMode : 'append');
-                    setDraft(m.rawText);
-                  }
-                }}
+                onRetry={() => retryMessage(m)}
               />
             ))}
 
@@ -334,7 +215,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
-        <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
+        {!routingV3 && <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
           <LiveActionTray
             approvals={approvals}
             tasks={tasks}
@@ -352,23 +233,25 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             onOpenTask={onOpenTask}
             onSelectTarget={selectTargetTask}
           />
-        </div>
+        </div>}
 
         <ComposerBar
+          routingV3={routingV3}
           draft={draft}
           onDraftChange={setDraft}
           projects={projects}
           tasks={tasks}
           targetTask={targetTask}
           steerMode={steerMode}
-          onSteerModeChange={setSteerMode}
-          onClearTarget={() => setTargetTaskId(null)}
+          onSteerModeChange={updateMode}
+          onClearTarget={clearTarget}
           onFocusChange={setComposerFocused}
           defaultExecutor={defaultExecutor}
           executors={executors}
           approvalPolicy={approvalPolicy}
           sending={sendingAny}
-          onSubmit={(text, attachments) => void sendOptimistic(text, attachments, 'auto')}
+          deliveryNotice={composerNotice}
+          onSubmit={submitDraft}
           onQuickSetting={onQuickSetting}
         />
       </div>
