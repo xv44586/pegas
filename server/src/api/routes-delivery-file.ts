@@ -8,6 +8,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { EXIT, visit } from 'unist-util-visit';
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
+import { decodeRouteParam } from './http-utils.js';
 import type { ServerDeps } from './server.js';
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -90,13 +91,33 @@ export async function tryHandleDeliveryFile(
   }
   const run = deps.tasks.listRunsByTask(event.taskId).find((item) => item.id === event.runId);
   if (!run?.worktreePath || run.status !== 'succeeded') throw unavailable();
-
+  const taskId = event.taskId;
+  const isCurrent = () => !deps.config.piRpcBinary || deps.tasks.getTask(taskId)?.activeRunId === run.id;
+  if (!isCurrent()) throw unavailable();
   const text = await readDeliveryFile(run.worktreePath, deps.config, path);
+  if (!isCurrent()) throw unavailable();
   res.writeHead(200, {
     'content-type': 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
   });
   res.end(text);
+  return true;
+}
+
+export function tryHandleTaskDelivery(
+  req: IncomingMessage, res: ServerResponse, url: URL, { tasks }: Pick<ServerDeps, 'tasks'>,
+): boolean {
+  const match = /^\/v1\/tasks\/([^/]+)\/deliveries\/([^/]+)$/.exec(url.pathname);
+  if (req.method !== 'GET' || !match?.[1] || !match[2]) return false;
+  const taskId = decodeRouteParam(match[1], 'taskId');
+  const event = tasks.getTimelineEventById(decodeRouteParam(match[2], 'eventId'));
+  if (event?.kind !== 'delivery_card' || event.taskId !== taskId
+    || (event.runId && tasks.getRun(event.runId)?.taskId !== taskId)) {
+    throw new HttpError(404, 'not_found', 'Delivery not found for this task.');
+  }
+  const { id, runId, content } = event;
+  res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify({ id, taskId, runId, content, partial: event.metadata.partial === true }));
   return true;
 }

@@ -30,6 +30,8 @@ AO-05 用真实 Pi 1.7.0、生产 HTTP 和 SQLite，在临时项目完成目录�
 
 EX-08 用真实 Pi 1.7.0、生产 HTTP、SQLite、隔离容器及浏览器验证已配置项目检查的成功、失败、取消、失联和重启回收。进入失败事项后可打开同轮的检查输出和 Diff。证据见 [EX-08 任务单](tasks/ex-08-v3-isolated-project-checks.md#候选验证)。首批真实项目的桌面首屏计时仍按 AC-5.2 执行。
 
+2026-12-04 实际 Electron、日常模型及隔离 Git 项目完成闲聊、开发、检查失败后的定向继续、本地 Diff 和手动验收。补测覆盖历史交付与当前审批同屏、审批中改方向、Worker 澄清答复、等待时另一事项完成、实时插话归属和 SQLite 用量。见 [DSK-04](tasks/dsk-04-v3-desktop-phase-one.md#候选证据) 和 [UI-12](tasks/ui-12-v3-focus-deliveries.md#桌面候选证据)。AC-5.2 的用户五秒首屏计时待执行。
+
 AO-09 用真实 Pi 1.7.0、生产 HTTP、SQLite 与临时 Git 项目验证注册次目录的编辑审批。批准竞争只有一次入队，旧进程退出后释放槽位。删去原 Session 和进度文件后，附理由拒绝按 SQLite 摘要续跑。Worker 澄清、审批中改方向和真实跨端仍按相应条目验收。证据见 [AO-09 任务单](tasks/ao-09-v3-worker-approval.md#候选证据)。
 
 ## 模块 0：物理减法与干净建库

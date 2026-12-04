@@ -44,7 +44,7 @@ describe('DSK-04 task location', () => {
   it('replaces a closed direct link so the first browser Back does not reopen it', () => {
     const browser = browserAt('https://pegas.example/?task=task-one&source=desktop#thread', { other: true });
     expect(readTaskLocation(browser)).toEqual({ taskId: 'task-one', view: 'chat', previous: undefined });
-    writeTaskLocation(browser, null, undefined, true);
+    writeTaskLocation(browser, null, undefined, { replace: true });
     expect(browser.length).toBe(1);
     expect(browser.location.href).toBe('https://pegas.example/?source=desktop#thread');
     expect(browser.history.state).toMatchObject({ other: true });
@@ -55,5 +55,31 @@ describe('DSK-04 task location', () => {
       pegasTaskLocation: { taskId: 'task-one', view: 'unknown', previous: 'task' },
     });
     expect(readTaskLocation(browser)).toEqual({ taskId: 'task-two', view: 'chat', previous: undefined });
+  });
+
+  it('restores each delivery on Back and Forward, and clears the selection when opening the task itself', () => {
+    const browser = browserAt('https://pegas.example/?source=desktop#thread', { other: true });
+    writeTaskLocation(browser, 'task-one', undefined, { deliveryId: 'delivery:old+id' });
+    writeTaskLocation(browser, 'task-one', undefined, { deliveryId: 'delivery:new' });
+    expect(readTaskLocation(browser).deliveryId).toBe('delivery:new');
+    browser.go(-1);
+    expect(readTaskLocation(browser).deliveryId).toBe('delivery:old+id');
+    expect(browser.location.href).toBe('https://pegas.example/?source=desktop&task=task-one&delivery=delivery%3Aold%2Bid#thread');
+    browser.go(1);
+    expect(readTaskLocation(browser).deliveryId).toBe('delivery:new');
+    writeTaskLocation(browser, 'task-one');
+    expect(readTaskLocation(browser).deliveryId).toBeUndefined();
+    expect(browser.history.state).toMatchObject({ other: true });
+  });
+
+  it('clears an open delivery in place and keeps the originating view', () => {
+    const browser = browserAt('https://pegas.example/', {});
+    writeTaskLocation(browser, null, 'inbox');
+    writeTaskLocation(browser, 'task-one', undefined, { deliveryId: 'delivery:one' });
+    writeTaskLocation(browser, 'task-one', undefined, { replace: true });
+    expect(browser.length).toBe(2);
+    expect(readTaskLocation(browser)).toEqual({ taskId: 'task-one', view: 'inbox', previous: 'view' });
+    browser.go(-1);
+    expect(readTaskLocation(browser)).toEqual({ taskId: null, view: 'inbox' });
   });
 });

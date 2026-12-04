@@ -13,6 +13,7 @@ import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acce
 import { handleApprovalRoutes } from './routes-approvals.js';
 import { dispatchRoutedSteer, handleRoutedFollowUpRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
+import { routedFollowUpKey } from '../scheduler/routed-message-runs.js';
 import type { ServerDeps } from './server.js';
 
 export { assertTaskTransitionAllowed } from '../domain/task-transition.js';
@@ -53,6 +54,8 @@ export async function handleExtendedRoutes(
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
     const runs = deps.tasks.listRunsByTask(task.id);
+    const retryRunId = deps.config.piRpcBinary && task.status === 'failed' && task.activeRunId
+      && deps.ops?.getKv(routedFollowUpKey(task.activeRunId)) ? task.activeRunId : null;
     let contextSnapshot: unknown = null;
     const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
     if (latestSnapPath && existsSync(latestSnapPath)) {
@@ -73,6 +76,7 @@ export async function handleExtendedRoutes(
       JSON.stringify({
         task,
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
+        retryRunId,
         runs,
         events: eventPage.events,
         pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),
@@ -276,6 +280,9 @@ export async function handleExtendedRoutes(
         ? body.expectedFailedRunId
         : (body.expectedRunId !== undefined ? body.expectedRunId : task.activeRunId);
       if (handleRoutedFollowUpRetry(deps, res, taskId, body)) return true;
+      if (body.requireRoutedReplay) {
+        throw new HttpError(409, 'retry_inputs_unavailable', '原指令无法直接复用。请在事项内补充指令后继续。');
+      }
       const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, newRunId, {
         executorId: body.executorId,
         expectedActiveRunId: expectedRunId,

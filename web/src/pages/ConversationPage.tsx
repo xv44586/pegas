@@ -31,6 +31,7 @@ export interface ConversationPageProps {
   executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
   onOpenTask: (task: Task) => void;
+  onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenPreferences: () => void;
   onQuickSetting: (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => Promise<void>;
   onRefresh: () => void;
@@ -83,6 +84,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   executors,
   approvalPolicy,
   onOpenTask,
+  onOpenDelivery,
   onOpenPreferences,
   onQuickSetting,
   onRefresh,
@@ -117,7 +119,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     });
   }, [timeline, tasks, livenessByTask]);
 
-  const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks), [filteredTimeline, tasks]);
+  const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3), [filteredTimeline, tasks, routingV3]);
 
   const selectTargetTask = (task: Task) => {
     setTargetTaskId((prev) => {
@@ -252,9 +254,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     roundInfoByEventId={feedModel.roundInfoByEventId}
                     visibleDeliveryTaskIds={feedModel.visibleDeliveryTaskIds}
                     highlighted={highlightedKey === itemKey}
+                    routingV3={routingV3}
                     projectName={projectName}
                     onJumpToKey={jumpToKey}
                     onOpenTask={onOpenTask}
+                    onOpenDelivery={onOpenDelivery}
                     onSteerTask={selectTargetTask}
                     onConvertToTask={(text) => void sendOptimistic(text, [], 'task', { ignoreTarget: true })}
                     onRefresh={onRefresh}

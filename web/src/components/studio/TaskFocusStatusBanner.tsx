@@ -19,6 +19,15 @@ const STATUS_META: Record<Task['status'], { label: string; color: string; bg: st
   cancelled: { label: '已中止', color: 'var(--ink-3)', bg: 'var(--bg-soft)', owner: '可重新派发' },
 };
 
+export function selectFocusApproval(task: Task, approvals: PendingApprovalItem[], routingV3: boolean) {
+  return approvals.find((approval) => {
+    if (approval.taskId !== task.id) return false;
+    if (!routingV3) return true;
+    const expectedStatus = approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval';
+    return task.status === expectedStatus && Boolean(task.activeRunId) && approval.runId === task.activeRunId;
+  }) ?? null;
+}
+
 export interface CumulativeFilesDrawerProps {
   files: CumulativeFileItem[];
   onClose: () => void;
@@ -65,6 +74,8 @@ export interface TaskFocusStatusBannerProps {
   headline: string;
   archived: boolean;
   isRunning: boolean;
+  retryRunId?: string | null;
+  onRevise?: () => void;
   taskApproval: PendingApprovalItem | null;
   onRefresh: () => void;
 }
@@ -76,13 +87,15 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   headline,
   archived,
   isRunning,
+  retryRunId,
+  onRevise,
   taskApproval,
   onRefresh,
 }) => {
   const { submittingId, notice: approvalFeedback, setNotice: setApprovalFeedback, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const resolving = Boolean(taskApproval && submittingId === taskApproval.id);
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
+  const [runAction, setRunAction] = useState<'cancel' | 'retry' | null>(null);
+  const [runFeedback, setRunFeedback] = useState<string | null>(null);
   const [accepting, setAccepting] = useState(false);
   const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
   const statusMeta = STATUS_META[task.status];
@@ -100,19 +113,34 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const isBudgetApproval = Boolean(
     taskApproval && taskApproval.actionKind === 'budget_override' && taskApproval.id.startsWith('budget:'),
   );
+  const showRecovery = task.status === 'failed' && Boolean(onRevise);
+  const canRetry = showRecovery && Boolean(retryRunId) && task.activeRunId === retryRunId;
 
   const handleCancel = async () => {
-    if (cancelling) return;
-    setCancelling(true);
-    setCancelFeedback(null);
+    if (runAction) return;
+    setRunAction('cancel');
+    setRunFeedback(null);
     try {
       await pegasApi.cancelTask(task.id, task.status === 'clarifying' ? task.activeRunId ?? undefined : undefined);
-      onRefresh();
     } catch (err) {
-      setCancelFeedback(err instanceof Error ? err.message : '中止失败，请重试。');
-      onRefresh();
+      setRunFeedback(err instanceof Error ? err.message : '中止失败，请重试。');
     } finally {
-      setCancelling(false);
+      setRunAction(null);
+      onRefresh();
+    }
+  };
+
+  const handleRetry = async () => {
+    if (runAction || !canRetry || !task.activeRunId) return;
+    setRunAction('retry');
+    setRunFeedback(null);
+    try {
+      await pegasApi.reopenTask(task.id, undefined, undefined, task.activeRunId, { requireRoutedReplay: true });
+    } catch (err) {
+      setRunFeedback(err instanceof Error ? err.message : '重试失败，请刷新后重试。');
+    } finally {
+      setRunAction(null);
+      onRefresh();
     }
   };
 
@@ -161,7 +189,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             )}
           </div>
           <p className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>{headline}</p>
-          {cancelFeedback && <p className="t-xs" style={{ color: 'var(--danger)' }}>{cancelFeedback}</p>}
+          {runFeedback && <p role="status" className="t-xs" style={{ color: 'var(--danger)' }}>{runFeedback}</p>}
           <div role="status" className="t-xs" style={{ color: 'var(--ink-2)' }}>{acceptanceFeedback}</div>
         </div>
         {canAccept && (
@@ -170,15 +198,26 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             {accepting ? '验收中…' : '验收'}
           </button>
         )}
+        {canRetry && (
+          <button type="button" disabled={Boolean(runAction)} onClick={() => void handleRetry()}
+            className="inline-flex min-h-8 items-center px-3 rounded-lg btn-brand t-xs shrink-0">
+            {runAction === 'retry' ? '重试中…' : '重试本轮'}
+          </button>
+        )}
+        {showRecovery && !canRetry && (
+          <button type="button" onClick={onRevise} className="min-h-8 shrink-0 rounded-lg btn-sec px-3 t-xs">
+            补充指令后重试
+          </button>
+        )}
         {(isRunning || task.status === 'clarifying') && (
           <button
             type="button"
-            disabled={cancelling}
+            disabled={Boolean(runAction)}
             onClick={() => void handleCancel()}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] btn-sec t-xs shrink-0 disabled:opacity-50"
             style={{ color: 'var(--danger)' }}
           >
-            {cancelling ? <Loader2 size={11} className="animate-spin" /> : <Square size={11} strokeWidth={2} />}
+            {runAction === 'cancel' ? <Loader2 size={11} className="animate-spin" /> : <Square size={11} strokeWidth={2} />}
             <span>中止</span>
           </button>
         )}

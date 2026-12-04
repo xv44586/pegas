@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
+import { taskDeliveryHref } from '../../hooks/useTaskLocation.js';
 import { RunFeedbackBar } from './RunFeedbackBar.js';
 import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
 import {
@@ -11,6 +12,7 @@ import {
   UserMessageBubble,
 } from './ConversationMessageCards.js';
 import {
+  deliveryReceiptText,
   shouldShowSteerReceipt,
   type FeedItem,
   type FeedReplyRef,
@@ -35,9 +37,11 @@ export interface ConversationFeedItemProps {
   roundInfoByEventId: Map<string, { index: number; total: number }>;
   visibleDeliveryTaskIds: Set<string>;
   highlighted: boolean;
+  routingV3: boolean;
   projectName: (id: string | null) => string | undefined;
   onJumpToKey: (key: string) => void;
   onOpenTask: (task: Task) => void;
+  onOpenDelivery: (taskId: string, eventId: string) => void;
   onSteerTask: (task: Task) => void;
   onConvertToTask: (text: string) => void;
   onRefresh: () => void;
@@ -58,9 +62,11 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   roundInfoByEventId,
   visibleDeliveryTaskIds,
   highlighted,
+  routingV3,
   projectName,
   onJumpToKey,
   onOpenTask,
+  onOpenDelivery,
   onSteerTask,
   onConvertToTask,
   onRefresh,
@@ -80,7 +86,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         onSteerTask={onSteerTask}
         onRefresh={onRefresh}
       />
-      {!visibleDeliveryTaskIds.has(task.id) && (
+      {!routingV3 && !visibleDeliveryTaskIds.has(task.id) && (
         <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
       )}
     </div>
@@ -169,6 +175,33 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
 
   if (ev.kind === 'delivery_card') {
     const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
+    if (routingV3 && ev.taskId) {
+      const taskId = ev.taskId;
+      const { title, summary, partial } = deliveryReceiptText(ev, linked);
+      const currentLocation = typeof window === 'undefined' ? undefined : window.location;
+      return (
+        <article data-feed-key={itemKey} aria-label="交付回执" className={`py-1.5 ${wrapClass}`}>
+          <a
+            href={taskDeliveryHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash)}
+            className="group flex items-baseline justify-between gap-3 rounded-lg px-2 py-1.5 t-sm hover-soft"
+            onClick={(event) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              onOpenDelivery(taskId, ev.id);
+            }}
+          >
+            <span className="min-w-0">
+              <span className="font-medium text-[var(--ink)]">{title}</span>{' '}
+              {partial && <><span className="ml-2 text-[var(--warn)]">部分结果</span>{' '}</>}
+              <span className="ml-2 break-words text-[var(--ink-2)]">{summary}</span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--ink-2)] group-hover:underline">
+              查看结果 <ArrowRight size={13} strokeWidth={1.6} aria-hidden />
+            </span>
+          </a>
+        </article>
+      );
+    }
     const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
     return (
       <div data-feed-key={itemKey} className={wrapClass}>

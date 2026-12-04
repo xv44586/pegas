@@ -10,6 +10,16 @@ export function approvalRedirectState(event: TimelineEvent) {
     instruction: typeof state.instruction === 'string' ? state.instruction : undefined };
 }
 
+export function collectPendingApprovalRedirects(task: Task, events: TimelineEvent[] = []) {
+  const redirects = new Map<string, TimelineEvent>();
+  if (task.status !== 'waiting_approval') return redirects;
+  for (const event of events) {
+    const state = approvalRedirectState(event);
+    if (state?.status === 'pending' && state.parentRunId === task.activeRunId) redirects.set(event.sourceChannel, event);
+  }
+  return redirects;
+}
+
 export function ApprovalRedirectCard({ event, task, onRefresh }: {
   event: TimelineEvent; task?: Task; onRefresh: () => void;
 }) {

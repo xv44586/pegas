@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Run, Task, TimelineEvent } from '@pegas/contracts';
+import { expect, it } from 'vitest';
+import { createApiServer } from '../server/src/api/server.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
+import { loadConfig } from '../server/src/config.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+
+it('looks up an authenticated delivery outside the first page and rejects unrelated history', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pegas-delivery-lookup-'));
+  const token = randomUUID();
+  const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: token });
+  const tx = new TransactionManager(config.dbPath);
+  const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const { server } = createApiServer({
+    config, tx, tasks, projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub(),
+  });
+  const first = '2026-12-04T00:00:00.000Z';
+  const task: Task = {
+    id: 'fixture-task', projectId: null, title: '配送', intent: '检查配送费用', clarifiedGoal: null,
+    workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard', executorId: 'pi',
+    status: 'waiting_approval', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+    activeRunId: null, createdAt: first, updatedAt: first,
+  };
+  const run: Run = {
+    id: 'fixture-run', taskId: task.id, executorId: 'pi', executionMode: 'standard', status: 'succeeded',
+    pgid: null, leaseExpiresAt: null, branchName: null, worktreePath: null, worktreeCleanedAt: null,
+    executorSessionRef: null, contextSnapshotPath: null, summary: '第一份原报告',
+    errorMessage: null, startedAt: first, finishedAt: first, createdAt: first,
+  };
+  const delivery: TimelineEvent = {
+    id: 'delivery:fixture-run', taskId: task.id, runId: run.id, kind: 'delivery_card', content: '第一份原报告',
+    createdAt: first, sourceChannel: 'web', externalMessageId: null, steerConsumedByRunId: null,
+    metadata: { title: task.title },
+  };
+
+  try {
+    tx.run(() => {
+      tasks.insertTask(task);
+      tasks.insertTask({ ...task, id: 'other-task' });
+      tasks.insertRun(run);
+      tasks.insertRun({ ...run, id: 'partial-run', status: 'waiting_approval' });
+      tasks.insertRun({ ...run, id: 'other-run', taskId: 'other-task' });
+      tasks.insertTimelineEvent(delivery);
+      tasks.insertTimelineEvent({ ...delivery, id: 'partial-delivery', runId: 'partial-run', metadata: { partial: true } });
+      tasks.insertTimelineEvent({ ...delivery, id: 'unrelated-run-delivery', runId: 'other-run' });
+      for (let index = 0; index < 105; index += 1) {
+        tasks.insertTimelineEvent({
+          ...delivery, id: 'message-' + index, runId: null, kind: 'user_message',
+          createdAt: new Date(Date.parse(first) + (index + 1) * 1000).toISOString(),
+        });
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}/v1/tasks`;
+    const headers = { authorization: `Bearer ${token}` };
+    const path = (id: string, eventId: string) => `${base}/${id}/deliveries/${encodeURIComponent(eventId)}`;
+    const page = await (await fetch(`${base}/${task.id}/events`, { headers })).json() as { events: TimelineEvent[]; hasMore: boolean };
+    expect(page.hasMore).toBe(true);
+    expect(page.events.some((event) => event.id === delivery.id)).toBe(false);
+    expect((await fetch(path(task.id, delivery.id))).status).toBe(401);
+
+    const original = await fetch(path(task.id, delivery.id), { headers });
+    expect(original.status).toBe(200);
+    expect(original.headers.get('cache-control')).toBe('no-store');
+    expect(await original.json()).toEqual({
+      id: delivery.id, taskId: task.id, runId: run.id, content: delivery.content, partial: false,
+    });
+
+    const partial = await fetch(path(task.id, 'partial-delivery'), { headers });
+    expect(partial.status).toBe(200);
+    expect(await partial.json()).toMatchObject({ partial: true, runId: 'partial-run' });
+    for (const url of [path('other-task', delivery.id), path(task.id, 'message-0'), path(task.id, 'unrelated-run-delivery')]) {
+      expect((await fetch(url, { headers })).status).toBe(404);
+    }
+    const failedRunId = 'failed-without-replay-inputs';
+    tasks.insertRun({ ...run, id: failedRunId, status: 'failed' });
+    tasks.updateTaskStatus(task.id, 'failed', failedRunId);
+    const refusedReplay = await fetch(`${base}/${task.id}/reopen`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedFailedRunId: failedRunId, requireRoutedReplay: true }),
+    });
+    expect(refusedReplay.status).toBe(409);
+    expect(await refusedReplay.json()).toMatchObject({ error: 'retry_inputs_unavailable' });
+    expect(tasks.getTask(task.id)?.activeRunId).toBe(failedRunId);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    tx.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

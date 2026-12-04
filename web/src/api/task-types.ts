@@ -1,0 +1,49 @@
+import type { ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
+
+export interface TaskArtifactDiffPayload {
+  ownedSnapshot?: true;
+  branch?: string;
+  worktreePath?: string;
+  baseRef?: string;
+  headRef?: string;
+  commits: string[];
+  files: Array<{ path: string; add: number; del: number }>;
+  lines: string[];
+  truncated: boolean;
+}
+
+export interface TaskArtifactPayload {
+  id: string;
+  runId?: string | null;
+  kind: string;
+  title: string;
+  filePath: string;
+  mimeType: string;
+  createdAt: string;
+  diff?: TaskArtifactDiffPayload;
+  project?: ProjectArtifactMetadata;
+}
+
+export interface TaskDetailPayload {
+  task: Task;
+  acceptanceRunId?: string | null;
+  retryRunId?: string | null;
+  pendingWorkerQuestion?: TimelineEvent | null;
+  runs: Run[];
+  events: TimelineEvent[];
+  hasMoreEvents?: boolean;
+  oldestEventAt?: string | null;
+  oldestEventId?: string | null;
+  artifacts: TaskArtifactPayload[];
+  audit: Array<{ id: number; runId: string; entryType: string; summary: string; detailJson?: string; createdAt: string }>;
+  contextSnapshot?: {
+    userPreferences?: string;
+    projectSummary?: string | null;
+    nativeInstructionHints?: string[];
+    taskBrief?: string;
+    sections?: { systemPrompt: string; manualAndPinned: string; toolsAndMcp: string; taskAndHistory: string };
+    tokenBreakdown?: { systemPrompt?: number; manualAndPinned?: number; toolsAndMcp?: number; taskAndHistory?: number; toolResults?: number; userPreferences: number; projectSummary: number; taskBrief: number; upstreamDeliveries: number; total: number; windowSize?: number; compactAtTokens?: number; source?: 'counted' | 'estimated' };
+  } | null;
+}
+
+export type TaskDeliveryPayload = Pick<TimelineEvent, 'id' | 'taskId' | 'runId' | 'content'> & { partial: boolean };

@@ -12,6 +12,7 @@ export interface TaskReopenInput {
   instruction?: string;
   executorId?: string;
   expectedFailedRunId?: string;
+  requireRoutedReplay?: boolean;
   expectedRunId?: string | null;
   mode?: 'retry_sibling' | 'rework_child';
   baseRunId?: string;

@@ -12,9 +12,12 @@ import { TransactionManager } from '../server/src/storage/db.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-it('opens a referenced historical report through the authenticated API and rejects unrelated or unsafe paths', async () => {
+it.each([false, true])('scopes delivery file reads with V3 enabled=%s', async (v3) => {
   const root = mkdtempSync(join(tmpdir(), 'pegas-inbox-file-'));
-  const config = loadConfig({ PEGAS_HOME: join(root, 'data'), PEGAS_API_TOKEN: 'inbox-file-test' });
+  const config = loadConfig({
+    PEGAS_HOME: join(root, 'data'), PEGAS_API_TOKEN: 'inbox-file-test',
+    ...(v3 ? { PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: '/usr/bin/true' } : {}),
+  });
   const tx = new TransactionManager(config.dbPath);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
   const { server } = createApiServer({
@@ -89,6 +92,15 @@ it('opens a referenced historical report through the authenticated API and rejec
     const scoped = await get(report);
     expect(scoped.status).toBe(200);
     expect(await scoped.text()).toBe('worktree report');
+    const priorRun = tasks.getRun(runId)!;
+    const nextRunId = 'newer-run';
+    tasks.insertRun({ ...priorRun, id: nextRunId, status: 'running', parentRunId: runId, triggerKind: 'rework_child' });
+    tasks.updateTaskStatus(taskId, 'running', nextRunId);
+    writeFileSync(join(worktree, report), 'newer in-place report');
+    const afterNewRun = await get(report);
+    expect(afterNewRun.status).toBe(v3 ? 404 : 200);
+    if (!v3) expect(await afterNewRun.text()).toBe('newer in-place report');
+    tasks.updateTaskStatus(taskId, 'completed', runId);
     tx.db.prepare('UPDATE runs SET worktree_path = ? WHERE id = ?').run(config.memoryDir, runId);
     writeFileSync(join(config.memoryDir, report), 'private working directory');
     expect((await get(report)).status).toBe(404);

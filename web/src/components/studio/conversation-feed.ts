@@ -48,6 +48,23 @@ function makePreview(raw: string, maxLen = 44): string {
   return `${singleLine.slice(0, maxLen)}…`;
 }
 
+export function deliveryReceiptText(event: TimelineEvent, task?: Task) {
+  const title = task?.title ?? (typeof event.metadata?.title === 'string' ? event.metadata.title : '');
+  const prose = event.content.slice(0, 1600)
+    .replace(/^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  const paragraph = prose.split(/\r?\n\s*\r?\n/).find((block) => {
+    const text = block.trim();
+    return text && !text.startsWith('```') && !/^#{1,6} [^\n]+$/.test(text);
+  });
+  return {
+    title: cleanTaskTitle(title) || '事项交付',
+    summary: makePreview(paragraph ?? '', 96) || '完整结果已保存在事项中。',
+    partial: event.metadata?.partial === true,
+  };
+}
+
 export function shouldShowSteerReceipt(feed: FeedItem[], idx: number, ev: TimelineEvent): boolean {
   if (!ev.taskId || ev.metadata?.routedTo !== 'continue_task') return false;
   const next = feed[idx + 1];
@@ -60,7 +77,7 @@ function getItemTaskId(item: FeedItem): string | null {
   return item.kind === 'task' ? item.task.id : (item.ev.taskId ?? null);
 }
 
-export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]): ConversationFeedModel {
+export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[], routingV3 = false): ConversationFeedModel {
   const taskById = new Map(tasks.map((t) => [t.id, t]));
   const delivGroups = new Map<string, TimelineEvent[]>();
   const progressGroups = new Map<string, TimelineEvent[]>();
@@ -152,7 +169,7 @@ export function buildConversationFeed(timeline: TimelineEvent[], tasks: Task[]):
       if (group[group.length - 1]?.id !== ev.id) continue;
     }
 
-    if (ev.kind === 'delivery_card' && ev.taskId) {
+    if (!routingV3 && ev.kind === 'delivery_card' && ev.taskId) {
       const group = delivGroups.get(ev.taskId) ?? [];
       const pos = group.findIndex((d) => d.id === ev.id);
       const nextDeliv = pos >= 0 ? group[pos + 1] : undefined;

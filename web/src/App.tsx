@@ -41,7 +41,7 @@ const VIEW_LABELS: Record<CoreView, string> = {
 };
 
 export const App: React.FC = () => {
-  const { location, navigate, close: closeTaskFocus } = useTaskLocation();
+  const { location, navigate, openDelivery, closeDelivery, close: closeTaskFocus } = useTaskLocation();
   const { view, taskId: focusedTaskId } = location;
   const mainRef = useRef<HTMLElement>(null);
   const previousFocus = useRef(focusedTaskId);
@@ -90,7 +90,8 @@ export const App: React.FC = () => {
   const { archivedTaskIds, toggleArchiveTask, unarchiveTask } = useArchivedTasks(tasksForArchive, refresh, patchArchiveState);
   const sseConnected = useSseConnected();
   const livenessByTask = useAllLiveness();
-  const backLabel = location.previous === 'task' ? '返回上一事项' : `返回${VIEW_LABELS[view]}`;
+  const backLabel = location.previous === 'delivery' ? '返回上一次查看'
+    : location.previous === 'task' ? '返回上一事项' : `返回${VIEW_LABELS[view]}`;
 
   useEffect(() => {
     if (previousFocus.current === focusedTaskId) return;
@@ -256,6 +257,7 @@ export const App: React.FC = () => {
               executors={executors}
               approvalPolicy={approvalPolicy}
               onOpenTask={openTaskFocus}
+              onOpenDelivery={openDelivery}
               onOpenPreferences={() => openPreferences('models')}
               onQuickSetting={handleQuickSetting}
               onRefresh={refresh}
@@ -280,6 +282,10 @@ export const App: React.FC = () => {
                 key={focusedTask.id}
                 task={focusedTask}
                 initialDetail={focusedDetail}
+                selectedDelivery={location.deliveryId ? { id: location.deliveryId, onClose: () => {
+                  closeDelivery();
+                  mainRef.current?.focus({ preventScroll: true });
+                } } : undefined}
                 projects={projects}
                 approvals={approvals}
                 archived={archivedTaskIds.has(focusedTask.id)}

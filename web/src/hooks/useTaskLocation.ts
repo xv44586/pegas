@@ -3,8 +3,9 @@ import type { CoreView } from '../components/studio/StudioLeftRail.js';
 
 type TaskLocation = {
   taskId: string | null;
+  deliveryId?: string;
   view: CoreView;
-  previous?: 'task' | 'view';
+  previous?: 'task' | 'view' | 'delivery';
 };
 
 type LocationHistory = {
@@ -25,28 +26,53 @@ function readView(view: unknown): CoreView {
 }
 
 export function readTaskLocation(browser: LocationHistory): TaskLocation {
-  const taskId = new URL(browser.location.href).searchParams.get('task') || null;
+  const { searchParams } = new URL(browser.location.href);
+  const taskId = searchParams.get('task') || null;
+  const deliveryId = taskId ? searchParams.get('delivery') || undefined : undefined;
   const entry = browser.history.state?.pegasTaskLocation;
   return {
     taskId,
+    deliveryId,
     view: readView(entry?.view),
-    previous: taskId && entry?.taskId === taskId && (entry.previous === 'task' || entry.previous === 'view')
+    previous: taskId && entry?.taskId === taskId && entry.deliveryId === deliveryId
+      && (entry.previous === 'task' || entry.previous === 'view' || entry.previous === 'delivery')
       ? entry.previous : undefined,
   };
 }
 
-export function writeTaskLocation(browser: LocationHistory, taskId: string | null, view?: CoreView, replace = false) {
+function setTaskParams(params: URLSearchParams, taskId: string | null, deliveryId?: string) {
+  if (taskId) params.set('task', taskId);
+  else params.delete('task');
+  if (taskId && deliveryId) params.set('delivery', deliveryId);
+  else params.delete('delivery');
+}
+
+export function taskDeliveryHref(taskId: string, deliveryId: string, search = '', hash = '') {
+  const params = new URLSearchParams(search);
+  setTaskParams(params, taskId, deliveryId);
+  return `?${params}${hash}`;
+}
+
+export function writeTaskLocation(
+  browser: LocationHistory,
+  taskId: string | null,
+  view?: CoreView,
+  { replace = false, deliveryId }: { replace?: boolean; deliveryId?: string } = {},
+) {
   const current = readTaskLocation(browser);
   const nextView = view ?? current.view;
-  if (taskId === current.taskId && nextView === current.view) return current;
+  if (taskId === current.taskId && nextView === current.view && deliveryId === current.deliveryId) return current;
 
   const url = new URL(browser.location.href);
-  if (taskId) url.searchParams.set('task', taskId);
-  else url.searchParams.delete('task');
+  setTaskParams(url.searchParams, taskId, deliveryId);
   const next = {
     taskId,
+    deliveryId: taskId ? deliveryId : undefined,
     view: nextView,
-    previous: taskId ? (current.taskId ? 'task' : 'view') : undefined,
+    previous: !taskId ? undefined
+      : replace ? current.previous
+      : current.taskId === taskId ? 'delivery'
+      : current.taskId ? 'task' : 'view',
   } satisfies TaskLocation;
   const state = { ...browser.history.state, pegasTaskLocation: next };
   if (!replace && (current.taskId || taskId)) browser.history.pushState(state, '', url);
@@ -68,10 +94,19 @@ export function useTaskLocation() {
     setLocation(writeTaskLocation(window, taskId, view));
   }, []);
 
-  const close = useCallback(() => {
-    if (readTaskLocation(window).previous) window.history.back();
-    else setLocation(writeTaskLocation(window, null, undefined, true));
+  const openDelivery = useCallback((taskId: string, deliveryId: string) => {
+    setLocation(writeTaskLocation(window, taskId, undefined, { deliveryId }));
   }, []);
 
-  return { location, navigate, close };
+  const closeDelivery = useCallback(() => {
+    const { taskId } = readTaskLocation(window);
+    setLocation(writeTaskLocation(window, taskId, undefined, { replace: true }));
+  }, []);
+
+  const close = useCallback(() => {
+    if (readTaskLocation(window).previous) window.history.back();
+    else setLocation(writeTaskLocation(window, null, undefined, { replace: true }));
+  }, []);
+
+  return { location, navigate, openDelivery, closeDelivery, close };
 }

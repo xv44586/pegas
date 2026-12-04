@@ -6,9 +6,7 @@ import type {
   ObserveAuditLog,
   OutboxMessageRecord,
   Project,
-  ProjectArtifactMetadata,
   RoleProfileSummaryV25,
-  Run,
   RunFeedback,
   RunFeedbackReason,
   RunFeedbackSummary,
@@ -21,8 +19,11 @@ import type {
 import { ApiError } from './api-error.js';
 import type { MessageRoutingOptions, RoutedMessageReceipt, UploadedAttachment } from './message-types.js';
 
+import type { TaskArtifactPayload, TaskDeliveryPayload, TaskDetailPayload } from './task-types.js';
+
 export { ApiError } from './api-error.js';
 export type { UploadedAttachment } from './message-types.js';
+export type { TaskArtifactDiffPayload, TaskArtifactPayload, TaskDetailPayload } from './task-types.js';
 
 const TOKEN_KEY = 'pegas_api_token';
 
@@ -91,6 +92,7 @@ export interface ExecutorHealthItem {
 export interface PendingApprovalItem {
   id: string;
   taskId: string;
+  runId?: string | null;
   actionKind: string;
   summary: string;
   payloadPreview: string;
@@ -119,51 +121,6 @@ export interface UsageBreakdownRow {
   cacheReadTokens: number;
   totalTokens: number;
   estimatedCostUsd: number;
-}
-
-export interface TaskArtifactDiffPayload {
-  ownedSnapshot?: true;
-  branch?: string;
-  worktreePath?: string;
-  baseRef?: string;
-  headRef?: string;
-  commits: string[];
-  files: Array<{ path: string; add: number; del: number }>;
-  lines: string[];
-  truncated: boolean;
-}
-
-export interface TaskArtifactPayload {
-  id: string;
-  runId?: string | null;
-  kind: string;
-  title: string;
-  filePath: string;
-  mimeType: string;
-  createdAt: string;
-  diff?: TaskArtifactDiffPayload;
-  project?: ProjectArtifactMetadata;
-}
-
-export interface TaskDetailPayload {
-  task: Task;
-  acceptanceRunId?: string | null;
-  pendingWorkerQuestion?: TimelineEvent | null;
-  runs: Run[];
-  events: TimelineEvent[];
-  hasMoreEvents?: boolean;
-  oldestEventAt?: string | null;
-  oldestEventId?: string | null;
-  artifacts: TaskArtifactPayload[];
-  audit: Array<{ id: number; runId: string; entryType: string; summary: string; detailJson?: string; createdAt: string }>;
-  contextSnapshot?: {
-    userPreferences?: string;
-    projectSummary?: string | null;
-    nativeInstructionHints?: string[];
-    taskBrief?: string;
-    sections?: { systemPrompt: string; manualAndPinned: string; toolsAndMcp: string; taskAndHistory: string };
-    tokenBreakdown?: { systemPrompt?: number; manualAndPinned?: number; toolsAndMcp?: number; taskAndHistory?: number; toolResults?: number; userPreferences: number; projectSummary: number; taskBrief: number; upstreamDeliveries: number; total: number; windowSize?: number; compactAtTokens?: number; source?: 'counted' | 'estimated' };
-  } | null;
 }
 
 export interface PegasDesktopBridge {
@@ -288,6 +245,9 @@ export const pegasApi = {
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
+  getTaskDelivery: (taskId: string, eventId: string, signal?: AbortSignal) =>
+    apiFetch<TaskDeliveryPayload>(
+      `/v1/tasks/${encodeURIComponent(taskId)}/deliveries/${encodeURIComponent(eventId)}`, { signal }),
   getTaskDetail: (id: string, signal?: AbortSignal) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`, { signal }),
   listTaskEvents: (id: string, opts?: { limit?: number; before?: string; beforeId?: string }) => {
     const qs = new URLSearchParams();
@@ -316,7 +276,7 @@ export const pegasApi = {
     instruction?: string,
     executorId?: string,
     expectedFailedRunId?: string,
-    opts?: { mode?: 'retry_sibling' | 'rework_child'; baseRunId?: string },
+    opts?: { mode?: 'retry_sibling' | 'rework_child'; baseRunId?: string; requireRoutedReplay?: boolean },
   ) =>
     apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId, ...opts }),

@@ -14,6 +14,8 @@ const followUpLabels: Record<string, string> = {
 
 export interface FocusTurnCardProps {
   turn: ThreadTurn;
+  displayedResultRunId?: string | null;
+  activeRunId?: string | null;
   liveDelta?: string;
 }
 
@@ -23,11 +25,15 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, liveDelta }) => {
+export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, liveDelta, displayedResultRunId, activeRunId }) => {
   const [processOpen, setProcessOpen] = useState(false);
   const isRunning = turn.status === 'running';
   const durationLabel = formatDurationChinese(turn.durationMs);
   const stepCount = turn.activity.length;
+  const shownResult = displayedResultRunId && turn.primaryRun?.id === displayedResultRunId;
+  const shownFailure = activeRunId && turn.primaryRun?.id === activeRunId;
+  const artifacts = turn.artifacts.filter((artifact) => !(displayedResultRunId && artifact.runId === displayedResultRunId)
+    && !(activeRunId && artifact.runId === activeRunId && artifact.kind === 'diff' && artifact.diff));
   const triggerLabel = durationLabel
     ? `${durationLabel}${stepCount > 0 ? ` · ${stepCount} 步过程` : ''}`
     : stepCount > 0
@@ -111,7 +117,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
         ) : null}
 
         {/* Error Banner if Failed */}
-        {turn.status === 'failed' && turn.errorMessage && (
+        {turn.status === 'failed' && turn.errorMessage && !shownFailure && (
           <div
             className="rounded-[12px] border px-3.5 py-2.5 flex items-start gap-2 t-sm"
             style={{ background: 'var(--danger-soft)', borderColor: 'var(--danger-line)', color: 'var(--danger)' }}
@@ -130,14 +136,14 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({ turn, l
         )}
 
         {/* Delivery Summary */}
-        {turn.summary && (
+        {turn.summary && !shownResult && (
           <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
             <MarkdownView text={turn.summary} />
           </div>
         )}
 
         {/* Per-Turn Artifacts / Diffs (L0 -> L1 -> L2) */}
-        <TurnArtifactDisclosure artifacts={turn.artifacts} />
+        <TurnArtifactDisclosure artifacts={artifacts} />
 
         {/* Live Steers & Queued Append Instructions attached to this Turn */}
         {turn.followUpMessages.length > 0 && (

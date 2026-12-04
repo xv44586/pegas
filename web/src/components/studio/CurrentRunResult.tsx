@@ -1,0 +1,48 @@
+import type { TaskDetailPayload } from '../../api/client.js';
+import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
+
+export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: string | null) {
+  if (!detail || !runId) return null;
+  const check = detail.audit.find((row) => row.entryType === 'project_check' && row.runId === runId);
+  const diffs = detail.artifacts.filter((artifact) => artifact.runId === runId && artifact.kind === 'diff' && artifact.diff);
+  if (!check && diffs.length === 0) return null;
+
+  let output = '';
+  let hasFailedCheck = false;
+  if (check?.detailJson) {
+    try {
+      const report = JSON.parse(check.detailJson) as { status?: unknown; outputPreview?: unknown } | null;
+      if (typeof report?.outputPreview === 'string') output = report.outputPreview.trim();
+      hasFailedCheck = report?.status === 'failed';
+    } catch {
+      // Older audit records can still show the stored check summary and captured Diff.
+    }
+  }
+  const failedCheck = hasFailedCheck ? output.split('\n').find((line) => line.trim().startsWith('FAIL '))?.trim() : undefined;
+  return { check: check?.summary, output, failedCheck, diffs };
+}
+
+export function CurrentRunResult({ detail, runId, headline }: {
+  detail: TaskDetailPayload | null;
+  runId: string | null;
+  headline: string;
+}) {
+  const result = readCurrentRunResult(detail, runId);
+  if (!result) return null;
+  return (
+    <section aria-label="本轮结果" className="space-y-2 text-[var(--ink-2)]">
+      {result.check && !headline.startsWith(result.check) && <p className="t-sm">{result.check}</p>}
+      {result.failedCheck && <p className="break-words t-sm text-[var(--danger)]">{result.failedCheck}</p>}
+      {result.output && (
+        <details className="t-sm">
+          <summary className="cursor-pointer">查看本轮检查输出</summary>
+          <pre aria-label="本轮检查输出" role="region" tabIndex={0}
+            className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-soft)] p-2 t-mono t-xs">
+            <code>{result.output}</code>
+          </pre>
+        </details>
+      )}
+      {result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
+    </section>
+  );
+}

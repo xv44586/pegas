@@ -4,6 +4,7 @@ import type { TaskArtifactPayload } from '../../api/client.js';
 
 export interface TurnArtifactDisclosureProps {
   artifacts: TaskArtifactPayload[];
+  diffLabel?: string;
 }
 
 const MAX_VISIBLE_DIFF_LINES = 120;
@@ -35,7 +36,7 @@ export function extractFileDiffLines(lines: string[], filePath: string): string[
   return matched ? matched.body : null;
 }
 
-export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ artifacts }) => {
+export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ artifacts, diffLabel }) => {
   const [listOpen, setListOpen] = useState(false);
   const [openKeys, setOpenKeys] = useState<Record<string, boolean>>({});
 
@@ -71,13 +72,19 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
 
   const hasIncompleteSnapshot = artifacts.some((art) => art.diff?.ownedSnapshot && art.diff.truncated);
   const previewNames = fileEntries.slice(0, 3).map((f) => f.label.split('/').pop() || f.label).join(' · ');
+  const toggleList = () => {
+    if (!listOpen && diffLabel && fileEntries[0]) {
+      setOpenKeys((prev) => ({ ...prev, [fileEntries[0]!.key]: true }));
+    }
+    setListOpen(!listOpen);
+  };
 
   return (
     <div className="rounded-[12px] border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
       {/* L0: Collapsed summary row */}
       <button
         type="button"
-        onClick={() => setListOpen((v) => !v)}
+        onClick={toggleList}
         className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left t-xs hover-soft tr-fast"
         style={{ background: 'var(--bg-soft)' }}
         aria-expanded={listOpen}
@@ -85,12 +92,12 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
         <span className="flex items-center gap-1.5 min-w-0">
           <FileDiff size={13} strokeWidth={1.7} style={{ color: 'var(--brand)' }} className="shrink-0" />
           <span className="font-semibold shrink-0" style={{ color: 'var(--ink)' }}>
-            {fileEntries.length} 项改动与产物
+            {diffLabel ?? `${fileEntries.length} 项改动与产物`}
           </span>
           <span className="truncate t-mono" style={{ color: 'var(--ink-3)' }}>{previewNames}</span>
         </span>
         <span className="inline-flex items-center gap-0.5 shrink-0 font-medium" style={{ color: 'var(--brand)' }}>
-          <span>{listOpen ? '收起' : '展开文件'}</span>
+          {!diffLabel && <span>{listOpen ? '收起' : '展开文件'}</span>}
           {listOpen ? <ChevronDown size={13} strokeWidth={1.7} /> : <ChevronRight size={13} strokeWidth={1.7} />}
         </span>
       </button>
