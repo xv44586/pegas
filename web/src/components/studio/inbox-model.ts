@@ -47,6 +47,24 @@ export type InboxActionEntry =
       urgent: boolean;
       task: Task;
       liveness: TaskLivenessSnapshot;
+    }
+  | {
+      id: string;
+      kind: 'failed';
+      title: string;
+      subtitle: string;
+      at: string;
+      urgent: boolean;
+      task: Task;
+    }
+  | {
+      id: string;
+      kind: 'clarifying';
+      title: string;
+      subtitle: string;
+      at: string;
+      urgent: boolean;
+      task: Task;
     };
 
 export interface InboxOutboxThread {
@@ -108,6 +126,7 @@ export function buildInboxModel(input: {
   outboxItems: OutboxMessageRecord[];
 }): InboxModel {
   const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const approvalTaskIds = new Set(input.approvals.map((a) => a.taskId));
 
   const actionItems: InboxActionEntry[] = [];
   for (const a of input.approvals) {
@@ -126,6 +145,31 @@ export function buildInboxModel(input: {
   }
 
   for (const t of input.tasks) {
+    if (approvalTaskIds.has(t.id)) continue;
+    if (t.status === 'failed') {
+      actionItems.push({
+        id: `action:failed:${t.id}`,
+        kind: 'failed',
+        title: t.title,
+        subtitle: t.clarifiedGoal || t.intent || '任务执行失败，需检查错误并决定是否重试',
+        at: t.updatedAt,
+        urgent: true,
+        task: t,
+      });
+      continue;
+    }
+    if (t.status === 'clarifying') {
+      actionItems.push({
+        id: `action:clarifying:${t.id}`,
+        kind: 'clarifying',
+        title: t.title,
+        subtitle: t.clarifiedGoal || t.intent || '需要你补充说明后继续执行',
+        at: t.updatedAt,
+        urgent: true,
+        task: t,
+      });
+      continue;
+    }
     if (t.status !== 'running' && t.status !== 'queued') continue;
     const snap = input.livenessByTask[t.id];
     if (!snap || snap.health !== 'stalled') continue;
@@ -143,8 +187,8 @@ export function buildInboxModel(input: {
 
   actionItems.sort((a, b) => b.at.localeCompare(a.at));
 
-  // Group outbox items by taskId (non-task messages stay standalone) so a long task
-  // with a stall warning + final delivery collapses cleanly into one thread.
+  // Group outbox items by taskId while keeping per-delivery readAt state intact so Turn N+1
+  // always surfaces as unread even if Turn N was previously marked read or archived.
   const grouped = new Map<string, OutboxMessageRecord[]>();
   const sortedOutbox = [...input.outboxItems].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   for (const msg of sortedOutbox) {

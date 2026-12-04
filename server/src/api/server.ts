@@ -190,8 +190,13 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/timeline') {
+        const rawLimit = Number(url.searchParams.get('limit') ?? '');
+        const before = url.searchParams.get('before')?.trim() || undefined;
+        const beforeId = url.searchParams.get('beforeId')?.trim() || undefined;
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 80;
+        const page = deps.tasks.listConversationTimelinePage(limit, before, beforeId);
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ events: deps.tasks.listConversationTimeline() }));
+        res.end(JSON.stringify(page));
         return;
       }
 

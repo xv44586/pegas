@@ -15,6 +15,7 @@ interface QueuedWaiter {
  * starve interactive human requests.
  */
 export class WorkerSlotScheduler {
+  #stopped = false;
   readonly #regular = new Map<string, { runId: string; priority: RunPriority }>();
   readonly #humanEmergency = new Map<string, { runId: string }>();
   readonly #humanQueue: QueuedWaiter[] = [];
@@ -29,8 +30,12 @@ export class WorkerSlotScheduler {
     return this.#regular.has(taskId) || this.#humanEmergency.has(taskId);
   }
 
+  getActiveRunId(taskId: string): string | null {
+    return this.#regular.get(taskId)?.runId ?? this.#humanEmergency.get(taskId)?.runId ?? null;
+  }
+
   tryAcquire(taskId: string, runId: string, priority: RunPriority): AcquiredSlotKind | null {
-    if (this.isActive(taskId)) return null;
+    if (this.#stopped || this.isActive(taskId)) return null;
 
     if (this.#regular.size < this.maxRegularSlots) {
       this.cancelQueued(taskId);
@@ -46,6 +51,7 @@ export class WorkerSlotScheduler {
   }
 
   enqueue(taskId: string, runId: string, priority: RunPriority, onGranted: (slotKind: AcquiredSlotKind) => void): void {
+    if (this.#stopped) return;
     this.cancelQueued(taskId);
     const waiter: QueuedWaiter = { taskId, runId, priority, onGranted };
     if (priority === 'human') {
@@ -69,16 +75,20 @@ export class WorkerSlotScheduler {
     return false;
   }
 
-  release(taskId: string, runId?: string): void {
+  release(taskId: string, expectedRunId?: string): void {
+    if (!expectedRunId) return;
+    let released = false;
     const reg = this.#regular.get(taskId);
-    if (reg && (!runId || reg.runId === runId)) {
+    if (reg && reg.runId === expectedRunId) {
       this.#regular.delete(taskId);
+      released = true;
     }
     const em = this.#humanEmergency.get(taskId);
-    if (em && (!runId || em.runId === runId)) {
+    if (em && em.runId === expectedRunId) {
       this.#humanEmergency.delete(taskId);
+      released = true;
     }
-    this.#drain();
+    if (released) this.#drain();
   }
 
   getSlotKind(taskId: string): AcquiredSlotKind | null {
@@ -96,6 +106,14 @@ export class WorkerSlotScheduler {
       queuedHuman: this.#humanQueue.length,
       queuedBackground: this.#backgroundQueue.length,
     };
+  }
+
+  get stopped(): boolean { return this.#stopped; }
+
+  stop(): void {
+    this.#stopped = true;
+    this.#humanQueue.length = 0;
+    this.#backgroundQueue.length = 0;
   }
 
   #drain(): void {

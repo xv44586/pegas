@@ -68,12 +68,14 @@ export const ToolStructuredResultSchema = z.discriminatedUnion('kind', [
 ]);
 export type ToolStructuredResult = z.infer<typeof ToolStructuredResultSchema>;
 
+const SseSeqSchema = z.number().int().positive().optional();
+
 export const SseMessageSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('heartbeat'), at: z.string() }),
-  z.object({ type: z.literal('timeline_updated'), eventId: z.string(), taskId: z.string().nullable() }),
-  z.object({ type: z.literal('approval_requested'), approvalId: z.string(), taskId: z.string(), summary: z.string() }),
-  z.object({ type: z.literal('task_updated'), taskId: z.string(), status: z.string() }),
-  z.object({ type: z.literal('run_delta'), taskId: z.string().nullable(), runId: z.string(), text: z.string() }),
+  z.object({ type: z.literal('heartbeat'), at: z.string(), seq: SseSeqSchema }),
+  z.object({ type: z.literal('timeline_updated'), eventId: z.string(), taskId: z.string().nullable(), seq: SseSeqSchema }),
+  z.object({ type: z.literal('approval_requested'), approvalId: z.string(), taskId: z.string(), summary: z.string(), seq: SseSeqSchema }),
+  z.object({ type: z.literal('task_updated'), taskId: z.string(), status: z.string(), seq: SseSeqSchema }),
+  z.object({ type: z.literal('run_delta'), taskId: z.string().nullable(), runId: z.string(), text: z.string(), seq: SseSeqSchema }),
   z.object({
     type: z.literal('run_progress_note'),
     taskId: z.string(),
@@ -81,6 +83,7 @@ export const SseMessageSchema = z.discriminatedUnion('type', [
     noteId: z.string(),
     text: z.string(),
     createdAt: z.string(),
+    seq: SseSeqSchema,
   }),
   z.object({
     type: z.literal('run_tool'),
@@ -95,10 +98,12 @@ export const SseMessageSchema = z.discriminatedUnion('type', [
     progress: z.number().min(0).max(100).optional(),
     structured: ToolStructuredResultSchema.optional(),
     exitCode: z.number().int().nullable().optional(),
+    seq: SseSeqSchema,
   }),
   z.object({
     type: z.literal('run_liveness'),
     snapshot: TaskLivenessSnapshotSchema,
+    seq: SseSeqSchema,
   }),
 ]);
 export type SseMessage = z.infer<typeof SseMessageSchema>;

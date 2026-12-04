@@ -1,21 +1,33 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, BookOpen, CheckSquare, Inbox, MessageSquare, Moon, PanelLeft, RefreshCw, Search, Settings, Sun } from 'lucide-react';
-import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/contracts';
-import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from './api/client.js';
-import { usePegasSse } from './api/useSse.js';
-import { DeskPage } from './components/DeskPage.js';
-import { CommandPaletteModal } from './components/studio/CommandPaletteModal.js';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { PanelLeft, Search } from 'lucide-react';
+import type { Task } from '@pegas/contracts';
+import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
+import { useArchivedTasks } from './hooks/useArchivedTasks.js';
+import { useWorkspaceData } from './hooks/useWorkspaceData.js';
 import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
 import { buildInboxModel } from './components/studio/inbox-model.js';
-import { PreferencesModal, type PrefSection } from './components/studio/PreferencesModal.js';
-import { TaskArchiveModal } from './components/studio/TaskArchiveModal.js';
+import type { PrefSection } from './components/studio/PreferencesModal.js';
+import { StudioLeftRail, type CoreView } from './components/studio/StudioLeftRail.js';
+import { countTasksByTab } from './components/studio/task-filter.js';
 import { useTheme } from './hooks/useTheme.js';
 import { ConversationPage } from './pages/ConversationPage.js';
-import { InboxPage } from './pages/InboxPage.js';
-import { KnowledgePage } from './pages/KnowledgePage.js';
-import { TasksPage } from './pages/TasksPage.js';
 
-type CoreView = 'chat' | 'inbox' | 'tasks' | 'desk' | 'knowledge';
+const DeskPage = lazy(() => import('./components/DeskPage.js').then((m) => ({ default: m.DeskPage })));
+const CommandPaletteModal = lazy(() =>
+  import('./components/studio/CommandPaletteModal.js').then((m) => ({ default: m.CommandPaletteModal })),
+);
+const PreferencesModal = lazy(() =>
+  import('./components/studio/PreferencesModal.js').then((m) => ({ default: m.PreferencesModal })),
+);
+const TaskArchiveModal = lazy(() =>
+  import('./components/studio/TaskArchiveModal.js').then((m) => ({ default: m.TaskArchiveModal })),
+);
+const TaskFocusView = lazy(() =>
+  import('./components/studio/TaskFocusView.js').then((m) => ({ default: m.TaskFocusView })),
+);
+const InboxPage = lazy(() => import('./pages/InboxPage.js').then((m) => ({ default: m.InboxPage })));
+const KnowledgePage = lazy(() => import('./pages/KnowledgePage.js').then((m) => ({ default: m.KnowledgePage })));
+const TasksPage = lazy(() => import('./pages/TasksPage.js').then((m) => ({ default: m.TasksPage })));
 
 const VIEW_LABELS: Record<CoreView, string> = {
   chat: '对话',
@@ -30,49 +42,36 @@ export const App: React.FC = () => {
   const [railCollapsed, setRailCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
-  const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
-  const [outboxItems, setOutboxItems] = useState<OutboxMessageRecord[]>([]);
-  const [deskCount, setDeskCount] = useState(0);
-  const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
-  const [hasApiKey, setHasApiKey] = useState(false);
-  const [defaultExecutor, setDefaultExecutor] = useState('builtin');
-  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
-  const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
-  const [openTask, setOpenTask] = useState<Task | null>(null);
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [archiveModalTask, setArchiveModalTask] = useState<Task | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [prefsSection, setPrefsSection] = useState<PrefSection>('appearance');
 
   const theme = useTheme();
-
-  const refreshInbox = useCallback(() => {
-    pegasApi.getInbox().then((r) => setOutboxItems(r.items ?? [])).catch(() => undefined);
-  }, []);
-
-  const refresh = useCallback(() => {
-    pegasApi.listProjects().then((r) => setProjects(r.projects)).catch(() => undefined);
-    pegasApi.listTasks().then((r) => setTasks(r.tasks)).catch(() => undefined);
-    pegasApi.listTimeline().then((r) => setTimeline(r.events)).catch(() => undefined);
-    pegasApi.listApprovals().then((r) => setApprovals(r.approvals)).catch(() => undefined);
-    refreshInbox();
-    pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
-    pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
-    pegasApi.getSettings().then((r) => {
-      setHasApiKey(r.settings.hasApiKey);
-      setDefaultExecutor(r.settings.defaultExecutor);
-      setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
-      setExecutors(r.executors);
-    }).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
-  const sse = usePegasSse(refresh);
+  const {
+    projects,
+    tasks,
+    timeline,
+    hasMoreTimeline,
+    loadingOlderTimeline,
+    loadOlderTimeline,
+    approvals,
+    outboxItems,
+    deskCount,
+    yesterdaySpendUsd,
+    hasApiKey,
+    defaultExecutor,
+    approvalPolicy,
+    executors,
+    refresh,
+    refreshInbox,
+    patchTask,
+    handleQuickSetting,
+  } = useWorkspaceData();
+  const { archivedTaskIds, toggleArchiveTask, unarchiveTask } = useArchivedTasks(tasks, refresh, patchTask);
+  const sseConnected = useSseConnected();
+  const livenessByTask = useAllLiveness();
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
@@ -83,7 +82,6 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', onMq);
   }, []);
 
-  // Global keyboard shortcuts: Cmd+\ (Zen rail toggle), Cmd+K (Command Palette), Cmd+, (Preferences)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -104,36 +102,41 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const handleQuickSetting = async (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => {
-    const res = await pegasApi.updateSettings(patch);
-    setDefaultExecutor(res.settings.defaultExecutor);
-    setApprovalPolicy(res.settings.approvalPolicy ?? 'ask');
-  };
-
-  const openPreferences = (sec: PrefSection = 'models') => {
+  const openPreferences = useCallback((sec: PrefSection = 'models') => {
     setPrefsSection(sec);
     setPrefsOpen(true);
-  };
+  }, []);
 
-  const pendingTaskCount = tasks.filter(
-    (t) => t.status === 'running' || t.status === 'waiting_approval' || t.status === 'waiting_continue' || t.status === 'clarifying',
-  ).length;
+  const openTaskFocus = useCallback((task: Task) => setFocusedTaskId(task.id), []);
+  const closeTaskFocus = useCallback(() => setFocusedTaskId(null), []);
+  const openOtherTaskFocus = useCallback((id: string) => setFocusedTaskId(id), []);
 
-  const inboxSummary = useMemo(
-    () => buildInboxModel({ approvals, tasks, livenessByTask: sse.livenessByTask, outboxItems }),
-    [approvals, tasks, sse.livenessByTask, outboxItems],
+  const focusedTask = useMemo(
+    () => (focusedTaskId ? tasks.find((t) => t.id === focusedTaskId) ?? null : null),
+    [focusedTaskId, tasks],
   );
 
-  const selectView = (next: CoreView) => {
+  const taskCounts = useMemo(
+    () => countTasksByTab(tasks, livenessByTask, archivedTaskIds),
+    [tasks, livenessByTask, archivedTaskIds],
+  );
+  const pendingTaskCount = taskCounts.decide + taskCounts.running;
+
+  const inboxSummary = useMemo(
+    () => buildInboxModel({ approvals, tasks, livenessByTask, outboxItems }),
+    [approvals, tasks, livenessByTask, outboxItems],
+  );
+
+  const selectView = useCallback((next: CoreView) => {
+    setFocusedTaskId(null);
     setView(next);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setRailCollapsed(true);
     }
-  };
+  }, []);
 
   return (
     <div className="h-dvh w-full flex overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--ink)' }}>
-      {/* Mobile Drawer Backdrop */}
       {!railCollapsed && (
         <div
           className="fixed inset-0 z-30 bg-black/25 md:hidden"
@@ -141,124 +144,23 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Collapsible Minimalist Left Rail (204px -> 0px Zen Mode via Cmd+\) */}
-      <aside
-        className={`studio-rail border-r flex flex-col tr-rail select-none ${railCollapsed ? 'collapsed' : ''}`}
-        style={{ background: 'var(--bg-rail)', borderColor: 'var(--border)' }}
-      >
-        <div className="w-[204px] md:w-[204px] h-full flex flex-col">
-          <div className="h-14 px-3.5 flex items-center justify-between shrink-0">
-            <button
-              type="button"
-              onClick={() => selectView('chat')}
-              className="flex items-center gap-2 px-1.5 py-1 rounded-[10px] hover-soft tr-fast"
-            >
-              <span
-                className="w-6 h-6 rounded-[8px] flex items-center justify-center shrink-0"
-                style={{ background: 'var(--brand)', color: '#FFFFFF' }}
-              >
-                <ArrowRight size={13} strokeWidth={2.4} />
-              </span>
-              <span className="font-semibold text-[15px] tracking-tight" style={{ color: 'var(--ink)' }}>Pegas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRailCollapsed(true)}
-              title="收起侧栏进入禅模式 (⌘\)"
-              aria-label="收起侧栏"
-              className="p-1.5 rounded-[10px] hover-soft tr-fast"
-              style={{ color: 'var(--ink-3)' }}
-            >
-              <PanelLeft size={16} strokeWidth={1.6} />
-            </button>
-          </div>
+      <StudioLeftRail
+        view={view}
+        focused={Boolean(focusedTask)}
+        railCollapsed={railCollapsed}
+        inboxBadgeCount={inboxSummary.badgeCount}
+        inboxHasAction={inboxSummary.actionCount > 0}
+        pendingTaskCount={pendingTaskCount}
+        tasksHasWarn={taskCounts.decide > 0 || approvals.length > 0}
+        deskCount={deskCount}
+        resolvedTheme={theme.resolvedTheme}
+        onCollapseRail={() => setRailCollapsed(true)}
+        onSelectView={selectView}
+        onOpenPreferences={openPreferences}
+        onToggleTheme={theme.toggleQuick}
+      />
 
-          {/* 4 Core Views */}
-          <nav className="flex-1 overflow-y-auto clean-scroll px-2.5 pt-1 space-y-0.5" aria-label="主导航">
-            {([
-              ['chat', '对话', MessageSquare, 0],
-              ['inbox', '收件箱', Inbox, inboxSummary.badgeCount],
-              ['tasks', '任务', CheckSquare, pendingTaskCount],
-              ['desk', '书桌', RefreshCw, deskCount],
-            ] as const).map(([id, label, Icon, count]) => {
-              const active = view === id;
-              const isWarnBadge = (id === 'inbox' && inboxSummary.actionCount > 0) || (id === 'tasks' && approvals.length > 0);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => selectView(id)}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-[12px] t-sm font-medium tr-fast hover-soft"
-                  style={
-                    active
-                      ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }
-                      : { color: 'var(--ink-2)' }
-                  }
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon size={16} strokeWidth={1.6} />
-                    <span>{label}</span>
-                  </span>
-                  {count > 0 && (
-                    <span
-                      className="t-sm t-num font-semibold"
-                      style={{ color: isWarnBadge ? 'var(--warn)' : id === 'inbox' ? 'var(--brand)' : 'var(--ink-3)' }}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Bottom Fixed 2 Items: Memory & Projects + Preferences & Theme */}
-          <div className="px-2.5 py-2.5 border-t space-y-0.5 shrink-0" style={{ borderColor: 'var(--border)' }}>
-            <button
-              type="button"
-              onClick={() => selectView('knowledge')}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[12px] t-sm font-medium tr-fast hover-soft"
-              style={
-                view === 'knowledge'
-                  ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }
-                  : { color: 'var(--ink-2)' }
-              }
-            >
-              <BookOpen size={16} strokeWidth={1.6} />
-              <span>记忆与项目</span>
-            </button>
-
-            <div className="flex items-center justify-between gap-1 pt-0.5">
-              <button
-                type="button"
-                onClick={() => openPreferences('appearance')}
-                className="flex-1 flex items-center justify-between px-3 py-2 rounded-[12px] t-sm font-medium tr-fast hover-soft"
-                style={{ color: 'var(--ink-2)' }}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Settings size={15} strokeWidth={1.6} />
-                  <span>设置</span>
-                </span>
-                <span className="t-sm" style={{ color: 'var(--ink-3)' }}>⌘,</span>
-              </button>
-              <button
-                type="button"
-                onClick={theme.toggleQuick}
-                title={`切换浅色/暗色（当前：${theme.resolvedTheme === 'dark' ? '暗色' : '浅色'}）`}
-                aria-label="切换外观主题"
-                className="p-2 rounded-[12px] hover-soft tr-fast shrink-0"
-                style={{ color: 'var(--ink-2)' }}
-              >
-                {theme.resolvedTheme === 'dark' ? <Sun size={16} strokeWidth={1.6} /> : <Moon size={16} strokeWidth={1.6} />}
-              </button>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Stage */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Whisper-Thin Top Bar with Centered Dynamic Capsule & Cmd+K */}
         <header className="h-14 px-4 sm:px-6 flex items-center justify-between gap-2 shrink-0 relative z-20" style={{ background: 'var(--bg)' }}>
           <div className="flex items-center gap-2 min-w-0">
             {railCollapsed && (
@@ -274,21 +176,22 @@ export const App: React.FC = () => {
               </button>
             )}
             <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
-              {VIEW_LABELS[view]}
+              {focusedTask ? '事项聚焦' : VIEW_LABELS[view]}
             </span>
           </div>
 
           <DynamicCapsule
             tasks={tasks}
             approvals={approvals}
-            livenessByTask={sse.livenessByTask}
+            livenessByTask={livenessByTask}
             unreadInboxCount={inboxSummary.unreadCount}
             yesterdaySpendUsd={yesterdaySpendUsd}
-            connected={sse.connected}
-            onOpenTask={setOpenTask}
+            connected={sseConnected}
+            onOpenTask={openTaskFocus}
             onOpenBudget={(approvalId) => {
-              selectView('chat');
-              requestAnimationFrame(() => document.getElementById(approvalId)?.focus());
+              const target = approvals.find((a) => a.id === approvalId);
+              if (target) setFocusedTaskId(target.taskId);
+              else selectView('chat');
             }}
             onOpenInbox={() => selectView('inbox')}
             onRefresh={refresh}
@@ -305,81 +208,102 @@ export const App: React.FC = () => {
           </button>
         </header>
 
-        {/* Views: Keep ConversationPage DOM mounted so scroll position never resets */}
         <main className="flex-1 min-h-0 overflow-hidden relative">
-          <div className={view === 'chat' ? 'h-full' : 'hidden h-full'}>
+          <div className={!focusedTask && view === 'chat' ? 'h-full' : 'hidden h-full'}>
             <ConversationPage
               timeline={timeline}
+              hasMoreTimeline={hasMoreTimeline}
+              loadingOlderTimeline={loadingOlderTimeline}
+              onLoadOlderTimeline={loadOlderTimeline}
               tasks={tasks}
               projects={projects}
               approvals={approvals}
-              toolsByTask={sse.toolsByTask}
-              activityByTask={sse.activityByTask}
-              deltasByTask={sse.deltasByTask}
-              livenessByTask={sse.livenessByTask}
+              livenessByTask={livenessByTask}
+              archivedTaskIds={archivedTaskIds}
               hasApiKey={hasApiKey}
               defaultExecutor={defaultExecutor}
               executors={executors}
               approvalPolicy={approvalPolicy}
-              onOpenTask={setOpenTask}
+              onOpenTask={openTaskFocus}
               onOpenPreferences={() => openPreferences('models')}
               onQuickSetting={handleQuickSetting}
               onRefresh={refresh}
             />
           </div>
-          {view === 'inbox' && (
-            <InboxPage
-              approvals={approvals}
-              tasks={tasks}
-              livenessByTask={sse.livenessByTask}
-              outboxItems={outboxItems}
-              onOpenTask={setOpenTask}
-              onRefresh={refresh}
-              onRefreshInbox={refreshInbox}
-            />
-          )}
-          {view === 'tasks' && (
-            <TasksPage
-              tasks={tasks}
-              projects={projects}
-              livenessByTask={sse.livenessByTask}
-              onOpenTask={setOpenTask}
-              onRefresh={refresh}
-            />
-          )}
-          {view === 'desk' && <DeskPage onPromoted={() => { refresh(); setView('chat'); }} />}
-          {view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
+          <Suspense fallback={null}>
+            {focusedTask && (
+              <TaskFocusView
+                key={focusedTask.id}
+                task={focusedTask}
+                projects={projects}
+                approvals={approvals}
+                archived={archivedTaskIds.has(focusedTask.id)}
+                onBack={closeTaskFocus}
+                onOpenOtherTask={openOtherTaskFocus}
+                onOpenArchive={setArchiveModalTask}
+                onToggleArchive={toggleArchiveTask}
+                onUnarchive={unarchiveTask}
+                onRefresh={refresh}
+              />
+            )}
+            {!focusedTask && view === 'inbox' && (
+              <InboxPage
+                approvals={approvals}
+                tasks={tasks}
+                livenessByTask={livenessByTask}
+                outboxItems={outboxItems}
+                onOpenTask={openTaskFocus}
+                onRefresh={refresh}
+                onRefreshInbox={refreshInbox}
+              />
+            )}
+            {!focusedTask && view === 'tasks' && (
+              <TasksPage
+                tasks={tasks}
+                projects={projects}
+                livenessByTask={livenessByTask}
+                archivedTaskIds={archivedTaskIds}
+                onToggleArchive={toggleArchiveTask}
+                onOpenTask={openTaskFocus}
+                onRefresh={refresh}
+              />
+            )}
+            {!focusedTask && view === 'desk' && <DeskPage onPromoted={() => { refresh(); selectView('chat'); }} />}
+            {!focusedTask && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
+          </Suspense>
         </main>
       </div>
 
-      {/* Native Top-Layer Modals */}
-      <TaskArchiveModal
-        task={openTask}
-        projects={projects}
-        tools={openTask ? (sse.toolsByTask[openTask.id] ?? []) : []}
-        liveDelta={openTask ? (sse.deltasByTask[openTask.id] ?? '') : ''}
-        liveness={openTask ? sse.livenessByTask[openTask.id] : undefined}
-        onClose={() => setOpenTask(null)}
-        onRefresh={refresh}
-      />
-
-      <CommandPaletteModal
-        open={cmdOpen}
-        tasks={tasks}
-        onClose={() => setCmdOpen(false)}
-        onOpenTask={setOpenTask}
-        onNavigate={(next) => setView(next)}
-      />
-
-      <PreferencesModal
-        open={prefsOpen}
-        initialSection={prefsSection}
-        themePreference={theme.preference}
-        systemTheme={theme.systemTheme}
-        onThemeChange={theme.setPreference}
-        onClose={() => setPrefsOpen(false)}
-        onSettingsSaved={refresh}
-      />
+      <Suspense fallback={null}>
+        {archiveModalTask && (
+          <TaskArchiveModal
+            task={archiveModalTask}
+            projects={projects}
+            onClose={() => setArchiveModalTask(null)}
+            onRefresh={refresh}
+          />
+        )}
+        {cmdOpen && (
+          <CommandPaletteModal
+            open={cmdOpen}
+            tasks={tasks}
+            onClose={() => setCmdOpen(false)}
+            onOpenTask={openTaskFocus}
+            onNavigate={(next) => selectView(next)}
+          />
+        )}
+        {prefsOpen && (
+          <PreferencesModal
+            open={prefsOpen}
+            initialSection={prefsSection}
+            themePreference={theme.preference}
+            systemTheme={theme.systemTheme}
+            onThemeChange={theme.setPreference}
+            onClose={() => setPrefsOpen(false)}
+            onSettingsSaved={refresh}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

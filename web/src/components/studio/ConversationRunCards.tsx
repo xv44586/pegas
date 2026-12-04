@@ -2,6 +2,7 @@ import React from 'react';
 import { Activity, AlertTriangle } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
+import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import type { ActivityEntry } from './run-activity-grouping.js';
 import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
@@ -14,7 +15,7 @@ interface LiveRunCardProps {
   task: Task;
   projectName?: string;
   started: boolean;
-  tools: ToolCallItem[];
+  tools?: ToolCallItem[];
   activity?: ActivityEntry[];
   progressEvents?: TimelineEvent[];
   liveDelta?: string;
@@ -23,6 +24,7 @@ interface LiveRunCardProps {
   focused?: boolean;
   onJumpToKey?: (targetKey: string) => void;
   onOpenTask: (task: Task) => void;
+  onSteerTask?: (task: Task) => void;
   onRefresh: () => void;
 }
 
@@ -30,17 +32,24 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   task,
   projectName,
   started,
-  tools,
-  activity = [],
+  tools: propTools,
+  activity: propActivity,
   progressEvents = [],
-  liveDelta,
-  liveness,
+  liveDelta: propDelta,
+  liveness: propLiveness,
   replyTo,
   focused = false,
   onJumpToKey,
   onOpenTask,
+  onSteerTask,
   onRefresh,
 }) => {
+  const live = useTaskLiveSlice(task.id);
+  const tools = propTools ?? live.tools;
+  const rawActivity = propActivity ?? live.activity;
+  const activity = rawActivity.filter((a) => !task.activeRunId || a.runId === task.activeRunId);
+  const liveDelta = propDelta ?? live.liveDelta;
+  const liveness = propLiveness ?? live.liveness;
   const openArchive = () => onOpenTask(task);
   const currentLiveness = liveness?.runId === task.activeRunId ? liveness : undefined;
   const displayTitle = cleanTaskTitle(task.title);
@@ -82,6 +91,7 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
       focused={focused}
       onJumpToKey={onJumpToKey}
       onOpenArchive={openArchive}
+      onSteer={onSteerTask ? () => onSteerTask(task) : undefined}
       onProbeNow={started ? () => void pegasApi.probeTask(task.id) : undefined}
     />
   );

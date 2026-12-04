@@ -225,6 +225,14 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
       status: 'completed',
     };
 
+    const taskWaiting: Task = {
+      ...taskRunning,
+      id: 'task-waiting',
+      title: '等待测试授权',
+      status: 'waiting_approval',
+      activeRunId: 'run-waiting',
+    };
+
     const liveness: Record<string, TaskLivenessSnapshot> = {
       'task-run': {
         taskId: 'task-run',
@@ -320,19 +328,20 @@ describe('UI-11 Unified Async Inbox (Migration 009 + HTTP API + Aggregation Mode
       approvals: [
         {
           id: 'apr-1',
-          taskId: 'task-run',
+          taskId: taskWaiting.id,
           actionKind: 'shell',
           summary: '允许执行命令',
           payloadPreview: 'rm -rf dist',
           createdAt: '2026-12-02T01:11:00.000Z',
         },
       ],
-      tasks: [taskRunning, taskDone],
+      tasks: [taskRunning, taskDone, taskWaiting],
       livenessByTask: liveness,
       outboxItems,
     });
 
-    expect(model.actionCount).toBe(2); // 1 approval + 1 stalled task
+    expect(model.actionCount).toBe(2);
+    expect(model.actionItems.map((item) => item.kind).sort()).toEqual(['approval', 'stalled']);
     expect(model.unreadCount).toBe(1); // out-1 and out-2 collapsed into one task-done thread
     expect(model.badgeCount).toBe(3);
 

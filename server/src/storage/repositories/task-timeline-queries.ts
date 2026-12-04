@@ -1,0 +1,175 @@
+import type { Run, Task, TimelineEvent } from '@pegas/contracts';
+import type { PrivacyMasker } from '../../domain/privacy-masker.js';
+import type { TransactionManager } from '../db.js';
+
+const cmpCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+export function mapTimelineEventRow(r: Record<string, unknown>): TimelineEvent {
+  return {
+    id: String(r.id),
+    taskId: r.task_id ? String(r.task_id) : null,
+    runId: r.run_id ? String(r.run_id) : null,
+    turnId: r.turn_id ? String(r.turn_id) : null,
+    sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
+    externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
+    kind: String(r.kind) as TimelineEvent['kind'],
+    content: String(r.content),
+    steerConsumedByRunId: r.steer_consumed_by_run_id ? String(r.steer_consumed_by_run_id) : null,
+    metadata: JSON.parse(String(r.metadata_json ?? '{}')),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function queryTimelineEvents(
+  tx: TransactionManager,
+  limit = 100,
+  taskId?: string,
+  before?: string,
+  beforeId?: string,
+): TimelineEvent[] {
+  const capped = Math.max(1, Math.min(limit, 300));
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (taskId) {
+    where.push('task_id = ?');
+    params.push(taskId);
+  }
+  if (before && beforeId) {
+    where.push('(created_at < ? OR (created_at = ? AND id < ?))');
+    params.push(before, before, beforeId);
+  } else if (before) {
+    where.push('created_at < ?');
+    params.push(before);
+  }
+  const sql = `SELECT * FROM timeline_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`;
+  const rows = tx.db.prepare(sql).all(...params, capped) as Array<Record<string, unknown>>;
+  return rows.reverse().map(mapTimelineEventRow);
+}
+
+export function queryTaskEventsPage(
+  tx: TransactionManager,
+  taskId: string,
+  limit = 100,
+  before?: string,
+  beforeId?: string,
+): { events: TimelineEvent[]; hasMore: boolean; oldestAt: string | null; oldestId: string | null } {
+  const pageLimit = Math.max(1, Math.min(limit, 200));
+  const probe = queryTimelineEvents(tx, pageLimit + 1, taskId, before, beforeId);
+  const hasMore = probe.length > pageLimit;
+  const events = hasMore ? probe.slice(probe.length - pageLimit) : probe;
+  return { events, hasMore, oldestAt: events[0]?.createdAt ?? null, oldestId: events[0]?.id ?? null };
+}
+
+export function queryConversationTimeline(
+  tx: TransactionManager,
+  masker: PrivacyMasker,
+  limit = 100,
+  before?: string,
+  beforeId?: string,
+): TimelineEvent[] {
+  const capped = Math.max(1, Math.min(limit, 300));
+  const hasCompound = Boolean(before && beforeId);
+  const whereClause = hasCompound
+    ? 'WHERE (activity.at < ? OR (activity.at = ? AND activity.event_id < ?))'
+    : before
+      ? 'WHERE activity.at < ?'
+      : '';
+  const baseSql = `
+    WITH activity AS (
+      SELECT ('run-started:' || id) AS event_id, id AS run_id, task_id, turn_id, executor_id, 'run_started' AS kind, started_at AS at, '' AS reason
+      FROM runs WHERE task_id IS NOT NULL AND started_at IS NOT NULL
+      UNION ALL
+      SELECT ('run-failed:' || id) AS event_id, id, task_id, turn_id, executor_id, 'run_failed', COALESCE(finished_at, created_at), error_message
+      FROM runs WHERE task_id IS NOT NULL AND status = 'failed'
+    )
+    SELECT activity.*, tasks.title FROM activity JOIN tasks ON tasks.id = activity.task_id
+    ${whereClause}
+    ORDER BY at DESC, event_id DESC LIMIT ?
+  `;
+  const rows = (hasCompound
+    ? tx.db.prepare(baseSql).all(before!, before!, beforeId!, capped)
+    : before
+      ? tx.db.prepare(baseSql).all(before, capped)
+      : tx.db.prepare(baseSql).all(capped)) as Array<{
+    event_id: string; run_id: string; task_id: string; turn_id: string | null; executor_id: string; title: string;
+    kind: 'run_started' | 'run_failed'; at: string; reason: string | null;
+  }>;
+  const runEvents = rows.reverse().map((row): TimelineEvent => ({
+    id: row.event_id,
+    taskId: row.task_id,
+    runId: row.run_id,
+    turnId: row.turn_id ?? null,
+    kind: row.kind,
+    content: row.kind === 'run_started' ? 'Worker 已启动' : masker.mask(row.reason || 'Worker 执行失败。'),
+    sourceChannel: 'web',
+    externalMessageId: null,
+    steerConsumedByRunId: null,
+    metadata: { title: row.title, executorId: row.executor_id },
+    createdAt: row.at,
+  }));
+  return [...queryTimelineEvents(tx, capped, undefined, before, beforeId), ...runEvents].sort(
+    (a, b) => cmpCodepoint(a.createdAt, b.createdAt) || cmpCodepoint(a.id, b.id),
+  );
+}
+
+export function queryConversationTimelinePage(
+  tx: TransactionManager,
+  masker: PrivacyMasker,
+  limit = 60,
+  before?: string,
+  beforeId?: string,
+): { events: TimelineEvent[]; hasMore: boolean; oldestAt: string | null; oldestId: string | null } {
+  const pageLimit = Math.max(1, Math.min(limit, 200));
+  const probe = queryConversationTimeline(tx, masker, pageLimit + 1, before, beforeId);
+  const hasMore = probe.length > pageLimit;
+  const events = hasMore ? probe.slice(probe.length - pageLimit) : probe;
+  return { events, hasMore, oldestAt: events[0]?.createdAt ?? null, oldestId: events[0]?.id ?? null };
+}
+
+export function mapTask(row: Record<string, unknown>): Task {
+  return {
+    id: String(row.id),
+    projectId: row.project_id ? String(row.project_id) : null,
+    title: String(row.title),
+    intent: String(row.intent),
+    clarifiedGoal: row.clarified_goal ? String(row.clarified_goal) : null,
+    workspaceMode: JSON.parse(String(row.workspace_mode_json)),
+    workerProfile: (row.worker_profile ? String(row.worker_profile) : 'general') as Task['workerProfile'],
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Task['executionMode'],
+    executorId: String(row.executor_id),
+    status: String(row.status) as Task['status'],
+    mergedAt: row.merged_at ? String(row.merged_at) : null,
+    uiArchivedAt: row.ui_archived_at ? String(row.ui_archived_at) : null,
+    reopenedCount: Number(row.reopened_count ?? 0),
+    upstreamTaskIds: JSON.parse(String(row.upstream_task_ids_json ?? '[]')),
+    activeRunId: row.active_run_id ? String(row.active_run_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function mapRun(row: Record<string, unknown>): Run {
+  return {
+    id: String(row.id),
+    taskId: row.task_id ? String(row.task_id) : null,
+    executorId: String(row.executor_id),
+    executionMode: (row.execution_mode ? String(row.execution_mode) : 'standard') as Run['executionMode'],
+    status: String(row.status) as Run['status'],
+    turnId: row.turn_id ? String(row.turn_id) : null,
+    parentRunId: row.parent_run_id ? String(row.parent_run_id) : null,
+    triggerKind: (row.trigger_kind ? String(row.trigger_kind) : 'initial') as NonNullable<Run['triggerKind']>,
+    triggerInstruction: row.trigger_instruction ? String(row.trigger_instruction) : null,
+    pgid: row.pgid !== null && row.pgid !== undefined ? Number(row.pgid) : null,
+    leaseExpiresAt: row.lease_expires_at ? String(row.lease_expires_at) : null,
+    branchName: row.branch_name ? String(row.branch_name) : null,
+    worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+    worktreeCleanedAt: row.worktree_cleaned_at ? String(row.worktree_cleaned_at) : null,
+    executorSessionRef: row.executor_session_ref ? String(row.executor_session_ref) : null,
+    contextSnapshotPath: row.context_snapshot_path ? String(row.context_snapshot_path) : null,
+    summary: row.summary ? String(row.summary) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    startedAt: row.started_at ? String(row.started_at) : null,
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    createdAt: String(row.created_at),
+  };
+}

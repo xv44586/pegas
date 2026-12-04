@@ -297,10 +297,12 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
    * **Work Worker & 按需 TeamWorker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。  
 4. **持久化发件箱与防打扰节流（`OutboxDispatcher`）**：统一负责失败指数退避重试、夜间免打扰（`deferred_dnd`）到期后的摘要合并推送（Digest Pacing）、Web 端已读后抑制 Telegram 重复推送（`read_on_other_channel`），并尊重 `silent` 静默结局。
 5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。
+6. **V5 对话读取与实时订阅（UI-12）**。全局时间线和 `GET /v1/tasks/:id/events` 以 `before` 与 `beforeId` 续页。前端按任务订阅实时输出，重连时用分页回补此前已知位置之后的事件。Migration 011 在 `runs` 与 `timeline_events` 上新增可空 `turn_id` 供聚焦视图归组，旧数据兼容空值。任务归档通过 `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at` 字段，执行状态、审批与 Outbox 各自保持原有生命周期。
 
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**
 
 * **启动崩溃自愈**。定时 Inbox 消费先事务写入当前 occurrence 的稳定 Task、queued Run 及来源事件。租约回收后重放使用同一身份。启动恢复可重派尚未启动的定时 queued Run。调度器分配后台槽位后，在调用 Adapter 前事务认领 queued Run 并切为 running。running 由既有启动清理终止可识别的孤儿进程组并记录失败，随后由人决定重跑。
+* **审批和预算续跑恢复**。审批提交在同一 SQLite 事务中保存结论、排队的 `resume_child` Run 和该 Run 的续跑参数。参数包含原 Run、工作目录来源、会话及对应的目录授权或追加步数。启动按原 Run ID 重派，缺少续跑参数的记录标记为失败。事项切轮通过 SQLite 的当前 Run 条件更新认领。 审批操作绑定当前暂停轮次。未领取 Worker 槽位的续跑保留参数并可在重启后恢复；认领与移除持久化参数同事务提交。停机停止向等待队列分配槽位。
 * **macOS 防休眠**：存在活跃 running 任务时自动挂载 `caffeinate -i -s`（绑定 error 事件），任务清空即释放。  
 * **Telegram 原生富交付**：截图发原图、长报告/diff 发单页 HTML/Markdown 附件 \+ Inline Button（批准合并 / 退回修改 / 准许升级 Team），支持免打扰时段；Web 顶栏提供「实时汇报」弹窗、`Cmd+K` 全局检索与 3 步冷启动 Onboarding。
 

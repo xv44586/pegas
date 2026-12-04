@@ -69,8 +69,10 @@ async function main(): Promise<void> {
   await bridge.start();
 
   const outstandingRuns = tasks.listZombieRuns();
+  const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
     if (isQueuedScheduledRun(zombie)) continue;
+    if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
@@ -79,6 +81,29 @@ async function main(): Promise<void> {
       }
     }
     tasks.markRunFailed(zombie.id, 'Interrupted by server restart or sleep; ready to retry.');
+  }
+
+  for (const orphan of tasks.listOrphanActiveTasks()) {
+    const message = 'Interrupted by server restart before run persisted; ready to retry.';
+    if (!orphan.activeRunId) {
+      tasks.markRunFailed(`run-${randomUUID()}`, message, { ...orphan, taskId: orphan.id, expectedActiveRunId: null });
+      continue;
+    }
+    tx.run(() => {
+      tasks.updateTaskStatus(orphan.id, 'failed');
+      tasks.insertTimelineEvent({
+        id: `ev-orphan-${randomUUID().slice(0, 8)}`,
+        taskId: orphan.id,
+        runId: null,
+        sourceChannel: 'scheduler',
+        externalMessageId: null,
+        kind: 'run_failed',
+        content: message,
+        steerConsumedByRunId: null,
+        metadata: { orphanRecovery: true, interruptedRunId: orphan.activeRunId },
+        createdAt: new Date().toISOString(),
+      });
+    });
   }
 
   const executors = new ExecutorRegistry();
@@ -160,6 +185,38 @@ async function main(): Promise<void> {
   const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
   for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
     void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
+  }
+  for (const run of queuedResumedRuns) {
+    if (!run.taskId) continue;
+    const task = tasks.getTask(run.taskId);
+    if (!task) continue;
+    const payload = ops.getKv<{
+      kind?: 'approval' | 'budget';
+      resumeNote?: string;
+      maxToolSteps?: number;
+      resumeFromRunId?: string | null;
+      grantedDirs?: string[];
+      resumeSessionRef?: string | null;
+      parentRunId?: string | null;
+      triggerInstruction?: string | null;
+    }>(`resume.payload.${run.id}`);
+    if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
+      ops.inTransaction(() => {
+        ops.deleteKv(`resume.payload.${run.id}`);
+        tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
+      });
+      continue;
+    }
+    void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
+      durableQueue: true,
+      maxToolSteps: payload.maxToolSteps,
+      resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
+      grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
+      resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
+      parentRunId: payload.parentRunId ?? run.parentRunId,
+      triggerKind: 'resume_child',
+      triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
+    }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
   }
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
@@ -248,21 +305,26 @@ async function main(): Promise<void> {
   alwaysOnRuntime.start();
   scheduler.start();
   deskWatcher.start();
-  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
     tgBot?.stop();
+    sse.closeAll();
     server.close();
+    await runManager.cancelAllActive(3000);
     await bridge.close();
     tx.close();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 
 main().catch((err) => {

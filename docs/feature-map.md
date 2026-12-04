@@ -1,6 +1,6 @@
 # Pegas v2 Feature Map（功能全景与实现状态）
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-03
 >
 > 唯一主文档入口：`docs/architecture.md`（v2.5 融合定稿版）、`docs/router-memory-design.md`、`docs/desk-mechanism-design.md`、`docs/ui-ux-design.md`  
 > 状态定义（按 `AGENTS.md` 第 5.3 节如实标记，存在关键缺口或缺少必要交互入口时不得标为 `Usable`）：
@@ -78,7 +78,7 @@
 | `UI-09` | 单事 Run 谱系树、主对话原地翻轮与用户输入编辑重发 | `Usable` | `008_run_lineage.sql` 扩展 `runs` 谱系列（`parent_run_id`/`trigger_kind`/`trigger_instruction`），`POST /v1/tasks/:id/reopen` 与 `POST /v1/messages/:eventId/edit` 支持兄弟重跑、父子返工/续跑、纯 Chat 局部版本与未合并/已合并任务编辑重发；主对话支持 `‹ 第 k/n 轮 ›` 原地翻轮、重跑中保留上轮折叠条与用户气泡内联编辑；`TaskArchiveModal` 接入 `RunLineageList` 缩进谱系树 | `test/run-lineage-and-edit.test.ts`、`test/storage-and-migrations.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 后续补充多轮交付产物 Diff 对比视图 |
 | `UI-10` | Codex 风格单事动态过程流与结束后整体折叠 | `Usable` | `run_progress_note` SSE + `run_audit_entries`（`progress_note`）按序记录中间汇报，`publishWorkerDelivery` 落库 `durationMs`/`toolCount`；前端 `RunActivityStream` 在执行中交替展示折叠工具批次与中间汇报，结束后整体折叠为「用时 · 工具调用数」单行并在下方干净呈现最终交付 | `test/run-activity-stream.test.ts`、`test/conversation-feed.test.ts`、`pnpm --filter @pegas/web build` | 后续支持在展开的批次内按工具类型快速筛选 |
 | `UI-11` | 统一异步收件箱（Inbox Zero 分流 + 按 Task 聚合 + 左列表右详情 + 简报收敛） | `Usable` | Migration `009_outbox_read_state.sql` 为 `outbox_messages` 新增可空 `read_at`/`archived_at` 列与索引，`routes-inbox.ts` 暴露 `GET /v1/inbox` 与 `POST /v1/inbox/state`；前端 `InboxPage`（`inbox-model.ts`）以左列表 + 右详情整合「待处理 / 未读动态 / 每日简报 / 历史归档」，按 `taskId` 聚合折叠通知并支持已读、归档、类型过滤与检索；左侧 5 项主导航将「收件箱」置于第 2 位（带待处理/未读角标）并收敛原「简报」页，顶部 `DynamicCapsule` 提供「进入收件箱」快捷入口；收件箱交付支持 GFM 表格及绑定交付 Run 的已引用文本文件预览 | `test/inbox-delivery-file.test.ts`、`test/inbox-markdown.test.ts`、`test/inbox-and-migration.test.ts`、`test/storage-and-migrations.test.ts`、`pnpm --filter @pegas/web build` | 后续支持键盘快捷键（`j/k/e`）快速批量 Triage |
-| `UI-12` | 主频道因果脉冲流、双槽原地演进卡与右侧单事焦点分栏 | `Usable` | `conversation-feed.ts`（`replyToByKey`/`latestKeyByTask`/`cleanTaskTitle`）、`live-slot-state.ts`（`正在创建任务…`→`正在思考…`→`正文 + 单行实时工具/思考槽`）、`RunPlanCard.tsx`、`ReplyQuoteBar.tsx`、`ConversationMessageCards.tsx`（hover 编辑/紧凑路由诊断/精简交付预览）、`TaskDetailWorkspace.tsx` + `TaskFocusPane.tsx`（对话页右侧单事焦点分栏）与 `routes-messages.ts` 派生标题去重已接线 | `test/conversation-feed.test.ts`（6 用例）、`pnpm check`（39 文件 160 用例）、`pnpm ratchets:check`、`pnpm --filter @pegas/web build` | 后续补充真实多任务并发浏览器端视觉回归截图验收 |
+| `UI-12` | V5 统一对话、事项聚焦、跟进与相关收件箱入口 | `Partial` | `TaskRepository.claimTaskReopen` 认领执行轮次，审批与预算续跑在槽位认领时原子消费 `resume.payload`，旧审批按当前暂停轮次拒绝，事项历史按游标合并，归档迁移保留服务端显式偏好。沿用 Migration 011。 | `test/v5-audit-regressions.test.ts`、`test/v5-server-e2e.test.ts`、`test/p0-runtime-invariants.test.ts`、`test/storage-and-migrations.test.ts` | 继续补齐真实执行器跨端并发、历史定位及安全改绑。累计改动展示历史产物。 |
 
 ---
 

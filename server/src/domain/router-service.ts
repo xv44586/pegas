@@ -49,6 +49,16 @@ export interface RouteOptions {
   taskSummaries?: Record<string, string>;
 }
 
+export interface RouteRequest {
+  input: InboundMessage;
+  projects: Project[];
+  candidateTasks: Task[];
+  recentMessages: string[];
+  options?: RouteOptions;
+}
+
+export type RouteRequestLoader = () => RouteRequest | Promise<RouteRequest>;
+
 export type RouteOutcome =
   | { kind: 'decision'; decision: RouterDecision; stage: 0 | 1; trace: RouterTrace }
   | { kind: 'needs_confirmation'; prompt: string; candidateDecision: RouterDecision; trace: RouterTrace };
@@ -128,15 +138,36 @@ export class PureRouterService {
     private readonly memoryDir: string,
   ) {}
 
-  // FIFO serial queue per user prevents duplicate tasks on rapid back-to-back messages
+  // FIFO serial queue per user prevents duplicate tasks on rapid back-to-back messages.
+  // Supports a deferred snapshot loader so priorEvents/candidateTasks/taskSummaries are read inside the serial critical section.
+  enqueueRoute(loader: RouteRequestLoader): Promise<RouteOutcome>;
   enqueueRoute(
     input: InboundMessage,
     projects: Project[],
     candidateTasks: Task[],
     recentMessages: string[],
     options?: RouteOptions,
+  ): Promise<RouteOutcome>;
+  enqueueRoute(
+    inputOrLoader: InboundMessage | RouteRequestLoader,
+    projects?: Project[],
+    candidateTasks?: Task[],
+    recentMessages?: string[],
+    options?: RouteOptions,
   ): Promise<RouteOutcome> {
-    const job = this.#queue.then(() => this.#routeInternal(input, projects, candidateTasks, recentMessages, options));
+    const job = this.#queue.then(async () => {
+      if (typeof inputOrLoader === 'function') {
+        const req = await inputOrLoader();
+        return this.#routeInternal(req.input, req.projects, req.candidateTasks, req.recentMessages, req.options);
+      }
+      return this.#routeInternal(
+        inputOrLoader,
+        projects ?? [],
+        candidateTasks ?? [],
+        recentMessages ?? [],
+        options,
+      );
+    });
     this.#queue = job.catch(() => undefined);
     return job;
   }

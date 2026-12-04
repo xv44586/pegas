@@ -61,6 +61,11 @@ export class OpsRepository {
       .run(new Date().toISOString(), taskId);
   }
 
+  expireRunApprovals(taskId: string, runId: string): void {
+    this.tx.db.prepare("UPDATE approvals SET status = 'expired', resolved_at = ? WHERE task_id = ? AND run_id = ? AND status = 'pending'")
+      .run(new Date().toISOString(), taskId, runId);
+  }
+
   getKv<T>(key: string): T | null {
     const row = this.tx.db.prepare('SELECT value_json FROM kv_state WHERE key = ?').get(key) as { value_json: string } | undefined;
     return row ? (JSON.parse(row.value_json) as T) : null;
@@ -70,6 +75,10 @@ export class OpsRepository {
     this.tx.db
       .prepare('INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at')
       .run(key, JSON.stringify(value), new Date().toISOString());
+  }
+
+  deleteKv(key: string): void {
+    this.tx.db.prepare('DELETE FROM kv_state WHERE key = ?').run(key);
   }
 
   createApproval(rec: Omit<ApprovalRecord, 'resolutionNote' | 'consumedByRunId' | 'resolvedAt'>): void {
