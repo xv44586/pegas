@@ -6,6 +6,7 @@ import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
@@ -312,6 +313,7 @@ async function startService(
   }, alwaysOn, memoryService, undefined, () => alwaysOnRuntime.wake());
 
   const deskRepo = new DeskRepository(tx);
+  recoverUnverifiedApprovals(tasks, ops, deskRepo, alwaysOn);
   const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);
   const deskWatcher = new DeskWatcher(
     deskRepo,

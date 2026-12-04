@@ -81,6 +81,14 @@ export class OpsRepository {
       .run(new Date().toISOString(), taskId, runId);
   }
 
+  expireApproval(id: string, note: string): boolean {
+    const result = this.tx.db.prepare(`
+      UPDATE approvals SET status = 'expired', resolution_note = ?, resolved_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(note, new Date().toISOString(), id);
+    return Number(result.changes) > 0;
+  }
+
   getKv<T>(key: string): T | null {
     const row = this.tx.db.prepare('SELECT value_json FROM kv_state WHERE key = ?').get(key) as { value_json: string } | undefined;
     return row ? (JSON.parse(row.value_json) as T) : null;
