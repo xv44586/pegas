@@ -11,7 +11,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
 import { loadConfig } from '../server/src/config.js';
-import { EmergencyStop, readEmergencyStop } from '../server/src/domain/emergency-stop.js';
+import { EmergencyStop, readEmergencyStop, restoreEmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { WorkerSlotScheduler } from '../server/src/executor/slot-scheduler.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -62,6 +62,40 @@ async function fixture() {
 }
 
 describe('AO-10 emergency stop', () => {
+  it.skipIf(process.platform === 'win32')('holds startup dispatch until a saved process group is proven gone', async () => {
+    const { db, a, b, deps } = await fixture();
+    const previous = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const ended = once(previous, 'exit');
+    try {
+      await once(previous, 'spawn');
+      deps.tasks.insertRun({ ...deps.tasks.getRun(a.activeRunId!)!, pgid: previous.pid! });
+      const kill = vi.spyOn(process, 'kill');
+      try {
+        const saved = restoreEmergencyStop(deps.ops, deps.tasks);
+        expect(saved).toMatchObject({ phase: 'stop_failed', groupProof: { groups: [previous.pid], complete: true } });
+        expect(kill.mock.calls).toEqual([[-previous.pid!, 0]]);
+      } finally {
+        kill.mockRestore();
+      }
+      const stop = new EmergencyStop(deps);
+      expect(deps.bridge.toolsPaused).toBe(true);
+      await expect(stop.recheckFromDesktop()).rejects.toThrow(/未完成核验/);
+      expect(deps.tasks.getRun(a.activeRunId!)?.status).toBe('running');
+      expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+      previous.kill('SIGTERM');
+      await ended;
+      await stop.recheckFromDesktop();
+      expect(stop.resumeFromDesktop().phase).toBe('running');
+      expect(deps.tasks.getRun(a.activeRunId!)?.status).toBe('failed');
+      expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+      expect(deps.restoreQueue).toHaveBeenCalledOnce();
+    } finally {
+      previous.kill('SIGTERM');
+      await ended;
+      db.close();
+    }
+  });
+
   it('pauses before teardown, holds unconfirmed slots and preserves the queued Run through restart', async () => {
     const { db, a, b, deps } = await fixture();
     let confirm!: () => void;

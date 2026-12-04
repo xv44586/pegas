@@ -55,7 +55,7 @@ import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/schedu
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
 import { DeskWatcher } from './domain/desk-watcher.js';
-import { EmergencyStop, readEmergencyStop } from './domain/emergency-stop.js';
+import { EmergencyStop, restoreEmergencyStop } from './domain/emergency-stop.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
 import { DeskRepository } from './storage/repositories/desk-repo.js';
@@ -126,7 +126,7 @@ async function startService(
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
-  const savedEmergency = config.piRpcBinary ? readEmergencyStop(ops) : null;
+  const savedEmergency = config.piRpcBinary ? restoreEmergencyStop(ops, tasks) : null;
   const alwaysOn = new AlwaysOnRepository(tx);
   const feedbackRepo = new FeedbackRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
@@ -196,8 +196,8 @@ async function startService(
     if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie) || isQueuedRoutedRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (config.piRpcBinary && zombie.status === 'queued' && ops.getKv(queuedStartKey(zombie.id))) continue;
-    if (savedEmergency && zombie.status === 'queued') continue;
-    if (!savedEmergency && zombie.pgid && zombie.pgid !== process.pid) {
+    if (savedEmergency && (zombie.status === 'queued' || (savedEmergency.phase !== 'stopped' && savedEmergency.affected.some(({ runId }) => runId === zombie.id)))) continue;
+    if (!config.piRpcBinary && zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
       } catch {

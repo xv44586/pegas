@@ -7,12 +7,13 @@ import { z } from 'zod';
 import type { ExternalMcpToolName } from '../../mcp/external-mcp-run.js';
 import type { WorkspaceToolName } from '../../bridge/workspace-tools.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
+import { WorkerStopUnconfirmedError } from '../../domain/errors.js';
 import { steerFrame } from '../../domain/steering-evidence.js';
 import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, type ExecutorEvent, type ExecutorHandle } from '../adapter.js';
 import { resolveStandardProviderSpec } from '../llm-binding.js';
 import { buildCliTaskPrompt, buildEnrichedPath } from './cli-subprocess-adapter.js';
 import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
-import { confirmProcessGroupStopped } from '../process-group.js';
+import { confirmProcessGroupStopped, processGroupExists } from '../process-group.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
 import { buildPiSteeringExtension } from './pi-steering-extension.js';
@@ -133,22 +134,28 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   const confirmGroup = () => {
     if (processGroup !== undefined && process.platform !== 'win32') {
       groupConfirmation ??= confirmProcessGroupStopped(processGroup);
+      return groupConfirmation.catch(() => {
+        // A later confirmation can inspect the group but must not signal a potentially recycled ID.
+        if (processGroupExists(processGroup)) throw new WorkerStopUnconfirmedError();
+      });
     }
-    return groupConfirmation;
   };
   child.on('error', () => { processFailed = true; });
   child.stdin.on('error', () => { processFailed = true; });
+  let resolveLeaderExit!: () => void;
+  const leaderExit = new Promise<void>((resolve) => { resolveLeaderExit = resolve; });
   child.once('exit', () => {
+    resolveLeaderExit();
     void confirmGroup()?.catch(() => {
-      // The close promise reports this failure to all consumers of the handle.
+      // The cancellation and event paths report confirmation failure to their caller.
     });
   });
   const close = new Promise<number | null>((resolve) => child.once('close', resolve)).then(async (code) => {
+    resolveLeaderExit();
     active = false;
     for (const pending of pendingSteers.values()) pending.reject(new Error('Pi stopped before accepting the instruction.'));
     pendingSteers.clear();
     await rm(agentDir, { recursive: true, force: true });
-    await confirmGroup();
     return code;
   });
   try {
@@ -173,18 +180,25 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   };
   const timeout = setTimeout(() => signal('SIGKILL'), RESPONSE_TIMEOUT_MS);
   void close.then(() => clearTimeout(timeout), () => clearTimeout(timeout));
-  let cancelling: Promise<void> | undefined;
-  function cancel(): Promise<void> {
-    return cancelling ??= (async () => {
-      active = false;
+  let cancelling = false;
+  async function cancel(): Promise<void> {
+    active = false;
+    if (!cancelling) {
+      cancelling = true;
       signal('SIGTERM');
       const escalation = setTimeout(() => signal('SIGKILL'), 1000);
-      try {
-        await close;
-      } finally {
-        clearTimeout(escalation);
-      }
-    })();
+      void leaderExit.then(() => clearTimeout(escalation));
+    }
+    // A remaining member can hold the stdio pipes open after the leader exits.
+    const verified = leaderExit.then(confirmGroup).then(() => close);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([verified, new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new WorkerStopUnconfirmedError()), 1900);
+      })]);
+    } finally {
+      clearTimeout(deadline);
+    }
   }
   const send = (id: string, type: string, message?: string) => {
     child.stdin.write(JSON.stringify({ id, type, message }) + '\n');
@@ -195,6 +209,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   let consumed = false;
   return {
     pgid: pid,
+    requiresStopConfirmation: true,
     cancel,
     async steer(instruction, eventId) {
       if (!active || !child.stdin.writable || (eventId && !request.steeringEvidence)) {
@@ -361,6 +376,7 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
           }
         }
         const code = await close;
+        await confirmGroup();
         if (cancelling) return;
         if (processFailed || code !== 0 || activeTool || !accepted || !settled || !settledNormally || !summary.trim()) {
           yield { type: 'failed', error: 'Pi RPC ended without a complete model reply.' };

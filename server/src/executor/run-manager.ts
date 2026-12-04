@@ -20,7 +20,8 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { ExecutorHandle } from './adapter.js';
-import { cancelWorkerRun, type RunCancelOptions } from './run-cancellation.js';
+import { cancelWorkersForShutdown, cancelWorkerRun, type RunCancelOptions } from './run-cancellation.js';
+import { WorkerStopUnconfirmedError } from '../domain/errors.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
@@ -75,13 +76,11 @@ export class RunManager {
     this.#slots.pause();
     return this.#flights.freeze(this.#cancelledRuns);
   }
-
   stopEmergencyRuns() { return this.#flights.settle((handle, runId) => this.#stopWorkspaceWorker(handle, runId, true)); }
 
   releaseEmergencyRuns() { this.#flights.release((taskId, runId) => this.#cleanupRunState(taskId, runId, true, true)); }
 
   resumeAfterEmergencyStop() { this.#slots.resume(); }
-
   #cleanupRunState(taskId: string, runId: string, releaseSlot = true, confirmed = false): void {
     if (this.#activeRunIds.get(taskId) === runId) this.#activeRunIds.delete(taskId);
     if (!confirmed && this.#flights.holds(runId)) return;
@@ -108,8 +107,10 @@ export class RunManager {
         if (prevRunId) this.#cancelledRuns.add(prevRunId);
         const prevHandle = this.#activeHandles.get(task.id);
         if (prevHandle) {
+          const stop = this.#stopWorkspaceWorker(prevHandle, prevRunId);
+          if (prevHandle.requiresStopConfirmation) await stop;
+          else await stop.catch(() => undefined);
           this.#activeHandles.delete(task.id);
-          await this.#stopWorkspaceWorker(prevHandle, prevRunId).catch(() => undefined);
         }
         if (prevRunId && !this.#flights.holds(prevRunId)) this.#slots.release(task.id, prevRunId);
       }
@@ -315,23 +316,15 @@ export class RunManager {
   }
 
   async #stopWorkspaceWorker(handle: ExecutorHandle, runId: string | null | undefined, strict = false): Promise<void> {
+    if (runId && handle.requiresStopConfirmation) this.bridge?.revokeCapability(runId);
     await Promise.all([handle.cancel(), this.bridge?.stopExternalMcp(runId, strict)]);
     if (this.config.piRpcBinary) noteWorkspaceStopped(this.ops, runId);
+    if (runId) this.#flights.confirmStopped(runId);
   }
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
-    this.#slots.stop();
-    const entries = [...this.#activeHandles.entries()];
-    for (const [taskId, runId] of this.#activeRunIds.entries()) {
-      this.#cancelledRuns.add(runId); this.#slots.release(taskId, runId);
-    }
-    this.#activeHandles.clear(); this.#activeRunIds.clear();
-    if (entries.length > 0) {
-      const cancels = Promise.allSettled(entries.map(([taskId, h]) => h.cancel().catch((err: unknown) => console.warn(`[pegas-v2] shutdown cancel failed (${taskId}):`, err))));
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([cancels, new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, timeoutMs)); timer.unref?.(); })]);
-      if (timer) clearTimeout(timer);
-    }
-    for (let i = 0; i < Math.max(1, entries.length); i += 1) this.sleepGuard?.release();
+    const count = await cancelWorkersForShutdown({ slots: this.#slots, activeHandles: this.#activeHandles,
+      activeRunIds: this.#activeRunIds, cancelledRuns: this.#cancelledRuns }, timeoutMs);
+    for (let i = 0; i < count; i += 1) this.sleepGuard?.release();
   }
   async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null, projectRoots: string[]): Promise<void> {
     const projectDeclarations: unknown[] = [];
@@ -339,6 +332,7 @@ export class RunManager {
     const completedSteps: string[] = [];
     const telemetry = new RunTelemetryTracker();
     let completedNormally = false;
+    let unconfirmedStop = false;
     const parkBudget = () => parkWorkerAtToolBudget(
       { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir, alwaysOn: this.alwaysOn }, task, runId, budget,
     );
@@ -477,23 +471,29 @@ export class RunManager {
         }
       }
     } catch (err) {
+      if (err instanceof WorkerStopUnconfirmedError) {
+        unconfirmedStop = true;
+        recordRunProgressNote(this.ops, this.sse, task.id, runId, err.message);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       flushOpenCallsAsFailed(msg);
       preserveFailedDiff();
       this.#recordFailure(task, runId, task.executorId, msg);
     } finally {
-      const wasCancelled = this.#cancelledRuns.has(runId);
-      if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
-      this.#cleanupRunState(task.id, runId, false);
-      this.watchdog?.recordRunEnded(task.id, runId);
-      if (this.config.piRpcBinary) finishSteering(this.#followUpDeps(), { taskId: task.id, runId });
-      const stoppingMcp = this.bridge?.stopExternalMcp(runId);
-      if (stoppingMcp) await stoppingMcp;
-      this.bridge?.revokeCapability(runId);
-      this.sleepGuard?.release();
-      releasePorts();
-      if (!this.#flights.holds(runId)) this.#slots.release(task.id, runId);
-      if (completedNormally && !wasCancelled && !this.#slots.stopped) this.drainQueuedFollowUps(task.id, runId);
+      const release = () => {
+        const wasCancelled = this.#cancelledRuns.has(runId);
+        if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
+        this.#cleanupRunState(task.id, runId, false);
+        this.watchdog?.recordRunEnded(task.id, runId);
+        if (this.config.piRpcBinary) finishSteering(this.#followUpDeps(), { taskId: task.id, runId });
+        this.bridge?.revokeCapability(runId);
+        this.sleepGuard?.release();
+        releasePorts();
+        if (!this.#flights.holds(runId)) this.#slots.release(task.id, runId);
+        if (completedNormally && !wasCancelled && !this.#slots.stopped) this.drainQueuedFollowUps(task.id, runId);
+      };
+      await this.#flights.finishConsumption(runId, unconfirmedStop, this.bridge, release);
     }
   }
 }

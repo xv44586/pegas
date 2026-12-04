@@ -35,7 +35,9 @@ export async function executeMetaDecision(
     if (!taskId) return '请提供要停止的任务 ID。';
     const task = deps.tasks.getTask(taskId);
     if (!task) return `找不到任务 ${taskId}。`;
-    if (['completed', 'cancelled', 'failed'].includes(task.status)) return `任务「${task.title}」当前为 ${task.status}，无需停止。`;
+    if (task.status === 'completed' || (['cancelled', 'failed'].includes(task.status) && !deps.runManager?.hasActiveHandle?.(task.id))) {
+      return `任务「${task.title}」当前为 ${task.status}，无需停止。`;
+    }
     if (!deps.runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
     if (task.status === 'waiting_continue') deps.ops?.expireBudgetContinuation(task.id);
     await deps.runManager.cancel(taskId);

@@ -1,5 +1,5 @@
 import type { SseHub } from '../api/sse-hub.js';
-import { HttpError } from '../domain/errors.js';
+import { HttpError, WorkerStopUnconfirmedError } from '../domain/errors.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -38,9 +38,11 @@ export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, fi
   if (opts?.requireWaitingContinuation && (task?.status !== 'waiting_continue' || task.activeRunId !== opts.expectedRunId)) {
     throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
   }
-  if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
-  const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
   const liveRunId = activeRunIds.get(taskId) ?? slots.getActiveRunId(taskId);
+  if (!task || task.status === 'completed') return;
+  const terminal = task.status === 'failed' || task.status === 'cancelled';
+  if (terminal && !liveRunId) return;
+  const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : terminal ? liveRunId! : task.activeRunId;
   if (liveRunId && deps.holds(liveRunId)) return;
   const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
   slots.cancelQueued(taskId, opts?.expectedRunId);
@@ -49,9 +51,9 @@ export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, fi
   const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
   const wasClarifying = task.status === 'clarifying' && task.activeRunId === activeRunId;
   const cancellation = { tasks, ops, taskId, runId: activeRunId, status: finalRunStatus,
-    keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate), decisions: wasClarifying ? deps.alwaysOn : undefined };
+    keepTaskStatus: Boolean(terminal || opts?.skipTaskStatusUpdate || activeRunId !== task.activeRunId), decisions: wasClarifying ? deps.alwaysOn : undefined };
   const cancelledWhileParked = wasClarifying && recordRunCancellation(cancellation);
-  if (confirmStop) await deps.stop(handle, liveRunId);
+  if (confirmStop) await deps.stop(handle, liveRunId).catch(() => { throw new WorkerStopUnconfirmedError(); });
   if (liveRunId && deps.holds(liveRunId)) return;
   const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
   if (cancelled) sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
@@ -61,4 +63,26 @@ export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, fi
   }
   if (liveRunId && canCancelHandle && !deps.holds(liveRunId)) slots.release(taskId, liveRunId);
   deps.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
+}
+
+export async function cancelWorkersForShutdown(
+  { slots, activeHandles, activeRunIds, cancelledRuns }: Pick<CancellationDeps, 'slots' | 'activeHandles' | 'activeRunIds' | 'cancelledRuns'>,
+  timeoutMs: number,
+): Promise<number> {
+  slots.stop();
+  const entries = [...activeHandles.entries()];
+  for (const [taskId, runId] of activeRunIds.entries()) {
+    cancelledRuns.add(runId);
+    slots.release(taskId, runId);
+  }
+  activeHandles.clear();
+  activeRunIds.clear();
+  if (entries.length > 0) {
+    const cancels = Promise.allSettled(entries.map(([taskId, handle]) => handle.cancel()
+      .catch((error: unknown) => console.warn(`[pegas-v2] shutdown cancel failed (${taskId}):`, error))));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([cancels, new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, timeoutMs)); timer.unref?.(); })]);
+    if (timer) clearTimeout(timer);
+  }
+  return Math.max(1, entries.length);
 }

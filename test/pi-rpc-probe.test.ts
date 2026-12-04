@@ -91,6 +91,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         workspaceToolReceipt: (id) => id === 'one' ? { toolName: 'read_file', argsPreview: 'fixture.txt', ok: true, outputPreview: 'Read fixture.txt.' } : undefined,
       });
       const events = [];
+      expect(handle.requiresStopConfirmation).toBe(true);
       for await (const event of handle.events()) {
         events.push(event);
         if (event.type === 'completed') {

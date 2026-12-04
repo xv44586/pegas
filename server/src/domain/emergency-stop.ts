@@ -31,6 +31,20 @@ export function readEmergencyStop(ops: OpsRepository) {
   return ops.getKv<StopState>(stateKey);
 }
 
+export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository): StopState | null {
+  const saved = readEmergencyStop(ops);
+  if (saved || process.platform === 'win32') return saved;
+  const affected = tasks.listZombieRuns().flatMap(({ id, status, pgid, taskId }) =>
+    status === 'running' && taskId && pgid && pgid > 1 && pgid !== process.pid && processGroupExists(pgid)
+      ? [{ runId: id, taskId, pgid }] : []);
+  if (affected.length === 0) return null;
+  // A database PID can identify a group to check, but does not authorize signalling it after restart.
+  const state: StopState = { id: randomUUID(), phase: 'stop_failed', affected,
+    groupProof: { groups: [...new Set(affected.map(({ pgid }) => pgid))], complete: true } };
+  ops.setKv(stateKey, state);
+  return state;
+}
+
 export class EmergencyStop {
   #state: StopState | null;
   #pending?: Promise<void>;

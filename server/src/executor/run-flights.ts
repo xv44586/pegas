@@ -1,4 +1,5 @@
 import type { ExecutorHandle } from './adapter.js';
+import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 
 export interface RunFlight {
   taskId: string;
@@ -7,6 +8,8 @@ export interface RunFlight {
   handle?: ExecutorHandle;
   consuming?: Promise<void>;
   stopping?: Promise<void>;
+  stopConfirmed?: boolean;
+  releaseOnConfirmation?: () => void;
 }
 
 export type InterruptedRun = { taskId: string; runId: string; pgid?: number };
@@ -35,7 +38,7 @@ export class RunFlights {
     this.#live.set(runId, flight);
     const starting = launch(flight);
     flight.starting = starting;
-    const remove = () => { if (this.#live.get(runId) === flight) this.#live.delete(runId); };
+    const remove = () => { if (this.#live.get(runId) === flight && !flight.releaseOnConfirmation) this.#live.delete(runId); };
     void starting.then(() => flight.consuming).then(remove, remove);
     return starting;
   }
@@ -49,6 +52,28 @@ export class RunFlights {
   }
 
   holds(runId: string) { return this.#frozen.has(runId); }
+
+  async finishConsumption(runId: string, unconfirmed: boolean, bridge: LocalBridgeServer | undefined, release: () => void) {
+    const flight = this.#live.get(runId);
+    if (unconfirmed && flight && !flight.stopConfirmed) {
+      flight.releaseOnConfirmation = release;
+      bridge?.revokeCapability(runId);
+      return;
+    }
+    await bridge?.stopExternalMcp(runId);
+    release();
+  }
+
+  confirmStopped(runId: string) {
+    const flight = this.#live.get(runId);
+    if (!flight) return;
+    flight.stopConfirmed = true;
+    if (!flight.releaseOnConfirmation) return;
+    const release = flight.releaseOnConfirmation;
+    flight.releaseOnConfirmation = undefined;
+    this.#live.delete(runId);
+    release();
+  }
 
   stopFlight(flight: RunFlight, stop: (handle: ExecutorHandle, runId: string) => Promise<void>) {
     if (!flight.handle) return;
@@ -68,7 +93,10 @@ export class RunFlights {
   }
 
   release(releaseSlot: (taskId: string, runId: string) => void) {
-    for (const { taskId, runId } of this.#frozen.values()) releaseSlot(taskId, runId);
+    for (const { taskId, runId } of this.#frozen.values()) {
+      this.confirmStopped(runId);
+      releaseSlot(taskId, runId);
+    }
     this.#frozen.clear();
   }
 }

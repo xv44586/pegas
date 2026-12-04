@@ -313,6 +313,8 @@ Telegram 的改方向确认绑定发起提案的私聊、原确认卡和原审�
 
 Pi 和受管浏览器候选使用上述同一门控。SQLite 记录急停阶段、受影响的 Run 和已知进程组，进程尚有活动或身份记录不全时继续暂停。桌面恢复借助独立的本机凭据，同时检查维护状态。HTTP Bearer 可触发停止和查看状态，本机桌面命令用于恢复。详见 [AO-10](tasks/ao-10-v3-emergency-stop.md)。
 
+单事项停止在确认原 Pi 进程组退出后才结算取消和归还槽位。未确认时撤销旧 Run 的工具凭据并保留执行记录，用户可重试停止。若 V3 服务重启时发现已记录的旧组仍活动，暂停派发，待桌面复核并恢复队列。
+
 macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua Driver 进程模型](https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works#processes-and-sessions)。
 
 ## 7. 模块 5：主用桌面端、首页/详情页 UI 收口与 Telegram 闭环
