@@ -115,6 +115,8 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
   * GW-04 候选已接入登记的只读 stdio 和 Streamable HTTP。真实 Pi 联测中的普通开发轮次未启动外部进程，查询目录保持懒加载；受权调用写入 SQLite 污点，并使后续工作区编辑停在审批。审批后只执行一次原修改。配置的 HTTP 跳转被拒绝，其他服务仍可返回结果。详见 [GW-04 任务单](tasks/gw-04-v3-external-mcp.md)。实际 Playwright / CuaDriver 和产品端超时验收继续保留。
 
+  * GW-06 已在 macOS 用真实 Chromium 和 stdio 验证两个匿名 Run 可并行读取正文，未授权页面不启动浏览器，Run 结束后确认退出。桌面 staging 产物可使用内置 Electron Node 加载浏览器运行时。账户登录、空闲时限的实际候选验收和 CuaDriver 仍待验证。见 [GW-06 候选证据](tasks/gw-06-v3-playwright-browser.md#候选证据)。
+
   * 验证日期：
 
   * 验证证据：

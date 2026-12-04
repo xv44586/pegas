@@ -36,6 +36,7 @@ import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { loadExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ExternalMcpManager } from './mcp/external-mcp-manager.js';
+import { PlaywrightRuntime } from './mcp/playwright-runtime.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
@@ -129,7 +130,7 @@ async function startService(
   bridge.setRepositories(memories, tasks);
   if (config.piRpcBinary) {
     const registry = loadExternalMcpRegistry(config.homeDir);
-    if (registry.servers.size) bridge.setExternalMcp(new ExternalMcpManager(), registry);
+    if (registry.servers.size) bridge.setExternalMcp(new ExternalMcpManager(new PlaywrightRuntime(config.homeDir)), registry);
   }
   bridge.setHandlers({ onSteeringEvidence: (body, scope) => observeSteering({ tasks, ops, sse }, scope, body) });
   if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);

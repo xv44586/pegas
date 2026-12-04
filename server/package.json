@@ -6,13 +6,16 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc && mkdir -p dist/storage/migrations && cp src/storage/migrations/*.sql dist/storage/migrations/",
-    "dev": "tsx --env-file-if-exists=../.env src/index.ts"
+    "dev": "tsx --env-file-if-exists=../.env src/index.ts",
+    "browser:install": "tsx --env-file-if-exists=../.env src/mcp/install-playwright.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@pegas/contracts": "workspace:*",
+    "@playwright/mcp": "0.0.86",
     "cron-parser": "5.10.7",
     "mdast-util-from-markdown": "2.1.0",
+    "playwright": "1.66.0-alpha-2026-11-18",
     "unist-util-visit": "5.2.0",
     "yaml": "2.9.0",
     "zod": "^3.24.2"

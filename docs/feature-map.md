@@ -63,6 +63,7 @@
 | `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。滚动费用查询复用 SQLite 预编译语句，按每次的精确截止时间读取账本。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
 | `GW-03` | 规则驱动的出站脱敏 | Hardened | `PrivacyMasker` 与 `SessionPrivacyRedactor` 处理已知敏感模式。覆盖 Worker 上下文和快照、CLI 提示、实时插话与审批备注、模型调用及 Telegram 出站摘要。 | `test/gw-03-context-privacy.test.ts` | 验证真实通道行为并扩展规则可见性 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Partial` | V3 Worker 已通过当前 Run 的 Local Bridge 查询本地注册目录并使用显式授权的只读工具。外部连接按需建立，结果先写入事项污点。V2 MCP Hub 保留既有链路，V3 不使用它的 HTTP 入口。 | `test/gw-04-v3-external-mcp.test.ts`、`test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 外部写操作审批、Playwright 与持久化浏览器资源、OAuth 和实际运行端急停 |
+| `GW-06` | V3 Playwright 网页读取 | `Partial` | 已登记 profile 可通过 Local Bridge 按 Run 使用独立 Chromium 读取经授权的公开 HTTPS 页面。服务端校验实际出站地址，读取结果在交付给 Worker 前记录事项污点。 | `test/gw-06-v3-playwright-browser.test.ts`；[运行证据](tasks/gw-06-v3-playwright-browser.md) | 打包交付、独立持久化登录态和租约、动态页面、实际全局急停 |
 
 ---
 

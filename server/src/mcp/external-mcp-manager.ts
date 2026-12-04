@@ -4,6 +4,9 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { ManagedMcpStdio } from './managed-stdio.js';
 import type { ExternalMcpServer } from './external-mcp-registry.js';
+import { playwrightPageUrl } from './playwright-page-policy.js';
+import { PlaywrightRuntime } from './playwright-runtime.js';
+import { PlaywrightTransport } from './playwright-transport.js';
 
 const responseLimit = 1024 * 1024;
 
@@ -29,6 +32,8 @@ function boundedFetch(expected: URL): FetchLike {
 
 interface ExternalConnection {
   runId: string;
+  browser: boolean;
+  stopFailed?: boolean;
   abort: AbortController;
   transport: Transport;
   client: Client;
@@ -38,26 +43,52 @@ interface ExternalConnection {
   retiring?: Promise<void>;
 }
 
-type McpCallResult = { ok: true; content: string } | { ok: false; state: 'unavailable' | 'failed' | 'unknown' };
+type McpCallResult = { ok: true; content: string } | { ok: false; state: 'unavailable' | 'failed' | 'unknown' | 'browser_install_required' };
+
+export class ExternalMcpClient extends Client {
+  override async close() {
+    try {
+      await super.close();
+    } catch {
+      // The SDK also closes after a failed handshake without awaiting the result.
+      // ExternalMcpManager awaits the transport directly and retains an unconfirmed connection.
+    }
+  }
+}
 
 export class ExternalMcpManager {
   readonly #connections = new Map<string, ExternalConnection>();
   readonly #retryAfter = new Map<string, number>();
   #closed = false;
 
+  constructor(private readonly browser?: PlaywrightRuntime) {}
+
   #open(key: string, runId: string, server: ExternalMcpServer) {
     const config = server.transport;
-    const transport = config.kind === 'stdio'
-      ? new ManagedMcpStdio(config.command, config.args)
-      : new StreamableHTTPClientTransport(config.url, {
+    let transport: Transport;
+    if (config.kind === 'playwright') {
+      if (!this.browser) throw new Error('Playwright is unavailable.');
+      transport = new PlaywrightTransport(this.browser, config.pages);
+    } else if (config.kind === 'stdio') {
+      transport = new ManagedMcpStdio(config.command, config.args);
+    } else {
+      transport = new StreamableHTTPClientTransport(config.url, {
         fetch: boundedFetch(config.url),
         redirectPolicy: 'follow',
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
       });
-    const client = new Client({ name: 'Pegas', version: '3.0.0' });
+    }
+    const client = new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' });
     const abort = new AbortController();
-    const ready = client.connect(transport, { timeout: 4500, signal: abort.signal });
-    const connection: ExternalConnection = { runId, abort, transport, client, ready, pending: 0 };
+    let ready = client.connect(transport, { timeout: 4500, signal: abort.signal });
+    if (config.kind === 'playwright') {
+      let deadline: NodeJS.Timeout;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        deadline = setTimeout(() => reject(new Error('Playwright MCP startup timed out.')), 4500).unref();
+      });
+      ready = Promise.race([ready, timeout]).finally(() => clearTimeout(deadline));
+    }
+    const connection: ExternalConnection = { runId, browser: config.kind === 'playwright', abort, transport, client, ready, pending: 0 };
     client.onclose = () => {
       if (this.#connections.get(key) !== connection || connection.retiring) return;
       void this.#retire(key, connection).catch(() => console.warn('Could not confirm that an external MCP process stopped.'));
@@ -69,6 +100,9 @@ export class ExternalMcpManager {
     clearTimeout(connection.idle);
     connection.retiring ??= Promise.resolve().then(() => connection.transport.close()).then(() => {
       if (this.#connections.get(key) === connection) this.#connections.delete(key);
+    }).catch(error => {
+      connection.stopFailed = true;
+      throw error;
     });
     connection.abort.abort();
     return connection.retiring;
@@ -76,10 +110,29 @@ export class ExternalMcpManager {
 
   async call(runId: string, server: ExternalMcpServer, tool: string, args: Record<string, unknown>,
     signal: AbortSignal, assertCurrent: () => void): Promise<McpCallResult> {
+    const browserCall = server.transport.kind === 'playwright';
+    if (server.transport.kind === 'playwright') {
+      const url = typeof args.url === 'string' && playwrightPageUrl(args.url);
+      if (tool !== 'read_page' || Object.keys(args).length !== 1 || !url || !server.transport.pages.includes(url.href)) {
+        return { ok: false, state: 'failed' };
+      }
+      if (!this.browser) return { ok: false, state: 'browser_install_required' };
+      try {
+        await this.browser.executable();
+      } catch {
+        return { ok: false, state: 'browser_install_required' };
+      }
+      if ([...this.#connections.values()].some(connection => connection.browser && connection.stopFailed)) {
+        return { ok: false, state: 'unknown' };
+      }
+      tool = 'browser_navigate';
+      args = { url: url.href };
+    }
     const key = `${runId}/${server.id}`;
     let connection = this.#connections.get(key);
     try {
-      if (this.#closed || connection?.retiring || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) return { ok: false, state: 'unavailable' };
+      if (this.#closed || connection?.retiring || (browserCall && connection?.pending)
+          || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) return { ok: false, state: 'unavailable' };
       signal.throwIfAborted();
       assertCurrent();
       if (!connection) {
@@ -102,8 +155,15 @@ export class ExternalMcpManager {
       requestSignal.throwIfAborted();
       assertCurrent();
       sent = true;
-      const response = CallToolResultSchema.parse(await client.client.callTool({ name: tool, arguments: args }, CallToolResultSchema,
-        { timeout: 25_000, signal: requestSignal }));
+      const options = { timeout: 25_000, signal: requestSignal };
+      let response = CallToolResultSchema.parse(await client.client.callTool({ name: tool, arguments: args }, CallToolResultSchema, options));
+      if (browserCall && !response.isError) {
+        requestSignal.throwIfAborted();
+        assertCurrent();
+        response = CallToolResultSchema.parse(
+          await client.client.callTool({ name: 'browser_snapshot', arguments: {} }, CallToolResultSchema, options),
+        );
+      }
       if (response.isError) return { ok: false, state: 'failed' };
       const content = response.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
       return { ok: true, content: content.slice(0, 12_000) };
@@ -111,7 +171,8 @@ export class ExternalMcpManager {
       if (server.transport.kind === 'streamable_http' && !this.#closed && !signal.aborted && (!connected || sent)) {
         this.#retryAfter.set(server.id, Date.now() + 5_000);
       }
-      await this.#retire(key, client).catch(() => console.warn('Could not confirm that an external MCP process stopped.'));
+      const retire = this.#retire(key, client).catch(() => console.warn('Could not confirm that an external MCP process stopped.'));
+      if (!browserCall || connected) await retire;
       return { ok: false, state: sent ? 'unknown' : 'unavailable' };
     } finally {
       client.pending--;

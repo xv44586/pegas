@@ -28,17 +28,23 @@ export interface PegasConfig {
   maxDailyUsd: number;
 }
 
+export function pegasHomeDir(env: NodeJS.ProcessEnv) {
+  const rawHome = (env.PEGAS_HOME ?? '').trim();
+  if (!rawHome) return join(homedir(), '.pegas');
+  if (rawHome.startsWith('~/')) return join(homedir(), rawHome.slice(2));
+  return rawHome;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
   const apiToken = (env.PEGAS_API_TOKEN ?? '').trim();
   if (!apiToken) {
     throw new Error('PEGAS_API_TOKEN is required (Fail-Closed auth policy).');
   }
-  const rawHome = (env.PEGAS_HOME ?? '').trim();
   const maxRunToolSteps = Number(env.PEGAS_MAX_RUN_STEPS ?? '200');
   if (!Number.isSafeInteger(maxRunToolSteps) || maxRunToolSteps < 1) {
     throw new Error('PEGAS_MAX_RUN_STEPS must be a positive integer.');
   }
-  const homeDir = !rawHome ? join(homedir(), '.pegas') : rawHome.startsWith('~/') ? join(homedir(), rawHome.slice(2)) : rawHome;
+  const homeDir = pegasHomeDir(env);
   mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const checkSocket = env.PEGAS_V3_CHECKS_SOCKET?.trim();
   const checkBinary = env.PEGAS_V3_CHECKS_DOCKER_BIN?.trim();

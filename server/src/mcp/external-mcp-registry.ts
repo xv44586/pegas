@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse } from 'yaml';
 import { McpServerConfigSchema, type McpServerConfig } from '@pegas/contracts';
+import { playwrightPageUrl } from './playwright-page-policy.js';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const toolName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -9,7 +10,8 @@ const registryLimit = 256 * 1024;
 
 export interface ExternalMcpServer {
   id: string;
-  transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL };
+  transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL }
+    | { kind: 'playwright'; pages: string[] };
   config: McpServerConfig;
 }
 
@@ -49,6 +51,20 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
       } catch {
         // A malformed server entry does not disable the other servers.
       }
+    }
+  }
+  const configuredPages = record(root.playwright)?.pages;
+  if (Array.isArray(configuredPages) && configuredPages.length > 0 && configuredPages.length <= 32) {
+    const pages = configuredPages.map(value => typeof value === 'string' ? playwrightPageUrl(value)?.href : undefined);
+    if (pages.every(value => value !== undefined)) {
+      const id = 'pegas-playwright';
+      servers.set(id, {
+        id, transport: { kind: 'playwright', pages: [...new Set(pages)] },
+        config: McpServerConfigSchema.parse({
+          builtin: true, transport: 'stdio', taintsRun: true, defaultRisk: 'read', readTools: ['read_page'],
+          description: 'Read public page text using the isolated browser. Takes {url} for an authorized HTTPS page.',
+        }),
+      });
     }
   }
   for (const [profile, config] of Object.entries(record(root.profiles) ?? {}).slice(0, 64)) {

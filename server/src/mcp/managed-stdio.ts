@@ -20,7 +20,11 @@ export class ManagedMcpStdio implements Transport {
   #isolatedHome?: string;
   readonly #buffer = new ReadBuffer({ maxBufferSize: maxBytes });
 
-  constructor(private readonly executable: string, private readonly args: string[]) {}
+  constructor(
+    private readonly executable: string,
+    private readonly args: string[],
+    private readonly builtin?: { playwrightEndpoint: string },
+  ) {}
 
   get pid(): number | undefined { return this.#child?.pid; }
 
@@ -38,7 +42,12 @@ export class ManagedMcpStdio implements Transport {
       ? { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, PATH: process.env.SystemRoot }
       : { HOME: home, PATH: '/usr/bin:/bin' };
     const child = spawn(this.executable, this.args, {
-      cwd: home, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
+      cwd: home,
+      env: { ...env, ...(this.builtin && {
+        PEGAS_PLAYWRIGHT_ENDPOINT: this.builtin.playwrightEndpoint,
+        ELECTRON_RUN_AS_NODE: process.versions.electron ? '1' : undefined,
+      }) },
+      detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
     });
     this.#child = child;
     child.stdin.on('error', () => this.#fail());
@@ -99,7 +108,9 @@ export class ManagedMcpStdio implements Transport {
         process.kill(-this.pgid, 0);
         return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ESRCH') return false;
+        if (code === 'EPERM') return true;
         throw error;
       }
     }
@@ -111,7 +122,8 @@ export class ManagedMcpStdio implements Transport {
       if (this.pgid !== undefined) process.kill(-this.pgid, signal);
       else this.#child?.kill(signal);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ESRCH' && code !== 'EPERM') throw error;
     }
   }
 

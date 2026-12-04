@@ -97,7 +97,10 @@ export class ExternalMcpRun {
       if (!match || !server) return failure('External tool is not authorized for this Run.');
       const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments, AbortSignal.any([this.#abort.signal, connection]), live);
       live();
-      if (!output.ok) return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');
+      if (!output.ok) {
+        if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
+        return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');
+      }
       this.scope.markTainted({ serverId: match.serverId, tool: match.tool });
       return { ok: true, data: { text: masker.mask(output.content), taintsRun: true, risk: 'read' } };
     }).then(outcome => {
