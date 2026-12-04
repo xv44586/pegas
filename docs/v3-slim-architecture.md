@@ -109,7 +109,9 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 
 | 当前 `task.status` | 附加条件 | 迁移结果 | 行为 |
 | --- | --- | --- | --- |
-| `waiting_approval` / `waiting_continue` | 任意 | `reject_paused` | 提示先处理审批/预算卡 |
+| `waiting_approval` | 用户发来调整方案的新指令 | 显示改方向确认 | 保留当前审批，等用户点击「放弃这次申请并按新指令继续」 |
+| `waiting_approval` | 其他执行指令 | `reject_paused` | 提示处理当前审批 |
+| `waiting_continue` | 任意执行指令 | `reject_paused` | 提示处理预算卡 |
 | `queued` | 任意 | `append_queued` | 追加指令到待执行队列 |
 | `running` | 有附件且非 `supersede` | `append_running` | 排队等本轮结束自动拉起下一轮 |
 | `running` | `deliveryIntent === 'supersede'` | `supersede_rerun` | 中止旧 Run 并重启新 Run |
@@ -271,9 +273,12 @@ export const McpServerConfigSchema = z.object({
 | --- | --- | --- |
 | **批准 (`approved`)** | 当前挂起 Run 与用户看到的参数摘要匹配 | 同一 SQLite 事务记录审批决定、绑定到续跑 Run 的一次性票据和 `resume_child`。保持服务端污点。 |
 | **附理由拒绝 (`rejected`)** | 当前审批且 `note` 非空 | 提交带拒绝理由的续跑 Run。保持原限制并要求调整方案。 |
+| **放弃这次申请并按新指令继续** | 用户确认，审批仍待处理且属于当前挂起 Run | 同一 SQLite 事务使旧审批失效，并在同一事项中登记携带新指令的 `resume_child`。续跑保留原权限限制和污点，旧审批相关入口返回已失效。 |
 | **直接中止** | 当前审批且显式选择中止 | 结束事项与挂起 Run、作废待决策记录、清理资源并经 Outbox 通知。 |
 
 复用现有审批事务的当前 Run 校验、参数摘要校验和原子入队。票据绑定审批 ID、续跑 Run ID、规范化工具及参数，外部工具包含服务标识和目标。执行前由服务端条件认领。已完成动作可依可信结果核对，已认领但结果未知时显示待人工核对，避免静默重放。陈旧或并发决定返回权威结果，最多创建一次续跑。
+
+改方向确认与批准、中止共用这一事务。若旧审批先被其他端处理，返回当前状态，用户可以针对新的轮次重新决定。
 
 ### 6.3 资源独占锁、CUA 应用黑名单与三段式全局急停
 - **单槽互斥锁（`server/src/executor/resource-lock.ts`）**：全系统同一时刻最多 1 个 Run 持有 `cua` 或 `browser_profile` 独占资源。
@@ -281,7 +286,8 @@ export const McpServerConfigSchema = z.object({
   - 密码管理器：`com.1password.*`、`com.bitwarden.*`、`com.agilebits.*`、`com.apple.Passwords`、`com.apple.keychainaccess`
   - 系统安全设置：`com.apple.systempreferences`、`com.apple.SystemSettings`
   - 银行/证券客户端（用户可按 Bundle ID 追加）
-- **三段式全局急停（`POST /v1/ops/emergency-stop`）**。快捷键 `CommandOrControl+Shift+.` 与 `/stop` 共用服务端控制。先在 0.5 秒内关闭新派发和工具入口，再停止 Pi 和相关工具执行端并确认静止。macOS 独立模式需要观察 `CuaDriver.app` daemon 与最后一次实际桌面动作，Playwright 也检查实际浏览器执行端。最后释放对应锁和槽位，并通知用户。未确认静止时继续保留锁并显示停止中或停止失败。新派发等待用户显式恢复。
+- **三段式全局急停（`POST /v1/ops/emergency-stop`）**。快捷键 `CommandOrControl+Shift+.` 与 `/stop` 共用服务端控制。先在 0.5 秒内关闭新派发和工具入口，持久化全局暂停，再停止 Pi 和相关工具执行端并确认静止。macOS 独立模式需要观察 `CuaDriver.app` daemon 与最后一次实际桌面动作，Playwright 也检查实际浏览器执行端。最后释放对应锁和槽位，并通知用户。未确认静止时继续保留锁并显示停止中或停止失败。
+- **跨重启恢复**。保留尚未启动的队列。服务重启时先恢复全局暂停状态，再初始化派发，队列继续暂停。执行端确认静止后，只有用户在桌面点击「恢复队列」才重新允许派发。当时正在执行的事项显示为中断，是否重试由用户逐件确认。若外部动作结果未知，先核对结果，再决定是否重试。
 
 macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua Driver 进程模型](https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works#processes-and-sessions)。
 
@@ -331,6 +337,8 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
 ### Phase 1 · 可日用的桌面开发闭环
 
 让一个真实开发事项从桌面发起，在隔离工作区执行，能插话、审批、拒绝后调整、澄清和交付。接入 Router、Pi RPC、Local Bridge、审批事务和 §6.1 的受控工具边界。复用 V5 权威时间线，在这一阶段完成 AC-5.2，实测离开后重开能看懂当前决定和结果。另验收并行事项在另一事项等待时仍能运行。
+
+首个开发事项在新建的隔离工作区运行项目约定的检查，在事项详情交付可打开的本地 Diff 和检查结果。用户重开事项后可以审阅 Diff，并自行标记验收。检查失败时保留可审阅的改动，并明确显示失败项。提交、推送和 PR 由用户另行发起。
 
 ### Phase 2 · 物理减法与干净建库
 
