@@ -44,7 +44,7 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
     const child = spawn(join(appDir, 'Pegas.exe'), [entry], {
       cwd: appDir, env: { ...env, PEGAS_PORT: backendPort }, windowsHide: true,
     });
-    const done = once(child, 'exit');
+    const done = once(child, 'close');
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += String(chunk); });
     children.push({ async stop() {

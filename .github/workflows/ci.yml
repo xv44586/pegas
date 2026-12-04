@@ -68,7 +68,7 @@ jobs:
         run: pnpm --filter @pegas/desktop build:resources
 
       - name: Create unsigned unpacked desktop app
-        run: pnpm --filter @pegas/desktop exec electron-builder --win --dir -c.win.signAndEditExecutable=false
+        run: pnpm --filter @pegas/desktop exec electron-builder --win --dir --publish never '-c.win.signAndEditExecutable=false'
 
       - name: Verify the packaged backend
         env:
