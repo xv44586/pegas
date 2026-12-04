@@ -273,7 +273,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
       recordWorkerApproval({ tasks, ops, sse: new SseHub(), artifactsDir: config.artifactsDir }, task, runId,
         { type: 'approval_needed', approvalId: 'appr-pending', actionKind: 'system_change', summary: '变更配送规则', payloadPreview: '{}' }, []);
-      for (const text of ['继续执行。', '请按原方案继续', 'Please proceed as planned.']) {
+      for (const text of ['继续执行。', '请按原方案继续', 'Please proceed as planned.', '接着执行。', '请继续做。', '按计划继续。']) {
         const response = await send({ text, taskId: task.id, expectedRunId: runId });
         expect(response.status).toBe(409);
         expect(await response.json()).toMatchObject({ error: 'route_target_paused' });
@@ -316,6 +316,17 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.listPendingFollowUps(task.id)).toMatchObject([
         { content: '先补测试', metadata: { followUpMode: 'append', queuedForAfterRunId: 'run-current', routerTrace: { stage: 0 } } },
       ]);
+
+      const oldApproval = alwaysOn.enqueueOutbox({ targetChannel: 'telegram', priority: 'normal', kind: 'approval_request',
+        taskId: task.id, runId: 'run-old', timelineEventId: null, dedupeKey: 'apr:closed', summaryText: '旧审批', payload: {} });
+      expect(alwaysOn.markOutboxSent(oldApproval.id, 'tg:42:56')).toBe(true);
+      await telegram({ id: 24, text: '做到哪了？', replyTo: 56 });
+      expect(telegramReplies[3]).toContain('执行中');
+      await telegram({ id: 25, text: '再加一个测试', replyTo: 56 });
+      expect(telegramReplies[4]).toContain('已切换执行轮次');
+      await telegram({ id: 26, text: '批准', replyTo: 56 });
+      expect(telegramReplies[5]).toContain('这项审批已经处理');
+      expect(tasks.listPendingFollowUps(task.id)).toHaveLength(1);
       expect(prompts).toHaveLength(0);
     });
   });

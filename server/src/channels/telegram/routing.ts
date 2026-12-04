@@ -73,7 +73,9 @@ export async function routeTelegramUpdate(
     const account = `telegram:${message.chat.id}`;
     const result = stopFromMessage({ ...deps, tx: { run: (write) => ops.inTransaction(write) } },
       { source: 'telegram', account, identity: incomingId, externalMessageId: incomingId, request: telegramStopRequest(account, incomingId) });
-    return sendResult(result.body, true);
+    const current = deps.emergencyStop?.status().message;
+    const reply = current && current !== result.body.reply ? `这条急停指令已处理。${current}` : result.body.reply;
+    return sendResult({ ...result.body, reply }, true);
   }
   if (deps.emergencyStop?.paused && command?.command !== 'list_tasks' && command?.command !== 'list_waiting') {
     await bot.sendText(deps.emergencyStop.status().message);
@@ -149,10 +151,12 @@ export async function routeTelegramUpdate(
   }
   const notice = findReply(id => alwaysOn.findTaskReplyByExternalMessage(id))?.value;
   const replyToTaskId = approval?.taskId ?? replyRef?.taskId ?? notice?.taskId ?? null;
-  const repliedRunId = candidate ? replyEvent?.runId ?? (notice?.taskId === replyToTaskId ? notice?.runId : undefined) : undefined;
-  const targetTitle = repliedRunId && replyToTaskId ? tasks.getTask(replyToTaskId)?.title : undefined;
+  const boundRunId = candidate
+    ? approval?.runId ?? replyEvent?.runId ?? (notice?.taskId === replyToTaskId ? notice?.runId : undefined)
+    : undefined;
+  const targetTitle = boundRunId && replyToTaskId ? tasks.getTask(replyToTaskId)?.title : undefined;
   const readback = !photo && targetTitle && taskReadbackScope(text, [targetTitle]);
-  const expectedRunId = approval?.runId ?? (readback ? undefined : repliedRunId ?? undefined);
+  const expectedRunId = readback ? undefined : boundRunId ?? undefined;
   const path = workerPromptId ? `/v1/messages/worker-clarifications/${encodeURIComponent(workerPromptId)}/resolve`
     : approves && approval?.approvalId ? `/v1/approvals/${encodeURIComponent(approval.approvalId)}/resolve`
     : redirectId ? `/v1/messages/approval-redirects/${encodeURIComponent(redirectId)}/resolve`

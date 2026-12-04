@@ -31,7 +31,7 @@ export function changesApprovalDirection(text: string, hasAttachments: boolean):
   if (hasAttachments) return true;
   const instruction = stripTaskReferences(text).trim().replace(/[。！？!?.,，、\s]+$/gu, '').trim();
   if (!instruction) return false;
-  return !/^(?:(?:请|麻烦你?)?\s*(?:按原(?:计划|方案|指令|要求)\s*)?(?:继续(?:执行|运行|处理|原任务|这件事)?|接着(?:做|处理)|照常继续)|(?:please\s+)?(?:go ahead|proceed|continue)(?:\s+as planned)?)$/iu.test(instruction);
+  return !/^(?:(?:请|麻烦你?)?\s*(?:按原?(?:计划|方案|指令|要求)\s*)?(?:继续(?:做|执行|运行|处理|原任务|这件事)?|接着(?:做|处理|执行)|照常继续)|(?:please\s+)?(?:go ahead|proceed|continue)(?:\s+as planned)?)$/iu.test(instruction);
 }
 
 function refersToTitle(topic: string, title: string): boolean {

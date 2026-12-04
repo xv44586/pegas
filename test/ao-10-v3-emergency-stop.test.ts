@@ -392,11 +392,12 @@ describe('AO-10 emergency stop', () => {
         await expect(routeTelegramUpdate(telegram, { sendText }, update(99))).rejects.toThrow('fixture send failure');
         await stop.whenIdle();
         expect(stop.status().phase).toBe('stopped');
+        expect(stop.resumeFromDesktop().phase).toBe('running');
       }
       await routeTelegramUpdate(telegram, { sendText }, update(99));
-      expect(sendText).toHaveBeenCalledWith(expect.stringContaining('已暂停派发'), { urgent: true });
+      expect(sendText).toHaveBeenLastCalledWith(expect.stringContaining(missedReply ? '队列正在运行' : '已暂停派发'), { urgent: true });
       await stop.whenIdle();
-      expect(stop.status().phase).toBe('stopped');
+      expect(stop.status().phase).toBe(missedReply ? 'running' : 'stopped');
       await routeTelegramUpdate(telegram, { sendText }, update(99));
       expect(sendText).toHaveBeenCalledTimes(missedReply ? 2 : 1);
       expect(deps.runs.stopEmergencyRuns).toHaveBeenCalledOnce();
