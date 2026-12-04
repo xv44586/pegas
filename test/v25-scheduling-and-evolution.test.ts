@@ -337,7 +337,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
 
       const origTask = makeTask('task-orig', '重构登录页');
       tasks.insertTask(origTask);
-      const capPath = bridge.issueCapability('run-orig', null);
+      const capPath = bridge.issueCapability('run-orig', null, 'task-orig');
       const cap = JSON.parse(readFileSync(capPath, 'utf-8')) as { secret: string };
 
       try {

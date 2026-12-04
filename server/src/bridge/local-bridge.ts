@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type BridgeHandbackInput } from '@pegas/contracts';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -89,16 +89,36 @@ export class LocalBridgeServer {
   }
 
   revokeCapability(runId: string): void {
+    const affectedTaskIds = new Set<string>();
     for (const [secret, cap] of this.#caps.entries()) {
       if (cap.runId === runId) {
         this.#caps.delete(secret);
-        if (cap.taskId) this.#steerQueues.delete(cap.taskId);
+        if (cap.taskId) affectedTaskIds.add(cap.taskId);
         if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
+      }
+    }
+    for (const taskId of affectedTaskIds) {
+      let hasOtherActiveRun = false;
+      for (const remaining of this.#caps.values()) {
+        if (remaining.taskId === taskId) {
+          hasOtherActiveRun = true;
+          break;
+        }
+      }
+      if (!hasOtherActiveRun) {
+        this.#steerQueues.delete(taskId);
       }
     }
   }
 
   async start(): Promise<void> {
+    const socketDir = dirname(this.socketPath);
+    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(socketDir, 0o700);
+    } catch {
+      // Best effort on platforms that restrict chmod on existing directories
+    }
     if (existsSync(this.socketPath)) {
       const state = await probeExistingSocket(this.socketPath);
       if (state === 'active') {
@@ -159,19 +179,19 @@ export class LocalBridgeServer {
           return;
         }
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-tasks') {
-          const items = this.tasks.listTasks(20).filter((t) => t.status === 'completed');
+          const items = this.tasks.listCompletedTasksByProject(cap.projectId, cap.taskId, 20);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
         }
         if (req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer') {
-          const taskId = parsedUrl.searchParams.get('taskId') ?? cap.taskId ?? '';
-          if (cap.taskId && taskId !== cap.taskId) {
+          const targetTaskId = parsedUrl.searchParams.get('taskId') ?? cap.taskId ?? '';
+          if (!cap.taskId || targetTaskId !== cap.taskId) {
             res.writeHead(403, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
           }
-          const items = taskId ? this.pollSteers(taskId) : [];
+          const items = this.pollSteers(cap.taskId);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ items }));
           return;
@@ -183,7 +203,8 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid follow-up input' }));
             return;
           }
-          if (parsed.data.taskId && parsed.data.taskId !== cap.taskId) {
+          const targetTaskId = parsed.data.taskId ?? cap.taskId;
+          if (!cap.taskId || targetTaskId !== cap.taskId) {
             res.writeHead(403, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
@@ -201,7 +222,8 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid handback payload' }));
             return;
           }
-          if (cap.taskId && parsed.data.taskId !== cap.taskId) {
+          const targetTaskId = parsed.data.taskId;
+          if (!cap.taskId || targetTaskId !== cap.taskId) {
             res.writeHead(403, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
             return;
