@@ -2,6 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
+const HAS_TZ_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+
+function normalizeNextRunAt(value: string): string {
+  const trimmed = value.trim();
+  if (!HAS_TZ_OFFSET.test(trimmed)) return trimmed;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : trimmed;
+}
+
 export interface ApprovalRecord {
   id: string;
   taskId: string;
@@ -200,11 +209,19 @@ export class OpsRepository {
   }
 
   listDueSchedules(nowIso: string) {
+    const normalizedNow = normalizeNextRunAt(nowIso);
     const rows = this.tx.db
-      .prepare(`SELECT * FROM schedules WHERE enabled = 1 AND dispatch_mode != 'off'
-        AND (julianday(next_run_at) <= julianday(?) OR julianday(next_run_at) IS NULL)
-        ORDER BY next_run_at ASC LIMIT 20`)
-      .all(nowIso);
+      .prepare(`
+        SELECT * FROM schedules
+        WHERE enabled = 1 AND dispatch_mode != 'off' AND next_run_at <= ?
+        UNION ALL
+        SELECT * FROM schedules
+        WHERE enabled = 1 AND dispatch_mode != 'off'
+          AND next_run_at > '2099-12-31T23:59:59.999Z'
+          AND next_run_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        ORDER BY next_run_at ASC LIMIT 20
+      `)
+      .all(normalizedNow) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       projectId: row.project_id ? String(row.project_id) : null,
@@ -230,7 +247,7 @@ export class OpsRepository {
   }
 
   initializeScheduleRun(id: string, nextRunAt: string): void {
-    this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(nextRunAt, id);
+    this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
   listSchedules(limit = 50): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
@@ -277,7 +294,7 @@ export class OpsRepository {
         input.cronOrRunAt,
         JSON.stringify(input.payload ?? {}),
         input.enabled === false ? 0 : 1,
-        input.nextRunAt,
+        normalizeNextRunAt(input.nextRunAt),
         new Date().toISOString(),
         dispatchMode,
       );
@@ -341,7 +358,7 @@ export class OpsRepository {
   markScheduleRun(id: string, nowIso: string, nextRunIso: string): void {
     this.tx.db
       .prepare('UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?')
-      .run(nowIso, nextRunIso, id);
+      .run(nowIso, normalizeNextRunAt(nextRunIso), id);
   }
 
   disableSchedule(id: string, lastRunAt: string | null): void {

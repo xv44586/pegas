@@ -39,9 +39,9 @@ afterEach(() => {
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 011_v5_turns_and_archive.sql and reopens the database', () => {
+  it('applies all migrations up to 012_perf_indexes.sql and reopens the database', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(11);
+    expect(tx.currentSchemaVersion()).toBe(12);
 
     // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
@@ -120,7 +120,7 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(11);
+    expect(tx2.currentSchemaVersion()).toBe(12);
     tx2.close();
   });
 
@@ -134,7 +134,7 @@ describe('Storage, Migrations & Transactions', () => {
     db.close();
 
     const upgraded = new TransactionManager(dbPath);
-    expect(upgraded.currentSchemaVersion()).toBe(11);
+    expect(upgraded.currentSchemaVersion()).toBe(12);
     upgraded.db.prepare(legacyInsert).run('legacy-writer');
     expect(upgraded.db.prepare('SELECT id, project_json FROM artifacts ORDER BY id').all()).toEqual([
       { id: 'legacy-writer', project_json: null },
@@ -157,7 +157,7 @@ describe('Storage, Migrations & Transactions', () => {
 
     const upgraded = new TransactionManager(dbPath);
     const tasks = new TaskRepository(upgraded, new PrivacyMasker());
-    expect(upgraded.currentSchemaVersion()).toBe(11);
+    expect(upgraded.currentSchemaVersion()).toBe(12);
     expect(tasks.getTask('legacy-task')).toMatchObject({ status: 'completed', uiArchivedAt: null });
     expect(tasks.listRunsByTask('legacy-task')).toEqual([expect.objectContaining({ id: 'legacy-run', turnId: null })]);
     expect(tasks.getTimelineEventById('legacy-event')).toMatchObject({ runId: 'legacy-run', content: 'Existing request' });
@@ -167,7 +167,7 @@ describe('Storage, Migrations & Transactions', () => {
 
     const reopened = new TransactionManager(dbPath);
     const reopenedTasks = new TaskRepository(reopened, new PrivacyMasker());
-    expect(reopened.currentSchemaVersion()).toBe(11);
+    expect(reopened.currentSchemaVersion()).toBe(12);
     expect(reopenedTasks.getTask('legacy-task')?.uiArchivedAt).toBe(archivedAt);
     expect(reopenedTasks.setTaskUiArchived('legacy-task', false)?.uiArchivedAt).toBeNull();
     reopened.close();

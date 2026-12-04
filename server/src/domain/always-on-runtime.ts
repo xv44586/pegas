@@ -3,6 +3,7 @@ import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.
 
 export interface AlwaysOnRuntimeHandlers {
   onInboxBatch: (batch: EventInboxRecord[]) => Promise<void>;
+  onInboxEvent?: (event: EventInboxRecord) => Promise<void>;
   onOutboxDeliver: (msg: OutboxMessageRecord) => Promise<{ externalId?: string | null }>;
 }
 
@@ -60,17 +61,22 @@ export class AlwaysOnRuntime {
   async drainInboxOnce(): Promise<number> {
     const batch = this.repo.claimInboxBatch(this.leaseOwner, 60_000, 10);
     if (batch.length === 0) return 0;
-    try {
-      await this.handlers.onInboxBatch(batch);
-      this.repo.ackInboxBatch(batch.map((b) => b.id));
-      return batch.length;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      for (const item of batch) {
+    let processed = 0;
+    for (const item of batch) {
+      try {
+        if (this.handlers.onInboxEvent) {
+          await this.handlers.onInboxEvent(item);
+        } else {
+          await this.handlers.onInboxBatch([item]);
+        }
+        this.repo.ackInboxEvent(item.id);
+        processed += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         this.repo.failInboxEvent(item.id, msg);
       }
-      return 0;
     }
+    return processed;
   }
 
   async dispatchOutboxOnce(): Promise<number> {
@@ -81,8 +87,9 @@ export class AlwaysOnRuntime {
         const res = await this.handlers.onOutboxDeliver(msg);
         this.repo.markOutboxSent(msg.id, res.externalId ?? null);
         sent += 1;
-      } catch {
-        // Leave pending for next retry cycle
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.repo.failOutboxMessage(msg.id, errMsg);
       }
     }
     return sent;

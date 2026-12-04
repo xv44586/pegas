@@ -118,6 +118,10 @@ export class AlwaysOnRepository {
     });
   }
 
+  ackInboxEvent(id: string): void {
+    this.ackInboxBatch([id]);
+  }
+
   ackInboxBatch(ids: string[]): void {
     if (ids.length === 0) return;
     const nowIso = new Date().toISOString();
@@ -310,6 +314,44 @@ export class AlwaysOnRepository {
       this.tx.db
         .prepare(`UPDATE outbox_messages SET status = 'sent', external_message_id = ?, sent_at = ? WHERE id = ?`)
         .run(externalMessageId, nowIso, id);
+    });
+  }
+
+  failOutboxMessage(
+    id: string,
+    error: string,
+    baseDelayMs = 2000,
+  ): { status: 'pending' | 'dead_letter'; attemptCount: number } {
+    return this.tx.run(() => {
+      const row = this.tx.db
+        .prepare('SELECT attempt_count, max_attempts FROM outbox_messages WHERE id = ?')
+        .get(id) as { attempt_count?: number; max_attempts?: number } | undefined;
+      if (!row) {
+        return { status: 'pending' as const, attemptCount: 0 };
+      }
+      const attemptCount = Number(row.attempt_count ?? 0) + 1;
+      const maxAttempts = Number(row.max_attempts ?? 5);
+      const truncatedError = error.slice(0, 500);
+      if (attemptCount >= maxAttempts) {
+        this.tx.db
+          .prepare(
+            `UPDATE outbox_messages
+             SET status = 'dead_letter', attempt_count = ?, last_error = ?
+             WHERE id = ?`,
+          )
+          .run(attemptCount, truncatedError, id);
+        return { status: 'dead_letter' as const, attemptCount };
+      }
+      const delayMs = Math.min(Math.max(0, baseDelayMs) * 2 ** Math.min(attemptCount - 1, 16), 300_000);
+      const deliverAfter = new Date(Date.now() + delayMs).toISOString();
+      this.tx.db
+        .prepare(
+          `UPDATE outbox_messages
+           SET status = 'pending', attempt_count = ?, deliver_after = ?, last_error = ?
+           WHERE id = ?`,
+        )
+        .run(attemptCount, deliverAfter, truncatedError, id);
+      return { status: 'pending' as const, attemptCount };
     });
   }
 

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
@@ -224,7 +224,9 @@ async function main(): Promise<void> {
         if (ev.payload.kind !== 'user_message') continue;
         const prompt = ev.payload.text.trim();
         if (!prompt) continue;
-        const taskId = `task-${randomUUID().slice(0, 8)}`;
+        const dedupeSeed = ev.dedupeKey ?? ev.id;
+        const taskId = `task-${createHash('sha256').update(dedupeSeed).digest('hex').slice(0, 12)}`;
+        if (tasks.getTask(taskId)) continue;
         const runId = `run-${randomUUID().slice(0, 8)}`;
         const now = new Date().toISOString();
         const taskRec = {
