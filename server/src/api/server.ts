@@ -87,12 +87,13 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
   let sharedRouter: PureRouterService | null = null;
   let sharedRouterKey = '';
+  const routerQueue = { tail: Promise.resolve<unknown>(undefined) };
   const getRouterService = (): PureRouterService | null => {
     if (!deps.settings || !deps.ops) return null;
     const active = deps.settings.getActiveProvider('router');
     const key = `${active.profile.id}:${active.profile.protocol}:${active.model}:${active.profile.baseUrl}:${active.profile.apiKey.length}:${active.profile.authMode ?? ''}`;
     if (!sharedRouter || sharedRouterKey !== key) {
-      sharedRouter = new PureRouterService(deps.settings.createRouterClient(), deps.ops, deps.config.memoryDir);
+      sharedRouter = new PureRouterService(deps.settings.createRouterClient(), deps.ops, deps.config.memoryDir, routerQueue);
       sharedRouterKey = key;
     }
     return sharedRouter;

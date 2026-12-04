@@ -134,17 +134,16 @@ export function normalizeRouterPayload(rawObj: Record<string, unknown>, fallback
 }
 
 export class PureRouterService {
-  #queue: Promise<unknown> = Promise.resolve();
-
   constructor(
     private readonly llm: LlmClient | null,
     private readonly ops: OpsRepository,
     private readonly memoryDir: string,
+    private readonly queue: { tail: Promise<unknown> } = { tail: Promise.resolve() },
   ) {}
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const job = this.#queue.then(work);
-    this.#queue = job.catch(() => undefined);
+    const job = this.queue.tail.then(work);
+    this.queue.tail = job.catch(() => undefined);
     return job;
   }
 

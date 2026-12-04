@@ -45,6 +45,7 @@ async function withRouterFixture(run: (fixture: {
   ops: OpsRepository;
   telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
   telegramReplies: string[];
+  setRouterModel: (model: string) => Promise<Response>;
   restartApi: (run: (send: (body: Record<string, unknown>) => Promise<Response>) => Promise<void>) => Promise<void>;
 }) => Promise<void>, wireWorker = false) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-v3-router-'));
@@ -87,6 +88,10 @@ async function withRouterFixture(run: (fixture: {
         method: 'POST', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json',
           ...(trusted ? { 'x-pegas-telegram-ingress': ingressToken } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]),
+      }),
+      setRouterModel: (routerModel) => fetch(api + '/v1/settings', {
+        method: 'PUT', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ routerModel }), signal: AbortSignal.timeout(5_000),
       }),
       restartApi: async (check) => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -132,6 +137,34 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 }
 
 describe('V3 route selection through the production messages endpoint', () => {
+  it('keeps one automatic routing queue across model settings changes', async () => {
+    await withRouterFixture(async ({ send, model, prompts, tasks, tx, setRouterModel }) => {
+      const decision = Promise.withResolvers<object>();
+      model(() => decision.promise);
+      model({ action: 'chat', confidence: 0.98 });
+      const enqueue = vi.spyOn(PureRouterService.prototype, 'enqueueV3');
+      const request = { text: '做一份确认清单', clientMessageId: 'router-settings-replay' };
+      const original = send(request);
+      let replay!: Promise<Response>;
+      try {
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        expect((await setRouterModel('secondary-model')).status).toBe(200);
+        replay = send(request);
+        await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+      } finally {
+        decision.resolve({ action: 'create_task', projectId: null, title: '确认清单', goal: request.text, confidence: 0.98 });
+        enqueue.mockRestore();
+      }
+      const [first, second] = await Promise.all([original, replay]);
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      expect(await first.json()).toEqual(await second.json());
+      expect(prompts).toHaveLength(1);
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tx.db.prepare('SELECT source FROM usage_records').all()).toEqual([{ source: 'router' }]);
+    });
+  });
+
   it('coalesces concurrent explicit chat requests before calling the model or recording usage', async () => {
     await withRouterFixture(async ({ send, model, prompts, tasks, tx }) => {
       const completion = Promise.withResolvers<object>();

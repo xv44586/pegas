@@ -65,14 +65,10 @@ export async function handlePostMessage(
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
       expectedRunId: body.expectedRunId, deliveryIntent: intent.data, attachments: requestedAttachments.map((attachment) => attachment?.id),
     }) : undefined;
-  const recorded = readRoutingReceipt(deps, clarificationRequest);
+  const readPriorReply = () => readRoutingReceipt(deps, clarificationRequest) ?? readChatFlight(deps, clarificationRequest);
+  const recorded = readPriorReply();
   if (recorded) {
-    sendRoutingReceipt(res, recorded);
-    return;
-  }
-  const chatFlight = readChatFlight(deps, clarificationRequest);
-  if (chatFlight) {
-    sendRoutingReceipt(res, await chatFlight);
+    sendRoutingReceipt(res, await recorded);
     return;
   }
   if (stopCommand) {
@@ -263,14 +259,14 @@ export async function handlePostMessage(
 
   if (candidate && !shouldCreateTask && body.mode !== 'chat') {
     const commitRoute = async (classify?: V3Classifier) => {
-      const replay = readRoutingReceipt(deps, clarificationRequest);
-      if (replay) return sendRoutingReceipt(res, replay);
-      const flight = readChatFlight(deps, clarificationRequest);
-      if (flight) return sendRoutingReceipt(res, await flight);
+      const replay = readPriorReply();
+      if (replay) return sendRoutingReceipt(res, await replay);
       const result = await selectV3MessageRoute({
         text: rawText, attachmentNames: attachments.map(({ originalName }) => originalName), hasImage, classify,
         loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
       });
+      const settled = readPriorReply();
+      if (settled) return sendRoutingReceipt(res, await settled);
       requireCurrentPhoto();
       routerTrace = result.trace;
       if (result.kind === 'clarify') {
