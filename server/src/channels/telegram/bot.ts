@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { OutboxDeliveryError } from '../../domain/errors.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
@@ -41,6 +42,7 @@ export class TelegramBotChannel {
   readonly #apiBase: string;
   readonly #proxyUrl: string;
   #running = false;
+  #processingUpdates = false;
 
   constructor(
     private readonly botToken: string,
@@ -57,7 +59,7 @@ export class TelegramBotChannel {
 
   async sendText(text: string, opts?: { urgent?: boolean; inlineButtons?: Array<Array<{ text: string; callback_data: string }>> }): Promise<number> {
     const silent = !opts?.urgent && isInQuietHours(new Date().getHours(), this.quietHours);
-    const { data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
+    const { ok, status, data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
       method: 'POST',
       proxyUrl: this.#proxyUrl,
       body: {
@@ -66,8 +68,14 @@ export class TelegramBotChannel {
         disable_notification: silent,
         reply_markup: opts?.inlineButtons ? { inline_keyboard: opts.inlineButtons } : undefined,
       },
+    }).catch(() => {
+      throw new OutboxDeliveryError('Telegram message transport failed.');
     });
-    return Number((data.result as { message_id?: number } | undefined)?.message_id ?? 0);
+    const messageId = (data?.result as { message_id?: number } | undefined)?.message_id;
+    if (!ok || data?.ok !== true || typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId <= 0) {
+      throw new OutboxDeliveryError(`Telegram rejected the message (HTTP ${status}).`);
+    }
+    return messageId;
   }
 
   // Rich delivery: sends screenshots & single-file HTML/MD reports directly into chat (no localhost dead links)
@@ -96,22 +104,30 @@ export class TelegramBotChannel {
     return localPath;
   }
 
-  async pollOnce(onUpdate: (update: TelegramUpdate) => Promise<void>): Promise<number> {
+  get isProcessingUpdates(): boolean { return this.#processingUpdates; }
+
+  async pollOnce(onUpdate: (update: TelegramUpdate) => Promise<void>, shouldContinue = () => true): Promise<number> {
     const lastId = this.ops.getKv<number>('telegram_last_update_id') ?? 0;
     const { ok, data } = await telegramJsonRequest(`${this.#apiBase}/getUpdates?offset=${lastId + 1}&timeout=20`, {
       proxyUrl: this.#proxyUrl,
       timeoutMs: 28_000,
     });
-    if (!ok) return 0;
+    if (!ok || !shouldContinue()) return 0;
     const updates = (data.result as TelegramUpdate[] | undefined) ?? [];
-    for (const u of updates) {
-      const chatId = u.message?.chat.id ?? u.callback_query?.message?.chat.id;
-      if (chatId === this.allowedChatId) {
-        await onUpdate(u);
+    let processed = 0;
+    this.#processingUpdates = true;
+    try {
+      for (const u of updates) {
+        if (!shouldContinue()) break;
+        const chatId = u.message?.chat.id ?? u.callback_query?.message?.chat.id;
+        if (chatId === this.allowedChatId) await onUpdate(u);
+        this.ops.setKv('telegram_last_update_id', u.update_id);
+        processed += 1;
       }
-      this.ops.setKv('telegram_last_update_id', u.update_id);
+      return processed;
+    } finally {
+      this.#processingUpdates = false;
     }
-    return updates.length;
   }
 
   startPolling(onUpdate: (update: TelegramUpdate) => Promise<void>): void {
@@ -119,7 +135,7 @@ export class TelegramBotChannel {
     const loop = async () => {
       while (this.#running) {
         try {
-          await this.pollOnce(onUpdate);
+          await this.pollOnce(onUpdate, () => this.#running);
         } catch {
           await new Promise((r) => setTimeout(r, 3000));
         }

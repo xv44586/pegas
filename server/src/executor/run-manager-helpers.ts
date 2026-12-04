@@ -140,27 +140,17 @@ export async function resolveRunWorkDir(params: {
   let workDir = expandHome(rawWorkDir);
   if (!existsSync(workDir)) workDir = homeDir;
 
-  let branchName: string | null = null;
-  if (
-    worktrees &&
-    task.workspaceMode.kind === 'git_worktree' &&
-    existsSync(join(expandHome(task.workspaceMode.repoPath), '.git'))
-  ) {
-    try {
-      const wt = await worktrees.create({
-        repoPath: expandHome(task.workspaceMode.repoPath),
-        taskId: task.id,
-        runId,
-        baseBranch: task.workspaceMode.baseBranch,
-        bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
-      });
-      workDir = wt.worktreePath;
-      branchName = wt.branchName;
-    } catch {
-      // Fall back to direct directory if git worktree creation fails
-    }
+  if (worktrees && task.workspaceMode.kind === 'git_worktree') {
+    const wt = await worktrees.create({
+      repoPath: expandHome(task.workspaceMode.repoPath),
+      taskId: task.id,
+      runId,
+      baseBranch: task.workspaceMode.baseBranch,
+      bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
+    });
+    return { workDir: wt.worktreePath, branchName: wt.branchName };
   }
-  return { workDir, branchName };
+  return { workDir, branchName: null };
 }
 
 export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorLlmBinding | undefined {

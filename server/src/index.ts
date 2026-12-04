@@ -1,3 +1,5 @@
+import { readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
@@ -27,6 +29,7 @@ import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
+import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -40,9 +43,58 @@ import { OpsRepository } from './storage/repositories/ops-repo.js';
 import { ProjectRepository } from './storage/repositories/project-repo.js';
 import { TaskRepository } from './storage/repositories/task-repo.js';
 
+function getReleaseState(homeDir: string): { releaseId: string | null; staged: boolean; activate?: () => void } {
+  let releaseId: string | null = null;
+  try {
+    const manifest = JSON.parse(readFileSync(new URL('../../pegas-release.json', import.meta.url), 'utf-8')) as { id?: string };
+    releaseId = typeof manifest.id === 'string' ? manifest.id : null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (releaseId && realpathSync(join(homeDir, 'runtime', 'current')) !== realpathSync(new URL('../../', import.meta.url))) {
+    throw new Error('Only the current managed release may open this data directory.');
+  }
+  const stage = join(homeDir, 'runtime', '.staged-release');
+  try {
+    const marker = JSON.parse(readFileSync(stage, 'utf-8')) as { id?: string };
+    if (!releaseId || marker.id !== releaseId) throw new Error('This release does not own the staged data directory.');
+    const pending = `${stage}.${randomUUID()}`;
+    writeFileSync(pending, JSON.stringify({ id: releaseId, pid: process.pid }), { flag: 'wx', mode: 0o600 });
+    renameSync(pending, stage);
+    return {
+      releaseId, staged: true,
+      activate: () => {
+        const claim = JSON.parse(readFileSync(stage, 'utf-8')) as { id?: string; pid?: number };
+        if (claim.id !== releaseId || claim.pid !== process.pid) throw new Error('Stage no longer belongs to this instance.');
+        unlinkSync(stage);
+      },
+    };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return { releaseId, staged: false };
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
-  const tx = new TransactionManager(config.dbPath);
+  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir);
+  await bridge.start();
+  let db: TransactionManager | undefined;
+  try {
+    const release = getReleaseState(config.homeDir);
+    db = new TransactionManager(config.dbPath);
+    await startService(config, db, bridge, release);
+  } catch (err) {
+    db?.close();
+    await bridge.close();
+    throw err;
+  }
+}
+
+async function startService(
+  config: ReturnType<typeof loadConfig>, tx: TransactionManager, bridge: LocalBridgeServer,
+  release: ReturnType<typeof getReleaseState>,
+): Promise<void> {
   const masker = new PrivacyMasker();
   const projects = new ProjectRepository(tx);
   const tasks = new TaskRepository(tx, masker);
@@ -64,14 +116,12 @@ async function main(): Promise<void> {
   const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
   mcpHub.buildCapabilityInstructions();
 
-  // Claim this data directory before recovery mutates any persisted Run state.
-  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
-  await bridge.start();
+  bridge.setRepositories(memories, tasks);
 
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
-    if (isQueuedScheduledRun(zombie)) continue;
+    if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
@@ -176,82 +226,62 @@ async function main(): Promise<void> {
     },
     alwaysOn, profiles, bridge, watchdog,
   );
-  watchdog.start();
   bridge.setHandlers({
     onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
   });
 
   const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
-  for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
-    void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
-  }
-  for (const run of queuedResumedRuns) {
-    if (!run.taskId) continue;
-    const task = tasks.getTask(run.taskId);
-    if (!task) continue;
-    const payload = ops.getKv<{
-      kind?: 'approval' | 'budget';
-      resumeNote?: string;
-      maxToolSteps?: number;
-      resumeFromRunId?: string | null;
-      grantedDirs?: string[];
-      resumeSessionRef?: string | null;
-      parentRunId?: string | null;
-      triggerInstruction?: string | null;
-    }>(`resume.payload.${run.id}`);
-    if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
-      ops.inTransaction(() => {
-        ops.deleteKv(`resume.payload.${run.id}`);
-        tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
-      });
-      continue;
+  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
+  let recoveredQueuedRuns = false;
+  const recoverQueuedRuns = () => {
+    if (recoveredQueuedRuns) return;
+    recoveredQueuedRuns = true;
+    for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
+      void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
     }
-    void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
-      durableQueue: true,
-      maxToolSteps: payload.maxToolSteps,
-      resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
-      grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
-      resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
-      parentRunId: payload.parentRunId ?? run.parentRunId,
-      triggerKind: 'resume_child',
-      triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
-    }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
-  }
+    for (const run of outstandingRuns.filter(isQueuedInboxMessageRun)) {
+      void inboxMessageRuns.recover(run).catch((err: unknown) => console.error(`[pegas-inbox] recovery failed for ${run.id}:`, err));
+    }
+    for (const run of queuedResumedRuns) {
+      if (!run.taskId) continue;
+      const task = tasks.getTask(run.taskId);
+      if (!task) continue;
+      const payload = ops.getKv<{
+        kind?: 'approval' | 'budget';
+        resumeNote?: string;
+        maxToolSteps?: number;
+        resumeFromRunId?: string | null;
+        grantedDirs?: string[];
+        resumeSessionRef?: string | null;
+        parentRunId?: string | null;
+        triggerInstruction?: string | null;
+      }>(`resume.payload.${run.id}`);
+      if (!payload?.resumeNote || task.status !== 'queued' || task.activeRunId !== run.id) {
+        ops.inTransaction(() => {
+          ops.deleteKv(`resume.payload.${run.id}`);
+          tasks.markRunFailed(run.id, 'Continuation is missing parameters or is no longer current; ready to retry.');
+        });
+        continue;
+      }
+      void runManager.startRun(task, run.id, payload.resumeNote, undefined, 'human', {
+        durableQueue: true,
+        maxToolSteps: payload.maxToolSteps,
+        resumeFromRunId: payload.resumeFromRunId ?? payload.parentRunId ?? run.parentRunId ?? undefined,
+        grantedDirs: payload.grantedDirs && payload.grantedDirs.length > 0 ? payload.grantedDirs : undefined,
+        resumeSessionRef: payload.resumeSessionRef ?? run.executorSessionRef,
+        parentRunId: payload.parentRunId ?? run.parentRunId,
+        triggerKind: 'resume_child',
+        triggerInstruction: payload.triggerInstruction ?? run.triggerInstruction,
+      }).catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
+    }
+  };
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
       for (const ev of batch) {
-        if (ev.payload.kind === 'timer_fired') {
-          await scheduledRuns.dispatch(ev);
-          continue;
-        }
-        if (ev.payload.kind !== 'user_message') continue;
-        const prompt = ev.payload.text.trim();
-        if (!prompt) continue;
-        const taskId = `task-${randomUUID().slice(0, 8)}`;
-        const runId = `run-${randomUUID().slice(0, 8)}`;
-        const now = new Date().toISOString();
-        const taskRec = {
-          id: taskId, projectId: null, title: prompt.slice(0, 60),
-          intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
-          workerProfile: 'general' as const, executionMode: 'standard' as const,
-          executorId: settings.getStored().defaultExecutor || 'builtin',
-          status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
-          activeRunId: runId, createdAt: now, updatedAt: now,
-        };
-        const originEventId = `ev-${randomUUID().slice(0, 8)}`;
-        tx.run(() => {
-          tasks.insertTask(taskRec);
-          tasks.insertTimelineEvent({
-            id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
-            externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
-            steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
-          });
-        });
-        sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
-        sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-        void runManager.startRun(taskRec, runId);
+        if (ev.payload.kind === 'timer_fired') await scheduledRuns.dispatch(ev);
+        else await inboxMessageRuns.dispatch(ev);
       }
     },
     onOutboxDeliver: async (msg) => {
@@ -298,33 +328,55 @@ async function main(): Promise<void> {
     },
   );
 
-  const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo });
-  await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
-  // Initialize Telegram channel before background dispatchers so startup briefings and pending outbox are not dropped.
-  reloadTelegramBot();
-  alwaysOnRuntime.start();
-  scheduler.start();
-  deskWatcher.start();
-  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
-
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  const stopBackground = () => {
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
     tgBot?.stop();
+  };
+  let activate = release.activate;
+  const startBackground = () => {
+    activate?.();
+    activate = undefined;
+    recoverQueuedRuns();
+    reloadTelegramBot();
+    watchdog.start();
+    alwaysOnRuntime.start();
+    scheduler.start();
+    deskWatcher.start();
+  };
+  const { server } = createApiServer({
+    config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage,
+    executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
+    deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo, ...release,
+    onDrainChange: (draining) => draining ? stopBackground() : startBackground(),
+    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans + Number(tgBot?.isProcessingUpdates ?? false),
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, config.host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  if (!release.staged) startBackground();
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopBackground();
     sse.closeAll();
     server.close();
     await runManager.cancelAllActive(3000);
-    await bridge.close();
     tx.close();
+    await bridge.close();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 
 main().catch((err) => {

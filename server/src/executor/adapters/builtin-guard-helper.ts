@@ -47,6 +47,7 @@ export function classifyBuiltinToolCall(
   toolName: string,
   args: Record<string, unknown>,
   outsideOnlyTargets: string[],
+  scanTruncated = false,
 ): BuiltinToolClassification {
   const hasOutside = outsideOnlyTargets.length > 0;
 
@@ -106,14 +107,14 @@ export function classifyBuiltinToolCall(
 
   if (toolName === 'web_fetch') {
     return {
-      category: hasOutside ? 'external_network_write' : 'workspace_read',
+      category: hasOutside || scanTruncated ? 'external_network_write' : 'workspace_read',
       actionKind: 'external_send',
     };
   }
 
   if (toolName === 'call_tool' || toolName.startsWith('mcp_') || toolName.includes('__')) {
     const targetTool = toolName === 'call_tool' ? String(args.name ?? '') : toolName;
-    if (!hasOutside && READONLY_MCP_TOOL_RE.test(targetTool)) {
+    if (!hasOutside && !scanTruncated && READONLY_MCP_TOOL_RE.test(targetTool)) {
       return { category: 'workspace_read', actionKind: 'external_send' };
     }
     return { category: 'external_mcp_write', actionKind: 'external_send' };
@@ -134,14 +135,11 @@ export function buildBuiltinGuardRequest(params: {
   const serializedArgs = JSON.stringify(args);
   const rawPayload = String(
     args.command ?? args.url ?? args.content ?? args.prompt ?? args.path ?? serializedArgs,
-  ).slice(0, 8192);
+  );
 
-  const outsideOnlyTargets = tracker.computeOutsideOnlyTargets(args);
-  const classification = classifyBuiltinToolCall(toolName, args, outsideOnlyTargets);
-  const taint = tracker.buildTaintContext(args, {
-    lastingWriteKind: classification.lastingWriteKind,
-    ownerIntentDigest: ownerIntent.slice(0, 500),
-  });
+  const taint = tracker.buildTaintContext(serializedArgs, { ownerIntentDigest: ownerIntent.slice(0, 500) });
+  const classification = classifyBuiltinToolCall(toolName, args, taint.outsideOnlyTargets, taint.scanTruncated);
+  if (classification.lastingWriteKind) taint.lastingWriteKind = classification.lastingWriteKind;
 
   return {
     actionKind: classification.actionKind,
@@ -150,6 +148,7 @@ export function buildBuiltinGuardRequest(params: {
       toolName,
       targetSummary: argsPreview,
       rawPayload,
+      serializedArgs,
       taint,
       ownerIntent,
       manualExcerpt,
