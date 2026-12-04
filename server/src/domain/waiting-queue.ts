@@ -47,7 +47,8 @@ export function buildWaitingQueue(deps: {
   alwaysOn?: AlwaysOnRepository;
 }): WaitingQueueSnapshot {
   const pendingApprovals = (deps.ops?.listPendingApprovals() ?? []).filter(
-    (a) => a.actionKind !== 'budget_override',
+    (a) => a.actionKind !== 'budget_override'
+      && deps.tasks.getCurrentParkedRun(deps.tasks.getTask(a.taskId), a.runId, 'waiting_approval'),
   );
   const approvals: WaitingApprovalItem[] = pendingApprovals.map((a) => {
     const locked = deps.ops ? getApprovalLock(deps.ops, a.id) : null;
