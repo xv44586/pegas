@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -217,6 +218,91 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       expect((await search('search-memory')).status).toBe(409);
       bridge.revokeCapability(runId);
       expect((await search('search-tasks')).status).toBe(401);
+    } finally {
+      await bridge.close();
+      tx.close();
+    }
+  });
+  it('authorizes typed workspace edits before effect and replays a matching call without writing again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-v3-bridge-workspace-'));
+    tempDirs.push(dir);
+    const root = join(dir, 'workspace');
+    mkdirSync(root);
+    const file = join(root, 'sample.txt');
+    writeFileSync(file, 'one\n');
+    writeFileSync(join(root, '.env'), 'private fixture\n');
+    mkdirSync(join(root, '.aws'));
+    writeFileSync(join(root, '.aws', 'credentials'), 'private fixture\n');
+    writeFileSync(join(dir, 'outside.txt'), 'outside fixture\n');
+    symlinkSync(join(dir, 'outside.txt'), join(root, 'link.txt'));
+    linkSync(join(dir, 'outside.txt'), join(root, 'hardlink.txt'));
+    writeFileSync(join(root, 'binary.txt'), Buffer.from([0, 1]));
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const bridge = new LocalBridgeServer(join(dir, 'bridge.sock'), dir, new MemoryRepository(tx), tasks);
+    await bridge.start();
+    try {
+      const task = makeTask({ id: 'task-tool', status: 'running', activeRunId: 'run-tool' });
+      tasks.insertTask(task);
+      tasks.writeAheadQueuedRun(task, 'run-tool');
+      expect(tasks.claimQueuedRun(task.id, 'run-tool')).toBe(true);
+      let canEdit = true;
+      let reserved = 0;
+      let remainingAuthorizationChecks = Infinity;
+      const filePath = bridge.issueCapability('run-tool', null, task.id, {
+        requireLiveRun: true,
+        workspaceTools: {
+          authorize: () => ({ root: realpathSync(root), canEdit: canEdit && remainingAuthorizationChecks-- > 0 }),
+          reserve: () => { reserved += 1; },
+        },
+      });
+      const { secret } = JSON.parse(readFileSync(filePath, 'utf8'));
+      const invoke = (callId: string, tool: string, args: Record<string, unknown>) =>
+        unixRequest(join(dir, 'bridge.sock'), 'POST', '/bridge/workspace', secret, { callId, tool, args });
+      const attemptedVersion = createHash('sha256').update('one\n').digest('hex');
+      const unread = await invoke('edit-unread', 'edit_file', { path: 'sample.txt', version: attemptedVersion, oldText: 'one', newText: 'three' });
+      expect(unread.json).toMatchObject({ ok: false, error: 'workspace_version_required' });
+      expect(readFileSync(file, 'utf8')).toBe('one\n');
+      const read = await invoke('read-1', 'read_file', { path: 'sample.txt' });
+      expect(read.status).toBe(200);
+      expect(read.json).toMatchObject({ ok: true, data: { text: 'one\n', version: expect.any(String) } });
+      const version = (read.json.data as { version: string }).version;
+      const edit = { path: 'sample.txt', version, oldText: 'one', newText: 'two' };
+      expect((await invoke('edit-1', 'edit_file', edit)).json).toMatchObject({ ok: true });
+      expect(readFileSync(file, 'utf8')).toBe('two\n');
+      expect((await invoke('edit-1', 'edit_file', edit)).json).toMatchObject({ ok: true });
+      expect(reserved).toBe(3);
+      expect((await invoke('edit-1', 'edit_file', { ...edit, newText: 'different' })).status).toBe(409);
+      expect((await invoke('edit-2', 'edit_file', edit)).json).toMatchObject({ ok: false, error: 'workspace_version_changed' });
+      for (const path of ['../outside.txt', '.env', '.aws/credentials', 'link.txt', 'hardlink.txt', 'binary.txt']) {
+        expect((await invoke(`read-${reserved + 1}`, 'read_file', { path })).json).toMatchObject({ ok: false });
+      }
+      const list = await invoke('list-1', 'list_dir', { path: '.' });
+      expect(list.json).toMatchObject({ ok: true, data: { entries: expect.arrayContaining([{ name: 'sample.txt', type: 'file' }]) } });
+      expect(JSON.stringify(list.json)).not.toContain('.env');
+      expect(JSON.stringify(list.json)).not.toContain('.aws');
+      expect(JSON.stringify(list.json)).not.toContain('\"link.txt\"');
+      expect((await invoke('read-foreign', 'read_file', { path: 'sample.txt', cwd: dir })).status).toBe(400);
+      const legacy = await unixRequest(join(dir, 'bridge.sock'), 'POST', '/bridge/schedule-followup', secret, {});
+      expect(legacy.status).toBe(403);
+      const reads = await invoke('read-current', 'read_file', { path: 'sample.txt' });
+      const currentVersion = (reads.json.data as { version: string }).version;
+      remainingAuthorizationChecks = 1;
+      const restrictedDuringEdit = await invoke('edit-race', 'edit_file', { ...edit, version: currentVersion, oldText: 'two', newText: 'three' });
+      expect(restrictedDuringEdit.json).toMatchObject({ ok: false });
+      expect(readFileSync(file, 'utf8')).toBe('two\n');
+      expect(readdirSync(root).filter((name) => name.startsWith('.pegas-edit-'))).toEqual([]);
+      canEdit = false;
+      expect((await invoke('edit-read-only', 'edit_file', { ...edit, version: currentVersion, oldText: 'two' })).json)
+        .toMatchObject({ ok: false, error: 'workspace_read_only' });
+      expect(readFileSync(file, 'utf8')).toBe('two\n');
+      expect(readFileSync(join(dir, 'outside.txt'), 'utf8')).toBe('outside fixture\n');
+      expect(bridge.getWorkspaceToolReceipt('run-tool', 'edit-read-only')).toMatchObject({ ok: false });
+      expect(bridge.getWorkspaceToolReceipt('run-tool', 'edit-1')).toMatchObject({
+        toolName: 'edit_file', argsPreview: 'sample.txt', ok: true, outputPreview: 'Edited sample.txt.',
+      });
+      tasks.finishRun('run-tool', 'waiting_approval', null, null);
+      expect((await invoke('read-paused', 'read_file', { path: 'sample.txt' })).status).toBe(409);
     } finally {
       await bridge.close();
       tx.close();

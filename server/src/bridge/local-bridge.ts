@@ -7,6 +7,7 @@ import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type Bridge
 import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
 
 interface RunCapability {
   runId: string;
@@ -15,6 +16,7 @@ interface RunCapability {
   secret: string;
   filePath: string;
   requireLiveRun: boolean;
+  workspaceTools?: WorkspaceToolSession;
 }
 
 export interface LocalBridgeHandlers {
@@ -91,13 +93,22 @@ export class LocalBridgeServer {
     runId: string,
     projectId: string | null,
     taskId: string | null = null,
-    options?: { requireLiveRun?: boolean },
+    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope },
   ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
-    this.#caps.set(secret, { runId, projectId, taskId, secret, filePath, requireLiveRun: options?.requireLiveRun ?? false });
+    this.#caps.set(secret, {
+      runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools),
+      workspaceTools: options?.workspaceTools ? new WorkspaceToolSession(options.workspaceTools) : undefined,
+    });
     return filePath;
+  }
+
+  getWorkspaceToolReceipt(runId: string, callId: string) {
+    for (const cap of this.#caps.values()) {
+      if (cap.runId === runId) return cap.workspaceTools?.receipt(callId);
+    }
   }
 
   revokeCapability(runId: string): void {
@@ -204,6 +215,17 @@ export class LocalBridgeServer {
           }
         };
         if (cap.requireLiveRun) requireCurrentRun();
+
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/workspace') {
+          if (!cap.workspaceTools) throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace tools.');
+          const result = cap.workspaceTools.run(body);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(result));
+          return;
+        }
+        if (cap.requireLiveRun && (parsedUrl.pathname === '/bridge/handback' || parsedUrl.pathname === '/bridge/schedule-followup')) {
+          throw new HttpError(403, 'candidate_operation_unavailable', 'This operation requires a separate Pegas control.');
+        }
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
           const items = memories.searchActive(String(body.query ?? ''), cap.projectId, 5);

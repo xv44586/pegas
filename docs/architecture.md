@@ -82,6 +82,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
 
 1. **Local Bridge 与单实例占用**。macOS 和 Linux 在数据目录内使用 `run-bridge.sock`，Windows 使用数据目录真实路径派生的命名管道。服务必须先取得该端点再打开 SQLite、清理历史 Run 或安排后台工作。已有所有者时启动失败。Unix 仅会清理已确认无监听者的旧 socket。
    - `POST /bridge/search-memory`、`POST /bridge/search-tasks` 按能力凭据的项目范围读取。
+   - `POST /bridge/workspace` 为候选 Git worktree 提供有界的目录列表、读取和按版本编辑。服务端在工具发生前核对当前 Run、持久工作区归属、权限预设和预算。工具仅接受相对路径。编辑要求当前 Run 已读取该版本，并在原子替换前再次检查文件和授权。
    - `GET /bridge/poll-steer`、`POST /bridge/schedule-followup` 和 `POST /bridge/handback` 校验目标事项及当前 Run。审批入口由执行器事件和服务端审批 API 承接。
 2. **凭据边界**。Run 的临时 capability 文件携带范围有限的 Bridge 凭据，Run 结束时撤销。外部 CLI 的模型绑定可注入本轮配置的 provider 凭据。通道范围、凭据传递和主机级隔离应按实际执行器和配置核验，参见第 7.3 节。
 3. **统一 `ExecutorAdapter` 契约与缺二进制自动降级**：  

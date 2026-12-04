@@ -33,7 +33,7 @@ import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } f
 import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-continuation.js';
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
-import { noteWorkspaceStopped, prepareRunWorkspace } from './run-workspace.js';
+import { createWorkspaceToolScope, noteWorkspaceStopped, prepareRunWorkspace } from './run-workspace.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -194,9 +194,16 @@ export class RunManager {
       const executorStateDir = resolveExecutorStateDir(baseExecutorsDir, execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const llmBinding = resolveExecutorLlmBinding(this.settings);
-      const capabilityFilePath = this.bridge
-        ? this.bridge.issueCapability(runId, task.projectId, task.id, { requireLiveRun: Boolean(this.config.piRpcBinary) })
-        : this.config.tmpDir;
+      const readPolicy = () => this.settings?.getStored().approvalPolicy ?? 'ask';
+      const approvalPolicy = readPolicy();
+      const workspaceTools = workspace.authorizeToolWorkspace && this.bridge ? createWorkspaceToolScope({
+        authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops: this.ops,
+        limits: { maxRunUsd: this.config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: this.config.maxDailyUsd },
+        checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
+      }) : undefined;
+      const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id, {
+        requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools,
+      }) ?? this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
@@ -204,7 +211,7 @@ export class RunManager {
         runId, taskId: task.id, workerProfile: effectiveTask.workerProfile,
         executionMode: effectiveTask.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding,
-        approvalPolicy: this.settings?.getStored().approvalPolicy ?? 'ask',
+        approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
         capabilityFilePath, mcpHubUrl, context: assembled.context,
@@ -329,11 +336,9 @@ export class RunManager {
   }
   async #consumeEvents(task: Task, runId: string, handle: ExecutorHandle, releasePorts: () => void, budget: WorkerStepBudget, workDir: string, gitBaseline: GitRunBaseline | null, projectRoots: string[]): Promise<void> {
     const projectDeclarations: unknown[] = [];
-    const callArgs = new Map<string, { toolName: string; argsPreview: string }>();
     const openCalls = new Map<string, { toolName: string; argsPreview: string }>();
     const completedSteps: string[] = [];
     const telemetry = new RunTelemetryTracker();
-    let runUsd = 0;
     let completedNormally = false;
     const parkBudget = () => parkWorkerAtToolBudget(
       { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir, alwaysOn: this.alwaysOn }, task, runId, budget,
@@ -379,7 +384,6 @@ export class RunManager {
           publishProgress();
         } else if (ev.type === 'tool_start') {
           if (!ev.executorEnvelope) budget.steps += 1;
-          callArgs.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
           openCalls.set(ev.callId, { toolName: ev.toolName, argsPreview: ev.argsPreview });
           this.watchdog?.recordRunActivity(task.id, { runId, phase: `正在运行 ${ev.toolName}${ev.argsPreview ? `: ${ev.argsPreview.slice(0, 60)}` : ''}` });
           this.sse.broadcast(
@@ -388,9 +392,9 @@ export class RunManager {
           const dailyUsd = this.ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
           const verdict = checkBudget(
             { maxRunUsd: this.config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: this.config.maxDailyUsd },
-            { runUsd, runToolSteps: budget.steps, dailyUsd },
+            { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd },
           );
-          if (!verdict.ok) {
+          if (!verdict.ok && !(this.config.piRpcBinary && ev.executorEnvelope)) {
             await this.#stopWorkspaceWorker(handle, runId).catch((error: unknown) => console.warn(`[pegas-v2] budget stop could not cancel ${runId}:`, error));
             flushOpenCallsAsFailed(verdict.message);
             if (verdict.reason === 'run_steps' && !this.#cancelledRuns.has(runId)) parkBudget();
@@ -403,7 +407,7 @@ export class RunManager {
             await handle.steer(warning).catch((error: unknown) => console.warn(`[pegas-v2] budget warning for ${runId}:`, error));
           }
         } else if (ev.type === 'tool_end') {
-          const started = callArgs.get(ev.callId);
+          const started = openCalls.get(ev.callId);
           openCalls.delete(ev.callId);
           telemetry.recordToolResult(ev.ok);
           if (ev.ok) budget.recordObservation(started?.toolName ?? 'tool', ev.outputPreview);
@@ -431,7 +435,7 @@ export class RunManager {
         } else if (ev.type === 'artifact_produced') {
           recordRunArtifact(this.tasks, task.id, runId, ev, projectDeclarations);
         } else if (ev.type === 'usage') {
-          runUsd += ev.estimatedCostUsd ?? 0;
+          budget.spentUsd += ev.estimatedCostUsd ?? 0;
           telemetry.recordUsage(ev);
           this.ops.recordUsage({
             source: 'executor', projectId: task.projectId, taskId: task.id, runId, executorId: task.executorId,

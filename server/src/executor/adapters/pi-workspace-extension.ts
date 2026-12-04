@@ -1,0 +1,108 @@
+import type { WorkspaceToolName } from '../../bridge/workspace-tools.js';
+
+const pathParameter = { type: 'string', description: 'Path relative to the assigned workspace. Use / between components.' };
+const definitions = {
+  list_dir: {
+    label: 'List workspace directory',
+    description: 'List ordinary files and directories in the assigned workspace. Use . for its root.',
+    properties: { path: pathParameter },
+    required: ['path'],
+  },
+  read_file: {
+    label: 'Read workspace file',
+    description: 'Read a UTF-8 workspace file. If nextLine is present, use it to continue reading. The version identifies the file for an edit.',
+    properties: { path: pathParameter, startLine: { type: 'integer', minimum: 1 } },
+    required: ['path'],
+  },
+  edit_file: {
+    label: 'Edit workspace file',
+    description: 'Replace one exact, uniquely occurring piece of text in a file you have read. Use the version from read_file. Only existing ordinary workspace files are editable.',
+    properties: {
+      path: pathParameter,
+      version: { type: 'string', description: 'The 64-character version from read_file.' },
+      oldText: { type: 'string' },
+      newText: { type: 'string' },
+    },
+    required: ['path', 'version', 'oldText', 'newText'],
+  },
+} satisfies Record<WorkspaceToolName, object>;
+
+export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
+  return readOnly ? ['list_dir', 'read_file'] : ['list_dir', 'read_file', 'edit_file'];
+}
+
+export function buildPiWorkspaceExtension(names: WorkspaceToolName[], readyFile: string): string {
+  const tools = names.map((name) => ({ name, ...definitions[name] }));
+  return `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+
+const tools = ${JSON.stringify(tools)};
+const allowed = tools.map(({ name }) => name).sort();
+const readyFile = ${JSON.stringify(readyFile)};
+const capability = JSON.parse(readFileSync(process.env.PEGAS_RUN_CAP_FILE, 'utf8'));
+
+function invokeWorkspaceTool(tool, callId, args, signal) {
+  const payload = JSON.stringify({ tool, callId, args });
+  return new Promise((resolve, reject) => {
+    const req = request({
+      socketPath: capability.socketPath,
+      method: 'POST',
+      path: '/bridge/workspace',
+      signal,
+      headers: {
+        'x-pegas-cap': capability.secret,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      let size = 0;
+      const chunks = [];
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 256 * 1024) {
+          res.destroy();
+          reject(new Error('The workspace response exceeded its limit.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('error', () => reject(new Error('The workspace tool response was interrupted.')));
+      res.on('end', () => {
+        try {
+          const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (res.statusCode !== 200 || result.ok !== true) {
+            reject(new Error(typeof result.message === 'string' ? result.message : 'Pegas rejected the workspace request.'));
+          } else {
+            resolve({ content: [{ type: 'text', text: JSON.stringify(result.data) }], details: {} });
+          }
+        } catch {
+          reject(new Error('The workspace tool returned an invalid response.'));
+        }
+      });
+    });
+    req.setTimeout(12000, () => req.destroy());
+    req.on('error', () => reject(new Error('The workspace tool request was interrupted.')));
+    req.end(payload);
+  });
+}
+
+export default function (pi) {
+  for (const { name, label, description, properties, required } of tools) {
+    pi.registerTool({
+      name, label, description,
+      parameters: { type: 'object', properties, required, additionalProperties: false },
+      executionMode: 'sequential',
+      execute: (callId, args, signal) => invokeWorkspaceTool(name, callId, args, signal),
+    });
+  }
+  pi.on('user_bash', () => ({
+    result: { output: 'Shell commands are unavailable in this workspace.', exitCode: 1, cancelled: false, truncated: false },
+  }));
+  pi.on('session_start', () => {
+    if (JSON.stringify(pi.getActiveTools().slice().sort()) !== JSON.stringify(allowed)) return;
+    writeFileSync(readyFile, JSON.stringify(allowed), { mode: 0o600, flag: 'wx' });
+  });
+}
+`;
+}

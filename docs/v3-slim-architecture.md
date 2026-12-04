@@ -132,7 +132,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 ## 4. 模块 2：单一主力执行引擎（`pi --mode rpc` + `pegas-extension.ts` + Local Bridge V3）
 
 ### 4.1 独立子进程 RPC 模式（`server/src/executor/adapters/pi-rpc-adapter.ts`）
-当前候选可在临时数据目录用 `PEGAS_V3_PI_RPC=1` 启动。可用 `PEGAS_V3_PI_BIN` 指定 Pi 1.7.0 可执行文件。候选通过现有事项入口使用 Pi RPC，当前模型绑定采用 OpenAI Chat Bearer。该验证路径禁用工具和自动发现，覆盖交付和用量。受控工具与审批入口仍按本章后续规格接入。
+当前候选可在临时数据目录用 `PEGAS_V3_PI_RPC=1` 启动。可用 `PEGAS_V3_PI_BIN` 指定 Pi 1.7.0 可执行文件。候选通过现有事项入口使用 Pi RPC，当前模型绑定采用 OpenAI Chat Bearer。候选 Git 事项显式加载 Pegas 的目录列表、读取和按版本编辑，关闭 Pi 内置工具和自动发现。文件操作由 Local Bridge 验证工作区、Run、预算和权限。受控项目检查与审批入口按本章后续规格接入。
 
 - **选型理由**：独立子进程、进程组和 `worktree` 限制执行器故障的影响范围。RPC 提供运行中插话与用量事件。
 - **首批模型配置**：用日常使用的一套模型或网关作为必过项。Phase 0 在本地确定并记录 Router/聊天和 Pi Worker 分别使用的协议、模型和 Pi 版本，凭据走本机配置。用同一套配置验收闲聊、真实执行、审批续跑和用量入账。其他协议按实机证据逐项声明支持。
@@ -182,6 +182,7 @@ Phase 0 用 Pi 1.7.0 验证了 `executionMode: "sequential"` 的受控工具。�
 Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun()` 校验）收口全部 Worker 回调端点：
 - `POST /bridge/search-memory` / `POST /bridge/propose-memory`：记忆检索与候选提案；
 - `POST /bridge/search-tasks`：同项目历史任务检索；
+- `POST /bridge/workspace`：候选 Git 事项的 `list_dir`、`read_file` 和 `edit_file`。编辑需要在当前 Run 读取同一文件版本，调用 ID 在本 Run 内去重。
 - `POST /bridge/schedule-followup`：延迟跟进调度；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；

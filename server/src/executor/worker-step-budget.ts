@@ -23,6 +23,7 @@ export function formatBudgetProgress(progress: BudgetProgress): string {
 
 export class WorkerStepBudget {
   steps = 0;
+  spentUsd = 0;
   report: BudgetProgress | null = null;
   #warned = false;
   #buffer = '';

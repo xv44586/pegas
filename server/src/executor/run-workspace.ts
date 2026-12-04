@@ -2,17 +2,23 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Project, Run, Task } from '@pegas/contracts';
+import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
+import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
+import { HttpError } from '../domain/errors.js';
+import type { ApprovalPolicy } from '../domain/settings-service.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { readLocalGit } from './controlled-git.js';
 import { expandHome, type RunOptions } from './run-manager-helpers.js';
+import type { WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 interface Workspace {
   workDir: string;
   branchName: string | null;
   baseHead?: string;
+  authorizeToolWorkspace?: () => string;
 }
 
 interface WorkspaceSource {
@@ -182,7 +188,26 @@ export async function prepareRunWorkspace(params: {
     noteWorkspaceStopped(ops, runId);
     throw new Error('事项工作区在派发前已变化，请重新运行。');
   }
-  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject };
+  const authorizeToolWorkspace = binding.branchName ? () => {
+    const changed = () => new HttpError(409, 'workspace_changed', 'The current Run no longer owns the workspace.');
+    const current = getCurrent();
+    const run = tasks.getRun(runId);
+    const persisted = ops.getKv<WorkspaceBinding>(`run.workspace.${runId}`);
+    if (!current || !sameSelection(current) || run?.taskId !== task.id || run.status !== 'running'
+      || run.worktreePath !== binding.workDir || run.branchName !== binding.branchName
+      || !persisted || persisted.stopped || persisted.identity !== binding.identity
+      || persisted.taskId !== task.id || persisted.projectId !== task.projectId
+      || persisted.workDir !== binding.workDir || persisted.branchName !== binding.branchName) throw changed();
+    try {
+      const activeProject = current.projectId ? projects.getById(current.projectId) : null;
+      if (matchesSource(binding.source, getCandidateSource(current, activeProject, candidateRoot))
+        && bindingMatchesDisk(binding, candidateRoot)) return binding.workDir;
+    } catch {
+      // An unavailable project, directory, or Git binding has the same recovery path.
+    }
+    throw changed();
+  } : undefined;
+  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject, authorizeToolWorkspace };
 }
 
 function recordWorkspace(tasks: TaskRepository, ops: OpsRepository, runId: string, binding: WorkspaceBinding): void {
@@ -197,4 +222,28 @@ export function noteWorkspaceStopped(ops: OpsRepository, runId: string | null | 
   const key = `run.workspace.${runId}`;
   const binding = ops.getKv<WorkspaceBinding>(key);
   if (binding && !binding.stopped) ops.setKv(key, { ...binding, stopped: true });
+}
+
+export function createWorkspaceToolScope(params: {
+  authorizeToolWorkspace: () => string;
+  initialPolicy: ApprovalPolicy;
+  readPolicy: () => ApprovalPolicy;
+  checkRunning: () => boolean;
+  budget: WorkerStepBudget;
+  limits: BudgetLimits;
+  ops: OpsRepository;
+}): WorkspaceToolScope {
+  const { authorizeToolWorkspace, initialPolicy, readPolicy, checkRunning, budget, limits, ops } = params;
+  return {
+    authorize() {
+      if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
+      return { root: authorizeToolWorkspace(), canEdit: initialPolicy !== 'read_only' && readPolicy() !== 'read_only' };
+    },
+    reserve() {
+      const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
+      const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
+      if (!verdict.ok) throw new HttpError(429, 'workspace_tool_budget', verdict.message);
+      budget.steps += 1;
+    },
+  };
 }

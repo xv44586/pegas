@@ -1,3 +1,4 @@
+import type { WorkspaceToolReceipt } from '../bridge/workspace-tools.js';
 import type { ApprovalActionKind, ArtifactKind, BudgetProgress, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
 
 export interface AssembledContext {
@@ -44,6 +45,7 @@ export interface ExecutionRequest {
   resumeSessionRef: string | null;
   allowedConnectionIds: string[];
   managedToolsPath: string;
+  workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
   budgetLimits: { maxUsd: number; maxToolSteps: number };
 }
 

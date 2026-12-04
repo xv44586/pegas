@@ -26,6 +26,8 @@ Phase 1 候选证据已覆盖临时数据目录下的真实 HTTP 创建事项、
 
 EVO-03 候选证据在临时 Git 项目和真实 HTTP/SQLite 入口覆盖非 `main` 基线、两个并行事项各自的 Diff、失败保留改动、重启后审批复用原工作区，以及路径替换和改绑后的拒绝续跑。真实 Pi 1.7.0 接入测试另验证了从 `trunk` 创建独立 worktree 与单次交付和用量入账。项目约定检查和桌面打开本地 Diff 仍需用真实项目通过 Phase 1。
 
+AO-05 用真实 Pi 1.7.0、生产 HTTP 和 SQLite，在临时项目完成目录列表、读取、编辑、再读取和 Diff 交付。验证只读选项、运行中收紧权限、工具额度耗尽、项目换根和受保护凭据路径，检查结果均保留本地原文件。工具轨迹由服务端回执投影，模型请求参数和文件正文不出现在轨迹中。
+
 ## 模块 0：物理减法与干净建库
 
 - [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。

@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import { buildCliTaskPrompt, buildEnrichedPath } from './cli-subprocess-adapter.
 import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
+import { buildPiWorkspaceExtension, piWorkspaceTools } from './pi-workspace-extension.js';
 
 const execFileAsync = promisify(execFile);
 const PI_RPC_VERSION = '1.7.0';
@@ -23,6 +24,7 @@ const replySchema = z.object({
   success: z.boolean(),
   data: z.record(z.unknown()).optional(),
 });
+const toolEventSchema = z.object({ toolCallId: z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/), toolName: z.string() });
 const assistantSchema = z.object({
   role: z.literal('assistant'),
   stopReason: z.string(),
@@ -66,8 +68,12 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
   const requestedSession = request.resumeSessionRef;
   const resumeFile = requestedSession && await findPiResumeFile(sessionDir, requestedSession, binding);
   const agentDir = await mkdtemp(join(taskDir, 'agent-'));
+  const tools = request.workspaceToolReceipt ? piWorkspaceTools(request.approvalPolicy === 'read_only') : [];
+  const extensionFile = join(agentDir, 'pegas-workspace.mjs');
+  const readyFile = join(agentDir, 'pegas-workspace-ready.json');
   try {
     await writeFile(join(agentDir, 'models.json'), JSON.stringify(buildPiModelsJson(binding)), { mode: 0o600 });
+    if (tools.length > 0) await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile), { mode: 0o600, flag: 'wx' });
   } catch {
     await rm(agentDir, { recursive: true, force: true });
     throw new Error('Pi RPC could not prepare its model configuration.');
@@ -75,12 +81,16 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
   const child = spawn(binary, [
     '--mode', 'rpc', '--provider', spec.providerKey, '--model', binding.model,
     '--agent-dir', agentDir, '--session-dir', sessionDir,
-    '--no-tools', '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates',
+    '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates',
+    ...(tools.length > 0 ? ['--no-builtin-tools', '-e', extensionFile] : ['--no-tools']),
     ...(resumeFile ? ['--session', resumeFile] : []),
   ], {
     cwd: request.workingDirectory,
     detached: process.platform !== 'win32',
-    env: { ...processEnv(), HOME: agentDir, USERPROFILE: agentDir, [spec.apiKeyEnv]: binding.apiKey || 'local-gateway' },
+    env: {
+      ...processEnv(), HOME: agentDir, USERPROFILE: agentDir, [spec.apiKeyEnv]: binding.apiKey || 'local-gateway',
+      ...(tools.length > 0 ? { PEGAS_RUN_CAP_FILE: request.capabilityFilePath } : {}),
+    },
     stdio: ['pipe', 'pipe', 'ignore'],
   });
   const pendingSteers = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
@@ -159,6 +169,8 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
       let settled = false;
       let summary = '';
       let settledNormally = false;
+      let activeTool: z.infer<typeof toolEventSchema> | null = null;
+      const reportedCalls = new Set<string>();
       try {
         send('session', 'get_state');
         for await (const line of readRpcLines(child.stdout)) {
@@ -171,6 +183,10 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
                 || (resumeFile && (state.sessionId !== requestedSession || resolve(state.sessionFile) !== resolve(resumeFile)))) {
                 throw new Error('Pi failed to bind the expected session.');
               }
+              if (tools.length > 0) {
+                const ready = await readFile(readyFile, 'utf8');
+                if (ready !== JSON.stringify([...tools].sort())) throw new Error('Pi did not load its workspace tools.');
+              }
               await recordPiSessionBinding(sessionDir, state.sessionId, state.sessionFile, binding);
               sessionId = state.sessionId;
               yield { type: 'session_bound', sessionRef: sessionId };
@@ -178,7 +194,8 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
               const prompt = [
                 request.context.sections?.manualAndPinned,
                 request.context.sections?.taskAndHistory ?? buildCliTaskPrompt(request.context),
-                'This Pi candidate has no execution tools. Answer from the context provided.',
+                tools.length > 0 ? 'Use the registered workspace tools for local file operations.'
+                  : 'This Pi candidate has no execution tools. Answer from the context provided.',
               ].filter(Boolean).join('\n\n');
               send('prompt', 'prompt', masker.mask(prompt));
             } else if (reply.id === 'prompt') {
@@ -212,12 +229,35 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
             settled = event.aborted === false;
             child.stdin.end();
           } else if (event.type === 'tool_execution_start') {
-            throw new Error('An unexpected tool was requested in the Pi candidate.');
+            const started = toolEventSchema.parse(event);
+            if (!accepted || settled || activeTool || !tools.some((name) => name === started.toolName)) {
+              throw new Error('An unexpected tool was requested in the Pi candidate.');
+            }
+            activeTool = started;
+          } else if (event.type === 'tool_execution_end') {
+            const finished = toolEventSchema.parse(event);
+            if (!activeTool || activeTool.toolCallId !== finished.toolCallId || activeTool.toolName !== finished.toolName) {
+              throw new Error('Pi returned an unexpected tool result.');
+            }
+            activeTool = null;
+            if (reportedCalls.has(finished.toolCallId)) continue;
+            reportedCalls.add(finished.toolCallId);
+            const receipt = request.workspaceToolReceipt?.(finished.toolCallId);
+            if (receipt && receipt.toolName !== finished.toolName) throw new Error('The workspace tool result does not match its receipt.');
+            const ok = receipt?.ok === true;
+            yield {
+              type: 'tool_start', callId: finished.toolCallId, toolName: finished.toolName,
+              argsPreview: receipt?.argsPreview ?? '', executorEnvelope: true,
+            };
+            yield {
+              type: 'tool_end', callId: finished.toolCallId, ok, exitCode: ok ? 0 : 1,
+              outputPreview: receipt?.outputPreview ?? 'Pegas rejected the workspace request.',
+            };
           }
         }
         const code = await close;
         if (cancelling) return;
-        if (processFailed || code !== 0 || !accepted || !settled || !settledNormally || !summary.trim()) {
+        if (processFailed || code !== 0 || activeTool || !accepted || !settled || !settledNormally || !summary.trim()) {
           yield { type: 'failed', error: 'Pi RPC ended without a complete model reply.' };
           return;
         }
