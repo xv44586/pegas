@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { MemoryCategorySchema, parseMemoryUntil } from '@pegas/contracts';
 import { assertSafeProviderUrl } from '../domain/llm-client.js';
-import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { MemoryService } from '../domain/memory-service.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import { nextCronRun, normalizeScheduleInstant } from '../scheduler/schedule-time.js';
@@ -25,6 +25,7 @@ export interface BuiltinToolContext {
   taskId: string | null;
   projectId: string | null;
   memories?: MemoryRepository;
+  memoryService?: MemoryService;
   tx?: TransactionManager;
 }
 
@@ -133,13 +134,12 @@ export async function executeBuiltinTool(
       return { ok: true, exitCode: 0, output: hits.map((h) => `#${h.id} [${h.scope}] (0.95): ${h.content}`).join('\n') };
     }
 
-    if (toolName === 'memory_save' && ctx.memories) {
+    if (toolName === 'memory_save') {
+      if (!ctx.memoryService) {
+        return { ok: false, exitCode: 1, output: 'Memory candidate service is unavailable. Could not save memory.' };
+      }
       const content = String(args.content ?? '').trim();
       if (!content) return { ok: false, exitCode: 1, output: 'content is required' };
-      const scan = new PrivacyMasker().scanCandidateMemory(content);
-      if (!scan.ok) {
-        return { ok: false, exitCode: 1, output: scan.reason ?? 'Blocked by privacy guard' };
-      }
       let expiresAt: string | null = null;
       const rawExpiry = args.until !== undefined ? args.until : args.expiresAt;
       if (rawExpiry !== undefined && rawExpiry !== null) {
@@ -155,16 +155,16 @@ export async function executeBuiltinTool(
       const now = new Date().toISOString();
       const cat = MemoryCategorySchema.safeParse(args.category);
       const id = `mem-${randomUUID().slice(0, 8)}`;
-      ctx.memories.insert({
+      const proposal = ctx.memoryService.proposeCandidate({
         id,
         scope: ctx.projectId ? 'project' : 'user',
         projectId: ctx.projectId,
         tier: 'pinned',
         category: cat.success ? cat.data : 'fact',
         content,
-        sourceType: 'user_explicit' as const,
+        sourceType: 'model_inferred',
         contentHash: '',
-        keywords: content.slice(0, 60),
+        keywords: '',
         sourceEventIds: [],
         deletedAt: null,
         expiresAt,
@@ -172,12 +172,15 @@ export async function executeBuiltinTool(
         sourceTaskId: ctx.taskId,
         supersededBy: null,
         lastRecalledAt: null,
-        status: 'active',
+        status: 'candidate',
         createdAt: now,
         updatedAt: now,
       });
+      if (!proposal.accepted) {
+        return { ok: false, exitCode: 1, output: proposal.reason ?? 'Rejected by memory security scan.' };
+      }
       const untilNote = expiresAt ? ` [until ${expiresAt.slice(0, 10)}]` : '';
-      return { ok: true, exitCode: 0, output: `#${id} [已写入长期记忆] (1.00): ${content}${untilNote}` };
+      return { ok: true, exitCode: 0, output: `Proposed memory candidate (pending user confirmation)${untilNote}.` };
     }
 
     if (toolName === 'schedule_reminder' && ctx.tx) {
