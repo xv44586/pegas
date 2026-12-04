@@ -197,11 +197,13 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       expect(mergeRes.status).toBe(200);
 
       // 4. Approvals list & resolve
-      tasks.updateTaskStatus(created.task.id, 'waiting_approval', detail.runs[0]!.id);
+      const parkedRunId = 'run-test-parked';
+      tasks.insertRun({ ...tasks.getRun(detail.runs[0]!.id)!, id: parkedRunId, status: 'waiting_approval', finishedAt: null });
+      tasks.updateTaskStatus(created.task.id, 'waiting_approval', parkedRunId);
       ops.createApproval({
         id: 'appr-test-1',
         taskId: created.task.id,
-        runId: detail.runs[0]!.id,
+        runId: parkedRunId,
         actionKind: 'install_capability',
         summary: 'Install python-docx',
         payloadPreview: 'pip install python-docx',
