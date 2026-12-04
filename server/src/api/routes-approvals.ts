@@ -24,10 +24,14 @@ export async function handleApprovalRoutes(
   const method = req.method ?? 'GET';
 
   if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
-    const approvals = deps.ops.listPendingApprovals().map((a) => ({
-      ...a,
-      payloadDigest: getApprovalLock(deps.ops!, a.id)?.sha256 ?? computeApprovalDigest(a),
-    }));
+    const approvals = deps.ops.listPendingApprovals()
+      .filter((a) => deps.tasks.getCurrentParkedRun(
+        deps.tasks.getTask(a.taskId), a.runId, a.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval',
+      ))
+      .map((a) => ({
+        ...a,
+        payloadDigest: getApprovalLock(deps.ops!, a.id)?.sha256 ?? computeApprovalDigest(a),
+      }));
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ approvals }));
     return true;
@@ -73,6 +77,11 @@ export async function handleApprovalRoutes(
 
       const pendingBefore = deps.ops!.listPendingApprovals().find((a) => a.id === approvalId);
       if (!pendingBefore) return null;
+      const task = deps.tasks.getTask(pendingBefore.taskId);
+      const parentRun = deps.tasks.getCurrentParkedRun(task, pendingBefore.runId, 'waiting_approval');
+      if (!task || !parentRun) {
+        throw new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
+      }
 
       let verifiedDigest: string | null = null;
       if (decision === 'approved') {
@@ -87,59 +96,54 @@ export async function handleApprovalRoutes(
 
       // Atomically persist the queued resume_child Run before resolving approval so consumed_by_run_id links cleanly
       if (decision === 'approved' && deps.runManager) {
-        const task = deps.tasks.getTask(pendingBefore.taskId);
-        if (task) {
-          resumedRunId = `run-${randomUUID().slice(0, 8)}`;
-          const priorRuns = deps.tasks.listRunsByTask(task.id);
-          const parentRun = priorRuns.find((r) => r.id === pendingBefore.runId) ?? null;
-          prevBranchName = parentRun?.branchName ?? null;
-          prevWorktreePath = parentRun?.worktreePath ?? null;
-          prevSessionRef = priorRuns.find((r) => Boolean(r.executorSessionRef))?.executorSessionRef ?? null;
-          grantedDirs = parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
-          const turnId = parentRun?.turnId ?? parentRun?.id ?? pendingBefore.runId;
-          const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
-          const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-          persistedResumeNote =
-            pendingBefore.actionKind === 'human_intervention'
-              ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
-              : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
-          deps.ops!.setKv(`resume.payload.${resumedRunId}`, {
-            kind: 'approval',
-            resumeNote: persistedResumeNote,
-            resumeFromRunId: pendingBefore.runId,
-            grantedDirs,
-            resumeSessionRef: prevSessionRef,
-            parentRunId: pendingBefore.runId,
-            triggerInstruction: body.note?.trim() || pendingBefore.summary,
-          });
-          deps.tasks.incrementReopened(task.id, resumedRunId);
-          deps.tasks.updateTaskStatus(task.id, 'queued', resumedRunId);
-          deps.tasks.insertRun({
-            id: resumedRunId,
-            taskId: task.id,
-            turnId,
-            executorId: task.executorId,
-            executionMode: task.executionMode,
-            status: 'queued',
-            parentRunId: pendingBefore.runId,
-            triggerKind: 'resume_child',
-            triggerInstruction: body.note?.trim() || pendingBefore.summary,
-            pgid: null,
-            leaseExpiresAt: null,
-            branchName: prevBranchName,
-            worktreePath: prevWorktreePath,
-            worktreeCleanedAt: null,
-            executorSessionRef: prevSessionRef,
-            contextSnapshotPath: null,
-            summary: null,
-            errorMessage: null,
-            startedAt: null,
-            finishedAt: null,
-            createdAt: new Date().toISOString(),
-          });
-          resolvedTask = deps.tasks.getTask(task.id);
-          broadcastStatus = 'queued';
-        }
+        resumedRunId = `run-${randomUUID().slice(0, 8)}`;
+        prevBranchName = parentRun.branchName;
+        prevWorktreePath = parentRun.worktreePath;
+        prevSessionRef = parentRun.executorSessionRef;
+        grantedDirs = parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
+        const turnId = parentRun.turnId ?? parentRun.id;
+        const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
+        const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
+        persistedResumeNote =
+          pendingBefore.actionKind === 'human_intervention'
+            ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
+            : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+        deps.ops!.setKv(`resume.payload.${resumedRunId}`, {
+          kind: 'approval',
+          resumeNote: persistedResumeNote,
+          resumeFromRunId: pendingBefore.runId,
+          grantedDirs,
+          resumeSessionRef: prevSessionRef,
+          parentRunId: pendingBefore.runId,
+          triggerInstruction: body.note?.trim() || pendingBefore.summary,
+        });
+        deps.tasks.incrementReopened(task.id, resumedRunId);
+        deps.tasks.updateTaskStatus(task.id, 'queued', resumedRunId);
+        deps.tasks.insertRun({
+          id: resumedRunId,
+          taskId: task.id,
+          turnId,
+          executorId: task.executorId,
+          executionMode: task.executionMode,
+          status: 'queued',
+          parentRunId: pendingBefore.runId,
+          triggerKind: 'resume_child',
+          triggerInstruction: body.note?.trim() || pendingBefore.summary,
+          pgid: null,
+          leaseExpiresAt: null,
+          branchName: prevBranchName,
+          worktreePath: prevWorktreePath,
+          worktreeCleanedAt: null,
+          executorSessionRef: prevSessionRef,
+          contextSnapshotPath: null,
+          summary: null,
+          errorMessage: null,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: new Date().toISOString(),
+        });
+        resolvedTask = deps.tasks.getTask(task.id);
+        broadcastStatus = 'queued';
       }
 
       const appr = deps.ops!.resolveApproval(approvalId, decision, body.note ?? null, resumedRunId);
@@ -162,6 +166,7 @@ export async function handleApprovalRoutes(
         deps.tasks.updateTaskStatus(appr.taskId, 'running');
         broadcastStatus = 'running';
       } else if (decision === 'rejected') {
+        deps.tasks.finishRun(parentRun.id, 'cancelled', null, body.note ?? 'Rejected by user.');
         deps.tasks.updateTaskStatus(appr.taskId, 'cancelled');
         broadcastStatus = 'cancelled';
       }
