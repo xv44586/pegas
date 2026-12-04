@@ -400,7 +400,7 @@ export async function handleExtendedRoutes(
       if (!created.ok) throw new HttpError(400, 'validation_error', created.error);
       item = created.item;
     } else {
-      const scan = new PrivacyMasker().scanCandidateMemory(content);
+      const scan = new PrivacyMasker().scanCandidateMemory(`${content}\n${input.keywords}`);
       if (!scan.ok) {
         throw new HttpError(400, 'privacy_blocked', scan.reason ?? 'Blocked memory content containing raw secret or prompt injection.');
       }
@@ -452,10 +452,8 @@ export async function handleExtendedRoutes(
   const memDel = /^\/v1\/memories\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && memDel?.[1] && deps.memories) {
     const memId = decodeRouteParam(memDel[1], 'memoryId');
-    const projectId = url.searchParams.get('projectId');
-    const scope = projectId ? 'project' : 'user';
     if (deps.memoryService) {
-      deps.memoryService.deleteMemoryAndRefresh(memId, scope, projectId);
+      deps.memoryService.deleteMemoryAndRefresh(memId);
     } else {
       deps.memories.deleteHard(memId);
     }

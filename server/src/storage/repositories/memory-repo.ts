@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { MemoryItem, MemoryItemInput, MemoryScope, MemoryStatus } from '@pegas/contracts';
+import { HttpError } from '../../domain/errors.js';
+import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { TransactionManager } from '../db.js';
 
 export interface AffectedMemoryScope {
@@ -66,6 +68,8 @@ export class MemoryRepository {
         .prepare("SELECT * FROM memories WHERE id = ? AND status = 'candidate' LIMIT 1")
         .get(memoryId) as Record<string, unknown> | undefined;
       if (!existing) return null;
+      const scan = new PrivacyMasker().scanCandidateMemory(`${existing.content}\n${existing.keywords ?? ''}`);
+      if (!scan.ok) throw new HttpError(400, 'privacy_blocked', scan.reason ?? 'Candidate memory did not pass review.');
 
       const resolvedExpiresAt = overrides && overrides.expiresAt !== undefined
         ? overrides.expiresAt

@@ -149,6 +149,36 @@ describe('P0 Memory ingress guards (MemoryService.createMemory & POST /v1/memori
     }
   });
 
+  it('revalidates legacy candidates and refreshes the database-owned project on deletion', async () => {
+    const { tx, deps, memories, memoryService, invoke } = createRouteEnv();
+    try {
+      const now = new Date().toISOString();
+      const legacy = {
+        id: 'legacy-review', scope: 'user' as const, projectId: null, tier: 'pinned' as const, category: 'fact' as const,
+        sourceType: 'model_inferred' as const, content: 'Stored by an earlier build', keywords: 'AIza' + 'Z'.repeat(35),
+        status: 'candidate' as const, sourceTaskId: null, supersededBy: null, lastRecalledAt: null, createdAt: now, updatedAt: now,
+      };
+      memories.insert(legacy);
+      await expect(invoke('POST', '/v1/memories/legacy-review/confirm')).rejects.toMatchObject({ code: 'privacy_blocked' });
+      expect(memories.getById(legacy.id)?.status).toBe('candidate');
+      expect(memories.listPinned('user', null)).toEqual([]);
+      deps.projects.upsert({
+        id: 'memory-project', name: 'Memory fixture', description: '', workspacePaths: [],
+        worktreeBootstrapCmd: null, defaultExecutor: 'mock', mergePolicy: 'manual', allowedConnectionIds: [],
+        archivedAt: null, createdAt: now, updatedAt: now,
+      });
+      memories.insert({ ...legacy, id: 'project-note', scope: 'project', projectId: 'memory-project',
+        status: 'active', keywords: '', content: 'A project preference',
+      });
+      const file = memoryService.renderPinnedFile('project', 'memory-project');
+      expect(readFileSync(file, 'utf8')).toContain('A project preference');
+      await invoke('DELETE', '/v1/memories/project-note');
+      expect(readFileSync(file, 'utf8')).not.toContain('A project preference');
+    } finally {
+      tx.close();
+    }
+  });
+
   it('still blocks secrets on POST /v1/memories when memoryService is omitted', async () => {
     const { tx, memories, invoke } = createRouteEnv({ omitMemoryService: true });
     try {

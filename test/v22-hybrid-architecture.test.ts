@@ -39,7 +39,7 @@ describe('v2.2 (2026-11-29) Hybrid Architecture Upgrades', () => {
       sourceType: 'user_explicit', content: 'Old deprecated server IP 10.0.0.1', contentHash: '', keywords: 'server',
       sourceTaskId: null, sourceEventIds: [], supersededBy: null, status: 'active', lastRecalledAt: null, deletedAt: null, createdAt: now, updatedAt: now,
     });
-    svc.deleteMemoryAndRefresh('m-1', 'user', null);
+    svc.deleteMemoryAndRefresh('m-1');
     expect(readFileSync(join(dir, 'memory', 'pinned.md'), 'utf-8')).not.toContain('10.0.0.1');
 
     const resurrect = svc.proposeCandidate({

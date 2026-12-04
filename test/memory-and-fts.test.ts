@@ -139,7 +139,7 @@ describe('Memory Isolation, Trigram CJK FTS5 & Physical Delete', () => {
     expect(existsSync(pinnedPath)).toBe(true);
     expect(readFileSync(pinnedPath, 'utf-8')).toContain('交付截图必须附带暗色模式');
 
-    service.deleteMemoryAndRefresh('m-del', 'user', null);
+    service.deleteMemoryAndRefresh('m-del');
     expect(repo.searchActive('交付截图', null)).toEqual([]);
     expect(readFileSync(pinnedPath, 'utf-8')).not.toContain('交付截图必须附带暗色模式');
     tx.close();
