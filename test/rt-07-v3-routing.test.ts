@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,7 +32,7 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-type ModelResult = object | ((prompt: string) => object | Promise<object>);
+type ModelResult = object | ((prompt: string, headers: IncomingHttpHeaders) => object | Promise<object>);
 
 async function withRouterFixture(run: (fixture: {
   send: (body: Record<string, unknown>, path?: string, trusted?: boolean, signal?: AbortSignal) => Promise<Response>;
@@ -45,7 +45,7 @@ async function withRouterFixture(run: (fixture: {
   ops: OpsRepository;
   telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
   telegramReplies: string[];
-  setRouterModel: (model: string) => Promise<Response>;
+  setModelSettings: (patch: Parameters<SettingsService['update']>[0]) => Promise<Response>;
   restartApi: (run: (send: (body: Record<string, unknown>) => Promise<Response>) => Promise<void>) => Promise<void>;
 }) => Promise<void>, wireWorker = false) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-v3-router-'));
@@ -60,7 +60,7 @@ async function withRouterFixture(run: (fixture: {
     const prompt = json.messages.map((message) => message.content).join('\n');
     prompts.push(prompt);
     const next = results.shift();
-    const result = typeof next === 'function' ? await next(prompt) : next;
+    const result = typeof next === 'function' ? await next(prompt, request.headers) : next;
     const content = result ? JSON.stringify(result) : '测试聊天返回';
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ choices: [{ message: { content } }] }));
@@ -89,9 +89,9 @@ async function withRouterFixture(run: (fixture: {
           ...(trusted ? { 'x-pegas-telegram-ingress': ingressToken } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]),
       }),
-      setRouterModel: (routerModel) => fetch(api + '/v1/settings', {
+      setModelSettings: (patch) => fetch(api + '/v1/settings', {
         method: 'PUT', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json' },
-        body: JSON.stringify({ routerModel }), signal: AbortSignal.timeout(5_000),
+        body: JSON.stringify(patch), signal: AbortSignal.timeout(5_000),
       }),
       restartApi: async (check) => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -138,7 +138,7 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 
 describe('V3 route selection through the production messages endpoint', () => {
   it('keeps one automatic routing queue across model settings changes', async () => {
-    await withRouterFixture(async ({ send, model, prompts, tasks, tx, setRouterModel }) => {
+    await withRouterFixture(async ({ send, model, prompts, tasks, tx, setModelSettings }) => {
       const decision = Promise.withResolvers<object>();
       model(() => decision.promise);
       model({ action: 'chat', confidence: 0.98 });
@@ -148,7 +148,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       let replay!: Promise<Response>;
       try {
         await vi.waitFor(() => expect(prompts).toHaveLength(1));
-        expect((await setRouterModel('secondary-model')).status).toBe(200);
+        expect((await setModelSettings({ routerModel: 'secondary-model' })).status).toBe(200);
         replay = send(request);
         await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
       } finally {
@@ -162,6 +162,24 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(prompts).toHaveLength(1);
       expect(tasks.listTasks()).toHaveLength(1);
       expect(tx.db.prepare('SELECT source FROM usage_records').all()).toEqual([{ source: 'router' }]);
+    });
+  });
+
+  it('uses new Router credentials and headers even when the selected model stays the same', async () => {
+    await withRouterFixture(async ({ send, model, setModelSettings }) => {
+      const checks: boolean[] = [];
+      const configureAndRoute = async (apiKey: string, header: string) => {
+        expect((await setModelSettings({ apiKey, customHeaders: { 'x-probe-lane': header } })).status).toBe(200);
+        model((_prompt, used) => {
+          checks.push(used.authorization === 'Bearer ' + apiKey && used['x-probe-lane'] === header);
+          return { action: 'create_task', projectId: null, title: '备忘', goal: '整理清单', confidence: 0.98 };
+        });
+        expect((await send({ text: '整理一份清单 ' + checks.length })).status).toBe(201);
+      };
+      await configureAndRoute('old-' + 'X'.repeat(8), 'one');
+      await configureAndRoute('new-' + 'Y'.repeat(8), 'one');
+      await configureAndRoute('new-' + 'Y'.repeat(8), 'two');
+      expect(checks).toEqual([true, true, true]);
     });
   });
 
