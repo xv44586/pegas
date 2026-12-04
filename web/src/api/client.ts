@@ -288,7 +288,7 @@ export const pegasApi = {
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
-  getTaskDetail: (id: string) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`),
+  getTaskDetail: (id: string, signal?: AbortSignal) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`, { signal }),
   listTaskEvents: (id: string, opts?: { limit?: number; before?: string; beforeId?: string }) => {
     const qs = new URLSearchParams();
     if (opts?.limit) qs.set('limit', String(opts.limit));

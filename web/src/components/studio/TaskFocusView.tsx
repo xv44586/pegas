@@ -65,11 +65,13 @@ export function resolveTurnLiveDelta(
 
 export interface TaskFocusViewProps {
   task: Task;
+  initialDetail?: TaskDetailPayload;
   projects: Project[];
   approvals: PendingApprovalItem[];
   archived: boolean;
   routingV3?: boolean;
   onBack: () => void;
+  backLabel: string;
   onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
   onOpenArchive?: (task: Task) => void;
   onToggleArchive: (taskId: string) => void;
@@ -78,10 +80,11 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, projects, approvals, archived, routingV3 = false, onBack, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
+  task, initialDetail, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
 }) => {
-  const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<TaskDetailPayload | null>(initialDetail ?? null);
+  const [loading, setLoading] = useState(!initialDetail);
+  const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -103,8 +106,12 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
 
   const refreshDetail = useCallback((isCancelled?: () => boolean) =>
     pegasApi.getTaskDetail(task.id)
-      .then((res) => { if (!isCancelled?.()) setDetail((prev) => mergeTaskDetail(prev, res, task.id)); })
-      .catch(() => { /* Retain previous detail on transient error. */ }),
+      .then((res) => {
+        if (isCancelled?.()) return;
+        setDetailUnavailable(res.task.id !== task.id);
+        if (res.task.id === task.id) setDetail((prev) => mergeTaskDetail(prev, res, task.id));
+      })
+      .catch(() => { if (!isCancelled?.()) setDetailUnavailable(true); }),
   [task.id]);
 
   useEffect(() => {
@@ -223,9 +230,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-sm shrink-0" title="返回全部对话 (Esc)">
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-sm shrink-0" title={`${backLabel} (Esc)`}>
             <ArrowLeft size={14} strokeWidth={1.8} />
-            <span>全部对话</span>
+            <span>{backLabel}</span>
           </button>
           <span style={{ color: 'var(--ink-3)' }}>/</span>
           <h1 className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{cleanTaskTitle(task.title)}</h1>
@@ -294,6 +301,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             <div className="py-10 flex items-center justify-center gap-2 t-sm" style={{ color: 'var(--ink-3)' }}>
               <Loader2 size={15} className="animate-spin" />
               <span>加载事项线程…</span>
+            </div>
+          ) : !activeDetail && detailUnavailable ? (
+            <div className="py-10 flex items-center justify-center gap-2 t-sm">
+              <span role="status">暂时无法加载事项线程。</span>
+              <button type="button" className="btn-sec rounded-lg px-3 py-1.5" onClick={() => {
+                setLoading(true);
+                void refreshDetail().finally(() => setLoading(false));
+              }}>重试</button>
             </div>
           ) : (
             <div className="space-y-8 pb-4">

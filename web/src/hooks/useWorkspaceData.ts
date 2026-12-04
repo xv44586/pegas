@@ -88,7 +88,7 @@ export async function fetchTimelineWithBackfill(
   return { events: collected, hasMore, oldestAt, oldestId, didReachPrevNewest };
 }
 
-export function useWorkspaceData() {
+export function useWorkspaceData(focusedTaskId?: string | null) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
@@ -104,6 +104,7 @@ export function useWorkspaceData() {
   const [defaultExecutor, setDefaultExecutor] = useState('builtin');
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
   const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
+  const [focusedTaskVersion, setFocusedTaskVersion] = useState(0);
 
   const hasLoadedOlderRef = useRef(false);
   const newestKnownRef = useRef<{ at: string; id: string } | null>(null);
@@ -223,9 +224,15 @@ export function useWorkspaceData() {
 
   usePegasSse({
     onTasksUpdated: refreshTasksOnly,
+    onTaskChanged: (taskId) => {
+      if (taskId === focusedTaskId) setFocusedTaskVersion((version) => version + 1);
+    },
     onTimelineUpdated: refreshTimelineOnly,
     onApprovalsUpdated: refreshApprovalsAndInbox,
-    onFullRefresh: refresh,
+    onFullRefresh: () => {
+      if (focusedTaskId) setFocusedTaskVersion((version) => version + 1);
+      refresh();
+    },
   });
 
   const handleQuickSetting = async (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => {
@@ -237,6 +244,7 @@ export function useWorkspaceData() {
   return {
     projects,
     tasks,
+    focusedTaskVersion,
     patchTask,
     timeline,
     hasMoreTimeline,

@@ -122,7 +122,7 @@
 | `DSK-01` | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | `Usable` | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | `test/desk-mechanism.test.ts`、`test/storage-and-migrations.test.ts` | 补充多目录统计概览 |
 | `DSK-02` | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | `Usable` | `desk-watcher.ts` 仅扫根目录与一级子目录，无变化 0 Token 短路 | `test/desk-mechanism.test.ts` | 支持前端查看差量文件清单 |
 | `DSK-03` | 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | `Usable` | 只读 `DESK.md`、产物写 `_out/`、重算指纹、支持 `deny_on_prompt` / `ask_human` 审批与「转入对话」升格 | `test/desk-mechanism.test.ts` | 接入 Telegram 内联「转入对话」按钮 |
-| `DSK-04` | Electron 桌面端与独立后端 | Usable | Electron 管理窗口、托盘、快捷键与本地后端子进程，也可连接远程后端。打包 Web 使用可跨启动复用的回环端口，preload 限制在受信主窗口。Windows 后端按数据目录绑定命名管道。 | `test/dsk-04-desktop-hardening.test.ts`、`test/dsk-04-windows-bridge.test.ts`、[桌面指南](desktop-client-guide.md) | macOS 签名公证和 Windows 签名安装体验 |
+| `DSK-04` | Electron 桌面端与独立后端 | Usable | Electron 管理窗口、托盘、快捷键与本地后端子进程，也可连接远程后端。打包 Web 使用可跨启动复用的回环端口，preload 限制在受信主窗口。Windows 后端按数据目录绑定命名管道。Web 和 Electron 使用同一个事项深链，支持直接加载、前进与后退。 | `test/dsk-04-desktop-hardening.test.ts`、`test/dsk-04-windows-bridge.test.ts`、`test/dsk-04-task-location.test.ts`、[桌面指南](desktop-client-guide.md) | 系统通知点击直达当前事项、macOS 签名公证和 Windows 签名安装体验 |
 
 ---
 

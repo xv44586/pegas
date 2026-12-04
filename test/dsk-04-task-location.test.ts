@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { readTaskLocation, writeTaskLocation } from '../web/src/hooks/useTaskLocation.js';
+
+function browserAt(url: string, state: unknown) {
+  const entries = [{ href: url, state }];
+  let index = 0;
+  return {
+    location: { get href() { return entries[index]!.href; } },
+    history: {
+      get state() { return entries[index]!.state; },
+      pushState(nextState: unknown, _unused: string, nextUrl: URL) {
+        entries.splice(++index, entries.length, { href: nextUrl.href, state: nextState });
+      },
+      replaceState(nextState: unknown, _unused: string, nextUrl: URL) {
+        entries[index] = { href: nextUrl.href, state: nextState };
+      },
+    },
+    go(offset: number) { index += offset; },
+    get length() { return entries.length; },
+  };
+}
+
+describe('DSK-04 task location', () => {
+  it('restores the originating view and nested tasks without adding entries during history reads', () => {
+    const browser = browserAt('https://pegas.example/?source=desktop#thread', { other: 'retained' });
+    writeTaskLocation(browser, null, 'inbox');
+    writeTaskLocation(browser, 'task-one');
+    writeTaskLocation(browser, 'task-one');
+    writeTaskLocation(browser, 'task two+/old');
+
+    expect(browser.length).toBe(3);
+    expect(browser.history.state).toMatchObject({ other: 'retained' });
+    expect(browser.location.href).toBe('https://pegas.example/?source=desktop&task=task+two%2B%2Fold#thread');
+    expect(readTaskLocation(browser)).toEqual({ taskId: 'task two+/old', view: 'inbox', previous: 'task' });
+    browser.go(-1);
+    expect(readTaskLocation(browser)).toEqual({ taskId: 'task-one', view: 'inbox', previous: 'view' });
+    browser.go(-1);
+    expect(readTaskLocation(browser)).toEqual({ taskId: null, view: 'inbox', previous: undefined });
+    browser.go(1);
+    expect(readTaskLocation(browser).taskId).toBe('task-one');
+    expect(browser.length).toBe(3);
+  });
+
+  it('replaces a closed direct link so the first browser Back does not reopen it', () => {
+    const browser = browserAt('https://pegas.example/?task=task-one&source=desktop#thread', { other: true });
+    expect(readTaskLocation(browser)).toEqual({ taskId: 'task-one', view: 'chat', previous: undefined });
+    writeTaskLocation(browser, null, undefined, true);
+    expect(browser.length).toBe(1);
+    expect(browser.location.href).toBe('https://pegas.example/?source=desktop#thread');
+    expect(browser.history.state).toMatchObject({ other: true });
+  });
+
+  it('does not mistake an unrelated history entry for the previous view of a copied URL', () => {
+    const browser = browserAt('https://pegas.example/?task=task-two', {
+      pegasTaskLocation: { taskId: 'task-one', view: 'unknown', previous: 'task' },
+    });
+    expect(readTaskLocation(browser)).toEqual({ taskId: 'task-two', view: 'chat', previous: undefined });
+  });
+});

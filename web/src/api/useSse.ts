@@ -10,6 +10,7 @@ const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
 export interface SseRefreshHandlers {
   onTasksUpdated: () => void;
+  onTaskChanged?: (taskId: string) => void;
   onTimelineUpdated: () => void;
   onApprovalsUpdated: () => void;
   onFullRefresh: () => void | Promise<unknown>;
@@ -179,6 +180,7 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         if (TERMINAL_TASK_STATUSES.has(msg.status)) {
           liveTaskStore.clearRunLive(msg.taskId);
         }
+        handlersRef.current.onTaskChanged?.(msg.taskId);
         scheduleTasks();
         scheduleTimeline();
         scheduleApprovals();
