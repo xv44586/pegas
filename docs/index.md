@@ -3,6 +3,7 @@
 | 你想了解什么 | 入口 |
 | :--- | :--- |
 | 2.8.0 交付了什么，哪些场景已验证 | [2.8.0 发布说明](release-notes-v2-8-0.md) |
+| V3 计划怎样实施与验收 | [V3 精简架构与实施顺序](v3-slim-architecture.md) · [V3 验收清单](v3-acceptance-checklist.md) |
 | 如何使用对话、事项聚焦和收件箱 | [V5 统一对话与单事聚焦](ui-ux-v5-unified-thread-architecture.md) · [V5 静态原型](assets/ui-ux-v5-prototype.html) |
 | 系统边界、数据归属和恢复规则 | [总体架构](architecture.md) · [Feature Map](feature-map.md) |
 | 如何运行桌面端，或升级服务与处理失败 | [桌面运行指南](desktop-client-guide.md) · [升级与回滚](upgrade-and-rollback.md) |

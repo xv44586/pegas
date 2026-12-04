@@ -1,0 +1,341 @@
+# Pegas V3 精简架构与重构实施规格（`docs/v3-slim-architecture.md`）
+
+> 2026-12-04 评审修订。本文描述 V3 目标与实施顺序，交付证据记录在 [V3 验收清单](v3-acceptance-checklist.md)。[总体架构](architecture.md)记录当前已交付行为。
+>
+> V3 聚焦单用户常驻 Personal Agent 的通用能力。先验证完整的新执行路径，再移除被替代的执行器和历史功能。
+
+## 1. 定位、北极星与边界
+
+### 1.1 核心定位
+Pegas V3 是以 **Electron 桌面端为主用入口、Telegram 为移动端入口、Web UI 为调试入口**的单用户常驻 Personal Agent Harness。核心控制面与执行面彻底解耦：
+- **Router（控制面）**：极简、盲眼、低延迟，只负责意图归属与任务映射；
+- **Worker（执行面）**：统一收口为 **`pi --mode rpc` + 专属 `pegas-extension.ts`** 单一主力引擎，经 Local Bridge 按需挂载 **Playwright MCP**、**`trycua/cua` Driver MCP** 与用户自建 **`SKILL.md`**。
+
+### 1.2 能力边界（元能力 vs. 业务用例）
+- **Pegas 核心只构建通用元能力**：控制面路由、单引擎 RPC 调度、外部 MCP 传输、Playwright/CUA 接入、确定性安全门控、记忆分层、以及 **Skill 热加载与对话内自沉淀**。
+- **具体业务场景不内置写死**（如视频下载整理、文章抓取翻译、Office 修改、Todo 提醒），仅作为北极星验收用例（Acceptance Cases），由用户在实际使用中按需创建并沉淀到 `~/.pegas/skills/`。
+
+### 1.3 唯一真实检验标尺（北极星）
+1. **主力开发实战**：端到端协助完成主力服务端项目开发（并行任务、`git worktree` 隔离、测试与 UI/接口验收）。
+2. **日常个人事务闭环**：通过外部 MCP（Playwright / `cua-driver`）与用户自建 Skill，在桌面端/Telegram 顺滑跑通视频下载整理、文章翻译分析、Office 修改与定时提醒。
+3. **自我迭代闭环**：将 Pegas 自身作为普通 Project 进行需求开发、验收与外部脚本升级。
+
+## 2. 模块 0：物理减法与干净建库
+
+V2 SQLite 中的事项、Run、审批、提醒、调度、记忆和设置均按测试数据处理。V3 切换时可清除旧库，使用单一初始 schema 建库。保留用户手写的 `~/.pegas/memory/manual.md`、`~/.pegas/skills/`、`~/.pegas/tools/`、`~/.pegas/registry.yaml`，以及项目目录和仓库。模型与通道配置在 V3 首次启动时重新设置。
+
+开发验证使用临时数据目录。实际切换时先停止服务，确认取得数据目录的独占使用权，再执行一次明确的 V3 重置。普通启动识别旧 schema 并提示重置，重复启动已经初始化的 V3 时继续读写原库。V3 smoke 校验预期 schema，旧库历史迁移与只读访问从验收范围移除。
+
+### 2.1 物理删除清单
+1. **数据库与存储层**：
+   - 将现有 12 份历史迁移（`001_initial.sql` ~ `012_perf_indexes.sql`）合并重写为 **1 份干净的 `001_v3_initial.sql`**。移除 `desk_*`、`observe_audit_logs`、`run_feedback`，保留续跑、轮次归属与交付仍使用的 Run 关联字段。
+   - 物理删除 `server/src/storage/repositories/desk-repo.ts`、`feedback-repo.ts`。
+2. **冗余执行器与错位风控**：
+   - 先将 `resolveStandardProviderSpec` 从 `server/src/executor/adapters/dsh-adapter.ts` 抽离到 `server/src/executor/llm-binding.ts`；
+   - 物理删除 `dsh-adapter.ts`、`dsh-delivery.ts`、`claude-code-adapter.ts`、`codex-adapter.ts`、`builtin-agent-adapter.ts`、`builtin-guard-helper.ts`、`builtin-tools.ts`、`server/src/domain/auto-guard.ts`、`server/src/domain/taint-tracker.ts`；
+   - `ExecutorRegistry` 仅保留 `pi`（及单测用 `mock`），所有默认配置与调度器统一收口为 `'pi'`，不保留旧 `executor_id` 回退逻辑。
+3. **低频后端模块与路由**：
+   - 物理删除 `desk-runner.ts`、`desk-watcher.ts`、`routes-desk.ts`、`routes-feedback.ts`、`routes-message-edit.ts`、`team-bus-mcp.ts`。审批参数锁先接入模块 4 的审批事务，完成等价回归后清理被替代的旧入口；
+   - 清理 `server/src/index.ts` 与 `routes-v23.ts` 中对应的启动、恢复与路由注册，下线无鉴权的 `/mcp/hub/:runId` 与 `/mcp/team/:runId` HTTP 端点。
+4. **前端冗余视图与旧测试**：
+   - 物理删除 `DeskPage.tsx`、`GlobalTaskMap.tsx`、`SingleTaskCausalMap.tsx`、`RunLineageList.tsx`、`RunFeedbackBar.tsx`、`ProfileVersionPanel.tsx` 及关联路由/侧栏入口；
+   - 删除只针对下线功能的测试，保留并迁移仍适用的事务、权限和恢复回归。更新 `test/architecture-guard.test.ts` 与 `scripts/checks/ratchets` 基线。
+
+### 2.2 明确保留的核心地基
+- `~/.pegas/` 物理隔离目录（绝不向用户物理仓库写内部元数据）
+- `L1 manual.md`（人写、系统只读）+ `L2 pinned.md`（SQLite 单向原子重渲染）+ Tombstone 墓碑防复活 + `until` 时效记忆
+- 单进程模块化 + SQLite WAL 单一事实源 + `git worktree` 隔离 + `progress.md` 断点 + `3 + 1` 人类优先并发槽位 + 500 行单文件架构红线
+
+## 3. 模块 1：控制面与路由瘦身
+
+### 3.1 Router 与 Worker 职责红线
+| 维度 | Router（控制面） | Worker（`pi --mode rpc`） |
+| --- | --- | --- |
+| **上下文读取** | 仅读轻元数据：`Active Projects` + `Active & Recent Tasks` 摘要 + 最近几轮对话（保持 `< 2k tokens`） | 读深度环境：`worktree` 代码、`manual.md`/`pinned.md`、`memory_search`、Playwright DOM、CUA 截屏 |
+| **问题澄清** | 仅做**路由级澄清**（`confidence < 0.72` 分不清归属时反问 1 句，不自动落库任务） | 做**业务/技术级澄清**（先只读探索环境，确认存在真实歧义后再调 `pegas_ask_clarification` 挂起 `clarifying`） |
+| **Skill / 工具选择** | 不猜 `suggestedSkills` | 由 `pi` 按 `~/.pegas/skills/*/SKILL.md` frontmatter 原生渐进加载 |
+| **工作区与能力绑定** | 仅产出 `projectId` | 由确定性代码按 `projectId` 是否绑定 Git 仓库决定 `git_worktree` 与默认挂载能力 |
+
+### 3.2 契约瘦身（`packages/contracts/src/router.ts`）
+将 **Stage 0 确定性命令** 与 **Stage 1 LLM 决策** 拆为独立类型；LLM Router 降维为 **3 选 1**，删除 `direct_reply`、`manage_meta`、7 种 `subAction` 与 `SUB_ACTION_ALIASES`：
+
+```ts
+export const DeliveryIntentSchema = z.enum(['steer', 'append', 'supersede']);
+
+export const Stage0CommandSchema = z.discriminatedUnion('command', [
+  z.object({ command: z.literal('list_tasks') }),
+  z.object({ command: z.literal('list_waiting') }),
+  z.object({ command: z.literal('stop_all') }),
+  z.object({ command: z.literal('cancel_task'), taskId: z.string().min(1) }),
+]);
+
+export const RouterDecisionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('chat'),
+    confidence: z.number().min(0).max(1),
+  }),
+  z.object({
+    action: z.literal('create_task'),
+    projectId: z.string().nullable(),
+    title: z.string().min(1).max(80),
+    goal: z.string().min(1),
+    upstreamTaskIds: z.array(z.string()).default([]),
+    confidence: z.number().min(0).max(1),
+  }),
+  z.object({
+    action: z.literal('continue_task'),
+    taskId: z.string().min(1),
+    instruction: z.string().min(1),
+    confidence: z.number().min(0).max(1),
+  }),
+]);
+```
+
+- `POST /v1/messages` 新增显式参数 `deliveryIntent?: 'steer' | 'append' | 'supersede'`（默认 `'steer'`），由前端输入框直接透传；
+- `action: 'chat'` 直接由服务端 `LlmClient` 轻量流式直出，不拉起 `pi` 子进程；
+- `confidence < 0.72` 时持久化一条路由澄清记录，绑定原消息、附件和回复标识，发出 1 句追问。收到对应回复后，服务端一次性消费该记录，再执行 `create_task` 或 `continue_task`。路由澄清允许没有 Task 或 Run。
+- Worker 澄清绑定既有 Task 和当前挂起 Run。桌面卡片与 Telegram 回复把同一澄清 ID 交给服务端，服务端校验来源和状态后原子消费，并提交续跑。陈旧回复返回已处理或已失效。同一用户同时有多个待回复事项时，未绑定的文本进入普通路由。
+
+### 3.3 Stage 0 直通 Fast Path（`server/src/domain/router.ts`）
+确定性入口直接转发，LLM 调用次数为零。
+1. 斜杠命令：`/tasks`、`/waiting`、`/stop`（触发全局急停）、`/cancel <taskId>` → 返回 `Stage0Command`；
+2. 显式任务绑定：单事聚焦态 `explicitTaskId`、回复卡片 `replyToTaskId`、消息中的 `#<taskId或标题>` → 返回 `continue_task`；
+3. `@项目名` 或隐式项目名仅做提取，作为提示传给 Stage 1。
+
+### 3.4 确定性状态迁移表（新增 `server/src/domain/task-transition.ts`）
+命中 `continue_task(taskId)` 后，由纯函数 `resolveContinueTransition()` 100% 确定性决策：
+
+| 当前 `task.status` | 附加条件 | 迁移结果 | 行为 |
+| --- | --- | --- | --- |
+| `waiting_approval` / `waiting_continue` | 任意 | `reject_paused` | 提示先处理审批/预算卡 |
+| `queued` | 任意 | `append_queued` | 追加指令到待执行队列 |
+| `running` | 有附件且非 `supersede` | `append_running` | 排队等本轮结束自动拉起下一轮 |
+| `running` | `deliveryIntent === 'supersede'` | `supersede_rerun` | 中止旧 Run 并重启新 Run |
+| `running` | `deliveryIntent === 'append'` | `append_running` | 写入 followup 队列，本轮结束后接续 |
+| `running` | 默认（`deliveryIntent === 'steer'`） | `steer_running` | **经 `pi --mode rpc` 实时注入当前 Turn**（句柄已退场则自动降级 `append_running`） |
+| `clarifying` | 回复对应当前澄清记录 | `answer_clarification` | 提交答复并创建同一事项的续跑 Run |
+| `clarifying` | 缺少或不匹配澄清 ID | `require_clarification_reply` | 引导用户选择正确的澄清卡 |
+| `completed` / `failed` / `cancelled` | `mergedAt != null` | `spawn_derived_task` | 自动开新 Task 并挂载 `upstreamTaskIds` |
+| `completed` / `failed` / `cancelled` | `mergedAt == null` | `reopen_in_place` | 保留事项 ID 并复用可用工作区，工作区缺失时走重建流程 |
+
+`mergedAt` 沿用 Pegas 的应用验收标记。用户通过事项验收操作更新该标记，开发事项和个人事务应用同一条续办规则。需要展示 Git 合并状态时另查仓库。
+
+服务端在写入或派发时校验当前事项状态与预期 Run。显式插话遇到轮次切换时返回状态变化，请用户确认新的投递目标。Run 已结束且无替代 Run 时，走已声明的排队接续流程。
+
+### 3.5 `RunManager` 依赖收口
+将 `server/src/executor/run-manager.ts` 的 16 个构造函数参数收口为 4 组结构化依赖（`stores`、`runtime`、`workspace`、`control`）。移除 `team` 模式和谱系树专属展示逻辑，将审批收口到统一事务。
+
+## 4. 模块 2：单一主力执行引擎（`pi --mode rpc` + `pegas-extension.ts` + Local Bridge V3）
+
+### 4.1 独立子进程 RPC 模式（`server/src/executor/adapters/pi-rpc-adapter.ts`）
+- **选型理由**：独立子进程、进程组和 `worktree` 限制执行器故障的影响范围。RPC 提供运行中插话与用量事件。
+- **首批模型配置**：用日常使用的一套模型或网关作为必过项。Phase 0 在本地确定并记录 Router/聊天和 Pi Worker 分别使用的协议、模型和 Pi 版本，凭据走本机配置。用同一套配置验收闲聊、真实执行、审批续跑和用量入账。其他协议按实机证据逐项声明支持。
+- **启动参数**：
+  ```bash
+  pi --mode rpc \
+    -e ~/.pegas/runtime/pegas-extension.ts \
+    --agent-dir ~/.pegas/executors/pi/project-<projectId>/agent \
+    --session-dir ~/.pegas/executors/pi/project-<projectId>/sessions \
+    --provider <providerKey> --model <modelId> \
+    [--session-id <executorSessionRef>]
+  ```
+- **关键避坑**：
+  - RPC 使用严格 `\n`（LF-only）JSONL 分帧，**严禁使用 Node `readline`**（会在 `U+2028`/`U+2029` 误断行）；手写纯 `\n` Buffer 分帧器或复用官方 `RpcClient`。
+  - Prompt 与附件路径通过 RPC `prompt` 命令下发（不使用 CLI `@file`）。
+  - Phase 0 实测候选 Pi 版本的工具串行设置、挂起与退出事件顺序、Session 恢复、`steer` 送达事件和 `usage` 字段。将版本与实际命令写入验收证据。
+  - 初版单个 Run 内串行执行工具，不同事项按 `3 + 1` 槽位并行。插话送达发生在当前工具结束与下一次模型调用之间。界面区分已接收、已应用和已转排队，用户需要立即打断时可显式中止重跑。
+
+Pi 默认并行执行同一批工具，单个调用的 `terminate` 无法保证整批停止。长时间等待审批时，Pegas 将挂起状态交给服务端持久化，确认执行器退出后归还槽位。可对照 [Pi 工具事件](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#tool-call-events)和 [Pi 插话协议](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md#steer)。
+
+### 4.2 `PEGAS_RUN_CAP_FILE` V3 凭证与 Local Bridge V3 契约
+每次 Run 启动前通过 `0600` 一次性文件传递运行态能力与单次放行票据：
+
+```json
+{
+  "socketPath": "~/.pegas/run/bridge.sock",
+  "runId": "run-xxxxxxxx",
+  "taskId": "task-xxxxxxxx",
+  "projectId": "proj-xxxxxxxx",
+  "secret": "<48-char-hex>",
+  "workDir": "/path/to/worktree",
+  "grantedDirs": ["/optional/extra/dir"],
+  "initialTainted": false,
+  "maxToolSteps": 40,
+  "approvedGrants": [
+    {
+      "approvalId": "apr-xxxxxxxx",
+      "toolName": "write",
+      "argsDigest": "<sha256-of-canonical-args>"
+    }
+  ]
+}
+```
+
+Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun()` 校验）收口全部 Worker 回调端点：
+- `POST /bridge/search-memory` / `POST /bridge/propose-memory`：记忆检索与候选提案；
+- `POST /bridge/search-tasks`：同项目历史任务检索；
+- `POST /bridge/schedule-followup`：延迟跟进调度；
+- `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
+- `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；
+- `POST /bridge/mcp/find-tools` / `POST /bridge/mcp/call-tool`：经鉴权代理访问 `LocalMcpHub`（返回 `{ ok, content, taintsRun, risk }`）；
+- `POST /bridge/handback`：Worker 发现用户追问超出当前 Task 范围时退回路由器。
+
+### 4.3 专属扩展 `server/src/executor/extensions/pegas-extension.ts`
+挂载 Pi 官方 4 个生命周期 Hook：
+- **`tool_call`** 通过受控入口检查 L0/L1/L2。遇到审批时阻止当前调用，向 Bridge 提交挂起申请，并由 Adapter 收敛当前执行。能力文件中的票据只作匹配提示，放行由服务端校验、认领并记账。
+- **`tool_result`** 将可信状态反馈给 Pi，记录用量和工具步数。服务端代理在向模型交付可能受污染的结果前先提交污点，`pi.appendEntry()` 可保存一份上下文标记。
+- **`session_compact`**：上下文压缩后重新锚定 `manual.md` 核心铁律、当前目标与 `tainted` 状态。
+- **`agent_end`** 上报摘要候选。服务端校验当前 Run 后保存，进入同一进度投影路径。
+
+向 Pi 注册 **5 组经 Local Bridge 通信的工具**（解决 Pi 无原生 MCP Client 的接线问题）：
+1. `pegas_memory_search` / `pegas_memory_propose`
+2. `pegas_ask_clarification`（调 `/bridge/ask-clarification` 后主动退出让位）
+3. `pegas_schedule_followup`
+4. `find_tools`（代理 `/bridge/mcp/find-tools`）
+5. `call_tool`（代理 `/bridge/mcp/call-tool`，受 `tool_call` L1/L2 Hook 与 `resource-lock.ts` 统一管控）
+
+### 4.4 单一写入者防竞态原则（Park-and-Resume）
+- **SQLite 是权威状态源。** Local Bridge 使用预期 Run 和状态做条件更新，同一事务提交挂起、决策记录、摘要及 Outbox。任务保存 `clarifying`，对应 Run 保存可恢复的挂起原因。API/SSE 在提交后才发布。事务失败时保持调用被拦截，按基础设施失败处理。
+- **文件和通知在提交后生成。** `progress.md` 是按 Run 归属生成的可重建投影，由服务端原子替换。写文件失败时可重试或直接根据 SQLite 恢复进展。Pi Session 保存模型上下文，旧 Run 的回调无法覆盖当前状态和摘要。
+- **先停止派发，再归还槽位。** 挂起提交后拒绝该 Run 的新工具调用，保留旧执行器所有权直到确认退出。RunManager 清理进程后释放槽位，依据当前 Run 和挂起状态忽略晚到终止事件。收到审批或答复后可以持久化续跑意图，等旧执行器退出才派发。
+
+### 4.5 双层断点恢复
+1. **一级无损恢复**：审批通过、附理由拒绝续跑、回答澄清、未合并 `reopen` 时，优先带 `--session-id <executorSessionRef>` 续接原 Pi JSONL 会话（命中 Prompt Cache）；
+2. **二级兜底恢复**：切换模型/Provider 或 Session 损坏时，以 SQLite 中的当前 Run 和可信摘要创建新 Session。可用的 `progress.md` 提供补充上下文。续跑的污点和权限从服务端记录恢复。
+
+## 5. 模块 3：外部能力层（MCP Client + Playwright + `trycua/cua` + Skill 元能力）
+
+### 5.1 外部 MCP 传输层（新增 `server/src/mcp/external-mcp-manager.ts`）
+保留 `server/src/mcp/mcp-hub.ts` 的 `find_tools` / `call_tool` 折叠机制（保 KV-Cache），基于 `@modelcontextprotocol/sdk` 实现真实传输管理，并登记每个 `stdio` 子进程的 `pid/pgid` 供急停强杀：
+- **`stdio` 懒启动模式**（主力：Playwright MCP、`cua-driver mcp`）：首次 `call_tool` 拉起，空闲 10 分钟回收，崩溃自动重连；
+- **`streamable_http` 远程模式**：超时熔断，单 Server 故障静默降级。
+
+### 5.2 `~/.pegas/registry.yaml` V3 风险元数据 Schema
+扩展 `packages/contracts/src/worker.ts` 的 `McpServerConfigSchema`：
+
+```ts
+export const McpServerConfigSchema = z.object({
+  transport: z.enum(['stdio', 'streamable_http']),
+  command: z.string().optional(),
+  args: z.array(z.string()).default([]),
+  url: z.string().optional(),
+  idleTimeoutSec: z.number().int().default(600),
+  taintsRun: z.boolean().default(false),
+  defaultRisk: z.enum(['read', 'write']).default('write'),
+  writeTools: z.array(z.string()).default([]),
+  exclusiveResource: z.enum(['none', 'cua', 'browser_profile']).default('none'),
+  description: z.string().default(''),
+});
+```
+
+风险分类由服务端登记和校验。未知工具、缺失元数据、或服务无法验证的调用按受限能力处理，默认要求审批或禁用。模型传入的风险标记只作展示。持久化浏览器与桌面操作仍受同一策略与资源锁约束。
+
+### 5.3 Playwright MCP（网页浏览首选）
+- 接入 `@playwright/mcp`（`stdio` 懒启动，`taintsRun: true`）。
+- **独立持久化 Profile（`~/.pegas/browser-profile/`）**：与日常主 Chrome 隔离；需登录态/2FA 站点由用户在桌面端一键打开该独立窗口手动登录一次，Cookie 自动留存，明文密码永不进模型上下文。
+- **并发策略**：免登录只读抓取用无头临时 Context 可并发；带登录态操作对持久化 Profile 加单槽互斥锁。
+
+### 5.4 `trycua/cua`（桌面操控兜底）
+- 仅接入新版 **`cua-driver mcp`**（`stdio` 挂载，`taintsRun: true`，`exclusiveResource: 'cua'`；避开已废弃的 `cuabot`/`cua-agent`/`cua-computer-server`），在 macOS 上支持后台操控原生应用且不抢光标；预留高危任务切入 `Lume` VM 的扩展位。
+- **三层能力降级铁律**：本地脚本 / 专用 CLI / 业务 MCP → Playwright MCP（DOM/Accessibility Tree） → `cua-driver mcp`（无 API 桌面软件或强反爬页面兜底）。
+
+### 5.5 Skill 生命周期元能力
+- 将 `~/.pegas/skills/` 挂入 `pi` 技能目录，新增/修改 `SKILL.md` 下一轮自动热生效；
+- 支持用户跑通某类场景后在对话中直接要求“沉淀为 Skill”，生成草稿并经 L1 持久化写审批后落盘；
+- 保留 `~/.pegas/tools/` 隔离工具目录供用户按需安装外部 CLI。
+
+## 6. 模块 4：确定性安全门控、审批状态机与全局急停
+
+### 6.1 确定性门控与权限预设
+
+所有外部 MCP 调用由服务端代理授权。Pi 扩展负责把请求和结果接入这一策略。任意命令与子进程的文件、网络边界由宿主隔离强制执行。隔离可用前仅开放能在可信入口约束的结构化工具和受控测试命令，禁用自由 shell 与非受控 inline shell。
+
+| 规则 | 行为 |
+| --- | --- |
+| L0 硬禁 | 保护凭据、系统安全配置、运行时和 SQLite 等禁区。按规范化路径和实际目标校验，覆盖符号链接、新文件的父目录和执行时的路径变化。高危操作直接拒绝，审批票据无法覆盖 L0。 |
+| L1 审批 | 工作区外写入、Skill 或能力配置写入、定时任务创建或修改、对外提交与其他外部副作用。审批绑定具体操作。 |
+| L2 污点 | 外部内容通过受控入口进入模型前，由服务端将污点持久化。受污点影响的外部写入、持久化修改和未经证明只读的命令必须审批。失败、换模型、丢失 Session、同一事项续跑或单次批准均保留污点。有疑义时保持限制。 |
+
+| 权限预设 | 工作区读写与命令 | 联网与外部能力 |
+| --- | --- | --- |
+| `read_only` | 允许经验证的只读工具。禁用写入和无法验证为只读的命令。 | 允许已配置且验证为只读的能力，禁止外部写入。 |
+| `ask`（默认） | 允许在工作区内常规读写和受控测试。额外写入与超出本档范围的受控命令需要审批。 | 已配置的可信只读能力可用，额外联网和外部副作用需审批。 |
+| `workspace_auto` | 在默认档基础上允许项目显式预授权的额外工作区内命令。 | 外部副作用、持久化变更和 L2 仍需审批。 |
+
+`manual.md` 由用户维护，各档仅允许 Agent 阅读和起草建议。Skill、能力配置和定时任务仍可按 L1 提交给用户确认。
+
+### 6.2 审批闭环与防死循环状态机（`POST /v1/approvals/:id/resolve`）
+| 用户动作 | 条件 | 状态迁移与行为 |
+| --- | --- | --- |
+| **批准 (`approved`)** | 当前挂起 Run 与用户看到的参数摘要匹配 | 同一 SQLite 事务记录审批决定、绑定到续跑 Run 的一次性票据和 `resume_child`。保持服务端污点。 |
+| **附理由拒绝 (`rejected`)** | 当前审批且 `note` 非空 | 提交带拒绝理由的续跑 Run。保持原限制并要求调整方案。 |
+| **直接中止** | 当前审批且显式选择中止 | 结束事项与挂起 Run、作废待决策记录、清理资源并经 Outbox 通知。 |
+
+复用现有审批事务的当前 Run 校验、参数摘要校验和原子入队。票据绑定审批 ID、续跑 Run ID、规范化工具及参数，外部工具包含服务标识和目标。执行前由服务端条件认领。已完成动作可依可信结果核对，已认领但结果未知时显示待人工核对，避免静默重放。陈旧或并发决定返回权威结果，最多创建一次续跑。
+
+### 6.3 资源独占锁、CUA 应用黑名单与三段式全局急停
+- **单槽互斥锁（`server/src/executor/resource-lock.ts`）**：全系统同一时刻最多 1 个 Run 持有 `cua` 或 `browser_profile` 独占资源。
+- **CUA 高危应用 Bundle ID 黑名单**（配置于 `registry.yaml` 默认内置，支持用户追加）：
+  - 密码管理器：`com.1password.*`、`com.bitwarden.*`、`com.agilebits.*`、`com.apple.Passwords`、`com.apple.keychainaccess`
+  - 系统安全设置：`com.apple.systempreferences`、`com.apple.SystemSettings`
+  - 银行/证券客户端（用户可按 Bundle ID 追加）
+- **三段式全局急停（`POST /v1/ops/emergency-stop`）**。快捷键 `CommandOrControl+Shift+.` 与 `/stop` 共用服务端控制。先在 0.5 秒内关闭新派发和工具入口，再停止 Pi 和相关工具执行端并确认静止。macOS 独立模式需要观察 `CuaDriver.app` daemon 与最后一次实际桌面动作，Playwright 也检查实际浏览器执行端。最后释放对应锁和槽位，并通知用户。未确认静止时继续保留锁并显示停止中或停止失败。新派发等待用户显式恢复。
+
+macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua Driver 进程模型](https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works#processes-and-sessions)。
+
+## 7. 模块 5：主用桌面端、首页/详情页 UI 收口与 Telegram 闭环
+
+### 7.1 首页 5 项 UI 收口
+1. **同 Run 告警卡原地合并更新**：Watchdog 疑似卡死提醒与超时告警在对话流中只保留 1 张最新状态卡（原地更新），禁止连续追加多张重叠历史告警卡。
+2. **收口重复的“待处理”入口**：保留顶栏「N 项待你拍板 · M 进行中」胶囊与左侧「收件箱」，移除输入框上方横向滚动的冗余红色 `需介入` 药丸条；输入框上方仅在已选中某任务准备插话时显示 1 条极简上下文条（如 `正在向「任务名」实时插话 (Steer) [切排队] ×`）。
+3. **左侧导航极简化**：彻底移除「书桌」，仅保留 `对话 / 收件箱 / 任务` + 底栏 `记忆与项目 / 设置`；清理 `对话` 标题下方孤立的绿色竖线伪影。
+4. **输入框左下角改造**：移除旧 `dsh` 执行器切换，只保留**权限预设**、**插话模式切换（默认 `Enter` = `Steer` / `Cmd+Shift+Enter` = `Append`）**，并在 CUA 占用时显示醒目急停状态；补齐多行自适应、乐观上屏与中文 IME `isComposing` 防误触。
+5. **内联审批卡**：L1/L2 审批卡直接内联渲染在对话流，清晰展示工具名、目标路径/URL、`tainted` 来源与「批准 / 附 1 行理由拒绝 / 直接中止」。
+
+### 7.2 任务详情页（单事聚焦态）首屏「4 问」闭环
+当用户从任务列表、收件箱、系统通知或历史记录重新打开一件事时，任务详情页首屏（不依赖翻滚长工具日志）必须直接给出 4 个确定答案：
+1. **做到哪了**。用 `Task.activeRunId` 和权威时间线确定当前状态、轮次和进度。对应 Run 的持久摘要提供要点，`progress.md` 补充说明。累计耗时和费用从账本读取。
+2. **为什么卡住**：任务处于 `waiting_approval`、`waiting_continue`、`clarifying` 或 `failed` 时，首屏置顶原因横幅，直出阻塞原因、触发工具/目标与 `tainted` 来源；
+3. **需要我决定什么**：把当前唯一待办决策区（审批卡「批准 / 附理由拒绝 / 中止」、澄清回复输入框、预算续跑选项、或失败重试按钮）置顶或锚定在首屏可见区，不埋在折叠日志底部；
+4. **结果在哪里**。在专属结果区集中展示带来源轮次的结论与产出物，支持一键打开或定位。旧交付可查，当前决策始终由当前 Run 决定。过程工具流默认折叠。
+
+### 7.3 Electron 桌面端增强与产品化打包（`desktop/src/main.ts`）
+- **锁版本内置运行时与分发策略**：
+  - 将验证通过的 `@earendil-works/pi-coding-agent` 精确版本及 `pegas-extension.ts` 一起随桌面端打包进 `resources/runtime/`（由 `stage-server.mjs` 统一落位），启动时显式校验 Node 运行时版本（满足 Pi `>= 22.19` 与 Server `>= 24.9` 要求，不依赖用户本机全局安装 `pi`）；
+  - Playwright 浏览器按需托管至 `~/.pegas/runtime/playwright/`，首次使用时自动拉取或复用；
+  - `cua-driver` 采用独立安装检测与一键引导（不强绑进初始 DMG 体积），Setup Doctor 负责校验二进制存在与版本。
+- **能力体检与一键授权引导（Setup Doctor，修复 TCC 授权主体）**：
+  - 默认优雅降级：未装 `cua-driver` 或未授权时不阻塞聊天、开发与浏览器功能；
+  - 开启「桌面操控（CUA）」或首次触发 CUA 时，通过执行 **`cua-driver permissions status`**（而非 Electron 的 `systemPreferences`，因为独立模式下 macOS 辅助功能与屏幕录制 TCC 权限归属 `CuaDriver.app` daemon 而非 `Pegas.app`）实时获取真实授权状态；缺失时展示红/绿状态灯并调用 `cua-driver permissions grant` 引导授权，授权后自动刷新就绪。（若未来切换为 `cua-driver mcp --direct` / `EmbeddedCuaDriverHost` 嵌入模式，再改为检测 `Pegas.app` 自身权限。）
+- **核心交互增强**：
+  - 全局急停快捷键 `CommandOrControl+Shift+.`；
+  - 后台收到 `approval_request` 发 macOS 原生通知，点击直达主窗口并滚动定位该审批卡；
+  - 托盘实时展示运行中/待审批/CUA 占用状态，并提供「打开 Pegas 浏览器手动登录」一键入口；
+  - 现阶段先打磨 macOS 闭环，暂不投入 Windows 安装包、签名与公证。
+
+### 7.4 Telegram 移动端审批与消息闭环
+- **Inline Keyboard 审批按钮**：`approval_request` 推送时附带 `✅ 批准`（`callback_data: "apr:ok:<id>"`）与 `❌ 中止`（`callback_data: "apr:no:<id>"`），严格控制在 Telegram 64 字节上限内；
+- **回调处理与跨端幂等**。审批按钮仅发送给配置的所有者私聊。校验私聊、`callback_query.from.id`、按钮绑定以及当前挂起 Run。Telegram 与桌面复用同一审批事务，回调通过 `answerCallbackQuery` 返回权威结果，并在已处理时清除旧按钮。
+- 手机随手丢链接/文本/图片走同一套 3 选 1 Router 后台执行并回传摘要。
+
+## 8. 分阶段实施计划与验收标准
+
+### Phase 0 · Pi RPC 验证
+
+用临时数据验证锁定版本和首批模型配置，覆盖 §4.1 的协议行为。把结果和限制写进验收清单。此阶段保留 V2 执行链路。
+
+### Phase 1 · 可日用的桌面开发闭环
+
+让一个真实开发事项从桌面发起，在隔离工作区执行，能插话、审批、拒绝后调整、澄清和交付。接入 Router、Pi RPC、Local Bridge、审批事务和 §6.1 的受控工具边界。复用 V5 权威时间线，在这一阶段完成 AC-5.2，实测离开后重开能看懂当前决定和结果。另验收并行事项在另一事项等待时仍能运行。
+
+### Phase 2 · 物理减法与干净建库
+
+在 Phase 1 通过后执行模块 0 删除清单，切换默认执行器和 schema，更新 smoke 的 schema 检查，再执行 AC-0.1 / AC-0.2。持续运行 `pnpm check`、`pnpm smoke`、`pnpm ratchets:check`，保留核心行为的等价回归证据。
+
+### Phase 3 · 外部能力、急停和跨端审批
+
+落地外部 MCP、服务端污点、资源锁、桌面实际执行端的急停、Setup Doctor 与 Telegram 所有者审批。用实机验收桌面和手机互通、按键后停止派发、外部内容门控及常驻提醒。完成剩余首页交互与分发验证。
+
+### Phase 4 · 主力开发与自举
+
+连续一周用 V3 完成主力开发、个人事务及 Pegas 自身迭代。记录真实场景的阻塞和验收证据。自举升级沿用候选构建与独立切换边界。
