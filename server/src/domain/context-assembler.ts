@@ -10,9 +10,9 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3);
 }
 
-function readCappedFile(path: string, maxChars: number): string {
+function readCappedFile(path: string, maxChars: number, masker: PrivacyMasker): string {
   if (!existsSync(path)) return '';
-  const content = readFileSync(path, 'utf-8').trim();
+  const content = masker.mask(readFileSync(path, 'utf-8').trim());
   return content.length <= maxChars ? content : content.slice(0, maxChars) + '\n[TRUNCATED]';
 }
 
@@ -37,8 +37,8 @@ export class ContextAssembler {
     toolsAndMcpText?: string;
     windowSize?: number;
   }): { context: AssembledContext; snapshotPath: string } {
-    const userManual = readCappedFile(join(this.memoryDir, 'manual.md'), 1800);
-    const userPinned = readCappedFile(join(this.memoryDir, 'pinned.md'), 1500);
+    const userManual = readCappedFile(join(this.memoryDir, 'manual.md'), 1800, this.masker);
+    const userPinned = readCappedFile(join(this.memoryDir, 'pinned.md'), 1500, this.masker);
     const userPreferences = this.masker.mask([userManual, userPinned].filter(Boolean).join('\n\n'));
 
     let projectSummary: string | null = null;
@@ -46,8 +46,8 @@ export class ContextAssembler {
     const secondaryReadOnlyPaths: string[] = [];
 
     if (params.project) {
-      const pManual = readCappedFile(join(this.projectsDir, params.project.id, 'manual.md'), 2400);
-      const pPinned = readCappedFile(join(this.projectsDir, params.project.id, 'pinned.md'), 3000);
+      const pManual = readCappedFile(join(this.projectsDir, params.project.id, 'manual.md'), 2400, this.masker);
+      const pPinned = readCappedFile(join(this.projectsDir, params.project.id, 'pinned.md'), 3000, this.masker);
       const rawProjectSummary = [`Project: ${params.project.name}`, params.project.description, pManual, pPinned]
         .filter(Boolean)
         .join('\n\n');

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PrivacyMasker } from '../domain/privacy-masker.js';
 
 interface RedactRule {
   label: string;
@@ -16,6 +17,7 @@ const DEFAULT_RULES: RedactRule[] = [
 
 // Deterministic per-session regex redactor: preserves prompt KV-Cache & restores losslessly in memory only
 export class SessionPrivacyRedactor {
+  readonly #masker = new PrivacyMasker();
   readonly #secretToToken = new Map<string, string>();
   readonly #tokenToSecret = new Map<string, string>();
   readonly #rules: RedactRule[];
@@ -37,7 +39,7 @@ export class SessionPrivacyRedactor {
         return placeholder;
       });
     }
-    return out;
+    return this.#masker.mask(out);
   }
 
   restore(input: string): string {

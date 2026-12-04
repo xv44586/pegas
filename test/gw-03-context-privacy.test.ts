@@ -13,6 +13,8 @@ import { ContextAssembler } from '../server/src/domain/context-assembler.js';
 import type { HttpError } from '../server/src/domain/errors.js';
 import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { buildCliTaskPrompt } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -100,6 +102,29 @@ function insertTaskWithStatus(tasks: TaskRepository, id: string, status: Task['s
     updatedAt: now,
   });
 }
+
+it('masks newly covered credential formats at live outbound boundaries', () => {
+  const fixture = 'AIza' + 'Z'.repeat(35);
+  const redactor = new SessionPrivacyRedactor();
+  expect(redactor.redact(`Follow-up ${fixture}`)).not.toContain(fixture);
+  const { tx, deps } = createRouteEnv();
+  try {
+    const assembler = new ContextAssembler(deps.config.memoryDir, deps.config.projectsDir, deps.config.artifactsDir, new PrivacyMasker());
+    const privateKey = ['-----BEGIN' + ' TEST PRIVATE KEY-----', 'B'.repeat(150), '-----END' + ' TEST PRIVATE KEY-----'].join('\n');
+    writeFileSync(join(deps.config.memoryDir, 'manual.md'), 'A'.repeat(1740) + '\n' + privateKey);
+    insertTaskWithStatus(deps.tasks, 'boundary-task', 'running');
+    const { context } = assembler.assembleAndFreeze({
+      task: deps.tasks.getTask('boundary-task')!, runId: 'boundary-run', project: null,
+      attachments: [{ path: '/tmp/managed-fixture.txt', originalName: fixture, mimeType: 'text/plain' }],
+    });
+    expect(context.userPreferences).toContain('[REDACTED_PRIVATE_KEY]');
+    const prompt = buildCliTaskPrompt(context);
+    expect(prompt).not.toContain(fixture);
+    expect(prompt).toContain('/tmp/managed-fixture.txt');
+  } finally {
+    tx.close();
+  }
+});
 
 describe('P0 PrivacyMasker credential coverage', () => {
   it('masks Google API Key, AWS STS, Slack Token, and Telegram Bot Token', () => {
