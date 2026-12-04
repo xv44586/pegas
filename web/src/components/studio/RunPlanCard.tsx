@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, RefreshCw, Terminal } from 'lucide-react';
+import { ArrowRight, Check, CornerDownRight, Loader2, RefreshCw, Terminal } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
@@ -22,6 +22,7 @@ export interface RunPlanCardProps {
   focused?: boolean;
   onJumpToKey?: (targetKey: string) => void;
   onOpenArchive: () => void;
+  onSteer?: () => void;
   onProbeNow?: () => void;
 }
 
@@ -38,6 +39,7 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   focused = false,
   onJumpToKey,
   onOpenArchive,
+  onSteer,
   onProbeNow,
 }) => {
   const [hydratedNote, setHydratedNote] = useState<string | null>(null);
@@ -69,6 +71,19 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   const workerStatus = task.status === 'queued' ? '排队中' : started ? '执行中' : '启动中';
   const hMeta = healthMeta(liveness?.health);
   const displayTitle = cleanTaskTitle(task.title);
+  const dedupedNotes: Array<{ id: string; text: string }> = [];
+  for (const entry of activity) {
+    if (entry.kind !== 'note') continue;
+    const trimmed = entry.text.trim();
+    if (!trimmed) continue;
+    if (dedupedNotes[dedupedNotes.length - 1]?.text === trimmed) continue;
+    dedupedNotes.push({ id: entry.id, text: trimmed });
+  }
+  const trimmedDelta = liveDelta?.trim() ?? '';
+  if (trimmedDelta && dedupedNotes.length > 0 && dedupedNotes[dedupedNotes.length - 1]?.text !== trimmedDelta) {
+    dedupedNotes.push({ id: 'live-delta', text: trimmedDelta });
+  }
+  const recentNotes = dedupedNotes.slice(-4);
 
   return (
     <article
@@ -105,6 +120,17 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
               <RefreshCw size={12} strokeWidth={1.6} />
             </button>
           )}
+          {onSteer && started && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onSteer(); }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full btn-sec font-medium"
+              style={{ color: 'var(--brand)' }}
+            >
+              <CornerDownRight size={11} strokeWidth={1.7} />
+              <span>插话干预</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); onOpenArchive(); }}
@@ -117,8 +143,24 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
         </div>
       </div>
 
-      {/* Slot 1: Narrative text (replaces creating/thinking placeholder; hidden when only tool is active) */}
-      {slot.stage === 'narrating' && slot.narrative ? (
+      {/* Slot 1: Sequential intermediate notes (so user sees Pegas train of thought & can intervene) */}
+      {recentNotes.length > 1 ? (
+        <div className="space-y-1 pl-2.5 border-l-2" style={{ borderColor: 'var(--border)' }}>
+          {recentNotes.map((note, idx) => {
+            const isLatest = idx === recentNotes.length - 1;
+            return (
+              <div key={note.id} className="flex items-start gap-1.5 t-sm" style={{ color: isLatest ? 'var(--ink)' : 'var(--ink-2)' }}>
+                {isLatest ? (
+                  <Loader2 size={12} strokeWidth={1.8} className="spin-subtle shrink-0 mt-1" style={{ color: 'var(--brand)' }} />
+                ) : (
+                  <Check size={12} strokeWidth={1.8} className="shrink-0 mt-1" style={{ color: 'var(--ok)' }} />
+                )}
+                <span className="min-w-0 flex-1 line-clamp-2 break-words">{note.text}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : slot.stage === 'narrating' && slot.narrative ? (
         <div
           className="t-body whitespace-pre-wrap break-words line-clamp-4"
           style={{ color: 'var(--ink)' }}

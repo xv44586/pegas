@@ -18,6 +18,7 @@ interface ArchiveHistoryViewProps {
   task: Task;
   detail: TaskDetailPayload | null;
   tools: ToolCallItem[];
+  liveActivity?: ActivityEntry[];
   liveDelta: string;
   activeSnap?: TaskLivenessSnapshot;
   feedbacks: RunFeedback[];
@@ -66,12 +67,34 @@ function buildLineage(runs: Run[]): Array<{ run: Run; depth: number; label: stri
   return out;
 }
 
-function mergeRunActivity(detail: TaskDetailPayload | null, selectedRun: Run | null, liveTools: ToolCallItem[]): ActivityEntry[] {
+function mergeRunActivity(
+  detail: TaskDetailPayload | null,
+  selectedRun: Run | null,
+  liveTools: ToolCallItem[],
+  liveActivity: ActivityEntry[] = [],
+): ActivityEntry[] {
   const runId = selectedRun?.id ?? null;
   const fromAudit = auditRowsToActivity(detail?.audit ?? [], runId);
   if (!selectedRun || selectedRun.status !== 'running') return fromAudit;
 
   const existingToolCount = fromAudit.filter((e) => e.kind === 'tool').length;
+  const matchingLiveAct = liveActivity.filter((a) => !runId || !a.runId || a.runId === runId);
+  if (matchingLiveAct.length > 0) {
+    const existingIds = new Set(fromAudit.map((e) => e.id));
+    const existingNotes = new Set(fromAudit.filter((e) => e.kind === 'note').map((e) => e.text.trim()));
+    let skippedTools = 0;
+    const extra = matchingLiveAct.filter((e) => {
+      if (existingIds.has(e.id)) return false;
+      if (e.kind === 'note') return !existingNotes.has(e.text.trim());
+      if (skippedTools < existingToolCount) {
+        skippedTools += 1;
+        return false;
+      }
+      return true;
+    });
+    return extra.length > 0 ? [...fromAudit, ...extra] : fromAudit;
+  }
+
   const matchingLive = liveTools.filter((t) => !runId || !t.runId || t.runId === runId);
   if (matchingLive.length <= existingToolCount) return fromAudit;
 
@@ -91,7 +114,7 @@ function mergeRunActivity(detail: TaskDetailPayload | null, selectedRun: Run | n
 }
 
 export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
-  task, detail, tools, liveDelta, activeSnap, feedbacks, onSavedFeedback,
+  task, detail, tools, liveActivity = [], liveDelta, activeSnap, feedbacks, onSavedFeedback,
 }) => {
   const runs = detail?.runs ?? [];
   const nodes = useMemo(() => buildLineage(runs), [runs]);
@@ -105,7 +128,7 @@ export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
   }, [task.id, task.activeRunId, runs.length]);
 
   const selectedRun = nodes.find((n) => n.run.id === selectedRunId)?.run ?? nodes[nodes.length - 1]?.run ?? null;
-  const activity = useMemo(() => mergeRunActivity(detail, selectedRun, tools), [detail, selectedRun, tools]);
+  const activity = useMemo(() => mergeRunActivity(detail, selectedRun, tools, liveActivity), [detail, selectedRun, tools, liveActivity]);
   const goalText = (task.clarifiedGoal || task.intent || '').trim();
   const hMeta = healthMeta(activeSnap?.health);
   const userEvents = (detail?.events ?? []).filter((e) => e.kind === 'user_message' || e.kind === 'project_reassigned');

@@ -1,6 +1,6 @@
 import React from 'react';
-import type { Project, Task, TaskLivenessSnapshot } from '@pegas/contracts';
-import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
+import type { Project, Task } from '@pegas/contracts';
+import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { StudioDialog } from './StudioDialog.js';
 import { TaskDetailWorkspace } from './TaskDetailWorkspace.js';
@@ -8,9 +8,6 @@ import { TaskDetailWorkspace } from './TaskDetailWorkspace.js';
 export interface TaskArchiveModalProps {
   task: Task | null;
   projects: Project[];
-  tools: ToolCallItem[];
-  liveDelta: string;
-  liveness?: TaskLivenessSnapshot;
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -18,12 +15,10 @@ export interface TaskArchiveModalProps {
 export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
   task,
   projects,
-  tools,
-  liveDelta,
-  liveness,
   onClose,
   onRefresh,
 }) => {
+  const live = useTaskLiveSlice(task?.id ?? null);
   if (!task) return null;
 
   return (
@@ -36,9 +31,10 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
       <TaskDetailWorkspace
         task={task}
         projects={projects}
-        tools={tools}
-        liveDelta={liveDelta}
-        liveness={liveness}
+        tools={live.tools}
+        activity={live.activity}
+        liveDelta={live.liveDelta}
+        liveness={live.liveness}
         onClose={onClose}
         onRefresh={onRefresh}
       />

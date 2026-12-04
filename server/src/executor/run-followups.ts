@@ -3,14 +3,26 @@ import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import type { AssembledContext } from './adapter.js';
 import type { RunOptions } from './run-manager-helpers.js';
 
 export interface FollowUpRunDeps {
   tasks: TaskRepository;
   ops: OpsRepository;
   sse: SseHub;
-  cancelTask: (taskId: string, terminalStatus?: 'cancelled' | 'superseded') => Promise<void>;
-  startRun: (task: Task, runId: string, instruction?: string, attachments?: undefined, priority?: 'human', runOpts?: RunOptions) => Promise<void>;
+  cancelTask: (
+    taskId: string,
+    terminalStatus?: 'cancelled' | 'superseded',
+    opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean },
+  ) => Promise<void>;
+  startRun: (
+    task: Task,
+    runId: string,
+    instruction?: string,
+    attachments?: AssembledContext['attachments'],
+    priority?: 'human',
+    runOpts?: RunOptions,
+  ) => Promise<void>;
 }
 
 export async function supersedeAndRerunTask(
@@ -18,25 +30,40 @@ export async function supersedeAndRerunTask(
   taskId: string,
   instruction: string,
   followUpEventIds: string[] = [],
+  expectedActiveRunId?: string | null,
+  attachments?: AssembledContext['attachments'],
 ): Promise<{ task: Task; runId: string } | null> {
-  const current = deps.tasks.getTask(taskId);
-  if (!current) return null;
-  const prevRunId = current.activeRunId;
-  if (current.status === 'running') {
-    await deps.cancelTask(taskId, 'superseded');
-  }
   const nextRunId = `run-${randomUUID().slice(0, 8)}`;
-  deps.tasks.incrementReopened(taskId, nextRunId);
-  const reopened = deps.tasks.getTask(taskId);
-  if (!reopened) return null;
+  const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, nextRunId, {
+    expectedActiveRunId,
+  });
+  const prevRunId = prevTask.activeRunId;
+  if (prevTask.status === 'running' || prevTask.status === 'queued') {
+    await deps.cancelTask(taskId, 'superseded', {
+      expectedRunId: prevRunId,
+      skipTaskStatusUpdate: true,
+    });
+    if (!deps.tasks.updateTaskStatusIfActiveRun(taskId, 'running', nextRunId)) {
+      return null;
+    }
+  }
+  const reopened = deps.tasks.getTask(taskId) ?? nextTask;
+  if (reopened.activeRunId !== nextRunId) return null;
   deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
   deps.sse.broadcast({ type: 'timeline_updated', eventId: `followup-supersede:${nextRunId}`, taskId });
-  void deps.startRun(reopened, nextRunId, instruction, undefined, 'human', {
-    parentRunId: prevRunId,
-    triggerKind: 'rework_child',
-    triggerInstruction: instruction,
-    consumedFollowUpEventIds: followUpEventIds,
-  });
+  void deps.startRun(
+    reopened,
+    nextRunId,
+    instruction,
+    attachments && attachments.length > 0 ? attachments : undefined,
+    'human',
+    {
+      parentRunId: prevRunId,
+      triggerKind: 'rework_child',
+      triggerInstruction: instruction,
+      consumedFollowUpEventIds: followUpEventIds,
+    },
+  );
   return { task: reopened, runId: nextRunId };
 }
 
@@ -54,7 +81,21 @@ export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, fini
     })
     .filter(Boolean)
     .join('\n\n');
-  if (!combined) return;
+
+  const collectedAttachments: NonNullable<AssembledContext['attachments']> = [];
+  const seenAtt = new Set<string>();
+  for (const ev of pending) {
+    const meta = ev.metadata as { attachments?: AssembledContext['attachments'] };
+    if (!Array.isArray(meta.attachments)) continue;
+    for (const att of meta.attachments) {
+      if (!att || !att.path || seenAtt.has(att.path)) continue;
+      seenAtt.add(att.path);
+      collectedAttachments.push(att);
+    }
+  }
+
+  if (!combined && collectedAttachments.length === 0) return;
+  const effectiveInstr = combined || `已追加 ${collectedAttachments.length} 个附件，请继续处理。`;
   const nextRunId = `run-${randomUUID().slice(0, 8)}`;
   deps.tasks.incrementReopened(taskId, nextRunId);
   const reopened = deps.tasks.getTask(taskId);
@@ -65,14 +106,21 @@ export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, fini
     runId: finishedRunId,
     entryType: 'followup_auto_reopen',
     summary: `Auto-started next run ${nextRunId} from ${pending.length} queued follow-up(s)`,
-    detail: { nextRunId, eventIds },
+    detail: { nextRunId, eventIds, attachmentCount: collectedAttachments.length },
   });
   deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
   deps.sse.broadcast({ type: 'timeline_updated', eventId: `followup-reopen:${nextRunId}`, taskId });
-  void deps.startRun(reopened, nextRunId, combined, undefined, 'human', {
-    parentRunId: finishedRunId,
-    triggerKind: 'rework_child',
-    triggerInstruction: combined,
-    consumedFollowUpEventIds: eventIds,
-  });
+  void deps.startRun(
+    reopened,
+    nextRunId,
+    effectiveInstr,
+    collectedAttachments.length > 0 ? collectedAttachments : undefined,
+    'human',
+    {
+      parentRunId: finishedRunId,
+      triggerKind: 'rework_child',
+      triggerInstruction: effectiveInstr,
+      consumedFollowUpEventIds: eventIds,
+    },
+  );
 }

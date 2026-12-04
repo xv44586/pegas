@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Sparkles, AlertTriangle } from 'lucide-react';
+import { Sparkles, AlertTriangle } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   pegasApi,
@@ -9,30 +9,22 @@ import {
   type UploadedAttachment,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
-import { MarkdownView } from '../components/MarkdownView.js';
-import { ConversationApprovals } from '../components/studio/ConversationApprovals.js';
-import { RunFeedbackBar } from '../components/studio/RunFeedbackBar.js';
-import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from '../components/studio/ConversationRunCards.js';
-import {
-  DeliveryVersionCard,
-  PriorDeliveryCollapse,
-  StandaloneProgressCard,
-  UserMessageBubble,
-} from '../components/studio/ConversationMessageCards.js';
-import { buildConversationFeed, getFeedItemKey, shouldShowSteerReceipt } from '../components/studio/conversation-feed.js';
-import { TaskFocusPane } from '../components/studio/TaskFocusPane.js';
-import type { ActivityEntry } from '../components/studio/run-activity-grouping.js';
-import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
+import { ActiveTaskDock } from '../components/studio/ActiveTaskDock.js';
+import { ConversationFeedItem } from '../components/studio/ConversationFeedItem.js';
+import { LiveActionTray } from '../components/studio/LiveActionTray.js';
+import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
+import { describeWatchdogNotice } from '../components/studio/watchdog-notice.js';
 
 export interface ConversationPageProps {
   timeline: TimelineEvent[];
+  hasMoreTimeline?: boolean;
+  loadingOlderTimeline?: boolean;
+  onLoadOlderTimeline?: () => void;
   tasks: Task[];
   projects: Project[];
   approvals: PendingApprovalItem[];
-  toolsByTask: Record<string, ToolCallItem[]>;
-  activityByTask?: Record<string, ActivityEntry[]>;
-  deltasByTask?: Record<string, string>;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
+  archivedTaskIds?: Set<string>;
   hasApiKey: boolean;
   defaultExecutor: string;
   executors: ExecutorHealthItem[];
@@ -45,25 +37,44 @@ export interface ConversationPageProps {
 
 interface OptimisticMsg {
   id: string;
+  rawText: string;
   text: string;
   attachments: UploadedAttachment[];
+  targetTaskId: string | null;
+  steerMode: 'append' | 'steer' | 'supersede';
+  overrideMode: 'auto' | 'task';
   status: 'sending' | 'error';
   error?: string;
 }
 
+const EMPTY_TASK_ID_SET = new Set<string>();
 const CONVERSATION_DRAFT_KEY = 'pegas:conversation-draft:v1';
 const loadDraft = (): string => { try { return localStorage.getItem(CONVERSATION_DRAFT_KEY) ?? ''; } catch { return ''; } };
 const saveDraft = (val: string): void => { try { if (val) localStorage.setItem(CONVERSATION_DRAFT_KEY, val); else localStorage.removeItem(CONVERSATION_DRAFT_KEY); } catch { /* ignore */ } };
 
+function formatDayLabel(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const dayKey = (x: Date) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  if (dayKey(d) === dayKey(now)) return '今天';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (dayKey(d) === dayKey(yesterday)) return '昨天';
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
 export const ConversationPage: React.FC<ConversationPageProps> = ({
   timeline,
+  hasMoreTimeline = false,
+  loadingOlderTimeline = false,
+  onLoadOlderTimeline,
   tasks,
   projects,
   approvals,
-  toolsByTask,
-  activityByTask = {},
-  deltasByTask = {},
   livenessByTask,
+  archivedTaskIds = EMPTY_TASK_ID_SET,
   hasApiKey,
   defaultExecutor,
   executors,
@@ -75,7 +86,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 }) => {
   const [draft, setDraftState] = useState(loadDraft);
   const [optimistic, setOptimistic] = useState<OptimisticMsg[]>([]);
-  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
+  const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>('append');
+  const [composerFocused, setComposerFocused] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -86,30 +99,33 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
-  const focusedTask = useMemo(
-    () => (focusedTaskId ? tasks.find((t) => t.id === focusedTaskId) ?? null : null),
-    [focusedTaskId, tasks],
+  const targetTask = useMemo(
+    () => (targetTaskId ? tasks.find((t) => t.id === targetTaskId) ?? null : null),
+    [targetTaskId, tasks],
   );
 
-  const { feed, deliveriesByTask, progressByTask, userVersionsByGroup, replyToByKey, latestKeyByTask, roundInfoByEventId, visibleDeliveryTaskIds } = useMemo(
-    () => buildConversationFeed(timeline, tasks),
-    [timeline, tasks],
-  );
+  const filteredTimeline = useMemo(() => {
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    return timeline.filter((ev) => {
+      if (ev.kind !== 'task_card') return true;
+      const linked = ev.taskId ? taskById.get(ev.taskId) : undefined;
+      const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
+      return describeWatchdogNotice(ev, linked, snap).isStalledNotice;
+    });
+  }, [timeline, tasks, livenessByTask]);
+
+  const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks), [filteredTimeline, tasks]);
+
+  const selectTargetTask = (task: Task) => {
+    setTargetTaskId((prev) => {
+      if (prev !== task.id) setSteerMode('append');
+      return task.id;
+    });
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [optimistic.length]);
-
-  useEffect(() => {
-    if (!focusedTaskId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFocusedTaskId(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusedTaskId]);
-
-  const focusTask = (task: Task) => setFocusedTaskId(task.id);
 
   const jumpToKey = (targetKey: string) => {
     const container = scrollRef.current;
@@ -123,50 +139,60 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     }, 1400);
   };
 
-  const sendOptimistic = async (text: string, attachments: UploadedAttachment[], overrideMode: 'auto' | 'task' = 'auto') => {
+  const sendOptimistic = async (
+    text: string,
+    attachments: UploadedAttachment[],
+    overrideMode: 'auto' | 'task' = 'auto',
+    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede' },
+  ) => {
+    const resolvedTargetId = opts?.ignoreTarget ? null : (opts?.explicitTargetId !== undefined ? opts.explicitTargetId : targetTaskId);
+    const activeTarget = resolvedTargetId ? tasks.find((t) => t.id === resolvedTargetId) ?? null : null;
+    const modeToUse = opts?.explicitSteerMode ?? steerMode;
+    if (!opts?.ignoreTarget) setTargetTaskId(null);
     const tempId = `opt-${Date.now().toString(36)}`;
     const display = text || `已上传 ${attachments.length} 个附件`;
-    setOptimistic((prev) => [...prev, { id: tempId, text: display, attachments, status: 'sending' }]);
+    setOptimistic((prev) => [
+      ...prev,
+      { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId, steerMode: modeToUse, overrideMode, status: 'sending' },
+    ]);
     try {
-      await pegasApi.sendMessage(text, overrideMode, attachments);
+      if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
+        await pegasApi.steerTask(activeTarget.id, text, modeToUse, activeTarget.activeRunId);
+      } else if (resolvedTargetId) {
+        await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: resolvedTargetId });
+      } else {
+        await pegasApi.sendMessage(text, overrideMode, attachments);
+      }
       setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
       onRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setOptimistic((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'error', error: msg } : m)));
+      onRefresh();
     }
   };
 
   const sendingAny = optimistic.some((m) => m.status === 'sending');
-  const renderLiveRunCard = (task: Task, started: boolean, itemKey: string) => (
-    <div key={itemKey} data-feed-key={itemKey} className="space-y-2">
-      <LiveRunCard
-        task={task}
-        started={started}
-        projectName={projectName(task.projectId)}
-        tools={toolsByTask[task.id] ?? []}
-        activity={(activityByTask[task.id] ?? []).filter((a) => !task.activeRunId || a.runId === task.activeRunId)}
-        progressEvents={progressByTask.get(task.id) ?? []}
-        liveDelta={deltasByTask[task.id]}
-        liveness={livenessByTask[task.id]}
-        replyTo={replyToByKey.get(itemKey)}
-        focused={focusedTaskId === task.id}
-        onJumpToKey={jumpToKey}
-        onOpenTask={focusTask}
-        onRefresh={onRefresh}
-      />
-      {!visibleDeliveryTaskIds.has(task.id) && (
-        <PriorDeliveryCollapse deliveries={deliveriesByTask.get(task.id) ?? []} />
-      )}
-    </div>
-  );
+  let prevDay = '';
 
   return (
     <div className="flex h-full overflow-hidden relative">
-      {/* Left: Main Causal Pulse Channel */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-6">
-          <div className={`${focusedTask ? 'max-w-[680px]' : 'max-w-[740px]'} mx-auto space-y-5`}>
+        <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
+          <div className="max-w-[740px] mx-auto space-y-5">
+            {hasMoreTimeline && onLoadOlderTimeline && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingOlderTimeline}
+                  onClick={onLoadOlderTimeline}
+                  className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium disabled:opacity-50"
+                >
+                  {loadingOlderTimeline ? '正在加载更早记录…' : '加载更早对话记录'}
+                </button>
+              </div>
+            )}
+
             {!hasApiKey && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -181,151 +207,54 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feed.length === 0 && optimistic.length === 0 && approvals.length === 0 && (
+            {feedModel.feed.length === 0 && optimistic.length === 0 && approvals.length === 0 && (
               <div className="py-16 text-center space-y-2">
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
                 <div className="t-sm max-w-md mx-auto" style={{ color: 'var(--ink-3)' }}>
-                  随口问答直接回复；需要动手的委托自动转为一等公民 Task 在后台推进，点击卡片可在右侧展开单事上下文。
+                  直接说话，Pegas Router 自动判断归属；点击任务药丸可进入单列多轮聚焦视图。
                 </div>
               </div>
             )}
 
-            {feed.map((item, idx) => {
+            {feedModel.feed.map((item, idx) => {
               const itemKey = getFeedItemKey(item);
-              const isHighlighted = highlightedKey === itemKey;
-              const wrapClass = isHighlighted ? 'rounded-[16px] ring-2 ring-[var(--brand)] p-1 -m-1 tr-fast' : '';
+              const day = formatDayLabel(item.at);
+              const showDayDivider = Boolean(day && day !== prevDay);
+              if (day) prevDay = day;
 
-              if (item.kind === 'task') {
-                return <div key={itemKey} className={wrapClass}>{renderLiveRunCard(item.task, false, itemKey)}</div>;
-              }
-
-              const ev = item.ev;
-              const replyTo = replyToByKey.get(itemKey);
-              const isSuperseded = Boolean(ev.taskId && latestKeyByTask.get(ev.taskId) && latestKeyByTask.get(ev.taskId) !== itemKey);
-
-              if (ev.kind === 'budget_progress') {
-                const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-                return (
-                  <div key={itemKey} data-feed-key={itemKey} className={wrapClass}>
-                    <StandaloneProgressCard
-                      event={ev}
-                      task={linked}
-                      projectName={linked ? projectName(linked.projectId) : undefined}
-                      replyTo={replyTo}
-                      focused={Boolean(linked && focusedTaskId === linked.id)}
-                      muted={isSuperseded}
-                      onJumpToKey={jumpToKey}
-                      onOpenTask={focusTask}
-                    />
-                  </div>
-                );
-              }
-              if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
-                const task = tasks.find((candidate) => candidate.id === ev.taskId);
-                if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
-                  return <div key={itemKey} className={wrapClass}>{renderLiveRunCard(task, true, itemKey)}</div>;
-                }
-                return (
-                  <div key={itemKey} data-feed-key={itemKey} className={wrapClass}>
-                    <RunHistoryCard
-                      event={ev}
-                      task={task}
-                      replyTo={replyTo}
-                      onJumpToKey={jumpToKey}
-                      onOpenTask={focusTask}
-                      onRefresh={onRefresh}
-                    />
-                  </div>
-                );
-              }
-              if (ev.kind === 'task_card') {
-                const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-                return (
-                  <div key={itemKey} data-feed-key={itemKey} className={wrapClass}>
-                    <WatchdogNoticeCard
-                      event={ev}
-                      task={linked}
-                      liveness={ev.taskId ? livenessByTask[ev.taskId] : undefined}
-                      onOpenTask={focusTask}
-                    />
-                  </div>
-                );
-              }
-              const meta = (ev.metadata ?? {}) as { sourceUserText?: string };
-
-              if (ev.kind === 'user_message') {
-                const groupId = typeof ev.metadata?.editGroupId === 'string' ? ev.metadata.editGroupId : ev.id;
-                const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-                return (
-                  <div key={groupId} data-feed-key={itemKey} className={wrapClass}>
-                    <UserMessageBubble
-                      versions={userVersionsByGroup.get(groupId) ?? [ev]}
-                      linkedTask={linked}
-                      showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev))}
-                      onOpenTask={focusTask}
-                      onRefresh={onRefresh}
-                    />
-                  </div>
-                );
-              }
-
-              if (ev.kind === 'delivery_card') {
-                const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-                const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
-                return (
-                  <div key={itemKey} data-feed-key={itemKey} className={wrapClass}>
-                    <DeliveryVersionCard
-                      deliveries={group}
-                      pinnedEvent={ev}
-                      roundInfo={roundInfoByEventId.get(ev.id)}
-                      progressEvents={ev.taskId ? (progressByTask.get(ev.taskId) ?? []) : []}
-                      task={linked}
-                      projectName={linked ? projectName(linked.projectId) : undefined}
-                      replyTo={replyTo}
-                      focused={Boolean(linked && focusedTaskId === linked.id)}
-                      muted={isSuperseded}
-                      onJumpToKey={jumpToKey}
-                      onOpenTask={focusTask}
-                      onRefresh={onRefresh}
-                    />
-                  </div>
-                );
-              }
-
-              // Borderless Pegas assistant reply directly on canvas
               return (
-                <div key={ev.id} data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
-                  <div className="t-body" style={{ color: 'var(--ink)' }}>
-                    <MarkdownView text={ev.content} />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <RunFeedbackBar runId={ev.runId ?? `evt:${ev.id}`} taskId={ev.taskId} eventId={ev.id} />
-                    {!ev.taskId && meta.sourceUserText && (
-                      <button
-                        type="button"
-                        onClick={() => void sendOptimistic(meta.sourceUserText!, [], 'task')}
-                        className="inline-flex items-center gap-1 t-sm hover:underline"
-                        style={{ color: 'var(--ink-3)' }}
-                      >
-                        <span>误判？转为后台任务执行</span>
-                        <ArrowRight size={13} strokeWidth={1.6} />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <React.Fragment key={itemKey}>
+                  {showDayDivider && (
+                    <div className="flex items-center justify-center py-1">
+                      <span className="px-2.5 py-0.5 rounded-full studio-well t-xs" style={{ color: 'var(--ink-3)' }}>{day}</span>
+                    </div>
+                  )}
+                  <ConversationFeedItem
+                    item={item}
+                    idx={idx}
+                    itemKey={itemKey}
+                    feed={feedModel.feed}
+                    tasks={tasks}
+                    livenessByTask={livenessByTask}
+                    deliveriesByTask={feedModel.deliveriesByTask}
+                    progressByTask={feedModel.progressByTask}
+                    userVersionsByGroup={feedModel.userVersionsByGroup}
+                    replyTo={feedModel.replyToByKey.get(itemKey)}
+                    latestKeyByTask={feedModel.latestKeyByTask}
+                    roundInfoByEventId={feedModel.roundInfoByEventId}
+                    visibleDeliveryTaskIds={feedModel.visibleDeliveryTaskIds}
+                    highlighted={highlightedKey === itemKey}
+                    projectName={projectName}
+                    onJumpToKey={jumpToKey}
+                    onOpenTask={onOpenTask}
+                    onSteerTask={selectTargetTask}
+                    onConvertToTask={(text) => void sendOptimistic(text, [], 'task', { ignoreTarget: true })}
+                    onRefresh={onRefresh}
+                  />
+                </React.Fragment>
               );
             })}
 
-            {/* Inline 3-Second Decision Cards for Pending Approvals & Human Interventions */}
-            <ConversationApprovals
-              approvals={approvals}
-              tasks={tasks}
-              projects={projects}
-              onFocusTask={focusTask}
-              onRefresh={onRefresh}
-            />
-
-            {/* Optimistic Messages */}
             {optimistic.map((m) => (
               <div key={m.id} className="flex flex-col items-end gap-1">
                 <div
@@ -335,7 +264,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   {m.text}
                 </div>
                 {m.status === 'sending' ? (
-                  <span className="t-sm pulse-subtle" style={{ color: 'var(--ink-3)' }}>正在创建任务…</span>
+                  <span className="t-xs pulse-subtle" style={{ color: 'var(--ink-3)' }}>→ 正在路由…</span>
                 ) : (
                   <div className="flex items-center gap-2 t-sm" style={{ color: 'var(--danger)' }}>
                     <AlertTriangle size={14} strokeWidth={1.6} />
@@ -344,11 +273,20 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       type="button"
                       onClick={() => {
                         setOptimistic((prev) => prev.filter((x) => x.id !== m.id));
-                        setDraft(m.text);
+                        if (m.attachments.length > 0) {
+                          void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
+                            explicitTargetId: m.targetTaskId,
+                            explicitSteerMode: m.steerMode,
+                          });
+                        } else {
+                          setTargetTaskId(m.targetTaskId);
+                          setSteerMode(m.targetTaskId ? m.steerMode : 'append');
+                          setDraft(m.rawText);
+                        }
                       }}
                       className="underline"
                     >
-                      回填重试
+                      {m.attachments.length > 0 ? '直接重试' : '回填重试'}
                     </button>
                   </div>
                 )}
@@ -359,11 +297,36 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
+        <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
+          <LiveActionTray
+            approvals={approvals}
+            tasks={tasks}
+            composerFocused={composerFocused}
+            onFocusTask={onOpenTask}
+            onRefresh={onRefresh}
+          />
+          <ActiveTaskDock
+            tasks={tasks}
+            approvals={approvals}
+            livenessByTask={livenessByTask}
+            archivedTaskIds={archivedTaskIds}
+            selectedTaskId={null}
+            targetTaskId={targetTaskId}
+            onOpenTask={onOpenTask}
+            onSelectTarget={selectTargetTask}
+          />
+        </div>
+
         <ComposerBar
           draft={draft}
           onDraftChange={setDraft}
           projects={projects}
           tasks={tasks}
+          targetTask={targetTask}
+          steerMode={steerMode}
+          onSteerModeChange={setSteerMode}
+          onClearTarget={() => setTargetTaskId(null)}
+          onFocusChange={setComposerFocused}
           defaultExecutor={defaultExecutor}
           executors={executors}
           approvalPolicy={approvalPolicy}
@@ -372,24 +335,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           onQuickSetting={onQuickSetting}
         />
       </div>
-
-      {/* Right: On-Demand Single-Task Focus Pane */}
-      {focusedTask && (
-        <TaskFocusPane
-          task={focusedTask}
-          projects={projects}
-          tools={toolsByTask[focusedTask.id] ?? []}
-          liveDelta={deltasByTask[focusedTask.id] ?? ''}
-          liveness={livenessByTask[focusedTask.id]}
-          onClose={() => setFocusedTaskId(null)}
-          onExpandModal={() => {
-            const target = focusedTask;
-            setFocusedTaskId(null);
-            onOpenTask(target);
-          }}
-          onRefresh={onRefresh}
-        />
-      )}
     </div>
   );
 };

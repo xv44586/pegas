@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Wrench, BookOpen, Pencil, Terminal, Search, Loader2 } from 'lucide-react';
+import { ChevronRight, Wrench, BookOpen, Pencil, Terminal, Search, Loader2, Cpu, Sparkles } from 'lucide-react';
 import { pegasApi } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
 import {
@@ -93,15 +93,32 @@ export const LiveActivityStream: React.FC<{ entries: ActivityEntry[] }> = ({ ent
 
   return (
     <div className="space-y-2.5">
-      {segments.map((seg) =>
-        seg.kind === 'tool_batch' ? (
-          <ToolBatchRow key={seg.id} batch={seg} />
-        ) : (
+      {segments.map((seg) => {
+        if (seg.kind === 'tool_batch') {
+          return <ToolBatchRow key={seg.id} batch={seg} />;
+        }
+        if (seg.kind === 'dispatch' || seg.kind === 'skill') {
+          return (
+            <div
+              key={seg.id}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full t-xs"
+              style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
+            >
+              {seg.kind === 'skill'
+                ? <Sparkles size={12} strokeWidth={1.7} style={{ color: 'var(--brand)' }} className="shrink-0" />
+                : <Cpu size={12} strokeWidth={1.7} style={{ color: 'var(--ink-3)' }} className="shrink-0" />}
+              <span className="font-medium">{seg.label}</span>
+              {seg.detail && <span style={{ color: 'var(--ink-3)' }}>· {seg.detail}</span>}
+            </div>
+          );
+        }
+        if (seg.kind !== 'note') return null;
+        return (
           <div key={seg.id} className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
             <MarkdownView text={seg.text} />
           </div>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 };

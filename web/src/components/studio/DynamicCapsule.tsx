@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, Inbox, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
+import { useApprovalAction } from './useApprovalAction.js';
 
 export interface DynamicCapsuleProps {
   tasks: Task[];
@@ -31,17 +31,19 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   onRefresh,
 }) => {
   const [open, setOpen] = useState(false);
-  const reduceMotion = useReducedMotion();
   const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
+  const { submittingId, notice: approvalNotice, setNotice: setApprovalNotice, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
+  const approvalTaskIds = new Set(approvals.map((a) => a.taskId));
   const runningTasks = tasks.filter((t) => t.status === 'running' || t.status === 'queued');
-  const stalledCount = runningTasks.filter((t) => livenessByTask[t.id]?.health === 'stalled').length;
-  const needHumanCount = approvals.length + stalledCount;
+  const stalledCount = runningTasks.filter((t) => !approvalTaskIds.has(t.id) && livenessByTask[t.id]?.health === 'stalled').length;
+  const failedOrClarifyingCount = tasks.filter((t) => !approvalTaskIds.has(t.id) && (t.status === 'failed' || t.status === 'clarifying')).length;
+  const needHumanCount = approvals.length + stalledCount + failedOrClarifyingCount;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) { setApprovalNotice(null); return; }
     pegasApi.getWorkerSlots().then((r) => setSlots(r.slots)).catch(() => undefined);
     const onDocClick = (ev: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
@@ -68,6 +70,8 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
     }
   };
 
+
+
   const capsuleStyle: React.CSSProperties =
     needHumanCount > 0
       ? { background: 'var(--warn-soft)', color: 'var(--warn)', boxShadow: '0 0 0 1px var(--warn-border), 0 2px 8px rgba(0,0,0,0.05)' }
@@ -93,7 +97,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
           <>
             <Loader2 size={14} strokeWidth={1.8} className="spin-subtle shrink-0" style={{ color: 'var(--brand)' }} />
             <span className="truncate t-num" style={{ color: 'var(--ink)' }}>
-              {runningTasks.length} 进行中 · 实时巡检
+              {runningTasks.length} 项后台推进中
             </span>
           </>
         ) : (
@@ -103,7 +107,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               style={{ background: connected ? 'var(--ok)' : 'var(--warn)' }}
             />
             <span className="truncate t-num">
-              {connected ? '一切就绪' : '重连中'}
+              {connected ? '运行正常' : '连接恢复中'}
               {yesterdaySpendUsd !== null ? ` · 昨日 $${yesterdaySpendUsd.toFixed(2)}` : ''}
             </span>
           </>
@@ -111,17 +115,9 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
         <ChevronDown size={14} strokeWidth={1.6} className="shrink-0 opacity-70" />
       </button>
 
-      <AnimatePresence initial={false}>
       {open && (
         <div
-          className="fixed sm:absolute left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-14 sm:top-full sm:mt-2 sm:w-[440px] z-40"
-        >
-        <motion.div
-          initial={{ opacity: 0, scale: reduceMotion ? 1 : 0.96, y: reduceMotion ? 0 : -8 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: reduceMotion ? 1 : 0.98, y: reduceMotion ? 0 : -4 }}
-          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          className="max-h-[76vh] overflow-y-auto clean-scroll rounded-[20px] p-4 space-y-3.5 origin-top"
+          className="fixed sm:absolute left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-14 sm:top-full sm:mt-2 sm:w-[440px] max-h-[76vh] overflow-y-auto clean-scroll rounded-[20px] p-4 space-y-3.5 z-40"
           style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -166,6 +162,11 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               <div className="t-sm font-semibold" style={{ color: 'var(--warn)' }}>
                 待你拍板（{approvals.length}）
               </div>
+              {approvalNotice && (
+                <div className="t-xs font-medium px-1" style={{ color: 'var(--danger)' }}>
+                  {approvalNotice}
+                </div>
+              )}
               {approvals.map((a) => {
                 const linked = tasks.find((t) => t.id === a.taskId);
                 return (
@@ -173,9 +174,17 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                     <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>
                       {linked?.title ?? a.actionKind}
                     </div>
-                    <div className="t-sm" style={{ color: 'var(--ink-2)' }}>
+                    <div className="t-sm whitespace-pre-wrap break-words" style={{ color: 'var(--ink-2)' }}>
                       {a.decisionContext?.decision || a.summary}
                     </div>
+                    {(a.decisionContext?.rawDetail || a.payloadPreview) && (
+                      <pre
+                        className="t-xs t-mono whitespace-pre-wrap break-all rounded-[8px] px-2.5 py-2 max-h-36 overflow-y-auto clean-scroll border"
+                        style={{ background: 'var(--bg-surface)', color: 'var(--ink)', borderColor: 'var(--border)' }}
+                      >
+                        {(a.decisionContext?.rawDetail || a.payloadPreview).trim()}
+                      </pre>
+                    )}
                     {a.decisionContext?.impact && (
                       <div className="t-sm" style={{ color: 'var(--ink-3)' }}>影响：{a.decisionContext.impact}</div>
                     )}
@@ -187,14 +196,16 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                       ) : <>
                       <button
                         type="button"
-                        onClick={() => void pegasApi.resolveApproval(a.id, 'approved').then(onRefresh)}
+                        disabled={submittingId === a.id}
+                        onClick={() => void resolveApprovalAction(a.id, 'approved', { payloadDigest: a.payloadDigest })}
                         className="px-3.5 py-1 btn-ink t-sm font-medium"
                       >
                         {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => void pegasApi.resolveApproval(a.id, 'rejected').then(onRefresh)}
+                        disabled={submittingId === a.id}
+                        onClick={() => void resolveApprovalAction(a.id, 'rejected', { payloadDigest: a.payloadDigest })}
                         className="px-3.5 py-1 btn-sec t-sm font-medium"
                         style={{ color: 'var(--danger)' }}
                       >
@@ -288,10 +299,8 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               </span>
             </button>
           )}
-        </motion.div>
         </div>
       )}
-      </AnimatePresence>
     </div>
   );
 };

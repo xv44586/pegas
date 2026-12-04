@@ -17,7 +17,7 @@ import {
 } from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
-import { handleRunningTaskContinue } from './routes-message-followups.js';
+import { handleRunningTaskContinue, loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { recordAssistantReply } from './routes-message-replies.js';
 
@@ -63,45 +63,11 @@ export async function handlePostMessage(
     });
     deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
   };
-  const priorEvents = deps.tasks.listTimelineEvents(14);
-  const activeProjects = deps.projects.listActive();
 
-  // Combine active + recently updated tasks so Router can follow up completed/failed tasks too!
-  const taskMap = new Map<string, Task>();
-  const activeTasks = deps.tasks.listActiveTasks();
-  const activeRank = (status: Task['status']) => status === 'waiting_approval' || status === 'waiting_continue' ? 0 : status === 'running' ? 1 : 2;
-  for (const t of activeTasks.sort((a, b) => activeRank(a.status) - activeRank(b.status) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8)) taskMap.set(t.id, t);
-  for (const id of [body.taskId, body.replyToTaskId]) {
-    const explicit = id ? deps.tasks.getTask(id) : null;
-    if (explicit) taskMap.set(explicit.id, explicit);
-  }
-  for (const t of deps.tasks.listTasks(20)) {
-    if (!taskMap.has(t.id)) taskMap.set(t.id, t);
-  }
-  const candidateTasks = Array.from(taskMap.values()).slice(0, 12);
+  const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId]);
 
-  const taskSummaries: Record<string, string> = {};
-  for (const t of candidateTasks) {
-    const deliv = [...priorEvents].reverse().find((e) => e.taskId === t.id && e.kind === 'delivery_card');
-    if (deliv) {
-      taskSummaries[t.id] = deliv.content.slice(0, 600);
-    } else {
-      const lastRun = deps.tasks.listRunsByTask(t.id)[0];
-      if (lastRun?.summary || lastRun?.errorMessage) {
-        taskSummaries[t.id] = (lastRun.summary ?? lastRun.errorMessage ?? '').slice(0, 600);
-      }
-    }
-  }
-
+  let { priorEvents, activeProjects, candidateTasks, recentMsgs } = loadRoutingSnapshot();
   const stage0 = runStage0Router({ text, explicitTaskId: body.taskId, replyToTaskId: body.replyToTaskId }, activeProjects, candidateTasks);
-  const recentMsgs = priorEvents.map((e) => {
-    const role = e.kind === 'user_message'
-      ? '[用户]'
-      : e.kind === 'delivery_card'
-        ? `[任务交付${e.taskId ? ` task=${e.taskId}` : ''}]`
-        : '[助手]';
-    return `${role} ${e.content.slice(0, 500)}`;
-  });
 
   const executeContinue = async (
     target: Task,
@@ -140,8 +106,9 @@ export async function handlePostMessage(
     }
 
     // 1. Currently live running task -> supersede, append (queue for next run), or steer with auto-drain fallback
-    if (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id)) {
-      await handleRunningTaskContinue({ deps, res, target, subAction, instruction, finalTrace, recordContinue });
+    if (target.status === 'queued' || (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id))) {
+      const effectiveSubAction = attachments.length > 0 && subAction !== 'supersede_and_rerun' ? 'append_running' : subAction;
+      await handleRunningTaskContinue({ deps, res, target, subAction: effectiveSubAction, instruction, finalTrace, attachments: attachments.length > 0 ? attachments : undefined, recordContinue });
       return;
     }
 
@@ -210,7 +177,7 @@ export async function handlePostMessage(
   // Stage 0 explicit #task continuation
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'continue_task') {
     const s0Dec = stage0.decision;
-    const target = candidateTasks.find((t) => t.id === s0Dec.taskId);
+    const target = deps.tasks.getTask(s0Dec.taskId) ?? candidateTasks.find((t) => t.id === s0Dec.taskId);
     if (target) {
       await executeContinue(target, s0Dec.subAction, s0Dec.instruction, {
         stage: 0,
@@ -256,11 +223,11 @@ export async function handlePostMessage(
       metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
       createdAt: now,
     }, task);
-    const inbox = deps.alwaysOn?.enqueueInbox({
+    deps.alwaysOn?.enqueueInbox({
       sourceChannel, eventType: 'user_message', batchKey: `${sourceChannel}:main`, dedupeKey: body.dedupeKey ?? `${sourceChannel}:${body.externalMessageId ?? userEvId}`,
       payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] },
+      taskId: task?.id ?? null, alreadyProcessed: true,
     });
-    if (inbox) deps.alwaysOn?.ackInboxBatch([inbox.id]);
     return userEvId;
   };
 
@@ -284,13 +251,20 @@ export async function handlePostMessage(
     if (hasLlm && deps.settings && deps.ops) {
       try {
         const routerSvc = getRouterService()!;
-        const outcome = await routerSvc.enqueueRoute(
-          { text },
-          activeProjects,
-          candidateTasks,
-          recentMsgs,
-          { forceTask: body.mode === 'task', taskSummaries },
-        );
+        const outcome = await routerSvc.enqueueRoute(() => {
+          const fresh = loadRoutingSnapshot();
+          priorEvents = fresh.priorEvents;
+          activeProjects = fresh.activeProjects;
+          candidateTasks = fresh.candidateTasks;
+          recentMsgs = fresh.recentMsgs;
+          return {
+            input: { text },
+            projects: fresh.activeProjects,
+            candidateTasks: fresh.candidateTasks,
+            recentMessages: fresh.recentMsgs,
+            options: { forceTask: body.mode === 'task', taskSummaries: fresh.taskSummaries },
+          };
+        });
         routerTrace = outcome.trace;
         if (outcome.kind === 'needs_confirmation') {
           routerTrace = { ...outcome.trace, finalAction: 'needs_confirmation' };
@@ -314,9 +288,9 @@ export async function handlePostMessage(
           return;
         }
         if (dec.action === 'continue_task') {
-          const target = candidateTasks.find((t) => t.id === dec.taskId);
-          if (target) {
-            await executeContinue(target, dec.subAction, dec.instruction, routerTrace);
+          const latestTarget = deps.tasks.getTask(dec.taskId);
+          if (latestTarget) {
+            await executeContinue(latestTarget, dec.subAction, dec.instruction, routerTrace);
             return;
           }
           routerTrace = { ...routerTrace, finalAction: 'needs_confirmation', parseError: `Task ${dec.taskId} is unavailable.` };
@@ -336,17 +310,19 @@ export async function handlePostMessage(
         } else {
           const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
           if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
+            const latestRecent = deps.tasks.getTask(recentUnmerged.id) ?? recentUnmerged;
             routerTrace = { ...routerTrace, overriddenBy: 'heuristic_referential_followup', finalAction: 'continue_task' };
-            await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
+            await executeContinue(latestRecent, 'spawn_followup_task', text, routerTrace);
             return;
           }
           if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
+            const latestRecent = deps.tasks.getTask(recentUnmerged.id) ?? recentUnmerged;
             routerTrace = {
               ...routerTrace,
               overriddenBy: body.mode === 'task' ? 'force_task_followup_reopen' : 'heuristic_followup_reopen',
               finalAction: 'continue_task',
             };
-            await executeContinue(recentUnmerged, 'reopen_unmerged', text, routerTrace);
+            await executeContinue(latestRecent, 'reopen_unmerged', text, routerTrace);
             return;
           }
           if (!routerTrace.parseError && (body.mode === 'task' || ACTIONABLE_RE.test(rawText) || (Boolean(stage0.matchedProjectId) && attachments.length > 0))) {
@@ -369,18 +345,20 @@ export async function handlePostMessage(
     } else {
       const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
       if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
+        const latestRecent = deps.tasks.getTask(recentUnmerged.id) ?? recentUnmerged;
         routerTrace = { ...routerTrace, stage: 'heuristic', overriddenBy: 'heuristic_referential_followup', finalAction: 'continue_task' };
-        await executeContinue(recentUnmerged, 'spawn_followup_task', text, routerTrace);
+        await executeContinue(latestRecent, 'spawn_followup_task', text, routerTrace);
         return;
       }
       if (recentUnmerged && (body.mode === 'task' || FOLLOWUP_HINT_RE.test(rawText) || Boolean(suppliedDirAtCreate))) {
+        const latestRecent = deps.tasks.getTask(recentUnmerged.id) ?? recentUnmerged;
         routerTrace = {
           ...routerTrace,
           stage: 'heuristic',
           overriddenBy: body.mode === 'task' ? 'force_task_followup_reopen' : 'heuristic_followup_reopen',
           finalAction: 'continue_task',
         };
-        await executeContinue(recentUnmerged, 'reopen_unmerged', text, routerTrace);
+        await executeContinue(latestRecent, 'reopen_unmerged', text, routerTrace);
         return;
       }
       if (body.mode === 'task' || ACTIONABLE_RE.test(rawText) || (Boolean(stage0.matchedProjectId) && attachments.length > 0)) {
