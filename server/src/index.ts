@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
@@ -42,11 +43,13 @@ import { HttpError } from './domain/errors.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
+import { queuedStartKey, recoverQueuedStart } from './scheduler/queued-start.js';
 import { isQueuedRoutedRun, recoverCompletedFollowUps, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
 import { DeskWatcher } from './domain/desk-watcher.js';
+import { EmergencyStop, readEmergencyStop } from './domain/emergency-stop.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
 import { DeskRepository } from './storage/repositories/desk-repo.js';
@@ -117,6 +120,7 @@ async function startService(
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
+  const savedEmergency = config.piRpcBinary ? readEmergencyStop(ops) : null;
   const alwaysOn = new AlwaysOnRepository(tx);
   const feedbackRepo = new FeedbackRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
@@ -155,7 +159,7 @@ async function startService(
             opening = operation;
             try {
               await runtime.install(operation.signal);
-              if (!operation.signal.aborted) await profile.openDesktop();
+              if (!operation.signal.aborted && !bridge.toolsPaused) await profile.openDesktop();
             } catch (error) {
               if (!operation.signal.aborted) throw error;
             } finally {
@@ -174,6 +178,7 @@ async function startService(
     }
   }
   bridge.setHandlers({ onSteeringEvidence: (body, scope) => observeSteering({ tasks, ops, sse }, scope, body) });
+  if (savedEmergency) bridge.pauseForEmergencyStop();
   if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
@@ -184,14 +189,16 @@ async function startService(
   for (const zombie of outstandingRuns) {
     if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie) || isQueuedRoutedRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
-    if (zombie.pgid && zombie.pgid !== process.pid) {
+    if (config.piRpcBinary && zombie.status === 'queued' && ops.getKv(queuedStartKey(zombie.id))) continue;
+    if (savedEmergency && zombie.status === 'queued') continue;
+    if (!savedEmergency && zombie.pgid && zombie.pgid !== process.pid) {
       try {
         process.kill(-zombie.pgid, 'SIGTERM');
       } catch {
         // Already exited
       }
     }
-    tasks.markRunFailed(zombie.id, 'Interrupted by server restart or sleep; ready to retry.');
+    tasks.markRunFailed(zombie.id, savedEmergency ? '急停中断。请先核对外部动作，再确认是否重试。' : 'Interrupted by server restart or sleep; ready to retry.');
   }
 
   for (const orphan of tasks.listOrphanActiveTasks()) {
@@ -243,7 +250,8 @@ async function startService(
     if (tgCfg.enabled && tgCfg.botToken && chatId > 0) {
       tgBot = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 }, { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl });
       const channel = tgBot;
-      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken }, channel, update));
+      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken,
+        emergencyStop, telegramOwnerId: chatId }, channel, update));
       console.log('[pegas-v2] Telegram channel active (long-polling started).');
     }
   };
@@ -272,23 +280,45 @@ async function startService(
   const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
   let recoveredQueuedRuns = false;
   const recoverQueuedRuns = () => {
-    if (recoveredQueuedRuns) return;
+    if (emergencyStop?.paused || (recoveredQueuedRuns && !config.piRpcBinary)) return;
     recoveredQueuedRuns = true;
-    for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
+    const recoverable = config.piRpcBinary ? tasks.listZombieRuns() : outstandingRuns;
+    for (const run of recoverable.filter(isQueuedScheduledRun)) {
       void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
     }
-    for (const run of outstandingRuns.filter(isQueuedInboxMessageRun)) {
+    for (const run of recoverable.filter(isQueuedInboxMessageRun)) {
       void inboxMessageRuns.recover(run).catch((err: unknown) => console.error(`[pegas-inbox] recovery failed for ${run.id}:`, err));
     }
-    for (const run of outstandingRuns.filter(isQueuedRoutedRun)) {
+    for (const run of recoverable.filter(isQueuedRoutedRun)) {
       void recoverRoutedRun(config, tasks, runManager, run, ops).catch((err: unknown) => console.error(`[pegas-router] recovery failed for ${run.id}:`, err));
     }
+    if (config.piRpcBinary) {
+      for (const run of recoverable.filter(run => run.status === 'queued' && ops.getKv(queuedStartKey(run.id)))) {
+        void recoverQueuedStart(config, ops, tasks, runManager, run).catch(() => {
+          if (tasks.markRunFailed(run.id, '无法恢复待运行轮次的附件或上下文，请在事项中检查。')) {
+            if (run.taskId) sse.broadcast({ type: 'task_updated', taskId: run.taskId, status: 'failed' });
+          }
+        });
+      }
+    }
     if (config.piRpcBinary) recoverCompletedFollowUps(tx, runManager);
-    for (const run of queuedResumedRuns) {
+    for (const run of config.piRpcBinary ? recoverable.filter(run => run.status === 'queued' && run.triggerKind === 'resume_child') : queuedResumedRuns) {
       void dispatchQueuedResume({ config, tasks, ops, runManager, sse }, run)
         .catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
     }
   };
+  const emergencyStop = config.piRpcBinary ? new EmergencyStop({ ops, tasks, sse, config, runs: runManager, bridge,
+    restoreQueue: () => { recoverQueuedRuns(); alwaysOnRuntime.wake(); } }) : undefined;
+  if (emergencyStop && browserSetupKey) {
+    bridge.setEmergencyControl(browserSetupKey, async action => {
+      if (action === 'status') return emergencyStop.status();
+      if (action === 'stop') return emergencyStop.stop();
+      if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
+      await emergencyStop.recheckFromDesktop();
+      if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
+      return emergencyStop.resumeFromDesktop();
+    });
+  }
 
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
@@ -368,12 +398,12 @@ async function startService(
     checkRecovery.start();
     alwaysOnRuntime.start();
     scheduler.start();
-    deskWatcher.start();
+    if (!config.piRpcBinary) deskWatcher.start();
   };
-  const { server } = createApiServer({
+  const { server, isDraining } = createApiServer({
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
-    deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo, ...release,
+    deskRepo, deskWatcher, deskRunner: config.piRpcBinary ? undefined : deskRunner, watchdog, feedbackRepo, emergencyStop, ...release,
     onDrainChange: (draining) => draining ? stopBackground() : startBackground(),
     activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans + Number(tgBot?.isProcessingUpdates ?? false) + Number(checkRecovery.isBusy),
   });
@@ -394,6 +424,8 @@ async function startService(
     sse.closeAll();
     server.close();
     await runManager.cancelAllActive(3000);
+    const stopping = emergencyStop?.whenIdle();
+    if (stopping) await Promise.race([stopping, delay(2_000, undefined, { ref: false })]);
     await checkRecovery.waitForIdle()?.catch(() => undefined);
     await bridge.close();
     tx.close();

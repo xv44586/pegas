@@ -65,6 +65,28 @@ export async function handlePostMessage(
     sendRoutingReceipt(res, recorded);
     return;
   }
+  if (candidate && rawText === '/stop') {
+    const stop = deps.emergencyStop;
+    if (!stop) throw new HttpError(503, 'emergency_stop_unavailable', '无法连接急停控制。');
+    const identity = sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId;
+    const state = stop.stop(identity ? JSON.stringify([account, identity]) : undefined);
+    const routerTrace: RouterTrace = { stage: 0, systemPrompt: '', userPrompt: rawText, rawResponse: '',
+      decision: { command: 'stop_all' }, finalAction: 'stop_all' };
+    const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
+      const originEventId = `ev-${randomUUID().slice(0, 8)}`;
+      deps.tasks.insertTimelineEvent({ id: originEventId, taskId: null, runId: null, sourceChannel,
+        externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: rawText,
+        steerConsumedByRunId: null, metadata: { routerTrace }, createdAt: new Date().toISOString() });
+      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, rawText, state.message, null, { replyToEventId: originEventId }, false);
+      return { statusCode: 200, body: { route: 'chat', reply: state.message, task: null, originEventId, replyEventId, routerTrace } };
+    });
+    if (created) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
+    sendRoutingReceipt(res, receipt);
+    return;
+  }
+  if (deps.emergencyStop?.paused && !['/tasks', '/waiting'].includes(rawText)) {
+    throw new HttpError(409, 'execution_paused', deps.emergencyStop.status().message);
+  }
   const attachments = candidate ? resolveUploadedAttachments(deps.config.inboxFilesDir, requestedAttachments, deps.ops) : requestedAttachments;
   if (!rawText && attachments.length === 0) throw new HttpError(400, 'validation_error', 'Message text or attachment is required.');
   const attNote = attachments.length > 0 ? `\n[附件] ${attachments.map((a) => candidate ? a.originalName : `${a.originalName} (${a.path})`).join(', ')}` : '';
@@ -105,7 +127,7 @@ export async function handlePostMessage(
     }
     return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };
-  const command = candidate && body.mode !== 'chat' ? parseStage0Command(rawText) : undefined;
+  const command = candidate && (body.mode !== 'chat' || deps.emergencyStop?.paused) ? parseStage0Command(rawText) : undefined;
   const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {

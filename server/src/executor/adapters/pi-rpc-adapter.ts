@@ -11,6 +11,7 @@ import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, typ
 import { resolveStandardProviderSpec } from '../llm-binding.js';
 import { buildCliTaskPrompt, buildEnrichedPath } from './cli-subprocess-adapter.js';
 import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
+import { confirmProcessGroupStopped } from '../process-group.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
 import { buildPiSteeringExtension } from './pi-steering-extension.js';
@@ -110,13 +111,27 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   const pendingSteers = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   let active = false;
   let processFailed = false;
+  const processGroup = child.pid;
+  let groupConfirmation: Promise<void> | undefined;
+  const confirmGroup = () => {
+    if (processGroup !== undefined && process.platform !== 'win32') {
+      groupConfirmation ??= confirmProcessGroupStopped(processGroup);
+    }
+    return groupConfirmation;
+  };
   child.on('error', () => { processFailed = true; });
   child.stdin.on('error', () => { processFailed = true; });
+  child.once('exit', () => {
+    void confirmGroup()?.catch(() => {
+      // The close promise reports this failure to all consumers of the handle.
+    });
+  });
   const close = new Promise<number | null>((resolve) => child.once('close', resolve)).then(async (code) => {
     active = false;
     for (const pending of pendingSteers.values()) pending.reject(new Error('Pi stopped before accepting the instruction.'));
     pendingSteers.clear();
     await rm(agentDir, { recursive: true, force: true });
+    await confirmGroup();
     return code;
   });
   try {
@@ -125,8 +140,8 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
     await close;
     throw new Error('Pi RPC could not start.');
   }
+  if (child.pid === undefined) throw new Error('Pi RPC did not provide a process identity.');
   const pid = child.pid;
-  if (pid === undefined) throw new Error('Pi RPC did not provide a process identity.');
   const signal = (name: NodeJS.Signals) => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     try {
@@ -136,7 +151,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ESRCH' && code !== 'EPERM') throw error;
       // The group can disappear before Node receives the child's exit event.
-      child.kill(name);
+      if (child.exitCode === null && child.signalCode === null) child.kill(name);
     }
   };
   const timeout = setTimeout(() => signal('SIGKILL'), RESPONSE_TIMEOUT_MS);

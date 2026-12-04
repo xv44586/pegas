@@ -22,6 +22,7 @@ export async function executeMetaDecision(
     return formatWaitingQueueMarkdown(queue);
   }
   if (operation === 'stop_all') {
+    if (deps.config?.piRpcBinary) return '请直接发送 /stop 或使用桌面急停快捷键。';
     const tasks = deps.tasks.listActiveTasks();
     if (tasks.length > 0 && !deps.runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
     for (const task of tasks) {

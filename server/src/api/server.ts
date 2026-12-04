@@ -20,6 +20,7 @@ import type { MemoryService } from '../domain/memory-service.js';
 import type { SearchAndUsageService, UsageDimension } from '../domain/search-and-usage.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
+import type { EmergencyStop } from '../domain/emergency-stop.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { TransactionManager } from '../storage/db.js';
@@ -64,6 +65,7 @@ export interface ServerDeps {
   telegramIngressToken?: string;
   onDrainChange?: (draining: boolean) => void;
   activeBackgroundWork?: () => number;
+  emergencyStop?: EmergencyStop;
 }
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -120,6 +122,13 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (!isAuthorized(req, deps.config.apiToken)) {
         throw new HttpError(401, 'unauthorized', 'Valid Bearer token required.');
+      }
+
+      if (url.pathname === '/v1/ops/emergency-stop' && deps.emergencyStop && (req.method === 'GET' || req.method === 'POST')) {
+        const status = req.method === 'POST' ? deps.emergencyStop.stop() : deps.emergencyStop.status();
+        res.writeHead(req.method === 'POST' && status.phase === 'stopping' ? 202 : 200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(status));
+        return;
       }
 
       if (req.method === 'GET' && url.pathname === '/internal/upgrade-status') {

@@ -430,6 +430,7 @@ export async function prepareWorkspaceControls(params: {
     publishProgress: params.publishProgress,
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
+  if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
   const editOutcome = applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspaceTools, workspace.authorizeLegacyTicketRoot,
   );

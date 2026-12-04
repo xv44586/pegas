@@ -1,4 +1,5 @@
 import type { PegasConfig } from '../../config.js';
+import type { EmergencyStop } from '../../domain/emergency-stop.js';
 import type { AlwaysOnRepository } from '../../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
@@ -14,7 +15,8 @@ function parseChoice(text: string) {
 }
 
 export async function routeTelegramUpdate(
-  deps: { config: PegasConfig; tasks: TaskRepository; alwaysOn: AlwaysOnRepository; ops: OpsRepository; ingressToken: string },
+  deps: { config: PegasConfig; tasks: TaskRepository; alwaysOn: AlwaysOnRepository; ops: OpsRepository; ingressToken: string;
+    emergencyStop?: EmergencyStop; telegramOwnerId?: number },
   bot: Pick<TelegramBotChannel, 'sendText'>, update: TelegramUpdate,
 ): Promise<void> {
   const { config, tasks, alwaysOn, ops, ingressToken } = deps;
@@ -23,6 +25,17 @@ export async function routeTelegramUpdate(
   if (!text || !message) return;
   const candidate = Boolean(config.piRpcBinary);
   if (candidate && (message.chat.type !== 'private' || message.from?.id !== message.chat.id)) return;
+  if (candidate && text === '/stop' && deps.emergencyStop) {
+    if (message.chat.id !== deps.telegramOwnerId) return;
+    const identity = scopedTelegramMessage(message.chat.id, message.message_id);
+    const state = deps.emergencyStop.stop(JSON.stringify([`telegram:${message.chat.id}`, identity]));
+    await bot.sendText(state.message, { urgent: true });
+    return;
+  }
+  if (deps.emergencyStop?.paused && !['/tasks', '/waiting'].includes(text)) {
+    await bot.sendText(deps.emergencyStop.status().message);
+    return;
+  }
   const target = message.reply_to_message?.message_id;
   const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id) : String(id);
   const replyRef = target === undefined ? undefined : tasks.findTimelineEventByExternalMessage('telegram', external(target));

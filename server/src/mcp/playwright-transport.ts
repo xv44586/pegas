@@ -22,6 +22,10 @@ export class PlaywrightTransport implements Transport {
 
   constructor(private readonly runtime: PlaywrightRuntime, private readonly pages: string[]) {}
 
+  processGroups(): Array<number | undefined> {
+    return [this.#browser?.process().pid, this.#stdio?.pgid];
+  }
+
   start() {
     if (this.#starting || this.#closing) throw new Error('Playwright transport cannot start twice.');
     this.#starting = this.#start();

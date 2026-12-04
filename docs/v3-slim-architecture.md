@@ -308,6 +308,8 @@ Telegram 的改方向确认绑定发起提案的私聊、原确认卡和原审�
 - **三段式全局急停（`POST /v1/ops/emergency-stop`）**。快捷键 `CommandOrControl+Shift+.` 与 `/stop` 共用服务端控制。先在 0.5 秒内关闭新派发和工具入口，持久化全局暂停，再停止 Pi 和相关工具执行端并确认静止。macOS 独立模式需要观察 `CuaDriver.app` daemon 与最后一次实际桌面动作，Playwright 也检查实际浏览器执行端。最后释放对应锁和槽位，并通知用户。未确认静止时继续保留锁并显示停止中或停止失败。
 - **跨重启恢复**。保留尚未启动的队列。服务重启时先恢复全局暂停状态，再初始化派发，队列继续暂停。执行端确认静止后，只有用户在桌面点击「恢复队列」才重新允许派发。当时正在执行的事项显示为中断，是否重试由用户逐件确认。若外部动作结果未知，先核对结果，再决定是否重试。
 
+Pi 和受管浏览器候选使用上述同一门控。SQLite 记录急停阶段、受影响的 Run 和已知进程组，进程尚有活动或身份记录不全时继续暂停。桌面恢复借助独立的本机凭据，同时检查维护状态。HTTP Bearer 可触发停止和查看状态，本机桌面命令用于恢复。详见 [AO-10](tasks/ao-10-v3-emergency-stop.md)。
+
 macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua Driver 进程模型](https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works#processes-and-sessions)。
 
 ## 7. 模块 5：主用桌面端、首页/详情页 UI 收口与 Telegram 闭环

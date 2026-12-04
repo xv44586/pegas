@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
@@ -12,10 +12,11 @@ import type { ExternalMcpManager } from '../mcp/external-mcp-manager.js';
 import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import { ExternalMcpRun, type ExternalMcpRunScope } from '../mcp/external-mcp-run.js';
 import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
+import { capabilityDigest, requireDesktopControl } from './desktop-capability.js';
 
 type AskClarification = (input: WorkerQuestion) => { ok: true; parked: true; message: string };
 type BrowserSetupAction = 'open' | 'finish';
-const capabilityDigest = (value: string) => createHash('sha256').update(value).digest();
+type EmergencyAction = 'stop' | 'resume' | 'status';
 
 interface RunCapability {
   runId: string;
@@ -71,7 +72,8 @@ export class LocalBridgeServer {
   #handlers: LocalBridgeHandlers = {};
   #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry };
   #browserSetup?: { digest: Buffer; run: (action: BrowserSetupAction) => Promise<void> };
-
+  #emergencyControl?: { digest: Buffer; run: (action: EmergencyAction) => unknown };
+  #toolsPaused = false;
   constructor(
     private readonly socketPath: string,
     private readonly tmpDir: string,
@@ -99,19 +101,37 @@ export class LocalBridgeServer {
     this.#browserSetup = { digest: capabilityDigest(key), run };
   }
 
+  setEmergencyControl(key: string, run: (action: EmergencyAction) => unknown) {
+    this.#emergencyControl = { digest: capabilityDigest(key), run };
+  }
+
+  get toolsPaused() { return this.#toolsPaused; }
+  pauseForEmergencyStop() {
+    this.#toolsPaused = true;
+    this.#externalMcp?.manager.pauseForEmergencyStop();
+  }
+
+  stopForEmergency() { return this.#externalMcp?.manager.stopForEmergency(); }
+  emergencyProcessGroups() { return this.#externalMcp?.manager.processGroups() ?? []; }
+  confirmStoppedForRecovery() { return this.#externalMcp?.manager.confirmStoppedForRecovery(); }
+  resumeAfterEmergencyStop() {
+    this.#externalMcp?.manager.resumeAfterEmergencyStop();
+    this.#toolsPaused = false;
+  }
   createExternalMcpRun(scope: ExternalMcpRunScope) {
     if (!this.#externalMcp) return;
     const run = new ExternalMcpRun(this.#externalMcp.manager, this.#externalMcp.registry, scope);
     if (run.available) return run;
   }
 
-  stopExternalMcp(runId: string | null | undefined) {
+  stopExternalMcp(runId: string | null | undefined, strict = false) {
     if (!runId || !this.#externalMcp) return;
     const { manager } = this.#externalMcp;
     for (const cap of this.#caps.values()) if (cap.runId === runId) cap.externalMcp?.close();
     if (!manager.hasRun(runId)) return;
     return manager.closeRun(runId).then((outcomes) => {
       if (outcomes.some((result) => result.status === 'rejected')) {
+        if (strict) throw new Error('Could not confirm that an external MCP process stopped.');
         console.warn('Could not confirm that an external MCP process stopped.');
       }
     });
@@ -219,14 +239,19 @@ export class LocalBridgeServer {
     if (process.platform !== 'win32') await this.#prepareUnixSocket();
     this.#server = createServer(async (req, res) => {
       try {
+        const emergencyAction = req.url === '/bridge/emergency/stop' ? 'stop' : req.url === '/bridge/emergency/resume' ? 'resume'
+          : req.url === '/bridge/emergency/status' ? 'status' : undefined;
+        if (req.method === 'POST' && emergencyAction) {
+          const control = requireDesktopControl(this.#emergencyControl, req.headers['x-pegas-browser-setup']);
+          const state = await control.run(emergencyAction);
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state));
+          return;
+        }
         const browserAction = req.url === '/bridge/browser-profile/open' ? 'open'
           : req.url === '/bridge/browser-profile/finish' ? 'finish' : undefined;
         if (req.method === 'POST' && browserAction) {
-          const key = req.headers['x-pegas-browser-setup'];
-          const setup = this.#browserSetup;
-          if (!setup || typeof key !== 'string' || !timingSafeEqual(capabilityDigest(key), setup.digest)) {
-            throw new HttpError(401, 'unauthorized', 'Browser profile setup requires the local desktop capability.');
-          }
+          const setup = requireDesktopControl(this.#browserSetup, req.headers['x-pegas-browser-setup']);
+          if (this.#toolsPaused && browserAction === 'open') throw new HttpError(409, 'execution_paused', 'Pegas 已暂停执行。');
           await setup.run(browserAction);
           res.writeHead(204).end();
           return;
@@ -238,6 +263,7 @@ export class LocalBridgeServer {
           res.end(JSON.stringify({ error: 'unauthorized' }));
           return;
         }
+        if (this.#toolsPaused) throw new HttpError(409, 'execution_paused', 'Pegas 已暂停执行。');
         const { memories, tasks } = this;
         if (!memories || !tasks) {
           res.writeHead(503).end();
@@ -272,6 +298,7 @@ export class LocalBridgeServer {
           }
         }
         if (this.#caps.get(secret) !== cap) throw new HttpError(401, 'unauthorized', 'Run capability was revoked.');
+        if (this.#toolsPaused) throw new HttpError(409, 'execution_paused', 'Pegas 已暂停执行。');
         const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
         const pollingSteer = req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer';
         const task = cap.taskId ? tasks.getTask(cap.taskId) : null;
@@ -299,6 +326,7 @@ export class LocalBridgeServer {
           if (!session || !cap.taskId) throw new HttpError(403, 'external_tools_unavailable', 'This Run has no external tool access.');
           const taskId = cap.taskId;
           const live = () => {
+            if (this.#toolsPaused) throw new HttpError(409, 'execution_paused', 'Pegas 已暂停执行。');
             const current = tasks.getTask(taskId);
             const run = tasks.getRun(cap.runId);
             if (this.#caps.get(secret) !== cap || current?.activeRunId !== cap.runId
@@ -450,6 +478,7 @@ export class LocalBridgeServer {
 
   async close(): Promise<void> {
     this.#browserSetup = undefined;
+    this.#emergencyControl = undefined;
     for (const cap of this.#caps.values()) {
       cap.externalMcp?.close();
       if (existsSync(cap.filePath)) unlinkSync(cap.filePath);

@@ -6,8 +6,9 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
-import { sendBrowserSetup } from './browser-setup.js';
+import { sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
 import { requirePackagedPi } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
@@ -406,6 +407,7 @@ function bootstrap(): void {
 
   function setupMenuAndTray(): void {
     const browserMenu: ElectronMenuTemplateItem[] = [];
+    const emergencyItems: ElectronMenuTemplateItem[] = [];
     if (browserSetupKey) {
       const perform = (action: 'open' | 'finish') => {
         tray?.setToolTip(action === 'open' ? 'Pegas 正在准备登录浏览器' : 'Pegas 正在关闭登录浏览器');
@@ -417,6 +419,30 @@ function bootstrap(): void {
         { label: '打开登录窗口', click: () => perform('open') },
         { label: '完成登录并关闭', click: () => perform('finish') },
       ] });
+      const report = (text: string) => {
+        if (Notification.isSupported()) new Notification({ title: 'Pegas 急停', body: text }).show();
+        tray?.setToolTip(text);
+      };
+      const emergency = async (action: 'stop' | 'resume') => {
+        try {
+          let state = await sendEmergencyControl(HOME_DIR, browserSetupKey, action);
+          report(state.message);
+          if (action !== 'stop' || state.phase !== 'stopping') return;
+          for (let i = 0; i < 20 && state.phase === 'stopping' && !isQuitting; i++) {
+            await delay(250);
+            state = await sendEmergencyControl(HOME_DIR, browserSetupKey, 'status');
+          }
+          if (!isQuitting && state.phase !== 'stopping') report(state.message);
+        } catch (error) {
+          if (!isQuitting) report(error instanceof Error ? error.message : '无法确认 Pegas 的急停状态。');
+        }
+      };
+      const stop = () => { void emergency('stop'); };
+      emergencyItems.push({ label: '全局急停', click: stop },
+        { label: '恢复队列', click: () => { void emergency('resume'); } });
+      if (!globalShortcut.register('CommandOrControl+Shift+.', stop)) {
+        appendDesktopLog('ERROR', '无法注册全局急停快捷键。可从 Pegas 菜单全局急停。', HOME_DIR);
+      }
     }
     // P0: macOS default Edit menu so Cmd+C / Cmd+V / Cmd+A work natively
     if (process.platform === 'darwin') {
@@ -426,6 +452,7 @@ function bootstrap(): void {
         { role: 'viewMenu' },
         { role: 'windowMenu' },
         ...browserMenu,
+        ...(emergencyItems.length ? [{ label: '执行', submenu: emergencyItems }] : []),
       ]));
     }
     const icon = nativeImage.createEmpty();
@@ -435,6 +462,7 @@ function bootstrap(): void {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 Pegas', click: () => showOrCreateWindow() },
       ...browserMenu,
+      ...emergencyItems,
       { type: 'separator' },
       { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
     ]));

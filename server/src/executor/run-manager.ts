@@ -7,7 +7,6 @@ import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import { checkBudget } from '../domain/budget-guard.js';
 import { publishWorkerDelivery } from '../domain/conversation-delivery.js';
-import { HttpError } from '../domain/errors.js';
 import { finishSteering } from '../domain/steering-evidence.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
@@ -21,13 +20,14 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { ExecutorHandle } from './adapter.js';
+import { cancelWorkerRun, type RunCancelOptions } from './run-cancellation.js';
 import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { assembleRunContext, maybeConvertBlockedToIntervention, recordRunCancellation, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
+import { assembleRunContext, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
@@ -36,13 +36,15 @@ import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budge
 import type { WorktreeManager } from './worktree-manager.js';
 import { noteWorkspaceStopped, prepareRunWorkspace, prepareWorkspaceControls, waitForParkedWorker } from './run-workspace.js';
 import { claimDurableRun } from '../scheduler/approval-resume.js';
+import { queuedStartKey, rememberQueuedStart } from '../scheduler/queued-start.js';
+import { RunFlights, type RunFlight } from './run-flights.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
   readonly #activeRunIds = new Map<string, string>();
   readonly #cancelledRuns = new Set<string>();
-  readonly #taskGates = new Map<string, Promise<void>>();
   readonly #slots: WorkerSlotScheduler;
+  readonly #flights = new RunFlights();
 
   constructor(
     private readonly config: PegasConfig,
@@ -69,23 +71,20 @@ export class RunManager {
   getSlotStatus(): WorkerSlotStatus { return this.#slots.status(); }
   hasActiveHandle(taskId: string): boolean { return this.#activeHandles.has(taskId); }
 
-  async #withTaskGate<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.#taskGates.get(taskId) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((r) => { release = r; });
-    const chain = prev.then(() => next);
-    this.#taskGates.set(taskId, chain);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.#taskGates.get(taskId) === chain) this.#taskGates.delete(taskId);
-    }
+  pauseForEmergencyStop() {
+    this.#slots.pause();
+    return this.#flights.freeze(this.#cancelledRuns);
   }
 
-  #cleanupRunState(taskId: string, runId: string, releaseSlot = true): void {
+  stopEmergencyRuns() { return this.#flights.settle((handle, runId) => this.#stopWorkspaceWorker(handle, runId, true)); }
+
+  releaseEmergencyRuns() { this.#flights.release((taskId, runId) => this.#cleanupRunState(taskId, runId, true, true)); }
+
+  resumeAfterEmergencyStop() { this.#slots.resume(); }
+
+  #cleanupRunState(taskId: string, runId: string, releaseSlot = true, confirmed = false): void {
     if (this.#activeRunIds.get(taskId) === runId) this.#activeRunIds.delete(taskId);
+    if (!confirmed && this.#flights.holds(runId)) return;
     this.#cancelledRuns.delete(runId);
     if (releaseSlot) this.#slots.release(taskId, runId);
   }
@@ -93,8 +92,13 @@ export class RunManager {
   async startRun(task: Task, runId: string, instruction?: string, attachments?: UploadedAttachment[], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
     if (this.config.piRpcBinary && runOpts?.resumeFromRunId && !await waitForParkedWorker(this.#approvalDeps(), task.id, runId, runOpts.resumeFromRunId,
       () => this.#slots.stopped)) return;
-    const acquired = await this.#withTaskGate(task.id, async () => {
-      if (this.#slots.stopped) return false;
+    const acquired = await this.#flights.withTaskGate(task.id, async () => {
+      const queuedOptions = { ...runOpts, durableQueue: true };
+      const remember = () => rememberQueuedStart(this.ops, this.tasks, task, runId, { instruction, attachments, priority, options: queuedOptions });
+      if (this.#slots.stopped) {
+        if (this.config.piRpcBinary && !runOpts?.durableQueue && this.tasks.getTask(task.id)?.activeRunId === runId) remember();
+        return false;
+      }
       if (runOpts?.durableQueue) {
         const current = this.tasks.getTask(task.id);
         if (current?.status !== 'queued' || current.activeRunId !== runId || this.#slots.getActiveRunId(task.id) === runId) return false;
@@ -107,7 +111,12 @@ export class RunManager {
           this.#activeHandles.delete(task.id);
           await this.#stopWorkspaceWorker(prevHandle, prevRunId).catch(() => undefined);
         }
-        if (prevRunId) this.#slots.release(task.id, prevRunId);
+        if (prevRunId && !this.#flights.holds(prevRunId)) this.#slots.release(task.id, prevRunId);
+      }
+      if (this.config.piRpcBinary && !runOpts?.durableQueue) {
+        if (this.#slots.stopped && this.tasks.getTask(task.id)?.activeRunId !== runId) return false;
+        remember();
+        runOpts = queuedOptions;
       }
       if (this.#slots.stopped) return false;
       if (!runOpts?.durableQueue) {
@@ -125,17 +134,20 @@ export class RunManager {
             this.tasks.updateTaskStatus(task.id, 'running');
             this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
           }
-          void this.#executeRun(task, runId, instruction, attachments, runOpts);
+          void this.#flights.start(task.id, runId, flight => this.#executeRun(task, flight, instruction, attachments, runOpts));
         });
         return false;
       }
       if (!runOpts?.durableQueue) { this.#activeRunIds.set(task.id, runId); this.tasks.updateTaskStatus(task.id, 'running', runId); }
       return true;
     });
-    if (acquired && !this.#slots.stopped) await this.#executeRun(task, runId, instruction, attachments, runOpts);
+    if (!acquired) return;
+    if (this.#slots.stopped) this.#cleanupRunState(task.id, runId);
+    else await this.#flights.start(task.id, runId, flight => this.#executeRun(task, flight, instruction, attachments, runOpts));
   }
 
-  async #executeRun(task: Task, runId: string, instruction?: string, attachments?: UploadedAttachment[], runOpts?: RunOptions): Promise<void> {
+  async #executeRun(task: Task, flight: RunFlight, instruction?: string, attachments?: UploadedAttachment[], runOpts?: RunOptions): Promise<void> {
+    const { runId } = flight;
     let allocated: { api: number; web: number; release: () => void } | null = null;
     let issuedCap = false;
     let sleepAcquired = false;
@@ -148,6 +160,7 @@ export class RunManager {
           this.#cleanupRunState(task.id, runId);
           return;
         }
+        this.ops.deleteKv(queuedStartKey(runId));
         this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
       }
       this.#activeRunIds.set(task.id, runId);
@@ -176,7 +189,7 @@ export class RunManager {
       const stopParkedRun = (failure?: string) => {
         if (failure && this.config.piRpcBinary) this.bridge?.revokeCapability(runId);
         const handle = startedHandle;
-        if (handle) void this.#withTaskGate(task.id, async () => {
+        if (handle) void this.#flights.withTaskGate(task.id, async () => {
           await this.#stopWorkspaceWorker(handle, runId);
           if (failure) this.#recordFailure(task, runId, execId, failure);
         }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
@@ -188,6 +201,11 @@ export class RunManager {
         publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),
         approvals: { ledger: this.#approvalDeps(), stop: stopParkedRun },
       });
+      if (this.#cancelledRuns.has(runId)) {
+        allocated.release();
+        this.#cleanupRunState(task.id, runId);
+        return;
+      }
       const assembled = assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
         contextAssembler: this.contextAssembler, profiles: this.profiles, task, runId, project, attachments,
         instruction: editOutcome ? [instruction, editOutcome].filter(Boolean).join('\n\n') : instruction,
@@ -217,9 +235,10 @@ export class RunManager {
         budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps: budget.limit },
       });
       const handle = decorate?.(worker) ?? worker;
-      startedHandle = handle;
+      flight.handle = startedHandle = handle;
       if (this.#cancelledRuns.has(runId)) {
-        await this.#stopWorkspaceWorker(handle, runId).catch(() => undefined);
+        if (this.#flights.holds(runId)) await this.#flights.stopFlight(flight, (owned, id) => this.#stopWorkspaceWorker(owned, id, true));
+        else await this.#stopWorkspaceWorker(handle, runId).catch(() => undefined);
         if (issuedCap) this.bridge?.revokeCapability(runId);
         allocated.release();
         this.#cleanupRunState(task.id, runId);
@@ -240,9 +259,10 @@ export class RunManager {
       this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${task.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
       this.sse.broadcast({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
       this.watchdog?.recordRunStarted({ taskId: task.id, runId, taskTitle: task.title, executorId: execId, pgid: handle.pgid, phase: `执行中 (${execId})` });
-      void this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);
+      flight.consuming = this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (startedHandle && this.#flights.holds(runId) && flight.stopping) throw err;
       if (startedHandle) await startedHandle.cancel().catch(() => undefined); // Cleanup partially started handle on error
       if (this.#activeHandles.get(task.id) === startedHandle) this.#activeHandles.delete(task.id);
       if (sleepAcquired) this.sleepGuard?.release();
@@ -283,41 +303,16 @@ export class RunManager {
     return { tasks: this.tasks, projects: this.projects, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir,
       watchdog: this.watchdog, alwaysOn: this.alwaysOn, onNotify: this.onNotify };
   }
-  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean; requireWaitingContinuation?: boolean; requireClarification?: boolean }): Promise<void> {
-    await this.#withTaskGate(taskId, async () => {
-      const task = this.tasks.getTask(taskId);
-      if (opts?.requireClarification && (task?.status !== 'clarifying' || task.activeRunId !== opts.expectedRunId)) {
-        throw new HttpError(409, 'worker_clarification_closed', '这项澄清已处理或已失效，请查看事项当前状态。');
-      }
-      if (opts?.requireWaitingContinuation && (task?.status !== 'waiting_continue' || task.activeRunId !== opts.expectedRunId)) {
-        throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
-      }
-      if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
-      const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
-      const liveRunId = this.#activeRunIds.get(taskId) ?? this.#slots.getActiveRunId(taskId);
-      const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
-      this.#slots.cancelQueued(taskId, opts?.expectedRunId);
-      if (liveRunId && canCancelHandle) this.#cancelledRuns.add(liveRunId);
-      const handle = this.#activeHandles.get(taskId);
-      const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
-      const wasClarifying = task.status === 'clarifying' && task.activeRunId === activeRunId;
-      const cancellation = { tasks: this.tasks, ops: this.ops, taskId, runId: activeRunId, status: finalRunStatus,
-        keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate), decisions: wasClarifying ? this.alwaysOn : undefined };
-      const cancelledWhileParked = wasClarifying && recordRunCancellation(cancellation);
-      if (confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId);
-      const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
-      if (cancelled) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
-      if (handle && canCancelHandle) {
-        if (!confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId).catch(() => undefined);
-        if (this.#activeHandles.get(taskId) === handle) this.#activeHandles.delete(taskId);
-      }
-      if (liveRunId && canCancelHandle) this.#slots.release(taskId, liveRunId);
-      this.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
-    });
+  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: RunCancelOptions) {
+    await this.#flights.withTaskGate(taskId, () => cancelWorkerRun({ tasks: this.tasks, ops: this.ops, sse: this.sse,
+      alwaysOn: this.alwaysOn, watchdog: this.watchdog, slots: this.#slots, activeRunIds: this.#activeRunIds,
+      activeHandles: this.#activeHandles, cancelledRuns: this.#cancelledRuns, holds: id => this.#flights.holds(id),
+      stop: (handle, id) => this.#stopWorkspaceWorker(handle, id),
+    }, taskId, finalRunStatus, opts));
   }
 
-  async #stopWorkspaceWorker(handle: ExecutorHandle, runId: string | null | undefined): Promise<void> {
-    await Promise.all([handle.cancel(), this.bridge?.stopExternalMcp(runId)]);
+  async #stopWorkspaceWorker(handle: ExecutorHandle, runId: string | null | undefined, strict = false): Promise<void> {
+    await Promise.all([handle.cancel(), this.bridge?.stopExternalMcp(runId, strict)]);
     if (this.config.piRpcBinary) noteWorkspaceStopped(this.ops, runId);
   }
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
@@ -491,7 +486,7 @@ export class RunManager {
       this.bridge?.revokeCapability(runId);
       this.sleepGuard?.release();
       releasePorts();
-      this.#slots.release(task.id, runId);
+      if (!this.#flights.holds(runId)) this.#slots.release(task.id, runId);
       if (completedNormally && !wasCancelled && !this.#slots.stopped) this.drainQueuedFollowUps(task.id, runId);
     }
   }

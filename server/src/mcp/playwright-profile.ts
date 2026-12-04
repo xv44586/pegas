@@ -180,6 +180,29 @@ export class PlaywrightProfile {
     if (this.#lease) return this.#retire(this.#lease);
   }
 
+  async stopForEmergency() {
+    if (this.#lease) await this.#retire(this.#lease);
+    if (this.status() !== 'idle') throw new Error('Could not confirm the browser profile stopped.');
+  }
+
+  processGroups(): Array<number | undefined> {
+    const lease = this.#stored();
+    return lease && !knownStopped(lease) ? [lease.browserPid] : [];
+  }
+
+  async confirmStoppedForRecovery() {
+    const lease = this.#lease;
+    if (lease?.failed && lease.pid && !browserGroupExists(lease.pid)) {
+      await lease.launch?.cleanup();
+      this.ops.inTransaction(() => {
+        if (this.#stored()?.token !== lease.token) throw new Error('The browser profile lease changed.');
+        this.ops.deleteKv(browserProfileLeaseKey);
+      });
+      this.#lease = undefined;
+    }
+    if (this.status() !== 'idle') throw new Error('Could not confirm the browser profile stopped.');
+  }
+
   closeRun(runId: string) {
     if (this.#lease && this.ownsRun(runId)) return this.#retire(this.#lease);
   }

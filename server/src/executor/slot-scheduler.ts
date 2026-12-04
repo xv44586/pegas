@@ -16,6 +16,7 @@ interface QueuedWaiter {
  */
 export class WorkerSlotScheduler {
   #stopped = false;
+  #paused = false;
   readonly #regular = new Map<string, { runId: string; priority: RunPriority }>();
   readonly #humanEmergency = new Map<string, { runId: string }>();
   readonly #humanQueue: QueuedWaiter[] = [];
@@ -35,7 +36,7 @@ export class WorkerSlotScheduler {
   }
 
   tryAcquire(taskId: string, runId: string, priority: RunPriority): AcquiredSlotKind | null {
-    if (this.#stopped || this.isActive(taskId)) return null;
+    if (this.stopped || this.isActive(taskId)) return null;
 
     if (this.#regular.size < this.maxRegularSlots) {
       this.cancelQueued(taskId);
@@ -109,7 +110,14 @@ export class WorkerSlotScheduler {
     };
   }
 
-  get stopped(): boolean { return this.#stopped; }
+  get stopped(): boolean { return this.#stopped || this.#paused; }
+
+  pause() { this.#paused = true; }
+
+  resume() {
+    this.#paused = false;
+    this.#drain();
+  }
 
   stop(): void {
     this.#stopped = true;
@@ -118,6 +126,7 @@ export class WorkerSlotScheduler {
   }
 
   #drain(): void {
+    if (this.stopped) return;
     // 1. Human waiters always preempt the next available regular slot first
     while (this.#regular.size < this.maxRegularSlots) {
       const next = this.#humanQueue.shift() ?? this.#backgroundQueue.shift();

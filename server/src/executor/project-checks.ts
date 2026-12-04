@@ -40,6 +40,11 @@ function getLeases(ops: OpsRepository): DockerCheckLease[] {
   return ops.getKv<DockerCheckLease[]>(leaseStoreKey) ?? [];
 }
 
+export async function confirmProjectChecksStopped(config: PegasConfig, ops: OpsRepository) {
+  await recoverInterruptedProjectChecks(config, ops);
+  if (getLeases(ops).length) throw new Error('Could not confirm that every project check stopped.');
+}
+
 async function reconcileProjectChecks(config: PegasConfig, ops: OpsRepository): Promise<void> {
   const engine = config.projectCheckEngine;
   if (!engine) return;

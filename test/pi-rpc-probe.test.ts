@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { summarizeProbeUsage } from '../scripts/probe-pi-rpc.js';
 import type { ExecutionRequest } from '../server/src/executor/adapter.js';
 import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
@@ -91,7 +91,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         workspaceToolReceipt: (id) => id === 'one' ? { toolName: 'read_file', argsPreview: 'fixture.txt', ok: true, outputPreview: 'Read fixture.txt.' } : undefined,
       });
       const events = [];
-      for await (const event of handle.events()) events.push(event);
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'completed') {
+          const kill = vi.spyOn(process, 'kill');
+          try {
+            await handle.cancel();
+            expect(kill.mock.calls.filter(([pid]) => pid === -handle.pgid)).toEqual([]);
+          } finally { kill.mockRestore(); }
+        }
+      }
       expect(existsSync(promptFlag)).toBe(ready);
       if (ready) {
         expect(events.map((event) => event.type)).toEqual(['session_bound', 'tool_start', 'tool_end', 'completed']);

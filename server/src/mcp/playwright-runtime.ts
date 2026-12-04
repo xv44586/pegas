@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserServer } from 'playwright';
+import { confirmProcessGroupStopped } from '../executor/process-group.js';
+export { processGroupExists as browserGroupExists, confirmProcessGroupStopped as confirmBrowserGroupStopped } from '../executor/process-group.js';
 
 const require = createRequire(import.meta.url);
 const startTimeoutMs = 3_500;
@@ -20,6 +22,8 @@ export class PlaywrightRuntime {
   constructor(homeDir: string) {
     this.directory = resolve(homeDir, 'runtime', 'playwright');
   }
+
+  get installing() { return this.#installing !== undefined; }
 
   async executable() {
     const { chromium } = await import('playwright');
@@ -169,18 +173,6 @@ async function browserEnvironment(offline: boolean, desktopSession = false) {
   }
 }
 
-export function browserGroupExists(pid: number, signal: 0 | 'SIGKILL' = 0) {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ESRCH') return false;
-    if (code === 'EPERM') return true;
-    throw error;
-  }
-}
-
 export async function stopPlaywrightBrowser(browser: BrowserServer) {
   const child = browser.process();
   let closed = false;
@@ -189,14 +181,6 @@ export async function stopPlaywrightBrowser(browser: BrowserServer) {
   if (!closed) await browser.kill();
   if (child.exitCode === null && child.signalCode === null) throw new Error('Could not confirm Chromium stopped.');
   if (child.pid && process.platform !== 'win32') {
-    await confirmBrowserGroupStopped(child.pid);
+    await confirmProcessGroupStopped(child.pid);
   }
-}
-
-export async function confirmBrowserGroupStopped(pid: number) {
-  for (const signal of [0, 'SIGKILL', 0] as const) {
-    if (!browserGroupExists(pid, signal)) return;
-    await delay(200);
-  }
-  throw new Error('Could not confirm the Chromium process group stopped.');
 }

@@ -1,0 +1,64 @@
+import type { SseHub } from '../api/sse-hub.js';
+import { HttpError } from '../domain/errors.js';
+import type { TaskWatchdog } from '../domain/task-watchdog.js';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import type { ExecutorHandle } from './adapter.js';
+import { recordRunCancellation } from './run-manager-helpers.js';
+import type { WorkerSlotScheduler } from './slot-scheduler.js';
+
+export interface RunCancelOptions {
+  expectedRunId?: string | null;
+  skipTaskStatusUpdate?: boolean;
+  requireWaitingContinuation?: boolean;
+  requireClarification?: boolean;
+}
+
+interface CancellationDeps {
+  tasks: TaskRepository;
+  ops: OpsRepository;
+  sse: SseHub;
+  alwaysOn?: AlwaysOnRepository;
+  watchdog?: TaskWatchdog;
+  slots: WorkerSlotScheduler;
+  activeRunIds: Map<string, string>;
+  activeHandles: Map<string, ExecutorHandle>;
+  cancelledRuns: Set<string>;
+  stop: (handle: ExecutorHandle, runId: string | null) => Promise<void>;
+  holds: (runId: string) => boolean;
+}
+
+export async function cancelWorkerRun(deps: CancellationDeps, taskId: string, finalRunStatus: 'cancelled' | 'superseded', opts?: RunCancelOptions) {
+  const { tasks, ops, sse, slots, activeRunIds, activeHandles, cancelledRuns } = deps;
+  const task = tasks.getTask(taskId);
+  if (opts?.requireClarification && (task?.status !== 'clarifying' || task.activeRunId !== opts.expectedRunId)) {
+    throw new HttpError(409, 'worker_clarification_closed', '这项澄清已处理或已失效，请查看事项当前状态。');
+  }
+  if (opts?.requireWaitingContinuation && (task?.status !== 'waiting_continue' || task.activeRunId !== opts.expectedRunId)) {
+    throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
+  }
+  if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
+  const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
+  const liveRunId = activeRunIds.get(taskId) ?? slots.getActiveRunId(taskId);
+  if (liveRunId && deps.holds(liveRunId)) return;
+  const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
+  slots.cancelQueued(taskId, opts?.expectedRunId);
+  if (liveRunId && canCancelHandle) cancelledRuns.add(liveRunId);
+  const handle = activeHandles.get(taskId);
+  const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
+  const wasClarifying = task.status === 'clarifying' && task.activeRunId === activeRunId;
+  const cancellation = { tasks, ops, taskId, runId: activeRunId, status: finalRunStatus,
+    keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate), decisions: wasClarifying ? deps.alwaysOn : undefined };
+  const cancelledWhileParked = wasClarifying && recordRunCancellation(cancellation);
+  if (confirmStop) await deps.stop(handle, liveRunId);
+  if (liveRunId && deps.holds(liveRunId)) return;
+  const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
+  if (cancelled) sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
+  if (handle && canCancelHandle) {
+    if (!confirmStop) await deps.stop(handle, liveRunId).catch(() => console.warn('Could not confirm the cancelled Worker stopped.'));
+    if (activeHandles.get(taskId) === handle) activeHandles.delete(taskId);
+  }
+  if (liveRunId && canCancelHandle && !deps.holds(liveRunId)) slots.release(taskId, liveRunId);
+  deps.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
+}
