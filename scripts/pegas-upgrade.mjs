@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { getBridgeAddress } from '../server/src/bridge/transport.ts';
 
 function parseArgs(argv) {
   const options = {
@@ -46,7 +47,6 @@ const stage = join(runtime, '.staged-release');
 const current = join(runtime, 'current');
 const previous = join(runtime, 'previous');
 const database = join(home, 'pegas.sqlite');
-const bridgeSocket = join(home, 'run-bridge.sock');
 const baseUrl = new URL(process.env.PEGAS_BASE_URL ?? 'http://127.0.0.1:4310');
 if (!['http:', 'https:'].includes(baseUrl.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(baseUrl.hostname)) {
   throw new Error('Upgrade requires a loopback service URL on this host.');
@@ -145,6 +145,7 @@ function processAlive(pid) {
 }
 
 async function withDatabaseReservation(pid, operation) {
+  const bridgeSocket = getBridgeAddress(home);
   const reservation = await waitFor('service stop and exclusive database access', async () => {
     if (processAlive(pid) || await request('/healthz')) return null;
     const socket = createServer((connection) => connection.end());
