@@ -2,7 +2,29 @@ import type { ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import type { AssembledContext } from '../executor/adapter.js';
 import type { RouterTrace } from '../domain/router-service.js';
+import { HttpError } from '../domain/errors.js';
 import type { ServerDeps } from './server.js';
+
+export async function dispatchRoutedSteer(deps: ServerDeps, task: Task, instruction: string, eventId: string): Promise<boolean> {
+  let accepted: boolean;
+  try {
+    accepted = (await deps.runManager?.steer(task.id, instruction, task.activeRunId)) ?? false;
+  } catch {
+    deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerStatus: 'unknown' });
+    deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId: task.id });
+    throw new HttpError(409, 'steer_delivery_unknown', '未能确认插话是否送达。请查看事项当前进展再决定是否重发。');
+  }
+  const latest = deps.tasks.getTask(task.id);
+  if (!accepted && (!latest || latest.activeRunId !== task.activeRunId || !['running', 'queued'].includes(latest.status))) {
+    deps.tasks.updateTimelineEventMetadata(eventId, { v3SteerStatus: null, followUpStatus: 'cancelled' });
+    deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId: task.id });
+    throw new HttpError(409, 'route_target_changed', '这件事项已切换执行轮次。请看一下当前状态再发送。');
+  }
+  deps.tasks.updateTimelineEventMetadata(eventId, accepted
+    ? { v3SteerStatus: 'accepted', followUpStatus: 'steered', steered: true }
+    : { v3SteerStatus: null, followUpMode: 'append', followUpStatus: 'queued', steered: false });
+  return accepted;
+}
 
 export async function handleRunningTaskContinue(params: {
   deps: ServerDeps;
@@ -48,17 +70,21 @@ export async function handleRunningTaskContinue(params: {
     return;
   }
 
+  const candidate = Boolean(deps.config.piRpcBinary);
   const originEventId = recordContinue(undefined, {
     followUpMode: 'steer',
-    followUpStatus: 'steered',
+    followUpStatus: candidate ? 'queued' : 'steered',
+    ...(candidate ? { v3SteerStatus: 'dispatching' } : {}),
     followUpInstruction: instruction,
     queuedForAfterRunId: target.activeRunId,
   });
-  await deps.runManager?.steer(target.id, instruction);
+  const accepted = candidate ? await dispatchRoutedSteer(deps, target, instruction, originEventId)
+    : await deps.runManager?.steer(target.id, instruction);
   deps.sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId: target.id });
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({
-    route: 'task', continued: true, followUpMode: 'steer',
+    route: 'task', continued: true, followUpMode: candidate && !accepted ? 'append' : 'steer',
+    ...(candidate ? { queued: !accepted, steerAccepted: accepted } : {}),
     task: deps.tasks.getTask(target.id), reply: null, originEventId, routerTrace: finalTrace,
   }));
 }

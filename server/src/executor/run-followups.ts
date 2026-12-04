@@ -96,7 +96,7 @@ export async function supersedeAndRerunTask(
 }
 
 export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, finishedRunId: string): void {
-  const pending = deps.tasks.listPendingFollowUps(taskId);
+  const pending = deps.tasks.listPendingFollowUps(taskId, true);
   if (pending.length === 0) return;
   const latest = deps.tasks.getTask(taskId);
   if (!latest || latest.status !== 'completed' || (deps.requireUnaccepted && latest.mergedAt)) return;

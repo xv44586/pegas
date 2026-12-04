@@ -33,6 +33,7 @@ import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
+import { isQueuedRoutedRun, recoverRoutedRun } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -126,7 +127,7 @@ async function startService(
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
-    if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie)) continue;
+    if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie) || isQueuedRoutedRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
@@ -244,6 +245,9 @@ async function startService(
     }
     for (const run of outstandingRuns.filter(isQueuedInboxMessageRun)) {
       void inboxMessageRuns.recover(run).catch((err: unknown) => console.error(`[pegas-inbox] recovery failed for ${run.id}:`, err));
+    }
+    for (const run of outstandingRuns.filter(isQueuedRoutedRun)) {
+      void recoverRoutedRun(config, tasks, runManager, run, ops).catch((err: unknown) => console.error(`[pegas-router] recovery failed for ${run.id}:`, err));
     }
     for (const run of queuedResumedRuns) {
       if (!run.taskId) continue;

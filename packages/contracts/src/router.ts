@@ -2,6 +2,36 @@ import { z } from 'zod';
 import { ExecutionModeSchema, WorkerProfileIdSchema } from './domain.js';
 
 export const ROUTER_CONFIDENCE_THRESHOLD = 0.72;
+export const DeliveryIntentSchema = z.enum(['steer', 'append', 'supersede']);
+export type DeliveryIntent = z.infer<typeof DeliveryIntentSchema>;
+
+export const Stage0CommandSchema = z.discriminatedUnion('command', [
+  z.object({ command: z.literal('list_tasks') }).strict(),
+  z.object({ command: z.literal('list_waiting') }).strict(),
+  z.object({ command: z.literal('stop_all') }).strict(),
+  z.object({ command: z.literal('cancel_task'), taskId: z.string().min(1) }).strict(),
+]);
+export type Stage0Command = z.infer<typeof Stage0CommandSchema>;
+
+const confidence = z.number().min(0).max(1);
+export const RouterDecisionV3Schema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('chat'), confidence }).strict(),
+  z.object({
+    action: z.literal('create_task'),
+    projectId: z.string().min(1).nullable(),
+    title: z.string().trim().min(1).max(80),
+    goal: z.string().trim().min(1).max(3_000),
+    upstreamTaskIds: z.array(z.string().min(1)).max(12).default([]),
+    confidence,
+  }).strict(),
+  z.object({
+    action: z.literal('continue_task'),
+    taskId: z.string().min(1),
+    instruction: z.string().trim().min(1).max(3_000),
+    confidence,
+  }).strict(),
+]);
+export type RouterDecisionV3 = z.infer<typeof RouterDecisionV3Schema>;
 
 const WorkspaceHintSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('git_worktree'), baseBranch: z.string().optional() }),

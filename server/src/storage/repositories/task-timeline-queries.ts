@@ -4,6 +4,19 @@ import type { TransactionManager } from '../db.js';
 
 const cmpCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+export function queryTaskReference(tx: TransactionManager, reference: string): Task[] {
+  const exact = tx.db.prepare('SELECT * FROM tasks WHERE id = ?').get(reference);
+  if (exact) return [mapTask(exact)];
+  if (reference.startsWith('task-')) return [];
+  return tx.db.prepare('SELECT * FROM tasks WHERE instr(title, ?) > 0 LIMIT 2').all(reference).map(mapTask);
+}
+
+export function queryOtherTaskWithTitle(tx: TransactionManager, task: Pick<Task, 'id' | 'title'>, projectHint: string | null): boolean {
+  return Boolean(tx.db.prepare(
+    'SELECT 1 FROM tasks WHERE id <> ? AND trim(title) = ? AND (? IS NULL OR project_id = ?) LIMIT 1',
+  ).get(task.id, task.title.trim(), projectHint, projectHint));
+}
+
 export function mapTimelineEventRow(r: Record<string, unknown>): TimelineEvent {
   return {
     id: String(r.id),

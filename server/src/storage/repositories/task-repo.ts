@@ -1,5 +1,5 @@
 import { acceptCurrentDelivery, assertTaskUnaccepted, successfulDeliveryRunId } from './task-delivery-acceptance.js';
-import { mapRun, mapTask, mapTimelineEventRow, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents } from './task-timeline-queries.js';
+import { mapRun, mapTask, mapTimelineEventRow, queryOtherTaskWithTitle, queryTaskReference, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
@@ -42,11 +42,11 @@ export class TaskRepository {
   }
 
   findTasksForReference(reference: string): Task[] {
-    const exact = this.getTask(reference);
-    if (exact) return [exact];
-    if (reference.startsWith('task-')) return [];
-    const rows = this.tx.db.prepare('SELECT * FROM tasks WHERE instr(title, ?) > 0 LIMIT 2').all(reference) as Array<Record<string, unknown>>;
-    return rows.map(mapTask);
+    return queryTaskReference(this.tx, reference);
+  }
+
+  hasOtherTaskWithTitle(task: Pick<Task, 'id' | 'title'>, projectHint: string | null): boolean {
+    return queryOtherTaskWithTitle(this.tx, task, projectHint);
   }
 
   listCompletedTasksByProject(projectId: string | null, taskId: string | null, limit = 20): Task[] {
@@ -442,8 +442,8 @@ export class TaskRepository {
     return updateTimelineEventMetadataRow(this.tx, (id) => this.getTimelineEventById(id), eventId, patch, steerConsumedByRunId);
   }
 
-  listPendingFollowUps(taskId: string): TimelineEvent[] {
-    return listPendingFollowUpRows(this.tx, taskId);
+  listPendingFollowUps(taskId: string, replayableOnly = false): TimelineEvent[] {
+    return listPendingFollowUpRows(this.tx, taskId, replayableOnly);
   }
 
   markFollowUpsConsumed(

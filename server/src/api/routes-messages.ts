@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task, TimelineEvent } from '@pegas/contracts';
+import { DeliveryIntentSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
-import { runStage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
+import { parseStage0Command, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
+import { taskReadbackScope } from '../domain/task-transition.js';
 import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
 import {
   ACTIONABLE_RE,
@@ -16,10 +18,14 @@ import {
   REFERENTIAL_FOLLOWUP_RE,
 } from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
-import type { UploadedAttachment } from './upload-and-telegram.js';
-import { handleRunningTaskContinue, loadMessageRoutingSnapshot } from './routes-message-followups.js';
+import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
+import { loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
-import { recordAssistantReply } from './routes-message-replies.js';
+import { executeMessageContinuation } from './routes-message-continue.js';
+import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
+import { selectV3MessageRoute } from './routes-v3-message.js';
+import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, routingClarificationKey } from './routes-v3-clarification.js';
+import { routedRunPrefix } from '../scheduler/routed-message-runs.js';
 
 export async function handlePostMessage(
   req: IncomingMessage,
@@ -36,13 +42,31 @@ export async function handlePostMessage(
     sourceChannel?: 'web' | 'telegram';
     externalMessageId?: string | null;
     dedupeKey?: string | null;
+    clientMessageId?: string;
+    deliveryIntent?: unknown;
+    expectedRunId?: string | null;
     attachments?: UploadedAttachment[];
   };
+  const candidate = Boolean(deps.config.piRpcBinary);
+  const intent = DeliveryIntentSchema.safeParse(candidate ? (body.deliveryIntent ?? 'steer') : 'steer');
+  if (!intent.success) throw new HttpError(400, 'invalid_delivery_intent', '请选择实时插话、排队或中止重跑。');
   const sourceChannel = body.sourceChannel ?? 'web';
-  const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+  const requestedAttachments = Array.isArray(body.attachments) ? body.attachments : [];
   const rawText = (body.text ?? '').trim();
+  const clarificationRequest = candidate ? routingClarificationKey(sourceChannel,
+    sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId, {
+      text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
+      expectedRunId: body.expectedRunId, deliveryIntent: intent.data, attachments: requestedAttachments.map((attachment) => attachment?.id),
+    }) : undefined;
+  const recorded = readRoutingReceipt(deps, clarificationRequest);
+  if (recorded) {
+    res.writeHead(recorded.statusCode, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(recorded.body));
+    return;
+  }
+  const attachments = candidate ? resolveUploadedAttachments(deps.config.inboxFilesDir, requestedAttachments, deps.ops) : requestedAttachments;
   if (!rawText && attachments.length === 0) throw new HttpError(400, 'validation_error', 'Message text or attachment is required.');
-  const attNote = attachments.length > 0 ? `\n[附件] ${attachments.map((a) => `${a.originalName} (${a.path})`).join(', ')}` : '';
+  const attNote = attachments.length > 0 ? `\n[附件] ${attachments.map((a) => candidate ? a.originalName : `${a.originalName} (${a.path})`).join(', ')}` : '';
   const text = (rawText || `请处理我上传的附件：${attachments.map((a) => a.originalName).join(', ')}`) + attNote;
   if (sourceChannel === 'telegram' && body.externalMessageId) {
     const existing = deps.tasks.findTimelineEventByExternalMessage('telegram', body.externalMessageId);
@@ -56,12 +80,13 @@ export async function handlePostMessage(
 
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
-  const recordIncoming = (event: TimelineEvent, task?: Task) => {
+  const recordIncoming = (event: TimelineEvent, task?: Task, broadcast = true) => {
     deps.tx.run(() => {
       if (task) deps.tasks.insertTask(task);
-      deps.tasks.insertTimelineEvent(event);
+      if (task && event.runId) deps.tasks.writeAheadQueuedRun(task, event.runId);
+      if (!deps.tasks.insertTimelineEvent(event) && candidate) throw new HttpError(409, 'message_id_conflict', '该来源的消息标识已被使用。');
     });
-    deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
+    if (broadcast) deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
   };
 
   const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId]);
@@ -77,139 +102,42 @@ export async function handlePostMessage(
     for (const reference of taskReferencesInText(rawText)) {
       for (const task of deps.tasks.findTasksForReference(reference)) targets.set(task.id, task);
     }
-    return runStage0Router(input, projects, [...targets.values()]);
+    return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };
-  const stage0: Stage0Result = body.mode === 'chat' ? { handled: false } : routeDirect(activeProjects, candidateTasks);
+  const command = candidate && body.mode !== 'chat' ? parseStage0Command(rawText) : undefined;
+  const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
-  const executeContinue = async (
-    target: Task,
-    subAction: string,
-    instruction: string,
-    trace: RouterTrace,
-  ): Promise<void> => {
-    const finalTrace: RouterTrace = { ...trace, finalAction: 'continue_task' };
-    const recordContinue = (derived?: Task, extraMeta?: Record<string, unknown>) => {
-      const eventId = `ev-${randomUUID().slice(0, 8)}`;
-      recordIncoming({
-      id: eventId, taskId: derived?.id ?? target.id,
-      runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null,
-      kind: 'user_message', content: text, steerConsumedByRunId: null,
-      metadata: { routerTrace: finalTrace, routedTo: 'continue_task', taskOrigin: Boolean(derived), attachments, ...(extraMeta ?? {}) },
-      createdAt: now,
-      }, derived);
-      return eventId;
-    };
+  const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => executeMessageContinuation({
+    deps, res, sourceChannel, externalMessageId: body.externalMessageId, expectedRunId: body.expectedRunId, now,
+    text, rawText, candidate, deliveryIntent: intent.data, attachments, activeProjects, recordIncoming,
+  }, target, subAction, instruction, trace);
 
-    if (target.status === 'waiting_approval' || target.status === 'waiting_continue') {
-      const originEventId = recordContinue();
-      const reply = target.status === 'waiting_approval'
-        ? '这个任务正在等待审批。请先在审批卡上选择批准或拒绝，再继续发送任务指令。'
-        : '这个任务因预算上限暂停。请先在待继续卡上接受部分结果、缩小范围或追加步数。';
-      const replyEventId = `ev-${randomUUID().slice(0, 8)}`;
-      deps.tasks.insertTimelineEvent({
-        id: replyEventId, taskId: target.id, runId: target.activeRunId, sourceChannel,
-        externalMessageId: null, kind: 'assistant_reply', content: reply,
-        steerConsumedByRunId: null, metadata: { sourceUserText: text, routedTo: 'paused_task_guard' }, createdAt: new Date().toISOString(),
-      });
-      deps.sse.broadcast({ type: 'timeline_updated', eventId: replyEventId, taskId: target.id });
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: false, task: target, reply, originEventId, replyEventId, routerTrace: finalTrace }));
-      return;
-    }
-
-    // 1. Currently live running task -> supersede, append (queue for next run), or steer with auto-drain fallback
-    if (target.status === 'queued' || (target.status === 'running' && deps.runManager?.hasActiveHandle(target.id))) {
-      const effectiveSubAction = attachments.length > 0 && subAction !== 'supersede_and_rerun' ? 'append_running' : subAction;
-      await handleRunningTaskContinue({ deps, res, target, subAction: effectiveSubAction, instruction, finalTrace, attachments: attachments.length > 0 ? attachments : undefined, recordContinue });
-      return;
-    }
-
-    // 2. Merged task or explicit spawn_followup_task -> create derived task linked via upstreamTaskIds
-    if (subAction === 'spawn_followup_task' || Boolean(target.mergedAt)) {
-      const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
-      const available = deps.executors.listIds();
-      const execId = available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : (available[0] ?? 'mock'));
-      const newTaskId = `task-${randomUUID().slice(0, 8)}`;
-      const newRunId = `run-${randomUUID().slice(0, 8)}`;
-      const suppliedDir = extractExistingDirFromText(rawText);
-      const matchedByPath = suppliedDir ? findProjectByPath(suppliedDir, activeProjects) : null;
-      const baseTitle = target.title.replace(/(?:\s*·\s*续)+$/g, '').trim() || target.title;
-      const derived: Task = {
-        id: newTaskId,
-        projectId: matchedByPath?.id ?? target.projectId,
-        title: `${baseTitle.slice(0, 42)} · 续`,
-        intent: text,
-        clarifiedGoal: `${target.clarifiedGoal ?? target.intent}\n\n[后续跟进] ${instruction}`,
-        workspaceMode: suppliedDir && !matchedByPath ? { kind: 'directory', targetPath: suppliedDir } : target.workspaceMode,
-        workerProfile: target.workerProfile,
-        executionMode: target.executionMode,
-        executorId: execId,
-        status: 'running',
-        mergedAt: null,
-        reopenedCount: 0,
-        upstreamTaskIds: [target.id],
-        activeRunId: newRunId,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const originEventId = recordContinue(derived);
-      deps.sse.broadcast({ type: 'task_updated', taskId: newTaskId, status: 'running' });
-      if (deps.runManager) void deps.runManager.startRun(derived, newRunId, undefined, attachments);
-      res.writeHead(201, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ route: 'task', continued: true, task: derived, reply: null, originEventId, routerTrace: finalTrace }));
-      return;
-    }
-
-    // 3. Reopen unmerged completed / failed / cancelled / clarifying / parked task in-place
-    const originEventId = recordContinue();
-    const suppliedDir = extractExistingDirFromText(rawText);
-    if (suppliedDir) {
-      const matchedByPath = findProjectByPath(suppliedDir, activeProjects);
-      if (matchedByPath) {
-        deps.tasks.updateTaskWorkspace(target.id, { projectId: matchedByPath.id, workspaceMode: { kind: 'none' } });
-      } else {
-        deps.tasks.updateTaskWorkspace(target.id, { workspaceMode: { kind: 'directory', targetPath: suppliedDir } });
-      }
-    }
-    const newRunId = `run-${randomUUID().slice(0, 8)}`;
-    deps.tasks.incrementReopened(target.id, newRunId);
-    const updated = deps.tasks.getTask(target.id)!;
-    deps.sse.broadcast({ type: 'task_updated', taskId: target.id, status: 'running' });
-    if (deps.runManager) {
-      void deps.runManager.startRun(updated, newRunId, instruction, attachments, 'human', {
-        parentRunId: target.activeRunId,
-        triggerKind: 'rework_child',
-        triggerInstruction: instruction,
-      });
-    }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ route: 'task', continued: true, task: updated, reply: null, originEventId, routerTrace: finalTrace }));
-  };
-
-  // Stage 0 explicit #task continuation
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'continue_task') {
     const s0Dec = stage0.decision;
     const target = deps.tasks.getTask(s0Dec.taskId);
     if (!target) throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请从事项列表重新选择。');
+    const decision = candidate
+      ? { action: s0Dec.action, taskId: s0Dec.taskId, instruction: s0Dec.instruction, confidence: s0Dec.confidence } : s0Dec;
     await executeContinue(target, s0Dec.subAction, s0Dec.instruction, {
       stage: 0,
       systemPrompt: 'Stage 0 deterministic #task router',
       userPrompt: text,
-      rawResponse: JSON.stringify(s0Dec, null, 2),
-      decision: s0Dec,
+      rawResponse: JSON.stringify(decision),
+      decision,
       finalAction: 'continue_task',
     });
     return;
   }
 
-  let shouldCreateTask = body.mode === 'task' || stage0.decision?.action === 'create_task';
+  const isReadback = candidate && !attachments.length && taskReadbackScope(rawText, candidateTasks.map((task) => task.title));
+  let shouldCreateTask = (body.mode === 'task' && !isReadback) || stage0.decision?.action === 'create_task';
   let routedProjectId: string | null = stage0.matchedProjectId ?? null;
   let routedTitle = stage0.decision?.action === 'create_task' ? stage0.decision.title : text.slice(0, 60);
   let routedGoal = stage0.decision?.action === 'create_task' ? (stage0.decision.clarifiedGoal ?? text) : text;
   let routedUpstreamTaskIds: string[] = [];
   let routedWorkerProfile: string = stage0.decision?.action === 'create_task' ? stage0.decision.workerProfile : 'general';
   let routedExecutionMode: Task['executionMode'] = stage0.decision?.action === 'create_task' ? stage0.decision.executionMode : 'standard';
-  const suppliedDirAtCreate = extractExistingDirFromText(rawText);
+  const suppliedDirAtCreate = candidate ? null : extractExistingDirFromText(rawText);
   if (suppliedDirAtCreate && !routedProjectId) {
     routedProjectId = findProjectByPath(suppliedDirAtCreate, activeProjects)?.id ?? null;
   }
@@ -225,15 +153,15 @@ export async function handlePostMessage(
     finalAction: shouldCreateTask ? 'create_task' : 'route_to_chat',
   };
 
-  const recordRootMessage = (task?: Task) => {
+  const recordRootMessage = (task?: Task, runId: string | null = null) => {
     const userEvId = `ev-${randomUUID().slice(0, 8)}`;
     recordIncoming({
-      id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel,
+      id: userEvId, taskId: task?.id ?? null, runId, turnId: runId, sourceChannel,
       externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: text,
       steerConsumedByRunId: null,
       metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
       createdAt: now,
-    }, task);
+    }, task, !runId);
     deps.alwaysOn?.enqueueInbox({
       sourceChannel, eventType: 'user_message', batchKey: `${sourceChannel}:main`, dedupeKey: body.dedupeKey ?? `${sourceChannel}:${body.externalMessageId ?? userEvId}`,
       payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] },
@@ -256,7 +184,40 @@ export async function handlePostMessage(
     return;
   }
 
-  if (!shouldCreateTask && body.mode !== 'chat') {
+  if (command) {
+    routerTrace = { ...routerTrace, stage: 0, decision: command, finalAction: command.command, rawResponse: JSON.stringify(command) };
+    const operation = command.command === 'list_tasks' ? 'list_active_tasks' : command.command;
+    const reply = await executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null);
+    replyInChat(reply ?? '操作未完成。');
+    return;
+  }
+
+  if (candidate && !shouldCreateTask && body.mode !== 'chat') {
+    const result = await selectV3MessageRoute({
+      text: rawText, attachmentNames: attachments.map((attachment) => attachment.originalName), getRouter: getRouterService,
+      loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
+    });
+    routerTrace = result.trace;
+    if (result.kind === 'clarify') {
+      const receipt = openRoutingClarification(deps, {
+        taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
+        steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '' }, createdAt: now,
+      }, result.clarification, routerTrace, clarificationRequest);
+      res.writeHead(receipt.statusCode, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(receipt.body));
+      return;
+    }
+    if (result.kind === 'continue') { await executeContinue(result.target, 'steer_running', text, routerTrace); return; }
+    if (result.kind === 'create') {
+      shouldCreateTask = true;
+      routedProjectId = result.decision.projectId;
+      routedTitle = result.decision.title;
+      routedGoal = result.decision.goal;
+      routedUpstreamTaskIds = [...new Set(result.decision.upstreamTaskIds)].filter((id) => result.candidateTaskIds.has(id));
+    }
+  }
+
+  if (!candidate && !shouldCreateTask && body.mode !== 'chat') {
     const activeRouter = deps.settings?.getActiveProvider('router');
     const hasLlm = Boolean(deps.settings && deps.ops && activeRouter && (activeRouter.profile.apiKey || activeRouter.profile.baseUrl.includes('127.0.0.1') || activeRouter.profile.baseUrl.includes('localhost')));
     if (hasLlm && deps.settings && deps.ops) {
@@ -395,8 +356,8 @@ export async function handlePostMessage(
     const available = deps.executors.listIds();
     const execId = available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : (available[0] ?? 'mock'));
     const taskId = `task-${randomUUID().slice(0, 8)}`;
-    const runId = `run-${randomUUID().slice(0, 8)}`;
-    if (!routedProjectId) {
+    const runId = `${candidate ? routedRunPrefix : 'run-'}${randomUUID().slice(0, 8)}`;
+    if (!candidate && !routedProjectId) {
       const byName = activeProjects.find((p) => text.toLowerCase().includes(p.name.toLowerCase()));
       if (byName) routedProjectId = byName.id;
       else {
@@ -405,14 +366,14 @@ export async function handlePostMessage(
         if (byHist) routedProjectId = byHist.id;
       }
     }
-    if (routedUpstreamTaskIds.length === 0 && needsConversationContext(rawText)) {
+    if (!candidate && routedUpstreamTaskIds.length === 0 && needsConversationContext(rawText)) {
       const recentDelivery = findRecentDeliveryTask(priorEvents, candidateTasks, nowMs);
       if (recentDelivery) {
         routedUpstreamTaskIds = [recentDelivery.id];
         if (!routedProjectId && recentDelivery.projectId) routedProjectId = recentDelivery.projectId;
       }
     }
-    const enrichedGoal = enrichReferentialGoal(rawText, routedGoal, priorEvents);
+    const enrichedGoal = candidate ? routedGoal : enrichReferentialGoal(rawText, routedGoal, priorEvents);
     const workspaceMode: Task['workspaceMode'] =
       suppliedDirAtCreate && !routedProjectId ? { kind: 'directory', targetPath: suppliedDirAtCreate } : { kind: 'none' };
     const task: Task = {
@@ -425,7 +386,7 @@ export async function handlePostMessage(
       workerProfile: routedWorkerProfile,
       executionMode: routedExecutionMode,
       executorId: execId,
-      status: 'running',
+      status: candidate ? 'queued' : 'running',
       mergedAt: null,
       reopenedCount: 0,
       upstreamTaskIds: routedUpstreamTaskIds,
@@ -433,6 +394,20 @@ export async function handlePostMessage(
       createdAt: now,
       updatedAt: now,
     };
+    if (candidate) {
+      const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
+        const originEventId = recordRootMessage(task, runId);
+        return { statusCode: 201, body: { route: 'task', task, reply: null, originEventId, routerTrace } };
+      });
+      if (created) {
+        deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId });
+        deps.sse.broadcast({ type: 'task_updated', taskId, status: 'queued' });
+        if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments, 'human', { durableQueue: true });
+      }
+      res.writeHead(receipt.statusCode, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(receipt.body));
+      return;
+    }
     const originEventId = recordRootMessage(task);
     deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
     if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments);
@@ -442,47 +417,7 @@ export async function handlePostMessage(
   }
 
   const originEventId = recordRootMessage();
-  const activeChat = deps.settings?.getActiveProvider('chat');
-  let replyText = '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。';
-  if (deps.settings && activeChat && (activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1') || activeChat.profile.baseUrl.includes('localhost'))) {
-    try {
-      const pinned = deps.memories?.listPinned('user', null) ?? [];
-      const memBlock = pinned.length > 0 ? `\nUser preferences:\n${pinned.map((m) => `- ${m.content}`).join('\n')}` : '';
-      const projBlock = activeProjects.length > 0
-        ? `\nRegistered projects:\n${activeProjects.map((p) => `- ${p.name} (${p.workspacePaths.find((w) => w.isPrimary)?.path ?? 'no path'})`).join('\n')}`
-        : '';
-      const historyMsgs = priorEvents
-        .filter((e) => !e.taskId && !e.metadata?.supersededByEventId && (e.kind === 'user_message' || e.kind === 'assistant_reply'))
-        .slice(-8)
-        .map((e) => ({
-          role: (e.kind === 'user_message' ? 'user' : 'assistant') as 'user' | 'assistant',
-          content: e.content.slice(0, 600),
-        }));
-      const completion = await deps.settings.completeChatWithFallback([
-        { role: 'system', content: `You are Pegas, a concise personal AI assistant. Reply in the user language and use the conversation history and registered projects to resolve references.${memBlock}${projBlock}` },
-        ...historyMsgs,
-        { role: 'user', content: text },
-      ]);
-      replyText = completion.content || '(empty response)';
-      deps.ops?.recordUsage({
-        source: 'chat',
-        projectId: null,
-        taskId: null,
-        runId: null,
-        executorId: null,
-        provider: completion.provider,
-        model: completion.model,
-        inputTokens: completion.inputTokens,
-        outputTokens: completion.outputTokens,
-        cacheReadTokens: completion.cacheReadTokens,
-        cacheWriteTokens: 0,
-        estimatedCostUsd: completion.estimatedCostUsd,
-      });
-    } catch (err) {
-      replyText = `模型调用失败：${err instanceof Error ? err.message : String(err)}`;
-    }
-  }
-
+  const replyText = await composeChatReply(deps, activeProjects, priorEvents, text);
   const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText, null, { replyToEventId: originEventId });
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ route: 'chat', reply: replyText, task: null, originEventId, replyEventId: replyEvId, routerTrace }));

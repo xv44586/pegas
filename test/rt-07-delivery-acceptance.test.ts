@@ -114,6 +114,8 @@ describe('RT-07 candidate delivery acceptance', () => {
         acknowledge.resolve(true);
         expect((await steering).status).toBe(200);
       }
+      expect(tasks.listPendingFollowUps(taskId, true)).toEqual([]);
+      expect((await post(path + '/merge', { expectedRunId: runId })).status).toBe(200);
     }, async () => {
       received.resolve();
       return acknowledge.promise;

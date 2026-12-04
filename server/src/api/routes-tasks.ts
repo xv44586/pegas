@@ -9,6 +9,7 @@ import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
+import { dispatchRoutedSteer } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import type { ServerDeps } from './server.js';
 
@@ -136,10 +137,13 @@ export async function handleExtendedRoutes(
     const eventId = decodeRouteParam(followUpAction[2], 'eventId');
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
+    const body = (await readJson(req)) as { action?: 'cancel' | 'supersede_now' | 'switch_to_append' };
     const ev = deps.tasks.getTimelineEventById(eventId);
     if (!ev || ev.taskId !== taskId) throw new HttpError(404, 'not_found', 'Follow-up event not found.');
-    const body = (await readJson(req)) as { action?: 'cancel' | 'supersede_now' | 'switch_to_append' };
-    if (deps.config.piRpcBinary) assertTaskUnaccepted(deps.tasks.getTask(taskId));
+    const current = deps.tasks.getTask(taskId);
+    if (deps.config.piRpcBinary) assertTaskUnaccepted(current);
+    const canDismiss = body.action === 'cancel' && current && TERMINAL_TASK_STATUSES.has(current.status);
+    if (ev.metadata.v3SteerStatus && !canDismiss) throw new HttpError(409, 'steer_already_dispatched', '该插话已尝试送达。请查看当前轮进展。');
     if (body.action === 'cancel') {
       deps.tasks.updateTimelineEventMetadata(eventId, { followUpStatus: 'cancelled' });
       deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
@@ -195,7 +199,8 @@ export async function handleExtendedRoutes(
       const instruction = (body.instruction ?? '').trim();
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
       const mode = body.mode ?? 'steer';
-      const writeAhead = Boolean(deps.config.piRpcBinary) || mode === 'append' || mode === 'supersede';
+      const candidate = Boolean(deps.config.piRpcBinary);
+      const writeAhead = candidate || mode !== 'steer';
       const evId = `ev-${randomUUID().slice(0, 8)}`;
 
       // Validate latest task snapshot & activeRunId AFTER await readJson(req) inside atomic tx
@@ -216,6 +221,7 @@ export async function handleExtendedRoutes(
             kind: 'user_message', content: instruction, steerConsumedByRunId: null,
             metadata: {
               routedTo: 'continue_task', followUpMode: mode, followUpStatus: 'queued',
+              ...(candidate && mode === 'steer' ? { v3SteerStatus: 'dispatching' } : {}),
               followUpInstruction: instruction, queuedForAfterRunId: latest.activeRunId,
             },
             createdAt: new Date().toISOString(),
@@ -238,13 +244,10 @@ export async function handleExtendedRoutes(
         return true;
       }
 
-      const steered = (await deps.runManager?.steer(taskId, instruction)) ?? false;
-      if (writeAhead) {
-        const current = deps.tasks.getTimelineEventById(evId);
-        if (current?.metadata?.followUpStatus === 'queued' && steered) {
-          deps.tasks.updateTimelineEventMetadata(evId, { steered, followUpStatus: 'steered' });
-        }
-      } else {
+      const steered = candidate
+        ? await dispatchRoutedSteer(deps, checkedTask, instruction, evId)
+        : (await deps.runManager?.steer(taskId, instruction)) ?? false;
+      if (!writeAhead) {
         deps.tasks.insertTimelineEvent({
           id: evId, taskId, runId: checkedTask.activeRunId, sourceChannel: 'web', externalMessageId: null,
           kind: 'user_message', content: instruction, steerConsumedByRunId: null,
@@ -257,7 +260,7 @@ export async function handleExtendedRoutes(
       }
       deps.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, mode: 'steer', steered, eventId: evId }));
+      res.end(JSON.stringify({ ok: true, mode: 'steer', steered, ...(candidate ? { queued: !steered } : {}), eventId: evId }));
       return true;
     }
 

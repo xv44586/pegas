@@ -263,8 +263,10 @@ export class RunManager {
     if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId, error);
   }
 
-  async steer(taskId: string, instruction: string): Promise<boolean> {
-    return forwardLiveInstruction(this.#activeHandles.get(taskId), this.bridge, taskId, instruction);
+  async steer(taskId: string, instruction: string, expectedRunId?: string | null): Promise<boolean> {
+    if (expectedRunId !== undefined && (this.tasks.getTask(taskId)?.activeRunId !== expectedRunId
+      || this.#activeRunIds.get(taskId) !== expectedRunId)) return false;
+    return forwardLiveInstruction(this.#activeHandles.get(taskId), this.config.piRpcBinary ? undefined : this.bridge, taskId, instruction);
   }
 
   #followUpDeps() {

@@ -23,7 +23,7 @@ export function updateTimelineEventMetadataRow(
   return getById(eventId);
 }
 
-export function listPendingFollowUpRows(tx: TransactionManager, taskId: string): TimelineEvent[] {
+export function listPendingFollowUpRows(tx: TransactionManager, taskId: string, replayableOnly = false): TimelineEvent[] {
   const rows = tx.db.prepare(`
     SELECT * FROM timeline_events
     WHERE task_id = ? AND kind = 'user_message' AND steer_consumed_by_run_id IS NULL
@@ -32,6 +32,7 @@ export function listPendingFollowUpRows(tx: TransactionManager, taskId: string):
   const results: TimelineEvent[] = [];
   for (const r of rows) {
     const meta = JSON.parse(String(r.metadata_json ?? '{}')) as Record<string, unknown>;
+    if (replayableOnly && meta.v3SteerStatus) continue;
     const status = typeof meta.followUpStatus === 'string' ? meta.followUpStatus : null;
     if (status !== 'queued' && status !== 'steered') continue;
     results.push({

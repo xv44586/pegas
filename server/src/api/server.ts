@@ -15,7 +15,7 @@ import type { PegasConfig } from '../config.js';
 import type { BriefingService } from '../domain/briefing-service.js';
 import { HttpError } from '../domain/errors.js';
 import { PureRouterService } from '../domain/router-service.js';
-import { saveUploadedAttachment, testTelegramConnection } from './upload-and-telegram.js';
+import { recordUploadedAttachment, saveUploadedAttachment, testTelegramConnection } from './upload-and-telegram.js';
 import type { MemoryService } from '../domain/memory-service.js';
 import type { SearchAndUsageService, UsageDimension } from '../domain/search-and-usage.js';
 import type { SettingsService } from '../domain/settings-service.js';
@@ -231,6 +231,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         const body = (await readJson(req, 32 * 1024 * 1024)) as { filename?: string; mimeType?: string; base64?: string };
         try {
           const attachment = saveUploadedAttachment(deps.config.inboxFilesDir, body);
+          if (deps.config.piRpcBinary) recordUploadedAttachment(deps.ops, attachment);
           res.writeHead(201, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ attachment }));
         } catch (err) {

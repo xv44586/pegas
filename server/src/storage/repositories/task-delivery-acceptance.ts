@@ -27,7 +27,7 @@ export function acceptCurrentDelivery(tx: TransactionManager, taskId: string, ex
       throw new HttpError(409, 'delivery_not_ready', '当前轮次还没有可验收的成功交付。');
     }
     if (task.mergedAt) return { acceptedAt: task.mergedAt, changed: false };
-    if (listPendingFollowUpRows(tx, taskId).length > 0) {
+    if (listPendingFollowUpRows(tx, taskId).some((event) => event.metadata.v3SteerStatus !== 'accepted')) {
       throw new HttpError(409, 'pending_followup', '还有指令等待执行。请查看后续交付，或在主对话取消排队指令。');
     }
     const acceptedAt = new Date().toISOString();

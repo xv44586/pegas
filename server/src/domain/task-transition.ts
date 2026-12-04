@@ -1,0 +1,41 @@
+import type { DeliveryIntent, Task } from '@pegas/contracts';
+import { stripTaskReferences } from './router.js';
+
+export function resolveContinueTransition(
+  task: Pick<Task, 'status' | 'mergedAt'>,
+  delivery: DeliveryIntent,
+  options: { hasAttachments: boolean; hasLiveHandle: boolean },
+) {
+  switch (task.status) {
+    case 'waiting_approval':
+    case 'waiting_continue':
+      return 'reject_paused';
+    case 'clarifying':
+      return 'require_clarification_reply';
+    case 'queued':
+      return 'append_queued';
+    case 'running':
+      if (delivery === 'supersede') return 'supersede_rerun';
+      if (delivery === 'append' || options.hasAttachments || !options.hasLiveHandle) return 'append_running';
+      return 'steer_running';
+    case 'completed':
+    case 'failed':
+    case 'cancelled':
+      return task.mergedAt ? 'spawn_derived_task' : 'reopen_in_place';
+  }
+}
+
+export function taskReadbackScope(text: string, taskTitles: string[] = []): 'current' | 'latest_delivery' | 'previous_delivery' | null {
+  const question = stripTaskReferences(text).trim().replace(/^[，、,:：\s]+|[？?。！!\s]+$/gu, '');
+  const request = question.replace(/^(?:请问|请|麻烦|我想|帮我|能不能|可以)\s*/u, '');
+  const title = taskTitles.filter((value) => value && request.startsWith(value)).sort((a, b) => b.length - a.length)[0];
+  const normalized = title ? request.slice(title.length).replace(/^[」，、,:：\s]+/u, '') : request;
+  const isReadback = /^(?:这(?:件事|个任务))?\s*(?:做到哪(?:里|一步)?了|进度(?:如何|怎么样|是什么)?|现在什么状态|完成了吗)$/iu.test(normalized)
+    || /^(?:给我)?(?:看(?:一下|下)?|查看|查(?:一下|下)?|展示|打开|列出|提供|发(?:给)?我|告诉我)?\s*(?:当前|最新|这次|这件事|上一轮|本轮|已交付)?(?:的)?\s*(?:进度|状态|结果|结论|产物|改动|交付(?:物)?|diff)(?:在哪(?:里)?|是什么|呢)?$/iu.test(normalized)
+    || /^(?:把|将)\s*(?:当前|最新|这次|这件事|上一轮|本轮|已交付)?(?:的)?\s*(?:结果|结论|产物|改动|交付(?:物)?|diff)\s*(?:发(?:给)?我|给我看看|展示给我)$/iu.test(normalized)
+    || /^(?:what(?:'s| is) (?:the )?(?:status|progress|result)|how (?:far along|is it going)(?: are we)?|(?:show|give) me (?:the )?(?:status|result|diff|delivery))$/iu.test(question);
+  if (!isReadback) return null;
+  if (/上一轮/u.test(normalized)) return 'previous_delivery';
+  if (!/本轮/u.test(normalized) && /结果|结论|产物|改动|交付|diff|result|delivery/iu.test(normalized)) return 'latest_delivery';
+  return 'current';
+}

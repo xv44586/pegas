@@ -46,6 +46,8 @@ EX-08 用真实 Pi 1.7.0、生产 HTTP、SQLite、隔离容器及浏览器验证
 
 ## 模块 1：控制面与路由瘦身
 
+RT-07 候选已验证严格三选一、确定性回读、新建和澄清回执重放。生产入口重启后使用同一 SQLite 和真实 Pi 执行原队列中的 Run，并产生一次交付。模拟模型网关的验证范围见 [RT-07 任务单](tasks/rt-07-v3-three-way-router.md#候选证据)。首批真实模型语料、跨端消费与回执仍需验收。
+
 - [ ] **AC-1.1 Stage 0 直通零 LLM**：在单事聚焦态发消息、回复任务卡片、或发 `/tasks` `/waiting` `/stop` `/cancel <id>`，`routerTrace` 记录 `stage: 0` 且 LLM 调用次数为 `0`（斜杠命令走独立 `Stage0CommandSchema`）。
 
   * 验证日期：

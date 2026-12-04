@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROUTER_CONFIDENCE_THRESHOLD, RouterDecisionSchema, type Project, type RouterDecision, type Task } from '@pegas/contracts';
+import { ROUTER_CONFIDENCE_THRESHOLD, RouterDecisionSchema, type Project, type RouterDecision, type RouterDecisionV3, type Stage0Command, type Task } from '@pegas/contracts';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { LlmClient } from './llm-client.js';
 import type { ChatCompletionMessage } from './llm-client.js';
 import { runStage0Router, type InboundMessage, type Stage0Result } from './router.js';
+import { classifyV3Message } from './router-v3.js';
 
 export const STATIC_ROUTER_PROMPT = [
   'You are Pegas Pure Router. NEVER write business answers or ask business clarification questions.',
@@ -31,12 +32,12 @@ export const STATIC_ROUTER_PROMPT = [
   '- manage_meta: {"action":"manage_meta","operation":"reassign_project|cancel_task|list_active_tasks|stop_all","taskId":"<id or null>","targetProjectId":"<projectId or null>","confidence":0.9}',
 ].join('\n');
 
-export interface RouterTrace {
+export interface RouterTrace<Decision = RouterDecision | RouterDecisionV3 | Stage0Command | null> {
   stage: 0 | 1 | 'manual' | 'heuristic';
   systemPrompt: string;
   userPrompt: string;
   rawResponse: string;
-  decision: RouterDecision;
+  decision: Decision;
   finalAction?: string;
   overriddenBy?: string;
   parseError?: string;
@@ -61,8 +62,8 @@ export interface RouteRequest {
 export type RouteRequestLoader = () => RouteRequest | Promise<RouteRequest>;
 
 export type RouteOutcome =
-  | { kind: 'decision'; decision: RouterDecision; stage: 0 | 1; trace: RouterTrace }
-  | { kind: 'needs_confirmation'; prompt: string; candidateDecision: RouterDecision; trace: RouterTrace };
+  | { kind: 'decision'; decision: RouterDecision; stage: 0 | 1; trace: RouterTrace<RouterDecision> }
+  | { kind: 'needs_confirmation'; prompt: string; candidateDecision: RouterDecision; trace: RouterTrace<RouterDecision> };
 
 const SUB_ACTION_ALIASES: Record<string, string> = {
   reopen_delivery: 'reopen_unmerged',
@@ -139,6 +140,16 @@ export class PureRouterService {
     private readonly memoryDir: string,
   ) {}
 
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const job = this.#queue.then(work);
+    this.#queue = job.catch(() => undefined);
+    return job;
+  }
+
+  enqueueV3(load: () => Parameters<typeof classifyV3Message>[0]) {
+    return this.#enqueue(() => classifyV3Message(load(), this.llm, this.ops));
+  }
+
   // FIFO serial queue per user prevents duplicate tasks on rapid back-to-back messages.
   // Supports a deferred snapshot loader so priorEvents/candidateTasks/taskSummaries are read inside the serial critical section.
   enqueueRoute(loader: RouteRequestLoader): Promise<RouteOutcome>;
@@ -156,7 +167,7 @@ export class PureRouterService {
     recentMessages?: string[],
     options?: RouteOptions,
   ): Promise<RouteOutcome> {
-    const job = this.#queue.then(async () => {
+    return this.#enqueue(async () => {
       if (typeof inputOrLoader === 'function') {
         const req = await inputOrLoader();
         return this.#routeInternal(req.input, req.projects, req.candidateTasks, req.recentMessages, req.options);
@@ -169,8 +180,6 @@ export class PureRouterService {
         options,
       );
     });
-    this.#queue = job.catch(() => undefined);
-    return job;
   }
 
   async #routeInternal(
@@ -182,7 +191,7 @@ export class PureRouterService {
   ): Promise<RouteOutcome> {
     const stage0 = options?.stage0 ?? runStage0Router(input, projects, candidateTasks);
     if (stage0.handled && stage0.decision) {
-      const trace: RouterTrace = {
+      const trace: RouterTrace<RouterDecision> = {
         stage: 0,
         systemPrompt: 'Stage 0 deterministic command / #task / @project router',
         userPrompt: input.text,
@@ -290,7 +299,7 @@ export class PureRouterService {
     const finalCompletion = completion!;
     const latencyMs = Date.now() - startedAt;
 
-    const trace: RouterTrace = {
+    const trace: RouterTrace<RouterDecision> = {
       stage: 1,
       systemPrompt: STATIC_ROUTER_PROMPT,
       userPrompt: userContext,
