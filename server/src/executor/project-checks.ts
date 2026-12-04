@@ -16,14 +16,24 @@ const profileSchema = z.object({
   timeoutSeconds: z.number().int().min(1).max(600).default(120),
 }).strict();
 type Profile = z.infer<typeof profileSchema>;
-const configSchema = z.object({ projects: z.record(profileSchema) }).strict();
+const additionalProfileSchema = profileSchema.extend({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/u),
+  preauthorize: z.boolean().default(false),
+});
+const projectSchema = profileSchema.extend({
+  additionalChecks: z.array(additionalProfileSchema).max(5).default([])
+    .refine((checks) => new Set(checks.map(({ id }) => id)).size === checks.length, 'check IDs must be unique within a project'),
+});
+type ProjectProfile = z.infer<typeof projectSchema>;
+type AdditionalProfile = z.infer<typeof additionalProfileSchema>;
+const configSchema = z.object({ projects: z.record(projectSchema) }).strict();
 const leaseStoreKey = 'project-check.leases';
 const serviceInstance = randomUUID();
 const activeChecks = new Set<string>();
 const recoveryPasses = new WeakMap<OpsRepository, Promise<void>>();
 const masker = new PrivacyMasker();
 
-async function getProfile(homeDir: string, projectId: string): Promise<Profile | undefined> {
+async function getProfile(homeDir: string, projectId: string): Promise<ProjectProfile | undefined> {
   const path = join(homeDir, 'v3-project-checks.json');
   try {
     const entry = await lstat(path);
@@ -98,6 +108,7 @@ interface CheckContext {
   publishProgress: (text: string) => void;
   skipForBudget: (summary: string) => boolean;
   readOnlyWorkspaceUnchanged?: () => boolean;
+  mayAutoRunAdditional?: () => boolean;
 }
 
 type CheckReport = {
@@ -105,6 +116,7 @@ type CheckReport = {
   status: 'passed' | 'failed' | 'timed_out' | 'unavailable';
   image: string;
   sourceDigest: string | null;
+  checkId?: string;
   exitCode: number | null;
   durationMs: number;
   outputPreview: string;
@@ -118,10 +130,16 @@ function publishCheckProgress(context: CheckContext, text: string): void {
   }
 }
 
-async function performCheck(context: CheckContext, profile: Profile, signal: AbortSignal): Promise<CheckReport> {
+async function performCheck(
+  context: CheckContext, project: ProjectProfile, profile: Profile | AdditionalProfile, signal: AbortSignal, expectedSource?: string,
+): Promise<CheckReport> {
   const { config, ops, taskId, runId, projectId } = context;
   const began = Date.now();
-  const report: CheckReport = { name: profile.name, image: profile.image, status: 'unavailable', sourceDigest: null, exitCode: null, durationMs: 0, outputPreview: '' };
+  const additional = 'id' in profile ? profile : undefined;
+  const report: CheckReport = {
+    name: profile.name, image: profile.image, status: 'unavailable', sourceDigest: null, exitCode: null, durationMs: 0, outputPreview: '',
+    ...(additional ? { checkId: additional.id } : {}),
+  };
   let scratch: string | undefined;
   let lease: DockerCheckLease | undefined;
   try {
@@ -131,14 +149,20 @@ async function performCheck(context: CheckContext, profile: Profile, signal: Abo
       throw new Error('等待清理上次未确认停止的项目检查。');
     }
     const root = context.authorize();
+    const authorize = async () => {
+      const current = await getProfile(config.homeDir, projectId);
+      if (JSON.stringify(current) !== JSON.stringify(project)) throw new Error('项目检查配置已变化，请重新运行。');
+      if (additional && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
+      if (context.authorize() !== root) throw new Error('检查期间事项工作区已变化。');
+      signal.throwIfAborted();
+    };
+    await authorize();
     scratch = await mkdtemp(join(await realpath(config.tmpDir), 'project-check-'));
     const stage = join(scratch, 'workspace');
     await mkdir(stage, { mode: 0o700 });
     report.sourceDigest = await snapshotProjectSource(root, stage, signal);
+    if (expectedSource && report.sourceDigest !== expectedSource) throw new Error('各项检查必须验证同一份工作区版本，请重新运行。');
     const claim: DockerCheckLease = { name: `pegas-check-${randomUUID()}`, scratch, socket: engine.socket, owner: serviceInstance };
-    const authorize = () => {
-      if (context.authorize() !== root) throw new Error('检查期间事项工作区已变化。');
-    };
     activeChecks.add(claim.name);
     const result = await runDockerProjectCheck({
       engine, lease: claim, workspace: stage, image: profile.image, argv: profile.command,
@@ -150,14 +174,10 @@ async function performCheck(context: CheckContext, profile: Profile, signal: Abo
       cleared: () => { ops.setKv(leaseStoreKey, getLeases(ops).filter((saved) => saved.name !== claim.name)); lease = undefined; },
       onCleanupPending: () => publishCheckProgress(context, '正在回收项目检查，等待运行环境确认容器已停止。'),
     }).finally(() => { activeChecks.delete(claim.name); });
-    authorize();
+    await authorize();
     const currentDigest = await snapshotProjectSource(root, undefined, signal);
-    const latestProfile = await getProfile(config.homeDir, projectId);
-    if (JSON.stringify(latestProfile) !== JSON.stringify(profile) || currentDigest !== report.sourceDigest) {
-      throw new Error('检查期间项目文件或配置已变化，请重新运行。');
-    }
-    authorize();
-    signal.throwIfAborted();
+    if (currentDigest !== report.sourceDigest) throw new Error('检查期间项目文件已变化，请重新运行。');
+    await authorize();
     report.status = result.timedOut ? 'timed_out' : result.exitCode === 0 ? 'passed' : 'failed';
     report.exitCode = result.timedOut ? null : result.exitCode;
     report.outputPreview = masker.mask(result.output).slice(0, 1_000);
@@ -179,8 +199,8 @@ async function performCheck(context: CheckContext, profile: Profile, signal: Abo
 }
 
 export async function enableProjectCheck(context: CheckContext): Promise<((worker: ExecutorHandle) => ExecutorHandle) | undefined> {
-  const profile = await getProfile(context.config.homeDir, context.projectId);
-  if (!profile) return;
+  const project = await getProfile(context.config.homeDir, context.projectId);
+  if (!project) return;
   return (worker) => {
     const controller = new AbortController();
     let checking: Promise<CheckReport> | undefined;
@@ -216,23 +236,35 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             continue;
           }
           context.revokeTools();
-          yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
-          if (controller.signal.aborted) return;
-          checking = performCheck(context, profile, controller.signal).finally(() => { checkFinished = true; });
-          let report: CheckReport;
-          try {
-            report = await checking;
-          } catch (error) {
+          const additional = context.mayAutoRunAdditional?.() ? project.additionalChecks.filter(({ preauthorize }) => preauthorize) : [];
+          const checks = [project, ...additional];
+          const passed: string[] = [];
+          let sourceDigest: string | undefined;
+          for (const profile of checks) {
+            yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
             if (controller.signal.aborted) return;
-            throw error;
+            checkFinished = false;
+            checking = performCheck(context, project, profile, controller.signal, sourceDigest).finally(() => { checkFinished = true; });
+            let report: CheckReport;
+            try {
+              report = await checking;
+            } catch (error) {
+              if (controller.signal.aborted) return;
+              throw error;
+            }
+            if (controller.signal.aborted) return;
+            const conclusion = report.status === 'passed' ? '通过' : report.status === 'failed' ? `失败（退出码 ${report.exitCode}）`
+              : report.status === 'timed_out' ? '超时' : '不可用';
+            const heading = `项目检查「${report.name}」${conclusion}。`;
+            context.ops.appendAudit({ taskId: context.taskId, runId: context.runId, entryType: 'project_check', summary: heading, detail: report });
+            if (report.status !== 'passed') {
+              yield { type: 'failed', error: report.status === 'unavailable' && report.outputPreview ? `${heading}${report.outputPreview}` : heading };
+              break;
+            }
+            passed.push(heading);
+            sourceDigest = report.sourceDigest!;
           }
-          if (controller.signal.aborted) return;
-          const conclusion = report.status === 'passed' ? '通过' : report.status === 'failed' ? `失败（退出码 ${report.exitCode}）`
-            : report.status === 'timed_out' ? '超时' : '不可用';
-          const heading = `项目检查「${report.name}」${conclusion}。`;
-          context.ops.appendAudit({ taskId: context.taskId, runId: context.runId, entryType: 'project_check', summary: heading, detail: report });
-          if (report.status === 'passed') yield { type: 'completed', summary: `${heading}\n\n${event.summary}` };
-          else yield { type: 'failed', error: report.status === 'unavailable' && report.outputPreview ? `${heading}${report.outputPreview}` : heading };
+          if (passed.length === checks.length) yield { type: 'completed', summary: `${passed.join('\n')}\n\n${event.summary}` };
         }
       },
     };

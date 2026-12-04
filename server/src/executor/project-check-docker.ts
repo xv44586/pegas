@@ -79,7 +79,7 @@ export async function removeCheckContainer(engine: ProjectCheckEngine, lease: Do
 
 export async function runDockerProjectCheck(params: {
   engine: ProjectCheckEngine; lease: DockerCheckLease; workspace: string; image: string;
-  argv: [string, ...string[]]; timeoutMs: number; signal: AbortSignal; authorize: () => void;
+  argv: [string, ...string[]]; timeoutMs: number; signal: AbortSignal; authorize: () => void | Promise<void>;
   claim: () => void; cleared: () => void; onCleanupPending: () => void;
 }): Promise<{ exitCode: number; output: string; timedOut: boolean }> {
   const { engine, lease, workspace, image, argv, timeoutMs, signal, authorize, claim, cleared, onCleanupPending } = params;
@@ -103,7 +103,7 @@ export async function runDockerProjectCheck(params: {
       || await readEngineId(client) !== lease.engineId) throw new Error('项目检查运行环境在执行中已变化。');
   };
   await verifyEndpoint();
-  authorize();
+  await authorize();
   signal.throwIfAborted();
   lease.reconcileAfter = Date.now() + 30_000;
   claim();
@@ -124,7 +124,7 @@ export async function runDockerProjectCheck(params: {
     created = true;
     delete lease.reconcileAfter;
     claim();
-    authorize();
+    await authorize();
     signal.throwIfAborted();
     started = true;
     let output = '';

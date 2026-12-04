@@ -161,6 +161,76 @@ describe('EX-08 isolated project checks', () => {
     });
   });
 
+  it.each([
+    { label: 'explicit auto grant', allowed: true, change: null, scheduled: ['default', 'extra'], started: ['default', 'extra'], terminal: 'completed' },
+    { label: 'no automatic permission', allowed: false, change: null, scheduled: ['default'], started: ['default'], terminal: 'completed' },
+    { label: 'policy revoked', allowed: true, change: 'policy', scheduled: ['default', 'extra'], started: ['default'], terminal: 'failed' },
+    { label: 'edited command', allowed: true, change: 'config', scheduled: ['default', 'extra'], started: ['default'], terminal: 'failed' },
+    { label: 'changed source', allowed: true, change: 'source', scheduled: ['default'], started: ['default'], terminal: 'failed' },
+  ] as const)('isolates additional checks with $label', async ({ allowed, change, scheduled, started, terminal }) => {
+    await usingTemporaryDirectory(async (area) => {
+      const config = loadConfig({
+        PEGAS_HOME: area, PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1',
+        PEGAS_V3_CHECKS_SOCKET: join(area, 'docker.sock'), PEGAS_V3_CHECKS_DOCKER_BIN: process.execPath,
+      });
+      const source = join(area, 'source');
+      await mkdir(source);
+      execFileSync('git', ['-C', source, 'init', '-q']);
+      await writeFile(join(source, 'fixture.txt'), 'Current project revision.');
+      const profile = { projects: { project: {
+        name: 'Default', image, command: ['/bin/echo', 'default'],
+        additionalChecks: [
+          { id: 'extra', name: 'Extra', image, command: ['/bin/echo', 'extra'], preauthorize: true },
+          { id: 'approval-only', name: 'Approval only', image, command: ['/bin/echo', 'approval-only'] },
+        ],
+      } } };
+      const registration = join(area, 'v3-project-checks.json');
+      await writeFile(registration, JSON.stringify(profile));
+      let mayAutoRunAdditional = allowed;
+      const executed: string[] = [];
+      const engine = vi.spyOn(docker, 'runDockerProjectCheck').mockImplementation(async ({ authorize, argv }) => {
+        await authorize();
+        if (argv[1] === 'extra') {
+          if (change === 'policy') mayAutoRunAdditional = false;
+          if (change === 'config') {
+            profile.projects.project.additionalChecks[0]!.command = ['/bin/echo', 'changed'];
+            await writeFile(registration, JSON.stringify(profile));
+          }
+          await authorize();
+        }
+        executed.push(argv[1]!);
+        return { exitCode: 0, output: 'Validated.', timedOut: false };
+      });
+      const tx = new TransactionManager(config.dbPath);
+      try {
+        insertRunningTask(tx);
+        const ops = new OpsRepository(tx);
+        const wrap = await enableProjectCheck({
+          config, ops, taskId: 'task-fixture', runId: 'run-fixture', projectId: 'project',
+          authorize: () => source,
+          mayAutoRunAdditional: () => mayAutoRunAdditional,
+          revokeTools: vi.fn(), publishProgress: vi.fn(), skipForBudget: () => false,
+        });
+        const events: ExecutorEvent[] = [];
+        for await (const event of wrap!(fixtureWorker).events()) {
+          events.push(event);
+          if (change === 'source' && event.type === 'text_delta' && event.text.includes('Extra')) {
+            await writeFile(join(source, 'fixture.txt'), 'New code after default check.');
+          }
+        }
+        expect(engine.mock.calls.map(([{ argv }]) => argv[1])).toEqual(scheduled);
+        expect(executed).toEqual(started);
+        expect(events.at(-1)?.type).toBe(terminal);
+        const receipts = tx.db.prepare("SELECT detail_json FROM run_audit_entries WHERE entry_type = 'project_check' ORDER BY rowid").all();
+        expect(receipts.map(({ detail_json }) => JSON.parse(String(detail_json)).checkId ?? 'default')).toEqual(allowed ? ['default', 'extra'] : ['default']);
+        expect(await readdir(config.tmpDir)).toEqual([]);
+      } finally {
+        engine.mockRestore();
+        tx.close();
+      }
+    });
+  });
+
   it('fails with a trusted check receipt when the configured engine is unavailable', async () => {
     await usingTemporaryDirectory(async (area) => {
       const config = loadConfig({ PEGAS_HOME: area, PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1' });

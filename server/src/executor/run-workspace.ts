@@ -463,6 +463,7 @@ export async function prepareWorkspaceControls(params: {
       if (!project?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');
       return project.root;
     },
+    mayAutoRunAdditional: () => approvalPolicy === 'workspace_auto' && readPolicy() === 'workspace_auto' && !ops.getKv(taintKey),
     revokeTools: () => bridge?.revokeCapability(runId),
     publishProgress: params.publishProgress,
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
