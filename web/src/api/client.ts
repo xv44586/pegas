@@ -54,6 +54,7 @@ export interface PublicProviderProfile {
   authMode?: LlmAuthMode;
   customHeaders?: Record<string, string>;
   defaultModel: string;
+  visionModel?: string | null;
   models: string[];
   enabled: boolean;
 }

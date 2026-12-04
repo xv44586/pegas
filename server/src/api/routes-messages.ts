@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task, TimelineEvent } from '@pegas/contracts';
 import { DeliveryIntentSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { parseStage0Command, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
 import { taskReadbackScope } from '../domain/task-transition.js';
 import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
@@ -24,7 +25,7 @@ import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
 import { selectV3MessageRoute } from './routes-v3-message.js';
-import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
+import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
 
 export async function handlePostMessage(
@@ -65,7 +66,7 @@ export async function handlePostMessage(
     sendRoutingReceipt(res, recorded);
     return;
   }
-  if (candidate && rawText === '/stop') {
+  if (candidate && !requestedAttachments.length && rawText === '/stop') {
     const stop = deps.emergencyStop;
     if (!stop) throw new HttpError(503, 'emergency_stop_unavailable', '无法连接急停控制。');
     const identity = sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId;
@@ -88,6 +89,10 @@ export async function handlePostMessage(
     throw new HttpError(409, 'execution_paused', deps.emergencyStop.status().message);
   }
   const attachments = candidate ? resolveUploadedAttachments(deps.config.inboxFilesDir, requestedAttachments, deps.ops) : requestedAttachments;
+  const hasImage = candidate && attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image');
+  const requireCurrentPhoto = () => hasImage && sourceChannel === 'telegram'
+    ? requireCurrentTelegramPhoto(deps, body.telegramChatId, body.externalMessageId) : undefined;
+  requireCurrentPhoto();
   if (!rawText && attachments.length === 0) throw new HttpError(400, 'validation_error', 'Message text or attachment is required.');
   const attNote = attachments.length > 0 ? `\n[附件] ${attachments.map((a) => candidate ? a.originalName : `${a.originalName} (${a.path})`).join(', ')}` : '';
   const text = (rawText || `请处理我上传的附件：${attachments.map((a) => a.originalName).join(', ')}`) + attNote;
@@ -127,14 +132,14 @@ export async function handlePostMessage(
     }
     return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };
-  const command = candidate && (body.mode !== 'chat' || deps.emergencyStop?.paused) ? parseStage0Command(rawText) : undefined;
+  const command = candidate && !hasImage && (body.mode !== 'chat' || deps.emergencyStop?.paused) ? parseStage0Command(rawText) : undefined;
   const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
       source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
       request: clarificationRequest,
-    }, () => ({ selection })));
+    }, () => ({ selection, telegramPhotoAccount: requireCurrentPhoto() })));
   };
   const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => candidate
     ? dispatch({ kind: 'continue', taskId: target.id, expectedRunId: body.expectedRunId !== undefined ? body.expectedRunId : target.activeRunId }, trace)
@@ -258,9 +263,10 @@ export async function handlePostMessage(
 
   if (candidate && !shouldCreateTask && body.mode !== 'chat') {
     const result = await selectV3MessageRoute({
-      text: rawText, attachmentNames: attachments.map((attachment) => attachment.originalName), getRouter: getRouterService,
+      text: rawText, attachmentNames: attachments.map((attachment) => attachment.originalName), hasImage, getRouter: getRouterService,
       loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
     });
+    requireCurrentPhoto();
     routerTrace = result.trace;
     if (result.kind === 'clarify') {
       const receipt = openRoutingClarification(deps, {
@@ -472,7 +478,7 @@ export async function handlePostMessage(
   }
 
   if (candidate) {
-    replyInChat(await composeChatReply(deps, activeProjects, priorEvents, text));
+    replyInChat(hasImage ? '图片已保留。要读取图片，请将它发给当前事项或新建事项。' : await composeChatReply(deps, activeProjects, priorEvents, text));
     return;
   }
   const originEventId = recordRootMessage();

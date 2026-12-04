@@ -9,7 +9,7 @@ import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel, telegramLegacyAccountKey } from './channels/telegram/bot.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
 import { TelegramApprovalButtons } from './channels/telegram/approval-buttons.js';
-import { telegramAccount } from './channels/telegram/account.js';
+import { canNotifyTelegramPhotoTask, telegramAccount } from './channels/telegram/account.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { dispatchQueuedResume } from './scheduler/approval-resume.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
@@ -37,6 +37,7 @@ import { PortAllocator } from './executor/port-allocator.js';
 import { projectCheckRecovery, recoverInterruptedProjectChecks } from './executor/project-checks.js';
 import { ExecutorRegistry } from './executor/registry.js';
 import { RunManager } from './executor/run-manager.js';
+import { resolveExecutorLlmBinding } from './executor/run-manager-helpers.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { loadExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ExternalMcpManager } from './mcp/external-mcp-manager.js';
@@ -285,14 +286,14 @@ async function startService(
       tgApprovalButtons = buttons;
       buttons?.start();
       channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken,
-        emergencyStop, telegramOwnerId: chatId, approvalButtons: buttons }, channel, update));
+        emergencyStop, telegramOwnerId: chatId, approvalButtons: buttons, isCurrentTelegram: () => generation === telegramGeneration && !isDraining(),
+        canReadImages: () => resolveExecutorLlmBinding(settings)?.visionEnabled === true }, channel, update));
       console.log('[pegas-v2] Telegram channel active (long-polling started).');
     }).finally(() => { telegramHandoffsPending -= 1; });
   };
   const ports = new PortAllocator();
   const worktrees = new WorktreeManager(config.worktreesDir);
   const sleepGuard = new SleepGuard();
-
   const watchdog = new TaskWatchdog({ tasks, sse, masker, alwaysOn, ops });
 
   const runManager = new RunManager(
@@ -373,7 +374,7 @@ async function startService(
         if (!channel && telegramHandoffsPending && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           throw new OutboxDeliveryError('Telegram 配置切换中。');
         }
-        if (channel && (allowApproval || allowDelivery || allowOther || allowClarification)) {
+        if (channel && canNotifyTelegramPhotoTask(ops, msg.taskId, channel.account) && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           const dedupeKey = msg.dedupeKey;
           const approvalId = allowApproval && dedupeKey?.startsWith('apr:') ? dedupeKey.slice(4) : undefined;
           const urgent = msg.priority === 'urgent';

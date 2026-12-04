@@ -11,9 +11,8 @@ import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
-import { dispatchRoutedSteer, handleRoutedFollowUpRetry, type TaskReopenInput } from './routes-message-followups.js';
+import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
-import { routedFollowUpKey } from '../scheduler/routed-message-runs.js';
 import { readCuaAction } from '../mcp/cua-receipt.js';
 import { handleCuaReview } from './routes-cua-review.js';
 import type { ServerDeps } from './server.js';
@@ -56,8 +55,7 @@ export async function handleExtendedRoutes(
     const task = deps.tasks.getTask(taskId);
     if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
     const runs = deps.tasks.listRunsByTask(task.id);
-    const retryRunId = deps.config.piRpcBinary && task.status === 'failed' && task.activeRunId
-      && deps.ops?.getKv(routedFollowUpKey(task.activeRunId)) ? task.activeRunId : null;
+    const retryRunId = task.status === 'failed' && task.activeRunId && canRetryStoredRun(deps, task.activeRunId) ? task.activeRunId : null;
     const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
     let contextSnapshot: unknown = null;
     const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
@@ -286,7 +284,7 @@ export async function handleExtendedRoutes(
       const expectedRunId = isFailedRetry
         ? body.expectedFailedRunId
         : (body.expectedRunId !== undefined ? body.expectedRunId : task.activeRunId);
-      if (handleRoutedFollowUpRetry(deps, res, taskId, body)) return true;
+      if (handleStoredRunRetry(deps, res, taskId, body)) return true;
       if (body.requireRoutedReplay) {
         throw new HttpError(409, 'retry_inputs_unavailable', '原指令无法直接复用。请在事项内补充指令后继续。');
       }

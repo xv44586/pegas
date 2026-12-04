@@ -143,6 +143,7 @@ export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorL
     stored.providers.find((p) => p.enabled) ??
     stored.providers[0];
   if (!active) return undefined;
+  const model = stored.chatModel || active.defaultModel;
   return {
     protocol: active.protocol,
     providerName: active.name,
@@ -150,8 +151,19 @@ export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorL
     apiKey: active.apiKey,
     authMode: active.authMode,
     customHeaders: active.customHeaders,
-    model: stored.chatModel || active.defaultModel,
+    model,
+    providerId: active.id,
+    visionEnabled: active.protocol === 'openai-chat' && active.enabled && active.visionModel === model
+      && (!active.authMode || active.authMode === 'bearer') && Object.keys(active.customHeaders ?? {}).length === 0,
   };
+}
+
+export function imageBindingCurrent(settings: SettingsService | undefined, initial: ExecutorLlmBinding | undefined): boolean {
+  if (!initial?.visionEnabled) return false;
+  const current = resolveExecutorLlmBinding(settings);
+  return current?.visionEnabled === true && current.providerId === initial.providerId && current.model === initial.model
+    && current.baseUrl === initial.baseUrl && current.apiKey === initial.apiKey && current.authMode === initial.authMode
+    && Object.keys(current.customHeaders ?? {}).length === 0;
 }
 
 export function assembleRunContext(params: {

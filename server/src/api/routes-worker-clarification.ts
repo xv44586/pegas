@@ -3,9 +3,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WorkerClarificationAnswerSchema } from '@pegas/contracts';
 import { workspaceSelectionDigest } from '../domain/workspace-selection.js';
 import { HttpError } from '../domain/errors.js';
+import { bindTelegramPhotoTask } from '../channels/telegram/account.js';
+import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { readWorkerClarification } from '../executor/worker-clarification.js';
 import { dispatchQueuedResume, queueParkedResume, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
-import { routingAccount, routingClarificationKey, routingSource } from './routes-v3-clarification.js';
+import { requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
 
@@ -48,6 +50,10 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
     const fallback = tasks.findRunOrigin(run.id)?.metadata.attachments as UploadedAttachment[] | undefined;
     const refs = new Map([...(previousInput?.attachments ?? fallback ?? []), ...body.attachments].map((ref) => [ref.id, ref]));
     const attachments = resolveUploadedAttachments(config.inboxFilesDir, [...refs.values()], ops);
+    if (source === 'telegram' && attachments.some(({ id, originalName }) =>
+      body.attachments.some((ref) => ref.id === id) && attachmentFormat(originalName) === 'image')) {
+      bindTelegramPhotoTask(ops, task.id, requireCurrentTelegramPhoto(deps, body.telegramChatId, body.clientMessageId));
+    }
     const resumed = queueParkedResume({ tasks, ops }, task, run, {
       kind: 'worker_clarification', resumeNote: '已收到澄清答复。请根据用户确认的内容继续同一事项。', triggerInstruction: body.text,
     }, { ...previousInput, attachments, clarifications: [...(previousInput?.clarifications ?? []), { question: question.event.content, answer: body.text }] });

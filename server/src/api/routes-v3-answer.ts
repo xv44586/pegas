@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { taskReadbackScope } from '../domain/task-transition.js';
-import { readRoutingReceipt, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt, type Receipt } from './routes-v3-clarification.js';
+import { attachmentFormat } from '../domain/uploaded-attachments.js';
+import { readRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt, type Receipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
 import type { ServerDeps } from './server.js';
 import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
@@ -69,6 +70,11 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     source, account, text: origin.content, rawText, attachments, intent: state.intent, trace, request,
   }, () => {
     const pending = lookupPending();
+    const telegramPhotoAccount = source === 'telegram' && attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image')
+      ? requireCurrentTelegramPhoto(deps, answer.telegramChatId, answer.clientMessageId) : undefined;
+    if (telegramPhotoAccount) {
+      requireCurrentTelegramPhoto(deps, answer.telegramChatId, pending.origin.externalMessageId);
+    }
     const answerEventId = `ev-${randomUUID()}`;
     const settle = ({ body }: Receipt) => {
       deps.tasks.updateTimelineEventMetadata(id, { routingClarification: {
@@ -78,6 +84,7 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     };
     return {
       selection: decide(),
+      telegramPhotoAccount,
       bound: {
         clarificationId: id,
         origin: pending.origin,

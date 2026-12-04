@@ -159,7 +159,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 - `LocalMcpHub` 提供内置只读记忆等工具与能力目录。已登记的外部工具可通过 `find_tools`、`call_tool` 渐进发现。真实外部 MCP 传输、OAuth 刷新和按服务健康管理见 [ENG-07](engineering-todo.md)。
 - Web 上传入口校验附件并存入受管数据目录。Telegram 通道按配置接收入站内容，语音转写接口见 [asr.ts](../server/src/domain/asr.ts)。文本预览受成功 Run、已引用路径、真实目录和响应大小约束。
-- V3 上传收据保存文件与目录身份及正文摘要。Local Bridge 按当前 Run 和项目校验 `read_attachment` 请求，重新核对规范路径、只读描述符与摘要，按页返回最多 1 MiB 的 UTF-8 附件。审批、预算、改方向和澄清的续跑继承已授权附件。独立返工以本轮输入为准。历史上传缺少正文证明时请重新上传。详细边界与验证见 [RT-06](tasks/rt-06-v3-worker-attachment-read.md)。
+- V3 上传收据保存文件与目录身份及正文摘要。Local Bridge 按当前 Run 和项目校验 `read_attachment` 请求，重新核对规范路径、只读描述符与摘要，按页返回最多 1 MiB 的 UTF-8 附件，或向已开启读图的当前模型提供 PNG 与 JPEG。审批、预算、改方向和澄清的续跑继承已授权附件。独立返工以本轮输入为准。历史上传缺少正文证明时请重新上传。详细边界与验证见 [RT-06](tasks/rt-06-v3-worker-attachment-read.md) 与 [GW-05](tasks/gw-05-v3-image-attachments.md)。
 - Pi 提示词和 Pegas 上下文快照使用附件 ID、名称和类型。正文仅交给受管模型工具结果，Pi 私有 Session 可以保存该内容。自动审计回执、SSE 工具轨迹和预算观察只保留元数据。
 - 模型和 Telegram 渠道由 `SettingsService` 保存及管理。真实凭据属于本机受保护数据，当前实现边界见第 7.3 节。
 

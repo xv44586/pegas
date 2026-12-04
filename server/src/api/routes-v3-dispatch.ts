@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { bindTelegramPhotoTask, telegramPhotoTaskAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { resolveContinueTransition, taskReadbackScope } from '../domain/task-transition.js';
 import { recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
 import { stageApprovalRedirect } from './routes-approval-redirect.js';
 import { dispatchRoutedSteer } from './routes-message-followups.js';
 import { assertCurrentTarget, readTaskResult } from './routes-v3-message.js';
-import { commitRoutingReceipt, projectRoutingReceipt, refreshRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingSource } from './routes-v3-clarification.js';
+import { commitRoutingReceipt, projectRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, type Receipt, type Reply, type RequestKey, type RoutingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
 
@@ -112,6 +113,15 @@ function stageContinue(
 ): Receipt {
   const target = deps.tasks.getTask(choice.taskId);
   if (!target) throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请重新选择。');
+  const photoAccount = message.source === 'telegram' && deps.ops && telegramPhotoTaskAccount(deps.ops, target.id);
+  if (photoAccount) {
+    const telegram = deps.settings?.getTelegramStored();
+    const source = message.externalMessageId ?? bound?.origin.externalMessageId;
+    if (source?.startsWith(`tg:${telegram?.allowedUserId}:${photoAccount}:`) !== true) {
+      throw new HttpError(409, 'telegram_photo_task_account_changed', '这件事项的手机来源已变更，请新建事项或在桌面继续。');
+    }
+    requireCurrentTelegramPhoto(deps, telegram?.allowedUserId, source);
+  }
   assertCurrentTarget(target, choice.expectedRunId);
   const readback = !message.attachments.length && taskReadbackScope(message.rawText, [target.title]);
   if (readback) {
@@ -151,15 +161,17 @@ function stageContinue(
 }
 
 export async function dispatchV3Message(
-  deps: ServerDeps, message: V3DispatchMessage, resolution: () => { selection: V3TaskSelection; bound?: BoundClarification },
+  deps: ServerDeps, message: V3DispatchMessage,
+  resolution: () => { selection: V3TaskSelection; bound?: BoundClarification; telegramPhotoAccount?: string },
 ): Promise<Receipt> {
   let extraEvents: string[] = [];
   let settle: BoundClarification['settle'] | undefined;
   const { receipt, created } = commitRoutingReceipt(deps, message.request, () => {
-    const { selection, bound } = resolution();
+    const { selection, bound, telegramPhotoAccount } = resolution();
     const result = selection.kind === 'create'
       ? queueNewRun(deps, message, `${routedRunPrefix}${randomUUID()}`, selection, null, bound, false)
       : stageContinue(deps, message, selection, bound);
+    if (telegramPhotoAccount && result.body.task && deps.ops) bindTelegramPhotoTask(deps.ops, result.body.task.id, telegramPhotoAccount);
     if (bound) {
       extraEvents = bound.complete(result);
       settle = bound.settle;

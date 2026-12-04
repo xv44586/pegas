@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HttpError } from '../domain/errors.js';
+import { telegramAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import type { ServerDeps } from './server.js';
 
@@ -37,6 +38,18 @@ export function routingAccount(source: RoutingSource, value: unknown): string {
   if (source === 'web') return 'web';
   if (typeof value === 'string' && /^[1-9][0-9]{0,16}$/.test(value)) return `telegram:${value}`;
   throw new HttpError(400, 'invalid_telegram_account', 'Telegram 消息缺少有效的来源标识。');
+}
+
+export function requireCurrentTelegramPhoto(
+  deps: Pick<ServerDeps, 'settings'>, chatId: string | undefined, messageId: string | null | undefined,
+): string {
+  const telegram = deps.settings?.getTelegramStored();
+  const account = telegram?.enabled && telegram.botToken && typeof chatId === 'string' && Number(chatId) === Number(telegram.allowedUserId)
+    ? telegramAccount(telegram.botToken, Number(chatId)) : null;
+  if (!account || !messageId?.startsWith(`tg:${chatId}:${account}:`)) {
+    throw new HttpError(403, 'telegram_photo_account_changed', 'Telegram 图片来源已失效。');
+  }
+  return account;
 }
 
 export function sendRoutingReceipt(res: ServerResponse, receipt: Receipt): void {

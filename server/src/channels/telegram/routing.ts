@@ -2,6 +2,7 @@ import type { PegasConfig } from '../../config.js';
 import type { EmergencyStop } from '../../domain/emergency-stop.js';
 import type { AlwaysOnRepository } from '../../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
+import { HttpError } from '../../domain/errors.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
 import { formatTelegramApproval, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
 import { readTelegramRoutingResult, type TelegramBotChannel, type TelegramUpdate } from './bot.js';
@@ -17,30 +18,38 @@ function parseChoice(text: string) {
 
 export async function routeTelegramUpdate(
   deps: { config: PegasConfig; tasks: TaskRepository; alwaysOn: AlwaysOnRepository; ops: OpsRepository; ingressToken: string;
-    emergencyStop?: EmergencyStop; telegramOwnerId?: number; approvalButtons?: TelegramApprovalButtons },
-  bot: Pick<TelegramBotChannel, 'sendText'>, update: TelegramUpdate,
+    emergencyStop?: EmergencyStop; telegramOwnerId?: number; approvalButtons?: TelegramApprovalButtons;
+    isCurrentTelegram?: () => boolean; canReadImages?: () => boolean },
+  bot: Pick<TelegramBotChannel, 'sendText'> & Partial<Pick<TelegramBotChannel, 'account' | 'receivePhoto'>>, update: TelegramUpdate,
 ): Promise<void> {
   const { config, tasks, alwaysOn, ops, approvalButtons } = deps;
   if (update.callback_query && config.piRpcBinary) return approvalButtons?.handle(update.callback_query);
   const message = update.message;
-  const text = message?.text?.trim() ?? message?.caption?.trim();
-  if (!text || !message) return;
+  if (!message) return;
   const candidate = Boolean(config.piRpcBinary);
+  if (candidate && deps.isCurrentTelegram?.() === false) return;
+  const photo = candidate && Array.isArray(message.photo) && message.photo.length ? message.photo : null;
+  const caption = message.text?.trim() ?? message.caption?.trim();
+  if (!caption && !photo) return;
   if (candidate && (message.chat.type !== 'private' || message.from?.id !== message.chat.id
       || (deps.telegramOwnerId !== undefined && message.chat.id !== deps.telegramOwnerId))) return;
-  if (candidate && text === '/stop' && deps.emergencyStop) {
+  const account = approvalButtons?.account ?? (photo ? bot.account : undefined);
+  const isPhotoAuthorized = () => Boolean(account && deps.telegramOwnerId === message.chat.id && deps.isCurrentTelegram?.());
+  if (photo && (!Number.isSafeInteger(message.message_id) || message.message_id <= 0 || !isPhotoAuthorized() || !bot.receivePhoto)) return;
+  const text = caption || '请查看我发送的图片，提取其中的关键信息。';
+  if (candidate && !photo && text === '/stop' && deps.emergencyStop) {
     if (message.chat.id !== deps.telegramOwnerId) return;
     const identity = scopedTelegramMessage(message.chat.id, message.message_id, approvalButtons?.account);
     const state = deps.emergencyStop.stop(JSON.stringify([`telegram:${message.chat.id}`, identity]));
     await bot.sendText(state.message, { urgent: true });
     return;
   }
-  if (deps.emergencyStop?.paused && !['/tasks', '/waiting'].includes(text)) {
+  if (deps.emergencyStop?.paused && (photo || !['/tasks', '/waiting'].includes(text))) {
     await bot.sendText(deps.emergencyStop.status().message);
     return;
   }
   const target = message.reply_to_message?.message_id;
-  const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id, approvalButtons?.account) : String(id);
+  const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id, account) : String(id);
   const replies = target === undefined ? [] : [external(target)];
   if (target !== undefined && approvalButtons?.letsOwnerReplyToLegacy) replies.push(scopedTelegramMessage(message.chat.id, target));
   const findReply = <T>(find: (id: string) => T | null | undefined) => {
@@ -61,7 +70,7 @@ export async function routeTelegramUpdate(
   const choice = promptId ? parseChoice(text) : null;
   const legacyMessage = scopedTelegramMessage(message.chat.id, message.message_id);
   const legacyKey = `telegram.routing.sent.${legacyMessage}`;
-  const knownLegacy = approvalButtons?.letsOwnerReplyToLegacy
+  const knownLegacy = !photo && approvalButtons?.letsOwnerReplyToLegacy
     && (ops.getKv(legacyKey) || tasks.findTimelineEventByExternalMessage('telegram', legacyMessage));
   const incomingId = knownLegacy ? legacyMessage : external(message.message_id);
   const sendKey = candidate ? `telegram.routing.sent.${incomingId}` : null;
@@ -70,18 +79,18 @@ export async function routeTelegramUpdate(
     const sent = await bot.sendText(reply);
     if (sendKey) ops.setKv(sendKey, sent);
   };
-  if (promptId && !choice) {
+  if (promptId && (photo || !choice)) {
     return acknowledge('请回复「新建」，或回复「继续 #事项ID」。');
   }
-  const redirects = candidate && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
-  const approves = candidate && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
-  if ((approves || (candidate && !workerPromptId && text === '查看修改')) && approval?.approvalId?.startsWith('budget:')) {
+  const redirects = candidate && !photo && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
+  const approves = candidate && !photo && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
+  if ((approves || (candidate && !photo && !workerPromptId && text === '查看修改')) && approval?.approvalId?.startsWith('budget:')) {
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId === approval.runId && task.status === 'waiting_continue') {
       return acknowledge('此事项在等待预算决定。请在桌面选择缩小范围、追加步数或接受部分结果。');
     }
   }
-  if (candidate && !workerPromptId && text === '查看修改') {
+  if (candidate && !photo && !workerPromptId && text === '查看修改') {
     if (!approval) return acknowledge('请回复原审批消息，查看对应的修改。');
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId !== approval.runId || task.status !== 'waiting_approval') {
@@ -101,7 +110,7 @@ export async function routeTelegramUpdate(
     });
     return;
   }
-  if ((redirects || (candidate && !workerPromptId && text === '确认')) && !redirectId) return acknowledge('请回复改方向确认卡，输入「确认改方向」。');
+  if ((redirects || (candidate && !photo && !workerPromptId && text === '确认')) && !redirectId) return acknowledge('请回复改方向确认卡，输入「确认改方向」。');
   if (redirectId && !redirects) return acknowledge('要改方向，请回复这条确认卡，输入「确认改方向」。');
   if (approves && !approval) return acknowledge('请回复原审批消息，或在桌面打开当前审批。');
   const digest = target !== undefined && reviewRef?.id === external(target) ? review?.digest : undefined;
@@ -116,12 +125,28 @@ export async function routeTelegramUpdate(
     : redirectId ? `/v1/messages/approval-redirects/${encodeURIComponent(redirectId)}/resolve`
       : promptId ? `/v1/messages/clarifications/${encodeURIComponent(promptId)}/resolve` : '/v1/messages';
   const source = { sourceChannel: 'telegram', telegramChatId: String(message.chat.id), externalMessageId: incomingId };
+  const attachments = [];
+  if (photo && bot.receivePhoto) {
+    try {
+      attachments.push(await bot.receivePhoto(photo, message.message_id, isPhotoAuthorized));
+    } catch (error) {
+      if (!isPhotoAuthorized()) return;
+      if (error instanceof HttpError) return acknowledge(error.message);
+      throw error;
+    }
+    if (!isPhotoAuthorized()) return;
+  }
   const response = await telegramApiRequest(deps, path, workerPromptId ? { sourceChannel: 'telegram', telegramChatId: source.telegramChatId,
-      clientMessageId: source.externalMessageId, replyToExternalMessageId: workerPrompt?.id, text }
+      clientMessageId: source.externalMessageId, replyToExternalMessageId: workerPrompt?.id,
+      text: caption || '请用我发送的图片作为答复。', attachments }
       : approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest, telegramApprovalAccount: approvalButtons?.account }
       : redirectId ? { sourceChannel: 'telegram', telegramChatId: String(message.chat.id) }
         : promptId ? { ...source, clientMessageId: incomingId, choice }
-          : { ...source, text, mode: 'auto', dedupeKey: `tg:${update.update_id}`, replyToTaskId, expectedRunId: approval?.runId });
+          : { ...source, text, attachments, mode: 'auto', dedupeKey: `tg:${update.update_id}`, replyToTaskId, expectedRunId: approval?.runId });
+  if ((candidate && deps.isCurrentTelegram?.() === false) || (photo && (response.status === 403 || !isPhotoAuthorized()))) {
+    await response.body?.cancel();
+    return;
+  }
   if (approves && response.ok) {
     await response.json();
     return acknowledge('已批准这次修改，Pegas 将继续处理。');
@@ -132,7 +157,9 @@ export async function routeTelegramUpdate(
   const clarify = result.clarificationId ? '\n请回复这条消息，输入「新建」或「继续 #事项ID」。'
     : result.approvalRedirectId ? '\n如需放弃原申请，请回复「确认改方向」。' : '';
   const reply = result.reply ?? (result.task ? `已派发到事项「${result.task.title}」（${result.task.id}）。` : '消息已处理。');
-  const sentMessageId = await bot.sendText(reply + clarify);
+  const imageStatus = photo && deps.canReadImages?.() === false
+    ? '\n图片已保存。请在桌面为当前模型启用读图，再重试事项。' : '';
+  const sentMessageId = await bot.sendText(reply + clarify + imageStatus);
   ops.inTransaction(() => {
     if (result.replyEventId) tasks.updateTimelineExternalMessage(result.replyEventId, external(sentMessageId));
     if (result.task?.id) alwaysOn.recordSentExternalReply(result.task.id, external(sentMessageId), reply);

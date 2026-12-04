@@ -1,10 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { OutboxDeliveryError } from '../../domain/errors.js';
+import { HttpError, OutboxDeliveryError } from '../../domain/errors.js';
+import { attachmentImageType, MAX_ATTACHMENT_IMAGE_BYTES } from '../../domain/attachment-image.js';
+import { saveUploadedAttachment } from '../../domain/uploaded-attachments.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
-import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
+import { resolveTelegramApiOrigin, telegramFileRequest, telegramJsonRequest } from './telegram-http.js';
 import { telegramAccount } from './account.js';
 
 export interface TelegramQuietHours {
@@ -30,7 +32,7 @@ export interface TelegramUpdate {
     caption?: string;
     reply_to_message?: { message_id: number };
     voice?: { file_id: string; mime_type?: string };
-    photo?: Array<{ file_id: string }>;
+    photo?: Array<{ file_id: string; file_size?: number; width?: number; height?: number }>;
     document?: { file_id: string; file_name?: string; mime_type?: string };
   };
   callback_query?: TelegramCallback;
@@ -64,7 +66,7 @@ export async function readTelegramRoutingResult(response: Response): Promise<Tel
         'route_target_changed', 'route_target_paused', 'approval_decision_required', 'budget_decision_required', 'clarification_reply_required',
         'invalid_routing_answer', 'invalid_worker_clarification_answer', 'worker_clarification_not_found',
         'worker_clarification_closed', 'clarification_run_changed', 'clarification_not_found', 'clarification_closed', 'readback_target_required',
-        'attachment_unavailable', 'message_id_conflict', 'approval_redirect_closed', 'approval_redirect_not_found',
+        'attachment_unavailable', 'message_id_conflict', 'telegram_photo_task_account_changed', 'approval_redirect_closed', 'approval_redirect_not_found',
         'approval_already_resolved', 'approval_run_changed', 'approval_digest_required', 'approval_payload_drift', 'approval_lock_missing'].some((code) => code === failure.error)) {
       return { route: 'chat', reply: failure.message };
     }
@@ -151,18 +153,46 @@ export class TelegramBotChannel {
     await fetch(`${this.#apiBase}/${endpoint}`, { method: 'POST', body: form });
   }
 
-  async downloadFile(fileId: string, eventId: string, fallbackName: string): Promise<string> {
-    const infoRes = await fetch(`${this.#apiBase}/getFile?file_id=${encodeURIComponent(fileId)}`);
-    const info = (await infoRes.json()) as { result?: { file_path?: string } };
-    const remotePath = info.result?.file_path;
-    if (!remotePath) throw new Error('Telegram getFile returned no file_path');
-    const fileRes = await fetch(`https://api.telegram.org/file/bot${this.botToken}/${remotePath}`);
-    const buf = Buffer.from(await fileRes.arrayBuffer());
-    const dir = join(this.inboxFilesDir, eventId);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const localPath = join(dir, basename(remotePath) || fallbackName);
-    writeFileSync(localPath, buf, { mode: 0o600 });
-    return localPath;
+  async receivePhoto(photo: NonNullable<NonNullable<TelegramUpdate['message']>['photo']>, messageId: number, isAuthorized: () => boolean) {
+    const signal = this.#pollAbort?.signal;
+    const assertAuthorized = () => {
+      if (signal?.aborted || !isAuthorized()) throw new HttpError(403, 'telegram_photo_account_changed', 'Telegram 图片来源已失效。');
+    };
+    assertAuthorized();
+    const fileId = photo.findLast((size) => size && typeof size.file_id === 'string' && /^[a-zA-Z0-9_-]{1,512}$/.test(size.file_id)
+      && (size.file_size ?? 0) <= MAX_ATTACHMENT_IMAGE_BYTES && Math.max(size.width ?? 0, size.height ?? 0) <= 4096)?.file_id;
+    if (!fileId) throw new HttpError(415, 'telegram_photo_unavailable', '请重新发送小于 3 MiB 的图片。');
+    const key = `telegram.photo.${this.account}.${messageId}`;
+    const existing = () => {
+      const receipt = this.ops.getKv<{ fileId: string; id: string }>(key);
+      if (receipt && receipt.fileId !== fileId) throw new HttpError(409, 'message_id_conflict', '这条 Telegram 消息已用于另一张图片。');
+      return receipt && { id: receipt.id };
+    };
+    const cached = existing();
+    if (cached) return cached;
+    const meta = await telegramJsonRequest(`${this.#apiBase}/getFile`, {
+      method: 'POST', body: { file_id: fileId }, proxyUrl: this.#proxyUrl, rejectRedirects: true, signal,
+    }).catch(() => { throw new Error('Telegram photo lookup failed.'); });
+    assertAuthorized();
+    if (!meta.ok && (meta.status >= 500 || meta.status === 429)) throw new Error('Telegram photo lookup failed.');
+    const file = meta.data?.result as { file_path?: unknown; file_size?: number } | undefined;
+    const path = file?.file_path;
+    if (!meta.ok || meta.data?.ok !== true || typeof path !== 'string' || !/^photos\/[a-zA-Z0-9_-]{1,128}\.(?:jpe?g|png)$/i.test(path)
+      || (file?.file_size ?? 0) > MAX_ATTACHMENT_IMAGE_BYTES) {
+      throw new HttpError(415, 'telegram_photo_unavailable', '无法获取这张图，请重新发送小于 3 MiB 的图片。');
+    }
+    const bytes = await telegramFileRequest(`${this.#apiOrigin}/file/bot${this.botToken}/${path}`, MAX_ATTACHMENT_IMAGE_BYTES, this.#proxyUrl, signal);
+    assertAuthorized();
+    const mimeType = attachmentImageType(bytes);
+    return this.ops.inTransaction(() => {
+      const current = existing();
+      if (current) return current;
+      const { id } = saveUploadedAttachment(this.inboxFilesDir, {
+        filename: `Telegram-${messageId}.${mimeType === 'image/png' ? 'png' : 'jpg'}`, mimeType, base64: bytes.toString('base64'),
+      }, this.ops);
+      this.ops.setKv(key, { fileId, id });
+      return { id };
+    });
   }
 
   get isProcessingUpdates(): boolean { return this.#processingUpdates; }

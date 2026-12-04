@@ -43,10 +43,20 @@ export const ProviderPoolPanel: React.FC<{
   }, [settings]);
 
   const current = providers.find((p) => p.id === selectedId) ?? providers[0];
+  const savedProvider = settings?.providers.find((p) => p.id === current?.id);
+  const endpointChanged = !!(savedProvider && current
+    && (savedProvider.baseUrl !== current.baseUrl.trim() || savedProvider.protocol !== current.protocol));
 
   const patchCurrent = (patch: Partial<PublicProviderProfile>) => {
     if (!current) return;
-    setProviders((prev) => prev.map((p) => (p.id === current.id ? { ...p, ...patch } : p)));
+    setProviders((prev) => prev.map((p) => {
+      if (p.id !== current.id) return p;
+      const next = { ...p, ...patch };
+      if (next.baseUrl.trim() !== p.baseUrl.trim() || next.protocol !== p.protocol || next.defaultModel.trim() !== p.defaultModel.trim()) {
+        next.visionModel = null;
+      }
+      return next;
+    }));
   };
 
   const addProvider = () => {
@@ -81,6 +91,7 @@ export const ProviderPoolPanel: React.FC<{
         apiKey: apiKeyDrafts[p.id] ?? undefined,
         authMode: p.authMode,
         defaultModel: p.defaultModel,
+        visionModel: p.visionModel,
         models: p.models,
         enabled: p.enabled,
       }));
@@ -244,6 +255,23 @@ export const ProviderPoolPanel: React.FC<{
             </select>
           )}
         </label>
+
+        {current.protocol === 'openai-chat' && (current.authMode ?? 'bearer') === 'bearer'
+          && !Object.keys(current.customHeaders ?? {}).length && (
+          <label className="flex min-h-11 items-center gap-2">
+            <input type="checkbox"
+              checked={!!current.visionModel && current.visionModel === current.defaultModel.trim()}
+              disabled={endpointChanged || !current.defaultModel.trim()}
+              onChange={(event) => patchCurrent({ visionModel: event.target.checked ? current.defaultModel.trim() : null })}
+              className="h-4 w-4 shrink-0 disabled:cursor-not-allowed disabled:opacity-50" />
+            <span>
+              <span className="block">允许此模型读取事项图片</span>
+              <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                {endpointChanged ? '请先保存连接地址，再启用读图。' : '事项读取图片时，Pegas 会把图片发送给这个模型渠道。'}
+              </span>
+            </span>
+          </label>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { HttpError } from '../../domain/errors.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -44,7 +45,7 @@ async function curlJsonRequest(
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const sec = Math.max(3, Math.ceil(timeoutMs / 1000));
-  const args = ['-sS', '-4', '--max-time', String(sec), '-w', '\n%{http_code}', '-X', method];
+  const args = ['-q', '-sS', '-4', '--max-time', String(sec), '-w', '\n%{http_code}', '-X', method];
   if (proxyUrl) args.push('--proxy', proxyUrl);
   if (method === 'POST' && body !== undefined) {
     args.push('-H', 'content-type: application/json', '--data-raw', JSON.stringify(body));
@@ -65,7 +66,7 @@ async function curlJsonRequest(
 
 export async function telegramJsonRequest(
   url: string,
-  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number; signal?: AbortSignal; rejectRedirects?: boolean } = {},
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const method = opts.method ?? 'GET';
   const timeoutMs = opts.timeoutMs ?? 12_000;
@@ -84,6 +85,7 @@ export async function telegramJsonRequest(
     const timeout = AbortSignal.timeout(timeoutMs);
     const res = await fetch(url, {
       method,
+      redirect: opts.rejectRedirects ? 'manual' : 'follow',
       headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       body: method === 'POST' && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
@@ -98,5 +100,57 @@ export async function telegramJsonRequest(
     } catch {
       throw new Error(formatFetchError(fetchErr, null));
     }
+  }
+}
+
+function photoTooLarge(): HttpError {
+  return new HttpError(413, 'telegram_photo_too_large', '图片超过 3 MiB，请缩小后重新发送。');
+}
+
+function assertFileStatus(status: number): void {
+  if (status === 200) return;
+  if (status === 413) throw photoTooLarge();
+  if ([400, 401, 403, 404].includes(status) || (status >= 300 && status < 400)) {
+    throw new HttpError(415, 'telegram_photo_unavailable', '无法下载这张图，请重新发送。');
+  }
+  throw new Error('Telegram photo download failed.');
+}
+
+export async function telegramFileRequest(url: string, limit: number, proxyUrl?: string, signal?: AbortSignal): Promise<Buffer> {
+  const proxy = resolveTelegramProxy(proxyUrl);
+  const timeout = AbortSignal.timeout(12_000);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  if (proxy) {
+    const { stdout } = await execFileAsync('curl', [
+      '-q', '-sS', '--proxy', proxy, '--max-filesize', String(limit), '-w', '\n%{http_code}', '--', url,
+    ], { encoding: 'buffer', maxBuffer: limit + 4, signal: requestSignal }).catch((error: { code?: number | string }) => {
+      if (error.code === 63 || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw photoTooLarge();
+      throw new Error('Telegram photo download failed.');
+    });
+    assertFileStatus(Number(stdout.subarray(-3).toString('ascii')));
+    return stdout.subarray(0, -4);
+  }
+  const response = await fetch(url, { signal: requestSignal, redirect: 'manual' })
+    .catch(() => { throw new Error('Telegram photo download failed.'); });
+  const reader = response.body?.getReader();
+  let finished = false;
+  try {
+    assertFileStatus(response.status);
+    if (Number(response.headers.get('content-length')) > limit) throw photoTooLarge();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (reader) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > limit) throw photoTooLarge();
+      chunks.push(value);
+    }
+    finished = true;
+    return Buffer.concat(chunks, length);
+  } finally {
+    if (!finished) await reader?.cancel().catch(() => {
+      // An aborted response may already be closed. Keep the original download error.
+    });
   }
 }

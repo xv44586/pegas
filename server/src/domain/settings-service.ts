@@ -20,6 +20,7 @@ export interface StoredProviderProfile {
   authMode?: LlmAuthMode;
   customHeaders?: Record<string, string>;
   defaultModel: string;
+  visionModel?: string | null;
   models: string[];
   enabled: boolean;
 }
@@ -186,16 +187,21 @@ export class SettingsService {
       nextProviders = patch.providers.map((incoming) => {
         const prev = cur.providers.find((x) => x.id === incoming.id);
         const baseUrl = (incoming.baseUrl ?? prev?.baseUrl ?? 'https://api.openai.com/v1').trim();
+        const protocol = incoming.protocol ?? prev?.protocol ?? 'openai-chat';
+        const defaultModel = (incoming.defaultModel ?? prev?.defaultModel ?? 'gpt-4o-mini').trim();
+        const endpointChanged = prev && (baseUrl !== prev.baseUrl || protocol !== prev.protocol);
+        const visionModel = incoming.visionModel === undefined ? prev?.visionModel : incoming.visionModel;
         assertSafeProviderUrl(baseUrl);
         return {
           id: incoming.id,
           name: (incoming.name ?? prev?.name ?? incoming.id).trim(),
-          protocol: incoming.protocol ?? prev?.protocol ?? 'openai-chat',
+          protocol,
           baseUrl,
           apiKey: incoming.apiKey !== undefined && incoming.apiKey.trim().length > 0 ? incoming.apiKey.trim() : (prev?.apiKey ?? ''),
           authMode: incoming.authMode ?? prev?.authMode,
           customHeaders: incoming.customHeaders ?? prev?.customHeaders,
-          defaultModel: (incoming.defaultModel ?? prev?.defaultModel ?? 'gpt-4o-mini').trim(),
+          defaultModel,
+          visionModel: !endpointChanged && protocol === 'openai-chat' && defaultModel && visionModel === defaultModel ? defaultModel : null,
           models: incoming.models ?? prev?.models ?? [],
           enabled: incoming.enabled ?? prev?.enabled ?? true,
         };
@@ -210,6 +216,8 @@ export class SettingsService {
         name: (patch.provider ?? prev.name).trim() || prev.name,
         protocol: patch.protocol ?? prev.protocol,
         baseUrl: nextUrl,
+        visionModel: nextUrl === prev.baseUrl && (patch.protocol ?? prev.protocol) === prev.protocol
+          && (patch.model ?? prev.defaultModel).trim() === prev.defaultModel ? prev.visionModel : null,
         apiKey: patch.apiKey !== undefined && patch.apiKey.trim().length > 0 ? patch.apiKey.trim() : prev.apiKey,
         authMode: patch.authMode ?? prev.authMode,
         customHeaders: patch.customHeaders ?? prev.customHeaders,

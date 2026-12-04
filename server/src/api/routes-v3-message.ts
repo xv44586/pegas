@@ -21,7 +21,7 @@ export function assertCurrentTarget(target: Task, expectedRunId: string | null |
 }
 
 export async function selectV3MessageRoute(params: {
-  text: string; attachmentNames: string[];
+  text: string; attachmentNames: string[]; hasImage?: boolean;
   getRouter: () => PureRouterService | null;
   loadSnapshot: () => Snapshot; stage0: (snapshot: Snapshot) => Stage0Result;
   deps: Pick<ServerDeps, 'tasks' | 'projects'>;
@@ -44,7 +44,7 @@ export async function selectV3MessageRoute(params: {
     });
     const { decision, trace } = result;
     const readOnly = !attachmentNames.length && taskReadbackScope(text, snapshot.candidateTasks.map((task) => task.title));
-    if (!decision || (readOnly && decision.action !== 'continue_task')
+    if (!decision || (params.hasImage && decision.action === 'chat') || (readOnly && decision.action !== 'continue_task')
       || (decision.action === 'create_task' && explicitProject && decision.projectId !== explicitProject)) {
       return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation' } };
     }

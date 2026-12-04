@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { attachmentIdPattern } from '../domain/uploaded-attachments.js';
+import type { AttachmentImage } from '../domain/attachment-image.js';
 
 export interface AttachmentCatalogItem {
   id: string;
@@ -11,7 +12,7 @@ export interface AttachmentCatalogItem {
 
 export interface AttachmentToolScope {
   catalog: AttachmentCatalogItem[];
-  read: (id: string) => string;
+  read: (id: string, offset: number) => string | AttachmentImage;
   reserve: () => void;
 }
 
@@ -53,7 +54,13 @@ export class AttachmentToolSession {
     }
     this.scope.reserve();
     try {
-      const raw = this.scope.read(attachmentId);
+      const raw = this.scope.read(attachmentId, offset);
+      if (typeof raw !== 'string') {
+        this.#calls.set(callId, { id: attachmentId, offset, receipt: {
+          toolName: 'read_attachment', argsPreview: attachmentId, ok: true, outputPreview: '已读取图片附件。',
+        } });
+        return { ok: true, data: { attachmentId, image: raw } };
+      }
       const content = masker.mask(raw);
       if (offset > content.length || splitsCharacter(content, offset)) {
         throw new HttpError(400, 'attachment_offset_invalid', 'Use the next offset returned by the previous page.');

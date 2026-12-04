@@ -12,11 +12,13 @@ import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { ContextAssembler } from '../server/src/domain/context-assembler.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { readUploadedText, saveUploadedAttachment, type UploadedAttachment } from '../server/src/domain/uploaded-attachments.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
+import { readUploadedImage, readUploadedText, saveUploadedAttachment, type UploadedAttachment } from '../server/src/domain/uploaded-attachments.js';
 import type { ExecutionRequest } from '../server/src/executor/adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { recordWorkerApproval } from '../server/src/executor/run-approval.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { taskExternalTaintKey } from '../server/src/mcp/external-mcp-run.js';
 import { WorkerStepBudget } from '../server/src/executor/worker-step-budget.js';
 import { parkWorkerAtToolBudget } from '../server/src/executor/worker-budget-continuation.js';
 import { recoverWorkspaceEditRuns } from '../server/src/executor/workspace-approval.js';
@@ -41,6 +43,7 @@ type StartedTask = { task: Task; runId: string; cap: { socketPath: string; secre
 
 const contentA = 'ALPHA_EXPECTED_BODY';
 const contentB = 'BETA_NOT_GRANTED_BODY';
+const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aobkAAAAASUVORK5CYII=';
 
 async function withFixture(test: (value: ReturnType<typeof fixture>) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-rt06-'));
@@ -65,14 +68,21 @@ function fixture(home: string) {
   const ops = new OpsRepository(tx);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
   const projects = new ProjectRepository(tx);
+  const settings = new SettingsService(ops, {});
   const sse = new SseHub();
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(tx), tasks);
   const captured = new Map<string, ExecutionRequest>();
+  let nextStartFailure: string | undefined;
   const executors = new ExecutorRegistry();
   executors.register({
     id: 'pi',
     async healthCheck() { return { ok: true }; },
     async startRun(input) {
+      if (nextStartFailure) {
+        const message = nextStartFailure;
+        nextStartFailure = undefined;
+        throw new Error(message);
+      }
       captured.set(input.runId, input);
       let finish!: () => void;
       const stopped = new Promise<void>((resolve) => { finish = resolve; });
@@ -83,7 +93,7 @@ function fixture(home: string) {
   });
   const context = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, new PrivacyMasker());
   const runManager = new RunManager(config, projects, tasks, ops, executors, sse, context,
-    undefined, undefined, undefined, undefined, undefined, undefined, undefined, bridge);
+    undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
   const { server } = createApiServer({ config, tx, ops, tasks, projects, sse, executors, runManager });
   const api = (path: string, payload?: unknown) => fetch(`http://127.0.0.1:${config.port}${path}`, {
     method: payload === undefined ? 'GET' : 'POST',
@@ -105,11 +115,13 @@ function fixture(home: string) {
     const cap = JSON.parse(readFileSync(captured.get(runId)!.capabilityFilePath, 'utf8')) as StartedTask['cap'];
     return { task, runId, cap };
   };
-  return { config, tx, ops, tasks, sse, server, bridge, runManager, captured, api, upload, start };
+  return { config, tx, ops, tasks, sse, server, bridge, runManager, captured, api, upload, start, settings,
+    failNextStart: (message: string) => { nextStartFailure = message; } };
 }
 
 function invoke(cap: StartedTask['cap'], attachmentId: string, callId: string, offset?: number) {
-  return new Promise<{ status: number; body: { ok?: boolean; error?: string; data?: { text: string; nextOffset: number | null } } }>((resolve, reject) => {
+  return new Promise<{ status: number; body: { ok?: boolean; error?: string;
+    data?: { text: string; nextOffset: number | null; image?: { data: string; mimeType: string } } } }>((resolve, reject) => {
     const payload = JSON.stringify({ tool: 'read_attachment', callId, args: { attachmentId, offset } });
     const req = request({
       socketPath: cap.socketPath, path: '/bridge/attachment', method: 'POST',
@@ -126,6 +138,69 @@ function invoke(cap: StartedTask['cap'], attachmentId: string, callId: string, o
 }
 
 describe('RT-06 attachment reads bound to a V3 Run', () => {
+  it('reads a sealed image using its content type and rejects mislabeled or replaced bytes', async () => {
+    await withFixture(async ({ config, ops, upload }) => {
+      const image = await upload(Buffer.from(pngBase64, 'base64'), 'picture.png', 'image/jpeg');
+      const read = (attachment: UploadedAttachment) => readUploadedImage(config.inboxFilesDir, attachment, ops);
+      expect(read(image)).toEqual({ mimeType: 'image/png', data: pngBase64 });
+      const invalid = await upload('plain text', 'invalid.jpg', 'image/jpeg');
+      expect(() => read(invalid)).toThrow(/PNG 或 JPEG/);
+      const oversized = await upload(Buffer.alloc(3 * 1024 * 1024 + 1), 'oversized.png');
+      expect(() => read(oversized)).toThrow(/3 MiB/);
+      writeFileSync(image.path, Buffer.from(pngBase64, 'base64').fill(0));
+      expect(() => read(image)).toThrow(/重新上传/);
+    });
+  });
+
+  it('keeps images within the active Run and approved model, and persists only the taint and receipt metadata', async () => {
+    await withFixture(async ({ captured, tasks, ops, settings, upload, start }) => {
+      const image = await upload(Buffer.from(pngBase64, 'base64'), 'picture.png');
+      const disabled = await start('查看图片', [image]);
+      expect((await invoke(disabled.cap, image.id, 'disabled')).body.error).toBe('attachment_vision_disabled');
+      const { profile, model } = settings.getActiveProvider();
+      settings.update({ providers: [{ id: profile.id, visionModel: model }] });
+      expect((await invoke(disabled.cap, image.id, 'no-retroactive-grant')).body.error).toBe('attachment_vision_disabled');
+      const enabled = await start('读取这张图', [image]);
+      const foreign = await upload(Buffer.from(pngBase64, 'base64'), 'other.png');
+      expect((await invoke(enabled.cap, foreign.id, 'foreign')).body.error).toBe('attachment_not_granted');
+      expect((await invoke(enabled.cap, image.id, 'offset', 1)).body.error).toBe('attachment_offset_invalid');
+      expect(ops.getKv(taskExternalTaintKey(enabled.task.id))).toBeNull();
+      expect((await invoke(enabled.cap, image.id, 'granted')).body.data?.image).toEqual({ data: pngBase64, mimeType: 'image/png' });
+      expect(ops.getKv(taskExternalTaintKey(enabled.task.id))).toEqual({ serverId: 'attachment', tool: 'read_attachment' });
+      expect(JSON.stringify(captured.get(enabled.runId)?.attachmentToolReceipt?.('granted'))).not.toContain(pngBase64);
+      expect(readFileSync(tasks.getRun(enabled.runId)!.contextSnapshotPath!, 'utf8')).not.toContain(pngBase64);
+      settings.update({ providers: [{ id: profile.id, baseUrl: 'https://model.example/v1', visionModel: model }] });
+      expect(settings.getActiveProvider().profile.visionModel).toBeNull();
+      expect((await invoke(enabled.cap, image.id, 'after-rebind')).body.error).toBe('attachment_vision_disabled');
+    });
+  });
+
+  it.each([false, true])('retries a failed image Run with the same sealed receipt (missing Run input: %s)', async (missingInput) => {
+    await withFixture(async ({ api, captured, tasks, ops, settings, upload, failNextStart }) => {
+      const image = await upload(Buffer.from(pngBase64, 'base64'), 'retry.png');
+      failNextStart('当前模型未启用读图。');
+      const submitted = await api('/v1/messages', { text: '读这张图', mode: 'task', attachments: [{ id: image.id }] });
+      const { task } = await submitted.json() as { task: Task };
+      const failedRunId = task.activeRunId!;
+      await vi.waitFor(() => expect(tasks.getRun(failedRunId)?.status).toBe('failed'));
+      if (missingInput) ops.deleteKv(runInputKey(failedRunId));
+      const details = await (await api(`/v1/tasks/${task.id}`)).json();
+      expect(details.retryRunId).toBe(failedRunId);
+      const { profile, model } = settings.getActiveProvider();
+      settings.update({ providers: [{ id: profile.id, visionModel: model }] });
+      const retry = { expectedFailedRunId: failedRunId, requireRoutedReplay: true };
+      const response = await api(`/v1/tasks/${task.id}/reopen`, retry);
+      expect(response.status).toBe(200);
+      const { runId } = await response.json() as { runId: string };
+      await vi.waitFor(() => expect(captured.get(runId)?.llmBinding?.visionEnabled).toBe(true));
+      expect(ops.getKv(runInputKey(runId))).toMatchObject({ attachments: [{ id: image.id }] });
+      const cap = JSON.parse(readFileSync(captured.get(runId)!.capabilityFilePath, 'utf8')) as StartedTask['cap'];
+      expect((await invoke(cap, image.id, 'retried-read')).body.data?.image?.data).toBe(pngBase64);
+      expect((await api(`/v1/tasks/${task.id}/reopen`, retry)).status).toBe(409);
+      expect(tasks.listRunsByTask(task.id)).toHaveLength(2);
+    });
+  });
+
   it('provides each standalone Run exactly its own input and leaves raw paths and content out of snapshot and receipt', async () => {
     await withFixture(async ({ captured, tasks, ops, runManager, upload, start }) => {
       const a = await upload(contentA, 'same.txt');

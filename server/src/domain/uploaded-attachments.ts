@@ -8,6 +8,7 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { HttpError } from './errors.js';
 import { readFilePrefix } from './read-file-prefix.js';
 import { protectedName } from './protected-workspace-path.js';
+import { attachmentImageType, MAX_ATTACHMENT_IMAGE_BYTES, type AttachmentImage } from './attachment-image.js';
 
 export interface UploadedAttachment {
   id: string;
@@ -166,16 +167,25 @@ export function attachmentFormat(name: string): 'text' | 'image' | 'document' {
   return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension) ? 'image' : 'document';
 }
 
-export function readUploadedText(inboxFilesDir: string, attachment: UploadedAttachment, ops: OpsRepository): string {
+function readSealedUpload(
+  inboxFilesDir: string, attachment: UploadedAttachment, ops: OpsRepository, format: 'text' | 'image',
+): Buffer {
   const receipt = ops.getKv<UploadReceipt>(uploadKey(attachment.id));
   if (!receipt?.seal || receipt.id !== attachment.id || receipt.path !== attachment.path) throw unavailable();
   if (protectedName(receipt.originalName) || protectedName(basename(receipt.path))) {
     throw new HttpError(403, 'attachment_protected', '此附件属于受保护的凭据文件。');
   }
-  if (attachmentFormat(receipt.originalName) !== 'text') {
-    throw new HttpError(415, 'attachment_format_unsupported', '当前 Worker 只能读取 UTF-8 文本。图片、PDF 或 Office 正文需要对应能力，或请提供导出的文本。');
+  if (attachmentFormat(receipt.originalName) !== format) {
+    const message = format === 'image' ? '请提供 PNG 或 JPEG 图片。'
+      : '当前 Worker 只能读取 UTF-8 文本。图片、PDF 或 Office 正文需要对应能力，或请提供导出的文本。';
+    throw new HttpError(415, 'attachment_format_unsupported', message);
   }
-  if (receipt.sizeBytes > MAX_TEXT_BYTES) throw new HttpError(413, 'attachment_text_too_large', '文本读取限 1 MiB，请拆分文件后重新上传。');
+  if (format === 'image' && receipt.sizeBytes > MAX_ATTACHMENT_IMAGE_BYTES) {
+    throw new HttpError(413, 'attachment_image_too_large', '图片读取限 3 MiB，请缩小图片后重新上传。');
+  }
+  if (format === 'text' && receipt.sizeBytes > MAX_TEXT_BYTES) {
+    throw new HttpError(413, 'attachment_text_too_large', '文本读取限 1 MiB，请拆分文件后重新上传。');
+  }
   let buffer: Buffer;
   try {
     const root = realpathSync(inboxFilesDir);
@@ -193,8 +203,18 @@ export function readUploadedText(inboxFilesDir: string, attachment: UploadedAtta
   } catch {
     throw unavailable();
   }
+  return buffer;
+}
+
+export function readUploadedText(inboxFilesDir: string, attachment: UploadedAttachment, ops: OpsRepository): string {
+  const buffer = readSealedUpload(inboxFilesDir, attachment, ops, 'text');
   if (buffer.includes(0) || !isUtf8(buffer)) {
     throw new HttpError(415, 'attachment_encoding_unsupported', '附件须为 UTF-8 文本，请转换编码后重新上传。');
   }
   return buffer.toString('utf8');
+}
+
+export function readUploadedImage(inboxFilesDir: string, attachment: UploadedAttachment, ops: OpsRepository): AttachmentImage {
+  const bytes = readSealedUpload(inboxFilesDir, attachment, ops, 'image');
+  return { mimeType: attachmentImageType(bytes), data: bytes.toString('base64') };
 }

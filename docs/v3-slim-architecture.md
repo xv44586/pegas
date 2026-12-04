@@ -184,7 +184,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - `POST /bridge/search-memory` / `POST /bridge/propose-memory`：记忆检索与候选提案；
 - `POST /bridge/search-tasks`：同项目历史任务检索；
 - `POST /bridge/workspace`：候选 Git 事项的 `list_dir`、`read_file` 和 `edit_file`。编辑需要在当前 Run 读取同一文件版本，调用 ID 在本 Run 内去重。
-- `POST /bridge/attachment`：在当前 Run 的上传清单内按附件 ID 读取至多 1 MiB 的 UTF-8 文本。只读描述符、文件与目录身份和摘要须匹配上传收据。每页占用一格工具预算，正文按输入数据处理。图片、PDF 和 Office 正文沿对应能力验收。
+- `POST /bridge/attachment`：按当前 Run 的附件 ID 分页读取至多 1 MiB 的 UTF-8 文本，或读取至多 3 MiB、每边至多 4096 像素的 PNG／JPEG。只读描述符、文件与目录身份和摘要须匹配上传收据。图片仅发给在模型设置中明确授权的当前 OpenAI Chat 模型，并在读取前记录事项污点。含图片的 Pi Run 使用内存会话。续跑或重试从已授权附件重建输入。PDF 和 Office 正文沿对应能力验收。
 - `POST /bridge/schedule-followup`：延迟跟进调度；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；
@@ -349,7 +349,7 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
 ### 7.4 Telegram 移动端审批与消息闭环
 - **Inline Keyboard 审批按钮**。文件与 Skill 的审批通知显示「查看修改 / 中止」。用户打开完整且符合隐私策略的预览后，可选择「批准 / 中止」。回调数据是固定动作，审批身份保存在已送达消息的持久绑定中。审批通知和预览均关闭链接预览。[Telegram Bot API](https://core.telegram.org/bots/api#inlinekeyboardbutton)
 - **回调处理与跨端幂等**。只接受配置所有者对自己私聊中绑定消息的操作。核对当前挂起 Run 和审批摘要后，Telegram 与桌面复用同一个事务。通过 `answerCallbackQuery` 返回权威结果，并根据 SQLite 状态清除两处旧按钮。更换连接设置时，等待上一个实例提交已确认的投递记录并退出，再启用新实例。
-- 手机随手丢链接/文本/图片走同一套 3 选 1 Router 后台执行并回传摘要。
+- 手机发送链接、文本或图片，沿用三选一路由。无说明的图片默认请求查看内容。需要确认归属时保留原附件，确认后读取。私聊图片使用同 Bot API 连接和代理下载，以账号和原消息绑定封存收据，重试复用原附件。图片事项的 Telegram 通知和交付摘要只投递到绑定账号。见 [GW-05](tasks/gw-05-v3-image-attachments.md)。
 
 ## 8. 分阶段实施计划与验收标准
 

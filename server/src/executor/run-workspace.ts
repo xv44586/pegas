@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { AttachmentToolScope } from '../bridge/attachment-tools.js';
-import { attachmentFormat, readUploadedText, type UploadedAttachment } from '../domain/uploaded-attachments.js';
+import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAttachment } from '../domain/uploaded-attachments.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
@@ -374,6 +374,7 @@ export function createWorkspaceToolScope(params: {
 export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
   task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
+  canReadImages: () => boolean;
   publishProgress: (text: string) => void;
   approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
@@ -387,19 +388,30 @@ export async function prepareWorkspaceControls(params: {
   if (config.piRpcBinary) ops.setKv(`run.workspace_policy.${runId}`, approvalPolicy);
   const limits = { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd };
   const grantedAttachments = new Set(params.attachments?.map(({ id }) => id));
+  const taintKey = taskExternalTaintKey(task.id);
+  let imageCharacters = 0;
   const attachmentTools: AttachmentToolScope | undefined = config.piRpcBinary && bridge && grantedAttachments.size ? {
     catalog: (params.attachments ?? []).map(({ id, originalName }) => ({ id, name: originalName, format: attachmentFormat(originalName) })),
     reserve: () => {
       if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
       reserveToolStep(ops, budget, limits);
     },
-    read: (id) => {
+    read: (id, offset) => {
       const attachment = grantedAttachments.has(id) && ops.getKv<RunInput>(runInputKey(runId))?.attachments.find((item) => item.id === id);
       if (!attachment) throw new HttpError(403, 'attachment_not_granted', 'This attachment was not assigned to the current Run.');
-      return readUploadedText(config.inboxFilesDir, attachment, ops);
+      if (attachmentFormat(attachment.originalName) !== 'image') return readUploadedText(config.inboxFilesDir, attachment, ops);
+      if (!params.canReadImages()) throw new HttpError(415, 'attachment_vision_disabled', '请在模型设置为当前模型启用读图后重试。');
+      if (offset !== 0) throw new HttpError(400, 'attachment_offset_invalid', '读取图片时请留空 offset。');
+      const image = readUploadedImage(config.inboxFilesDir, attachment, ops);
+      // Pi reports its message history in one RPC record. Leave room for the text alongside the images.
+      if (imageCharacters + image.data.length > 5_500_000) {
+        throw new HttpError(413, 'attachment_image_run_limit', '本轮已达到图片读取总量，请分开处理图片。');
+      }
+      ops.setKv(taintKey, { serverId: 'attachment', tool: 'read_attachment' } satisfies ExternalMcpTaint);
+      imageCharacters += image.data.length;
+      return image;
     },
   } : undefined;
-  const taintKey = taskExternalTaintKey(task.id);
   const canDraftSkill = () => checkRunning() && approvalPolicy !== 'read_only' && readPolicy() !== 'read_only';
   const requireSkillWrite = () => {
     if (!canDraftSkill()) throw new HttpError(403, 'skill_write_unavailable', '当前权限或运行状态不允许保存 Skill。');
@@ -422,7 +434,8 @@ export async function prepareWorkspaceControls(params: {
     parkEdit: (operation) => {
       const source = ops.getKv<ExternalMcpTaint>(taintKey);
       parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop,
-        source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。` : undefined);
+        source?.serverId === 'attachment' && source.tool === 'read_attachment' ? '该事项已读取用户发送的图片。'
+          : source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。` : undefined);
     },
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
     limits,

@@ -27,7 +27,7 @@ import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { assembleRunContext, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
+import { assembleRunContext, imageBindingCurrent, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
@@ -71,7 +71,6 @@ export class RunManager {
   activeCount(): number { return this.#activeHandles.size; }
   getSlotStatus(): WorkerSlotStatus { return this.#slots.status(); }
   hasActiveHandle(taskId: string): boolean { return this.#activeHandles.has(taskId); }
-
   pauseForEmergencyStop() {
     this.#slots.pause();
     return this.#flights.freeze(this.#cancelledRuns);
@@ -195,8 +194,10 @@ export class RunManager {
           if (failure) this.#recordFailure(task, runId, execId, failure);
         }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
       };
+      const llmBinding = resolveExecutorLlmBinding(this.settings);
       const { approvalPolicy, workspaceTools, skillRuntime, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
         config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget, attachments,
+        canReadImages: () => imageBindingCurrent(this.settings, llmBinding),
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
         publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),
@@ -221,7 +222,7 @@ export class RunManager {
       const worker = await adapter.startRun({
         runId, taskId: task.id, workerProfile: task.workerProfile,
         executionMode: task.executionMode ?? 'standard',
-        workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
+        workingDirectory: workDir, executorStateDir, llmBinding,
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, skills: skillRuntime, workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
         externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined,

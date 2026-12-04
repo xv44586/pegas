@@ -30,6 +30,8 @@ export interface ExecutorLlmBinding {
   authMode?: 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
   customHeaders?: Record<string, string>;
   model: string;
+  visionEnabled?: boolean;
+  providerId?: string;
 }
 
 export interface ExecutionRequest {

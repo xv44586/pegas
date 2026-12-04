@@ -8,7 +8,7 @@ import { TaskSchema } from '../packages/contracts/src/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
-import { telegramAccount } from '../server/src/channels/telegram/account.js';
+import { bindTelegramPhotoTask, canNotifyTelegramPhotoTask, telegramAccount } from '../server/src/channels/telegram/account.js';
 import { TelegramApprovalButtons } from '../server/src/channels/telegram/approval-buttons.js';
 import { telegramApprovalReviewKey } from '../server/src/channels/telegram/approval-notice.js';
 import { TelegramBotChannel, telegramLegacyAccountKey, type TelegramKeyboard, type TelegramUpdate } from '../server/src/channels/telegram/bot.js';
@@ -22,6 +22,7 @@ import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { parkWorkspaceEdit } from '../server/src/executor/workspace-approval.js';
 import { parkWorkerClarification } from '../server/src/executor/worker-clarification.js';
+import { runInputKey } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -32,6 +33,7 @@ const owner = 103;
 const runId = 'run-telegram-fixture';
 const taskId = 'task-telegram-fixture';
 const token = 'fixture-fixture-token';
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aobkAAAAASUVORK5CYII=', 'base64');
 const listen = async (server: Server) => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   return (server.address() as AddressInfo).port;
@@ -48,6 +50,8 @@ function botApi() {
   const edits: Array<{ messageId: number; buttons: TelegramKeyboard }> = [];
   let subscriptions: unknown;
   let count = 0;
+  let downloads = 0;
+  let metadataReads = 0;
   let failEdits = false;
   let gateNextSend: (() => Promise<void>) | undefined;
   const server = createServer(async (req, res) => {
@@ -57,6 +61,11 @@ function botApi() {
       subscriptions = JSON.parse(url.searchParams.get('allowed_updates') ?? 'null');
       const offset = Number(url.searchParams.get('offset'));
       res.end(JSON.stringify({ ok: true, result: updates.filter(update => update.update_id >= offset) }));
+      return;
+    }
+    if (url.pathname.endsWith('/photos/fixture.png')) {
+      downloads++;
+      res.writeHead(200, { 'content-type': 'image/png' }).end(png);
       return;
     }
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
@@ -78,12 +87,17 @@ function botApi() {
         current.buttons = buttons;
         res.end(JSON.stringify({ ok: true, result: { message_id: body.message_id } }));
       }
+    } else if (url.pathname.endsWith('/getFile')) {
+      metadataReads++;
+      if (body.file_id === 'bad-path') res.end(JSON.stringify({ ok: true, result: { file_path: '../photos/fixture.png' } }));
+      else res.end(JSON.stringify({ ok: true, result: { file_path: 'photos/fixture.png' } }));
     } else if (url.pathname.endsWith('/answerCallbackQuery')) {
       responses.set(body.callback_query_id, body.text);
       res.end(JSON.stringify({ ok: true, result: true }));
     } else res.writeHead(404).end(JSON.stringify({ ok: false }));
   });
   return { server, messages, responses, updates, edits, subscriptions: () => subscriptions,
+    photoTraffic: () => ({ metadataReads, downloads }),
     failEditing: (fail: boolean) => { failEdits = fail; },
     holdSend: () => {
       const started = Promise.withResolvers<void>();
@@ -119,7 +133,7 @@ async function fixture(home: string) {
   const dispatch = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
   const { server } = createApiServer({ config, tx, tasks, projects, ops, settings, alwaysOn, sse, executors, runManager, telegramIngressToken: ingressToken });
   config.port = await listen(server);
-  const makeBot = () => new TelegramBotChannel(token, owner, ops, home, null, { apiBaseUrl: mirror, approvalCallbacks: true });
+  const makeBot = () => new TelegramBotChannel(token, owner, ops, config.inboxFilesDir, null, { apiBaseUrl: mirror, approvalCallbacks: true });
   const bot = makeBot();
   const makeButtons = () => new TelegramApprovalButtons({ config, tasks, ops, ingressToken, isAuthorized: () => {
     const current = settings.getTelegramStored();
@@ -139,7 +153,8 @@ async function fixture(home: string) {
       text, reply_to_message: { message_id: to } },
   });
   const poll = () => bot.pollOnce(update => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken,
-    telegramOwnerId: owner, approvalButtons: buttons }, bot, update));
+    telegramOwnerId: owner, approvalButtons: buttons, isCurrentTelegram: () => settings.getTelegramStored().allowedUserId === String(owner),
+    canReadImages: () => false }, bot, update));
   let approvalId = '';
   const decide = (body: object) => fetch(`http://127.0.0.1:${config.port}/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
     method: 'POST', headers: { authorization: 'Bearer '+config.apiToken, 'content-type': 'application/json' },
@@ -153,6 +168,18 @@ async function fixture(home: string) {
     return approvalId;
   };
   return { gateway, tasks, ops, settings, dispatch, poll, decide, seed, send, reply, makeBot, bot,
+    photo: (messageId: number, replyTo?: number, fileId = 'picture01', sender = owner) => gateway.updates.push({
+      update_id: ++updateId, message: { message_id: messageId, from: { id: sender }, chat: { id: owner, type: 'private' },
+        photo: [{ file_id: fileId, file_size: png.length, width: 1, height: 1 }],
+        reply_to_message: replyTo === undefined ? undefined : { message_id: replyTo } },
+    }),
+    photoQuestion: () => {
+      parkWorkerClarification({ tasks, projects, ops, sse, alwaysOn, artifactsDir: config.artifactsDir },
+        taskId, runId, { question: '请提供现场图。', reason: '需要参考原图。' }, () => {});
+      const notice = alwaysOn.listPendingOutbox().find(row => row.kind === 'clarification_question')!;
+      alwaysOn.markOutboxSent(notice.id, `tg:${owner}:${bot.account}:99`);
+      return 99;
+    },
     replyToLegacyQuestion: () => {
       ops.setKv(telegramLegacyAccountKey, bot.account);
       parkWorkerClarification({ tasks, projects, ops, sse, alwaysOn, artifactsDir: config.artifactsDir },
@@ -273,6 +300,41 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       expect(await f.poll()).toBe(1);
       expect(f.dispatch).toHaveBeenCalledOnce();
       expect(f.tasks.listRunsByTask(taskId).filter(run => run.triggerKind === 'resume_child')).toHaveLength(1);
+    });
+  });
+
+  it('binds a captionless clarification photo once and projects the visual-model requirement to Telegram', async () => {
+    await exercise(async f => {
+      const question = f.photoQuestion();
+      f.photo(238, question, 'picture01', owner + 1);
+      f.photo(239, question);
+      f.photo(239, question);
+      expect(await f.poll()).toBe(3);
+      expect(f.gateway.photoTraffic()).toEqual({ metadataReads: 1, downloads: 1 });
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      const resume = f.tasks.listRunsByTask(taskId).filter(run => run.triggerKind === 'resume_child');
+      expect(resume).toHaveLength(1);
+      expect(f.ops.getKv(runInputKey(resume[0]!.id))).toMatchObject({
+        attachments: [{ originalName: 'Telegram-239.png', mimeType: 'image/png' }],
+        clarifications: [{ answer: '请用我发送的图片作为答复。' }],
+      });
+      expect([...f.gateway.messages.values()].map(message => message.text)).toEqual([expect.stringContaining('启用读图')]);
+      expect(canNotifyTelegramPhotoTask(f.ops, taskId, f.bot.account)).toBe(true);
+      const replacement = telegramAccount(token, owner + 1);
+      expect(canNotifyTelegramPhotoTask(f.ops, taskId, replacement)).toBe(false);
+      expect(() => bindTelegramPhotoTask(f.ops, taskId, replacement)).toThrow(/手机来源已变更/);
+    });
+  });
+
+  it('skips a bad photo locator and processes the next update without downloading its path', async () => {
+    await exercise(async f => {
+      const question = f.photoQuestion();
+      f.photo(250, question, 'bad-path');
+      f.reply(251, question, '先按现有描述处理');
+      expect(await f.poll()).toBe(2);
+      expect(f.gateway.photoTraffic()).toEqual({ metadataReads: 1, downloads: 0 });
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.gateway.messages.get(1)?.text).toContain('请重新发送');
     });
   });
 

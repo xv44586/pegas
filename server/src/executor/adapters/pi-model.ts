@@ -22,6 +22,7 @@ export function buildPiModelsJson(binding: ExecutorLlmBinding): Record<string, u
           {
             id: modelId,
             name: modelId,
+            ...(binding.visionEnabled ? { input: ['text', 'image'] } : {}),
           },
         ],
       },
