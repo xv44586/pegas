@@ -158,7 +158,7 @@ export function assembleRunContext(params: {
   config: PegasConfig; ops: OpsRepository; tasks: TaskRepository; alwaysOn?: AlwaysOnRepository;
   contextAssembler?: ContextAssembler; profiles?: RoleProfileLoader;
   task: Task; runId: string; project: Project | null; attachments?: UploadedAttachment[];
-  instruction?: string; resumeFromRunId?: string; budgetInstruction: string;
+  instruction?: string; resumeFromRunId?: string; budgetInstruction: string; attachmentCatalog?: AssembledContext['attachmentCatalog'];
 }) {
   const { config, ops, tasks, alwaysOn, contextAssembler, profiles, task, runId, project, attachments, instruction, resumeFromRunId, budgetInstruction } = params;
   const input = config.piRpcBinary ? ops.getKv<RunInput>(runInputKey(runId)) : null;
@@ -169,8 +169,14 @@ export function assembleRunContext(params: {
   const effectiveTask: Task = { ...task, clarifiedGoal: [mergedGoal,
     answers ? `## 用户已确认的澄清\n${answers}` : null, PROJECT_ARTIFACT_INSTRUCTION, budgetInstruction].filter(Boolean).join('\n\n') };
   const upstreamDeliveries = collectUpstreamDeliveries(tasks, task, runId);
-  if (!contextAssembler) return buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
-  return contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments, upstreamDeliveries,
+  const exposedAttachments = config.piRpcBinary ? undefined : attachments;
+  if (!contextAssembler) {
+    const assembled = buildFallbackAssembledContext(effectiveTask, project, exposedAttachments, upstreamDeliveries);
+    assembled.context.attachmentCatalog = params.attachmentCatalog;
+    return assembled;
+  }
+  return contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments: exposedAttachments,
+    attachmentCatalog: params.attachmentCatalog, upstreamDeliveries,
     progressMarkdown: parkedRunProgress(tasks, task.id, resumeFromRunId) ?? readProgressCheckpoint(config.artifactsDir, task.id),
     profile: profiles?.load(effectiveTask.workerProfile),
     pastMessages: alwaysOn?.listPastMessageDigests(15, task.id),

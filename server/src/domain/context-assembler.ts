@@ -29,6 +29,7 @@ export class ContextAssembler {
     runId: string;
     project: Project | null;
     attachments?: AssembledContext['attachments'];
+    attachmentCatalog?: AssembledContext['attachmentCatalog'];
     upstreamDeliveries?: AssembledContext['upstreamDeliveries'];
     profile?: LoadedRoleProfile | null;
     pastMessages?: PastMessageDigest[];
@@ -135,6 +136,7 @@ export class ContextAssembler {
       secondaryReadOnlyPaths,
       taskBrief,
       attachments: params.attachments ?? [],
+      attachmentCatalog: params.attachmentCatalog,
       upstreamDeliveries,
       tokenBreakdown,
       sections: {

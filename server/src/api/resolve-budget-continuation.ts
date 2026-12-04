@@ -88,7 +88,7 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
   if (result.eventId) sse.broadcast({ type: 'timeline_updated', eventId: result.eventId, taskId: result.task.id });
   if (result.nextRunId && runManager) {
     const run = tasks.getRun(result.nextRunId)!;
-    void dispatchQueuedResume({ config: deps.config, tasks, ops, runManager }, run)
+    void dispatchQueuedResume({ config: deps.config, tasks, ops, runManager, sse }, run)
       .catch((error: unknown) => console.error('[pegas] Budget resume dispatch failed.', error));
   }
   return { resumedRunId: result.nextRunId };

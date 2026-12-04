@@ -1,3 +1,4 @@
+import type { SseHub } from '../api/sse-hub.js';
 import { randomUUID } from 'node:crypto';
 import type { Run, Task } from '@pegas/contracts';
 import { resolveUploadedAttachments, type UploadedAttachment } from '../api/upload-and-telegram.js';
@@ -29,7 +30,7 @@ interface Stores { tasks: TaskRepository; ops: OpsRepository }
 
 export const resumePayloadKey = (runId: string) => `resume.payload.${runId}`;
 export function hasContinuationInput(input: RunInput | null): input is RunInput {
-  return Boolean(input?.redirectedGoal || input?.clarifications?.length);
+  return Boolean(input?.redirectedGoal || input?.clarifications?.length || input?.attachments?.length);
 }
 
 export const runInputKey = (runId: string) => `run.input.${runId}`;
@@ -73,7 +74,7 @@ export function claimDurableRun(ops: OpsRepository, tasks: TaskRepository, taskI
 }
 
 export async function dispatchQueuedResume(
-  { config, tasks, ops, runManager }: Stores & { config: PegasConfig; runManager: Pick<RunManager, 'startRun'> }, run: Run,
+  { config, tasks, ops, runManager, sse }: Stores & { config: PegasConfig; sse?: SseHub; runManager: Pick<RunManager, 'startRun'> }, run: Run,
 ): Promise<void> {
   const task = run.taskId ? tasks.getTask(run.taskId) : null;
   if (!task) return;
@@ -88,9 +89,12 @@ export async function dispatchQueuedResume(
   const input = ops.getKv<RunInput>(runInputKey(run.id));
   let attachments: UploadedAttachment[] | undefined;
   try {
-    attachments = input?.attachments.length ? resolveUploadedAttachments(config.inboxFilesDir, input.attachments, ops) : undefined;
+    attachments = input?.attachments?.length ? resolveUploadedAttachments(config.inboxFilesDir, input.attachments, ops) : undefined;
   } catch {
-    tasks.markRunFailed(run.id, '续跑附件已失效。请重新上传后发起新的指令。');
+    if (tasks.markRunFailed(run.id, '续跑附件已失效。请重新上传后发起新的指令。')) {
+      sse?.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
+      sse?.broadcast({ type: 'timeline_updated', taskId: task.id, eventId: `run-failed:${run.id}` });
+    }
     return;
   }
   await runManager.startRun(task, run.id, payload.resumeNote, attachments, 'human', {

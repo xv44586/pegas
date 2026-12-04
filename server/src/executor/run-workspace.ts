@@ -4,6 +4,9 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import type { AttachmentToolScope } from '../bridge/attachment-tools.js';
+import { attachmentFormat, readUploadedText, type UploadedAttachment } from '../domain/uploaded-attachments.js';
+import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
@@ -332,6 +335,13 @@ export function noteWorkspaceStopped(ops: OpsRepository, runId: string | null | 
   if (binding && !binding.stopped) ops.setKv(key, { ...binding, stopped: true });
 }
 
+function reserveToolStep(ops: OpsRepository, budget: WorkerStepBudget, limits: BudgetLimits): void {
+  const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
+  const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
+  if (!verdict.ok) throw new HttpError(429, 'workspace_tool_budget', verdict.message);
+  budget.steps += 1;
+}
+
 export function createWorkspaceToolScope(params: {
   authorizeToolWorkspace: () => string;
   initialPolicy: ApprovalPolicy;
@@ -353,18 +363,13 @@ export function createWorkspaceToolScope(params: {
     authorizeExternal: params.authorizeExternal,
     parkEdit: params.parkEdit,
     abortPark: params.abortPark,
-    reserve() {
-      const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
-      const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
-      if (!verdict.ok) throw new HttpError(429, 'workspace_tool_budget', verdict.message);
-      budget.steps += 1;
-    },
+    reserve: () => reserveToolStep(ops, budget, limits),
   };
 }
 
 export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
-  task: Task; runId: string; budget: WorkerStepBudget; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
+  task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
   publishProgress: (text: string) => void;
   approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
@@ -376,12 +381,26 @@ export async function prepareWorkspaceControls(params: {
   const parentRank = parentPolicy ? policies.indexOf(parentPolicy) : -1;
   const approvalPolicy = parentPolicy && parentRank >= 0 && parentRank < policies.indexOf(policy) ? parentPolicy : policy;
   if (config.piRpcBinary) ops.setKv(`run.workspace_policy.${runId}`, approvalPolicy);
+  const limits = { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd };
+  const grantedAttachments = new Set(params.attachments?.map(({ id }) => id));
+  const attachmentTools: AttachmentToolScope | undefined = config.piRpcBinary && bridge && grantedAttachments.size ? {
+    catalog: (params.attachments ?? []).map(({ id, originalName }) => ({ id, name: originalName, format: attachmentFormat(originalName) })),
+    reserve: () => {
+      if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
+      reserveToolStep(ops, budget, limits);
+    },
+    read: (id) => {
+      const attachment = grantedAttachments.has(id) && ops.getKv<RunInput>(runInputKey(runId))?.attachments.find((item) => item.id === id);
+      if (!attachment) throw new HttpError(403, 'attachment_not_granted', 'This attachment was not assigned to the current Run.');
+      return readUploadedText(config.inboxFilesDir, attachment, ops);
+    },
+  } : undefined;
   const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
     authorizeExternal: workspace.authorizeExternal,
     parkEdit: (operation) => parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop),
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
-    limits: { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd },
+    limits,
   }) : undefined;
   const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
     config, ops, taskId: task.id, runId, projectId: task.projectId,
@@ -401,5 +420,5 @@ export async function prepareWorkspaceControls(params: {
     if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
     return parkWorkerClarification(params.approvals.ledger, task.id, runId, input, params.approvals.stop);
   } : undefined;
-  return { approvalPolicy, workspaceTools, askClarification, decorate, editOutcome };
+  return { approvalPolicy, workspaceTools, attachmentTools, askClarification, decorate, editOutcome };
 }

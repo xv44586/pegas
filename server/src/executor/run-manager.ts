@@ -181,8 +181,8 @@ export class RunManager {
           if (failure) this.#recordFailure(task, runId, execId, failure);
         }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
       };
-      const { approvalPolicy, workspaceTools, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
-        config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget,
+      const { approvalPolicy, workspaceTools, attachmentTools, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
+        config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget, attachments,
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
         publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),
@@ -191,11 +191,11 @@ export class RunManager {
       const assembled = assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
         contextAssembler: this.contextAssembler, profiles: this.profiles, task, runId, project, attachments,
         instruction: editOutcome ? [instruction, editOutcome].filter(Boolean).join('\n\n') : instruction,
-        resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction });
+        resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction, attachmentCatalog: attachmentTools?.catalog });
       const executorStateDir = resolveExecutorStateDir(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id,
-        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, askClarification }) ?? this.config.tmpDir;
+        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, askClarification }) ?? this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
@@ -205,6 +205,7 @@ export class RunManager {
         workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
+        attachmentToolReceipt: attachmentTools ? (callId) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },

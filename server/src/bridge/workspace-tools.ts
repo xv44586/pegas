@@ -2,11 +2,12 @@ import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, opendirSync,
-  readSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
+  realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
+import { readFilePrefix } from '../domain/read-file-prefix.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 
@@ -87,17 +88,6 @@ function workspacePath(root: string, relative: string, directory = false, extern
   return current;
 }
 
-function readFileBytes(fd: number, limit: number): Buffer {
-  const bytes = Buffer.alloc(limit);
-  let offset = 0;
-  while (offset < bytes.length) {
-    const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-    if (count === 0) break;
-    offset += count;
-  }
-  return bytes.subarray(0, offset);
-}
-
 function readText(path: string) {
   const before = lstatSync(path, { bigint: true });
   if (!before.isFile() || before.nlink !== 1n) throw deniedPath();
@@ -107,7 +97,7 @@ function readText(path: string) {
     if (opened.dev !== before.dev || opened.ino !== before.ino || !opened.isFile() || opened.nlink !== 1n
       || realpathSync(path) !== path) throw deniedPath();
     if (opened.size > BigInt(MAX_FILE_BYTES)) throw new HttpError(413, 'workspace_file_too_large', 'This file is too large for the workspace tool.');
-    const contents = readFileBytes(fd, Number(opened.size) + 1);
+    const contents = readFilePrefix(fd, Number(opened.size) + 1);
     const after = fstatSync(fd, { bigint: true });
     if (after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs || BigInt(contents.length) !== opened.size) {
       throw new HttpError(409, 'workspace_version_changed', 'The file changed during the read. Try again.');
@@ -218,7 +208,7 @@ function writeApprovedExternalFile(root: string, plan: ReturnType<typeof checkEd
     ftruncateSync(fd, bytes.length);
     fsyncSync(fd);
     const written = fstatSync(fd, { bigint: true });
-    const observed = readFileBytes(fd, bytes.length + 1);
+    const observed = readFilePrefix(fd, bytes.length + 1);
     const confirmed = fstatSync(fd, { bigint: true });
     if (!observed.equals(bytes) || written.mtimeNs !== confirmed.mtimeNs || written.ctimeNs !== confirmed.ctimeNs
       || confirmed.nlink !== 1n || realpathSync(path) !== path || !remainsBound()) {

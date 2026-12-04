@@ -118,6 +118,11 @@ export class OpsRepository {
       .run(key, JSON.stringify(value), new Date().toISOString());
   }
 
+  insertKvIfAbsent(key: string, value: unknown): boolean {
+    return Boolean(this.tx.db.prepare('INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING')
+      .run(key, JSON.stringify(value), new Date().toISOString()).changes);
+  }
+
   deleteKv(key: string): void {
     this.tx.db.prepare('DELETE FROM kv_state WHERE key = ?').run(key);
   }

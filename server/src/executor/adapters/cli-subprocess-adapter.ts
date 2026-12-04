@@ -19,7 +19,7 @@ export function buildCliTaskPrompt(context: AssembledContext): string {
   return new PrivacyMasker().mask(sections.filter(Boolean).join('\n\n'));
 }
 
-export function formatPromptAttachments(attachments: AssembledContext['attachments'], taskText: string): string {
+function formatPromptAttachments(attachments: AssembledContext['attachments'], taskText: string): string {
   const refs = (attachments ?? []).filter((attachment) => !taskText.includes(attachment.path));
   return refs.length ? `## 附件\n${refs.map((attachment) => `- ${attachment.originalName}: ${attachment.path}`).join('\n')}` : '';
 }

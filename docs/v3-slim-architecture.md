@@ -147,7 +147,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
   ```
 - **关键避坑**：
   - RPC 使用严格 `\n`（LF-only）JSONL 分帧，**严禁使用 Node `readline`**（会在 `U+2028`/`U+2029` 误断行）；手写纯 `\n` Buffer 分帧器或复用官方 `RpcClient`。
-  - Prompt 与附件路径通过 RPC `prompt` 命令下发（不使用 CLI `@file`）。
+  - RPC `prompt` 提供附件 ID、名称和类型。Pi 用 `read_attachment` 读取当前 Run 绑定的 UTF-8 文件正文，按页返回经脱敏的文本。主工作区、次目录和附件授权各有边界，续跑只继承前轮已有输入以及本次明确附带的文件。
   - Phase 0 实测候选 Pi 版本的工具串行设置、挂起与退出事件顺序、Session 恢复、`steer` 送达事件和 `usage` 字段。将版本与实际命令写入验收证据。
   - 初版单个 Run 内串行执行工具，不同事项按 `3 + 1` 槽位并行。运行中的插话由 Pi 接收后排队，已派发的同批工具可以继续执行。Pegas 在确认模型请求包含该指令且收到有效模型回复后显示已应用到本轮。确认尚未提交给模型的插话可转下一轮，送达结果不明时保留待确认。用户需要立即打断时可显式中止重跑。
   - 受信扩展在普通模型请求和 Session 摘要前去除内部标识。恢复 Session 时只保留已证实应用的历史插话。正常结束时先等已发送的插话 RPC 结算，再清查留在队列中的原事件。SQLite 提交后续 Run 时一次性认领其追加事件。审批续跑沿用同一交付轮的追加，显式改跑建立新轮，旧追加等待用户处置。
@@ -184,6 +184,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - `POST /bridge/search-memory` / `POST /bridge/propose-memory`：记忆检索与候选提案；
 - `POST /bridge/search-tasks`：同项目历史任务检索；
 - `POST /bridge/workspace`：候选 Git 事项的 `list_dir`、`read_file` 和 `edit_file`。编辑需要在当前 Run 读取同一文件版本，调用 ID 在本 Run 内去重。
+- `POST /bridge/attachment`：在当前 Run 的上传清单内按附件 ID 读取至多 1 MiB 的 UTF-8 文本。只读描述符、文件与目录身份和摘要须匹配上传收据。每页占用一格工具预算，正文按输入数据处理。图片、PDF 和 Office 正文沿对应能力验收。
 - `POST /bridge/schedule-followup`：延迟跟进调度；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；

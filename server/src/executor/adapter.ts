@@ -1,3 +1,4 @@
+import type { AttachmentCatalogItem, AttachmentToolReceipt } from '../bridge/attachment-tools.js';
 import type { WorkspaceToolReceipt } from '../bridge/workspace-tools.js';
 import type { ApprovalActionKind, ArtifactKind, BudgetProgress, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
 
@@ -7,6 +8,7 @@ export interface AssembledContext {
   nativeInstructionHints: string[];
   secondaryReadOnlyPaths: string[];
   taskBrief: string;
+  attachmentCatalog?: AttachmentCatalogItem[];
   attachments: Array<{ path: string; mimeType: string; originalName: string }>;
   upstreamDeliveries: Array<{ taskId: string; title: string; summary: string; artifactPaths: string[] }>;
   tokenBreakdown: ContextBreakdown;
@@ -45,6 +47,7 @@ export interface ExecutionRequest {
   resumeSessionRef: string | null;
   allowedConnectionIds: string[];
   managedToolsPath: string;
+  attachmentToolReceipt?: (callId: string) => AttachmentToolReceipt | undefined;
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
   workspaceAliases?: string[];
   steeringEvidence?: boolean;

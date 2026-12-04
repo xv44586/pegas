@@ -104,7 +104,7 @@ export function confirmApprovalRedirect(req: IncomingMessage, res: ServerRespons
   if (result.run && runManager) {
     sse.broadcast({ type: 'task_updated', taskId: result.task.id, status: 'queued' });
     sse.broadcast({ type: 'timeline_updated', taskId: result.task.id, eventId: id });
-    void dispatchQueuedResume({ config, ops, tasks, runManager }, result.run)
+    void dispatchQueuedResume({ config, ops, tasks, runManager, sse }, result.run)
       .catch((error: unknown) => console.error('[pegas] Approval redirect dispatch failed.', error));
   }
   res.writeHead(200, { 'content-type': 'application/json' });

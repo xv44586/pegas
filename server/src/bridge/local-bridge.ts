@@ -7,6 +7,7 @@ import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, WorkerQuest
 import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { AttachmentToolSession, type AttachmentToolScope } from './attachment-tools.js';
 import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
 
 type AskClarification = (input: WorkerQuestion) => { ok: true; parked: true; message: string };
@@ -19,6 +20,7 @@ interface RunCapability {
   filePath: string;
   requireLiveRun: boolean;
   workspaceTools?: WorkspaceToolSession;
+  attachmentTools?: AttachmentToolSession;
   askClarification?: AskClarification;
 }
 
@@ -97,14 +99,15 @@ export class LocalBridgeServer {
     runId: string,
     projectId: string | null,
     taskId: string | null = null,
-    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope; askClarification?: AskClarification },
+    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope; attachmentTools?: AttachmentToolScope; askClarification?: AskClarification },
   ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
     this.#caps.set(secret, {
-      runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools),
+      runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools || options?.attachmentTools),
       askClarification: options?.askClarification,
+      attachmentTools: options?.attachmentTools ? new AttachmentToolSession(options.attachmentTools) : undefined,
       workspaceTools: options?.workspaceTools ? new WorkspaceToolSession(options.workspaceTools) : undefined,
     });
     return filePath;
@@ -113,6 +116,12 @@ export class LocalBridgeServer {
   getWorkspaceToolReceipt(runId: string, callId: string) {
     for (const cap of this.#caps.values()) {
       if (cap.runId === runId) return cap.workspaceTools?.receipt(callId);
+    }
+  }
+
+  getAttachmentToolReceipt(runId: string, callId: string) {
+    for (const cap of this.#caps.values()) {
+      if (cap.runId === runId) return cap.attachmentTools?.receipt(callId);
     }
   }
 
@@ -235,6 +244,12 @@ export class LocalBridgeServer {
             throw new HttpError(403, 'steering_evidence_unavailable', 'This Run cannot report steering evidence.');
           }
           const result = this.#handlers.onSteeringEvidence(body, { taskId: cap.taskId, runId: cap.runId });
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/attachment') {
+          if (!cap.attachmentTools) throw new HttpError(403, 'attachment_not_granted', 'This Run has no attachment access.');
+          const result = cap.attachmentTools.run(body);
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
           return;
         }

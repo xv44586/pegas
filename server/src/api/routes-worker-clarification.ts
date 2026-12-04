@@ -73,7 +73,7 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
     sse.broadcast({ type: 'task_updated', taskId: result.task.id, status: 'queued' });
     sse.broadcast({ type: 'timeline_updated', taskId: result.task.id, eventId: id });
     sse.broadcast({ type: 'timeline_updated', taskId: result.task.id, eventId: result.originEventId });
-    void dispatchQueuedResume({ config, tasks, ops, runManager }, result.run)
+    void dispatchQueuedResume({ config, tasks, ops, runManager, sse }, result.run)
       .catch((error: unknown) => console.error('[pegas] Worker clarification dispatch failed.', error));
   }
   res.writeHead(200, { 'content-type': 'application/json' });

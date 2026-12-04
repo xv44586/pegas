@@ -148,7 +148,7 @@ export async function handleApprovalRoutes(
 
     deps.sse.broadcast({ type: 'task_updated', taskId: resolved.approval.taskId, status: resolved.status });
     if (resolved.resumed && runManager) {
-      void dispatchQueuedResume({ config, tasks, ops, runManager }, resolved.resumed.run)
+      void dispatchQueuedResume({ config, tasks, ops, runManager, sse: deps.sse }, resolved.resumed.run)
         .catch((error: unknown) => console.error('[pegas] Approval resume dispatch failed.', error));
     }
 

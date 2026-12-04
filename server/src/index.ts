@@ -237,7 +237,7 @@ async function startService(
     }
     if (config.piRpcBinary) recoverCompletedFollowUps(tx, runManager);
     for (const run of queuedResumedRuns) {
-      void dispatchQueuedResume({ config, tasks, ops, runManager }, run)
+      void dispatchQueuedResume({ config, tasks, ops, runManager, sse }, run)
         .catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
     }
   };
