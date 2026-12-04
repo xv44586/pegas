@@ -28,11 +28,12 @@ export function recordAssistantReply(
   return eventId;
 }
 
-export interface ChatReply { reply: string; usage?: UsageInsert }
+export interface ChatReply { reply: string; usage?: UsageInsert; interrupted?: boolean; usageUnknown?: boolean }
 const chatFailure = '模型暂时未能回复。请重试，或在「模型与设置」检查连接。';
 
 export async function generateChatReply(
   deps: ServerDeps, priorEvents: TimelineEvent[], text: string, activeProjects?: Project[],
+  onDelta?: (text: string) => void,
 ): Promise<ChatReply> {
   const activeChat = deps.settings?.getActiveProvider('chat');
   if (!deps.settings || !activeChat || !(activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1')
@@ -58,9 +59,23 @@ export async function generateChatReply(
         role: (e.kind === 'user_message' ? 'user' : 'assistant') as 'user' | 'assistant',
         content: redactor.redact(e.content).slice(0, 600),
       }));
-    const completion = await deps.settings.completeChatWithFallback([
+    const messages = [
       { role: 'system', content: system }, ...historyMsgs, { role: 'user', content: text },
-    ]);
+    ] satisfies import('../domain/llm-client.js').ChatCompletionMessage[];
+    if (onDelta) {
+      const result = await deps.settings.streamChat(messages, onDelta);
+      const label = '这次模型回复已中断。你可以发送一条新消息重试。';
+      return {
+        reply: result.completed ? result.content || '(empty response)' : [result.content, label].filter(Boolean).join('\n\n'),
+        interrupted: !result.completed,
+        usageUnknown: !result.usage,
+        ...(result.usage ? { usage: {
+          source: 'chat', projectId: null, taskId: null, runId: null, executorId: null,
+          provider: result.provider, model: result.model, ...result.usage, estimatedCostUsd: result.estimatedCostUsd,
+        } } : {}),
+      };
+    }
+    const completion = await deps.settings.completeChatWithFallback(messages);
     return {
       reply: completion.content || '(empty response)',
       usage: {
@@ -71,7 +86,7 @@ export async function generateChatReply(
       },
     };
   } catch {
-    return { reply: chatFailure };
+    return { reply: chatFailure, ...(onDelta ? { interrupted: true, usageUnknown: true } : {}) };
   }
 }
 

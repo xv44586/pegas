@@ -1,3 +1,5 @@
+import { ChatStreamRejected, readProviderChat } from '../llm/provider-chat-stream.js';
+
 export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini';
 export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
 
@@ -123,6 +125,30 @@ export class UniversalLlmClient implements LlmClient {
 
   async completeText(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {
     return this.#call(messages, false);
+  }
+
+  async streamChat(messages: ChatCompletionMessage[], emit: (text: string) => void) {
+    const { protocol, model, baseUrl } = this.cfg;
+    const endpoint = new URL(resolveProviderEndpoint(protocol, baseUrl, model));
+    const payload = this.#buildPayload(messages, false);
+    if (protocol === 'gemini') {
+      endpoint.pathname = endpoint.pathname.replace(/:generateContent$/u, ':streamGenerateContent');
+      endpoint.searchParams.set('alt', 'sse');
+    } else {
+      payload.stream = true;
+      if (protocol === 'openai-chat') payload.stream_options = { include_usage: true };
+    }
+    const response = await fetch(endpoint, {
+      method: 'POST', redirect: 'error',
+      headers: { ...buildAuthHeaders(this.cfg), accept: 'text/event-stream, application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 30_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ChatStreamRejected(response.status);
+    }
+    return readProviderChat(protocol, response, emit);
   }
 
   async listModels(): Promise<{ models: string[]; resolvedUrl: string }> {

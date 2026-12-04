@@ -184,7 +184,8 @@ export async function handlePostMessage(
       id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel,
       externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: text,
       steerConsumedByRunId: null,
-      metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
+      metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments,
+        ...(candidate && sourceChannel === 'web' && body.clientMessageId ? { clientMessageId: body.clientMessageId } : {}) },
       createdAt: now,
     }, task, broadcast);
     deps.alwaysOn?.enqueueInbox({
@@ -195,10 +196,14 @@ export async function handlePostMessage(
     return userEvId;
   };
 
-  const commitV3ChatReply = ({ reply, usage }: ChatReply) => {
+  const commitV3ChatReply = ({ reply, usage, interrupted, usageUnknown }: ChatReply) => {
     const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
       const originEventId = recordRootMessage(undefined, false);
-      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, { replyToEventId: originEventId }, false);
+      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, {
+        replyToEventId: originEventId,
+        ...(interrupted ? { chatInterrupted: true } : {}),
+        ...(usageUnknown ? { chatUsageUnknown: true } : {}),
+      }, false);
       if (usage) deps.ops?.recordUsage(usage);
       return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
     });
@@ -216,8 +221,30 @@ export async function handlePostMessage(
     res.end(JSON.stringify({ route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace }));
   };
   const generateV3Chat = async (history: typeof priorEvents, projects: typeof activeProjects) => {
-    const receipt = await resolveChatReply(deps, clarificationRequest, () => generateChatReply(deps, history, text, projects), commitV3ChatReply);
-    sendRoutingReceipt(res, receipt);
+    const wantsStream = sourceChannel === 'web' && clarificationRequest
+      && req.headers.accept?.split(',').some((entry) => entry.trim() === 'text/event-stream');
+    let streaming = false;
+    const emit = (delta: string) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!streaming) {
+        streaming = true;
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+      }
+      if (res.writableLength > 256 * 1024) { res.destroy(); return; }
+      res.write(`data: ${JSON.stringify({ type: 'delta', text: delta })}\n\n`);
+    };
+    try {
+      const receipt = await resolveChatReply(deps, clarificationRequest,
+        () => generateChatReply(deps, history, text, projects, wantsStream ? emit : undefined), commitV3ChatReply);
+      if (res.destroyed) return;
+      if (streaming) res.end(`data: ${JSON.stringify({ type: 'done', receipt: receipt.body })}\n\n`);
+      else sendRoutingReceipt(res, receipt);
+    } catch (error) {
+      if (!streaming) throw error;
+      if (!res.destroyed) res.end(`data: ${JSON.stringify({
+        type: 'error', code: 'chat_reply_interrupted', message: '这次回复未能保存。模型可能已处理请求。请发送新消息重试。',
+      })}\n\n`);
+    }
   };
 
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'manage_meta') {

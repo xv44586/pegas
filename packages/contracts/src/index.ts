@@ -15,3 +15,4 @@ export const PEGAS_VERSION = '2.8.0';
 export * from './delivery-file.js';
 export * from './worker-clarification.js';
 export * from './desktop-setup.js';
+export * from './event-stream.js';

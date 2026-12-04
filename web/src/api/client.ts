@@ -1,4 +1,4 @@
-import type { CuaSetupStatus } from '@pegas/contracts';
+import { readEventData, type ChatReplyStreamEvent, type CuaSetupStatus } from '@pegas/contracts';
 import type {
   BudgetDecision,
   DecisionContext,
@@ -219,16 +219,29 @@ export const pegasApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<{ events: TimelineEvent[]; hasMore?: boolean; oldestAt?: string | null; oldestId?: string | null }>(`/v1/timeline${suffix}`);
   },
-  sendMessage: (
+  sendMessage: async (
     text: string,
     mode: 'auto' | 'chat' | 'task' = 'auto',
     attachments?: UploadedAttachment[],
     routing?: MessageRoutingOptions,
-  ) =>
-    apiFetch<RoutedMessageReceipt>('/v1/messages', {
+    onDelta?: (text: string) => void,
+  ): Promise<RoutedMessageReceipt> => {
+    const response = await apiRequest('/v1/messages', {
       method: 'POST',
+      ...(onDelta ? { headers: { accept: 'text/event-stream' } } : {}),
       body: JSON.stringify({ text, mode, attachments: attachments ?? [], ...routing }),
-    }),
+    });
+    if (!response.headers.get('content-type')?.startsWith('text/event-stream')) return response.json();
+    if (response.body) {
+      for await (const data of readEventData(response.body)) {
+        const event = JSON.parse(data) as ChatReplyStreamEvent<RoutedMessageReceipt>;
+        if (event.type === 'delta') onDelta?.(event.text);
+        if (event.type === 'done') return event.receipt;
+        if (event.type === 'error') throw new ApiError(409, event.message, { code: event.code });
+      }
+    }
+    throw new Error('连接中断，暂未收到最终回执。');
+  },
   answerRoutingClarification: (clarificationId: string, clientMessageId: string, choice: RoutingClarificationChoice) =>
     apiFetch<RoutedMessageReceipt>(
       `/v1/messages/clarifications/${encodeURIComponent(clarificationId)}/resolve`,

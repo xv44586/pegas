@@ -1,4 +1,6 @@
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
+import { ChatStreamRedactor } from '../llm/chat-stream-redactor.js';
+import { ChatStreamRejected } from '../llm/provider-chat-stream.js';
 import { calculateTieredCostUsd } from '../llm/usage-ledger.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import {
@@ -274,6 +276,38 @@ export class SettingsService {
 
   async completeChatWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {
     return this.#completeSlotWithFallback('chat', messages);
+  }
+
+  async streamChat(messages: ChatCompletionMessage[], emit: (text: string) => void) {
+    const redactor = new SessionPrivacyRedactor();
+    const buffered = new ChatStreamRedactor(redactor);
+    const safeMessages = messages.map(message => ({ ...message, content: redactor.redact(message.content) }));
+    const stored = this.getStored();
+    let { profile, model } = this.getActiveProvider('chat');
+    let content = '';
+    const publish = (safe: string) => {
+      if (!safe) return;
+      content += safe;
+      emit(safe);
+    };
+    const request = () => this.createClientFromProfile(profile, model).streamChat(safeMessages, text => publish(buffered.push(text)));
+    let result;
+    try {
+      result = await request();
+    } catch (error) {
+      const fallback = stored.providers.find(provider => provider.id === stored.fallbackProviderId && provider.enabled && provider.id !== profile.id);
+      if (!fallback || !(error instanceof ChatStreamRejected) || ![400, 401, 403, 404, 405, 415, 422, 429].includes(error.status)) throw error;
+      profile = fallback;
+      model = fallback.defaultModel;
+      result = await request();
+    }
+    if (result.completed) publish(buffered.finish());
+    const usage = result.usage;
+    const estimatedCostUsd = usage?.costUsd ?? (usage && !usage.cacheWriteTokens ? calculateTieredCostUsd({
+      model, uncachedInputTokens: Math.max(0, usage.inputTokens - usage.cacheReadTokens),
+      outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens,
+    }) : null);
+    return { content, completed: result.completed, provider: profile.name, model, usage, estimatedCostUsd };
   }
 
   async completeRouterWithFallback(messages: ChatCompletionMessage[]): Promise<LlmCompletionResult> {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles, AlertTriangle } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
+  ApiError,
   pegasApi,
   type ApprovalPolicy,
   type ExecutorHealthItem,
@@ -46,8 +47,11 @@ interface OptimisticMsg {
   expectedRunId?: string | null;
   steerMode: 'append' | 'steer' | 'supersede';
   overrideMode: 'auto' | 'task';
-  status: 'sending' | 'error';
+  status: 'sending' | 'saved' | 'error';
   error?: string;
+  preview?: string;
+  replyEventId?: string;
+  retryAsNew?: boolean;
 }
 
 const EMPTY_TASK_ID_SET = new Set<string>();
@@ -97,6 +101,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const followsReply = useRef(true);
 
   const setDraft = (v: string) => {
     setDraftState(v);
@@ -120,6 +125,29 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   }, [timeline, tasks, livenessByTask]);
 
   const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3), [filteredTimeline, tasks, routingV3]);
+  const savedRequestIds = useMemo(() => new Set(timeline.flatMap((event) =>
+    event.kind === 'user_message' && event.sourceChannel === 'web' && typeof event.metadata.clientMessageId === 'string'
+      ? [event.metadata.clientMessageId]
+      : [],
+  )), [timeline]);
+  const savedEventIds = useMemo(() => new Set(timeline.map((event) => event.id)), [timeline]);
+  const isSaved = (message: OptimisticMsg) => savedRequestIds.has(message.id)
+    || Boolean(message.replyEventId && savedEventIds.has(message.replyEventId));
+  const visibleOptimistic = optimistic.filter((message) => !isSaved(message));
+  const previewLength = visibleOptimistic.reduce((length, message) => length + (message.preview?.length ?? 0), 0);
+
+  useEffect(() => {
+    setOptimistic((messages) => {
+      const pending = messages.filter((message) => !savedRequestIds.has(message.id)
+        && !(message.replyEventId && savedEventIds.has(message.replyEventId)));
+      return pending.length === messages.length ? messages : pending;
+    });
+  }, [savedEventIds, savedRequestIds]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller && previewLength > 0 && followsReply.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [previewLength]);
 
   const selectTargetTask = (task: Task) => {
     setTargetTaskId((prev) => {
@@ -129,7 +157,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    if (followsReply.current) bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [optimistic.length]);
 
   const jumpToKey = (targetKey: string) => {
@@ -157,15 +185,24 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     if (!opts?.ignoreTarget) setTargetTaskId(null);
     const tempId = opts?.requestId ?? `opt-${crypto.randomUUID()}`;
     const display = text || `已上传 ${attachments.length} 个附件`;
+    followsReply.current = true;
     setOptimistic((prev) => [
       ...prev.filter((message) => message.id !== tempId),
       { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId, expectedRunId, steerMode: modeToUse, overrideMode, status: 'sending' },
     ]);
     try {
       if (routingV3) {
-        await pegasApi.sendMessage(text, overrideMode, attachments, {
+        const receipt = await pegasApi.sendMessage(text, overrideMode, attachments, {
           taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
-        });
+        }, !resolvedTargetId && overrideMode === 'auto' ? (delta) => {
+          setOptimistic((prev) => prev.map((message) => message.id === tempId
+            ? { ...message, preview: (message.preview ?? '') + delta }
+            : message));
+        } : undefined);
+        setOptimistic((prev) => prev.flatMap((message) => message.id !== tempId ? [message]
+          : message.preview && receipt.reply && receipt.replyEventId
+            ? [{ ...message, preview: receipt.reply, replyEventId: receipt.replyEventId, status: 'saved' as const }]
+            : []));
       } else if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
         await pegasApi.steerTask(activeTarget.id, text, modeToUse, activeTarget.activeRunId);
       } else if (resolvedTargetId) {
@@ -173,11 +210,13 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       } else {
         await pegasApi.sendMessage(text, overrideMode, attachments);
       }
-      setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
+      if (!routingV3) setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
       onRefresh();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setOptimistic((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'error', error: msg } : m)));
+      const retryAsNew = err instanceof ApiError && err.code === 'chat_reply_interrupted';
+      const msg = retryAsNew ? '这次回复已中断。重新发送会发起一次新的模型请求。'
+        : err instanceof Error ? err.message : String(err);
+      setOptimistic((prev) => prev.map((m) => (m.id === tempId ? { ...m, status: 'error', error: msg, retryAsNew } : m)));
       onRefresh();
     }
   };
@@ -188,7 +227,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   return (
     <div className="flex h-full overflow-hidden relative">
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5" onScroll={(event) => {
+          const element = event.currentTarget;
+          followsReply.current = element.scrollHeight - element.scrollTop - element.clientHeight < 64;
+        }}>
           <div className="max-w-[740px] mx-auto space-y-5">
             {hasMoreTimeline && onLoadOlderTimeline && (
               <div className="flex justify-center">
@@ -217,7 +259,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feedModel.feed.length === 0 && optimistic.length === 0 && approvals.length === 0 && (
+            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
               <div className="py-16 text-center space-y-2">
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
                 <div className="t-sm max-w-md mx-auto" style={{ color: 'var(--ink-3)' }}>
@@ -267,7 +309,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               );
             })}
 
-            {optimistic.map((m) => (
+            {visibleOptimistic.map((m) => (
               <div key={m.id} className="flex flex-col items-end gap-1">
                 <div
                   className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap opacity-85"
@@ -275,9 +317,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 >
                   {m.text}
                 </div>
-                {m.status === 'sending' ? (
-                  <span className="t-xs pulse-subtle" style={{ color: 'var(--ink-3)' }}>→ 正在路由…</span>
-                ) : (
+                {m.preview && (
+                  <div className="self-stretch whitespace-pre-wrap break-words t-body text-[var(--ink)]" aria-busy={m.status === 'sending'}>
+                    {m.preview}
+                  </div>
+                )}
+                {m.status === 'sending' && (
+                  <span role="status" className="t-xs" style={{ color: 'var(--ink-3)' }}>{m.preview ? '正在回复…' : '正在路由…'}</span>
+                )}
+                {m.status === 'error' && (
                   <div className="flex items-center gap-2 t-sm" style={{ color: 'var(--danger)' }}>
                     <AlertTriangle size={14} strokeWidth={1.6} />
                     <span>发送失败：{m.error}</span>
@@ -289,7 +337,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                           void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
                             explicitTargetId: m.targetTaskId,
                             explicitSteerMode: m.steerMode,
-                            requestId: m.id,
+                            requestId: m.retryAsNew ? undefined : m.id,
                             expectedRunId: m.expectedRunId,
                           });
                         } else {
@@ -300,7 +348,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       }}
                       className="underline"
                     >
-                      {routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
+                      {m.retryAsNew ? '重新发送' : routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
                     </button>
                   </div>
                 )}
