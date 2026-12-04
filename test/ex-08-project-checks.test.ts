@@ -3,13 +3,22 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { ProjectSchema, type Task } from '../packages/contracts/src/index.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
 import type { ExecutorHandle, ExecutorEvent } from '../server/src/executor/adapter.js';
 import { snapshotProjectSource } from '../server/src/executor/check-source-snapshot.js';
 import * as docker from '../server/src/executor/project-check-docker.js';
 import { enableProjectCheck, projectCheckRecovery, recoverInterruptedProjectChecks } from '../server/src/executor/project-checks.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
+import { WorktreeManager } from '../server/src/executor/worktree-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const image = `sha256:${'a'.repeat(64)}`;
 
@@ -73,6 +82,64 @@ describe('EX-08 isolated project checks', () => {
       expect(await snapshotProjectSource(source)).toBe(digest);
       await writeFile(join(source, 'edited.txt'), 'other version');
       expect(await snapshotProjectSource(source)).not.toBe(digest);
+    });
+  });
+
+  it.each([
+    { label: 'read-only', setting: 'read_only', inherited: false, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
+    { label: 'inherited read-only', setting: 'ask', inherited: true, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
+    { label: 'writable', setting: 'ask', inherited: false, effective: 'ask', status: 'failed', checks: 1, deliveries: 0 },
+  ] as const)('honors $label delivery policy when a project has a check profile', async ({ setting, inherited, effective, status, checks, deliveries }) => {
+    await usingTemporaryDirectory(async (area) => {
+      const config = loadConfig({ PEGAS_HOME: join(area, 'data'), PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1' });
+      const source = join(area, 'source');
+      await mkdir(source);
+      execFileSync('git', ['-C', source, 'init', '-qb', 'main']);
+      execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'Initial']);
+      await writeFile(join(config.homeDir, 'v3-project-checks.json'), JSON.stringify({
+        projects: { project: { name: 'Project check', image, command: ['/bin/true'] } },
+      }));
+      const tx = new TransactionManager(config.dbPath);
+      try {
+        const now = new Date().toISOString();
+        const task: Task = {
+          id: 'task-fixture', title: 'Inspect project', intent: 'Summarize project files', clarifiedGoal: null,
+          executorId: 'pi', status: 'running', activeRunId: 'run-fixture', projectId: 'project',
+          workspaceMode: { kind: 'git_worktree', repoPath: source, baseBranch: 'main' },
+          mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now,
+        };
+        const tasks = new TaskRepository(tx, new PrivacyMasker());
+        const projects = new ProjectRepository(tx);
+        const ops = new OpsRepository(tx);
+        projects.upsert(ProjectSchema.parse({
+          id: 'project', name: 'Fixture', defaultExecutor: 'pi', createdAt: now, updatedAt: now,
+          workspacePaths: [{ alias: 'source', path: source, isPrimary: true }],
+        }));
+        tasks.insertTask(task);
+        const settings = new SettingsService(ops, {});
+        settings.update({ approvalPolicy: setting });
+        const runOptions = inherited ? { triggerKind: 'resume_child' as const, parentRunId: 'run-parent' } : undefined;
+        if (runOptions) {
+          tasks.writeAheadQueuedRun(task, runOptions.parentRunId);
+          tasks.finishRun(runOptions.parentRunId, 'waiting_approval', null, null);
+          ops.setKv(`run.workspace_policy.${runOptions.parentRunId}`, 'read_only');
+        }
+        const executors = new ExecutorRegistry();
+        const startRun = vi.fn(async () => ({
+          ...fixtureWorker,
+          async *events(): AsyncGenerator<ExecutorEvent> { yield { type: 'completed', summary: 'Inspection complete.' }; },
+        }));
+        executors.register({ id: 'pi', startRun, async healthCheck() { return { ok: true }; } });
+        const manager = new RunManager(config, projects, tasks, ops, executors, new SseHub(),
+          undefined, undefined, new WorktreeManager(config.worktreesDir), undefined, settings);
+        await manager.startRun(task, 'run-fixture', undefined, undefined, 'human', runOptions);
+        await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe(status));
+        expect(startRun).toHaveBeenCalledWith(expect.objectContaining({ approvalPolicy: effective }));
+        expect(tx.db.prepare("SELECT count(*) AS count FROM run_audit_entries WHERE entry_type = 'project_check'").get()?.count).toBe(checks);
+        expect(tx.db.prepare("SELECT count(*) AS count FROM timeline_events WHERE kind = 'delivery_card'").get()?.count).toBe(deliveries);
+      } finally {
+        tx.close();
+      }
     });
   });
 

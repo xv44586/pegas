@@ -454,7 +454,7 @@ export async function prepareWorkspaceControls(params: {
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
     limits,
   }) : undefined;
-  const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
+  const decorate = task.projectId && config.piRpcBinary && approvalPolicy !== 'read_only' ? await enableProjectCheck({
     config, ops, taskId: task.id, runId, projectId: task.projectId,
     authorize: () => {
       const project = scope?.authorize();
