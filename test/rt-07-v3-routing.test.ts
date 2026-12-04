@@ -190,11 +190,14 @@ describe('V3 route selection through the production messages endpoint', () => {
     });
   });
 
-  it('keeps chat replies and usage atomic and refuses to repeat an interrupted model call after reopening the database', async () => {
+  it.each(['usage insert', 'ignored reply insert'] as const)('keeps chat settlement atomic after a failure in %s', async (failure) => {
     await withRouterFixture(async ({ send, prompts, tasks, tx, restartApi }) => {
       const message = { text: '聊聊今天的安排', mode: 'chat', clientMessageId: 'failed-chat-commit' };
-      tx.db.exec(`CREATE TEMP TRIGGER fail_chat_usage BEFORE INSERT ON usage_records
-        WHEN NEW.source = 'chat' BEGIN SELECT RAISE(ABORT, 'fixture chat usage write failed'); END`);
+      tx.db.exec(failure === 'usage insert'
+        ? `CREATE TEMP TRIGGER fail_chat_usage BEFORE INSERT ON usage_records
+          WHEN NEW.source = 'chat' BEGIN SELECT RAISE(ABORT, 'fixture chat usage write failed'); END`
+        : `CREATE TEMP TRIGGER skip_chat_reply BEFORE INSERT ON timeline_events
+          WHEN NEW.kind = 'assistant_reply' BEGIN SELECT RAISE(IGNORE); END`);
       expect((await send(message)).status).toBe(500);
       expect(prompts).toHaveLength(1);
       expect(tasks.listTimelineEvents(10)).toEqual([]);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Project, TimelineEvent } from '@pegas/contracts';
+import { HttpError } from '../domain/errors.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { UsageInsert } from '../storage/repositories/ops-repo.js';
@@ -15,13 +16,14 @@ export function recordAssistantReply(
   extraMeta?: Record<string, unknown>,
   broadcast = true,
 ): string {
-  const eventId = `ev-${randomUUID().slice(0, 8)}`;
-  deps.tasks.insertTimelineEvent({
+  const eventId = `ev-${randomUUID()}`;
+  const saved = deps.tasks.insertTimelineEvent({
     id: eventId, taskId, runId: null, sourceChannel, externalMessageId: null,
     kind: 'assistant_reply', content: reply, steerConsumedByRunId: null,
     metadata: { ...(routerTrace ? { routerTrace } : {}), sourceUserText, ...(extraMeta ?? {}) },
     createdAt: new Date().toISOString(),
   });
+  if (!saved) throw new HttpError(500, 'chat_reply_not_saved', '未能保存这条回复。请刷新后查看当前对话。');
   if (broadcast) deps.sse?.broadcast({ type: 'timeline_updated', eventId, taskId });
   return eventId;
 }
