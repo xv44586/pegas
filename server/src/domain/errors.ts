@@ -8,3 +8,6 @@ export class HttpError extends Error {
     this.code = code;
   }
 }
+
+/** A delivery error whose message is safe to persist for the user. */
+export class OutboxDeliveryError extends Error {}

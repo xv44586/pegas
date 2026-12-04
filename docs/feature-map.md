@@ -15,7 +15,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配 | `test/router-stage0.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
+| `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配。Web 控制面逐段编码项目、事项及审批 ID，服务端解码后定位原有记录并将无效编码作为 400 返回。 | `test/rt-01-route-params.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
 | `RT-02` | Stage 1 Pure Router（多轮历史 + 近期任务续跑 + 指代上下文透传 + 置信度门控） | `Usable` | `router-service.ts`、`routes-messages.ts` 与 `routes-messages-helpers.ts` 支持指代性跟进并挂载 `upstreamTaskIds` 和上下文，`dsh`/`pi` 注入 `upstreamDeliveries`。`settings-service.ts` 在保存渠道选择时绑定该渠道的默认路由模型，支持 API 显式覆盖。`llm-client.ts` 支持 JSON 模式 400 降级重试 | `test/router-followup-and-trace.test.ts`（隔离终端模型环境并验证离线续跑）、`test/settings-and-messages.test.ts`、`test/llm-multi-protocol.test.ts`、`test/cli-adapters.test.ts`、`test/lesson-guard.test.ts` | 持续优化跨项目隐式指代消歧 |
 | `RT-03` | Router Prompt 透明透视（完整 System/User Prompt、原始响应、解析异常与覆写诊断） | `Usable` | 落库完整 `metadata.routerTrace`（含 `finalAction`/`overriddenBy`/`parseError`/`model`/`latencyMs`），对话页 `RouterTracePanel` 展开可查看并一键复制完整日志 | `test/router-followup-and-trace.test.ts`、`test/api-server-and-sse.test.ts` | — |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
@@ -90,8 +90,8 @@
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
-| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出 | `pnpm smoke` | — |
-| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke` | `.github/workflows/ci.yml` | 推送至远程启用分支保护门禁 |
+| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出。本次覆盖编译产物冒烟验证。 | `pnpm smoke --dist` | — |
+| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke`。本次覆盖构建门禁与 Web 分包。 | `pnpm build` | 推送至远程启用分支保护门禁 |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁 | `test/ratchets.test.ts`、`test/architecture-guard.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
 
 ---
@@ -100,7 +100,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run | `test/durable-scheduler.test.ts`、`test/v23-always-on-and-security.test.ts`、`test/executor-and-bridge.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
+| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run。异步消息的事项及待运行记录同事务保存并可重启恢复，Telegram 按确认回执与安全错误信息处理退避或死信，迁移 012 索引化计划到期查询并保留原发生键。 | `test/ao-01-always-on-delivery.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
@@ -128,6 +128,6 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EVO-01` | `off` / `observe` / `auto` 三档试跑模式（Schedules & Desks） | `Usable` | `005_v25_scheduling_and_evolution.sql`、`dispatch_mode`、`observe_audit_logs` 与 `GET /v1/ops/observe-logs` 已落地 | `test/v25-scheduling-and-evolution.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Webhook 入站规则试跑视图 |
-| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts` | `test/v25-scheduling-and-evolution.test.ts`、`test/api-server-and-sse.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
-| `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots` | `test/v25-scheduling-and-evolution.test.ts` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
+| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts`。Bridge 按当前 Run 与项目授权限制读写，Worker 退回跨项目和全局操作时交回主对话确认。 | `test/evo-02-bridge-isolation.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
+| `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots`。端口成对申请可回滚，异步工作区初始化响应取消，失败时仅回滚干净的全新工作区。 | `test/evo-03-worker-resources.test.ts` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
 | `EVO-04` | 内置 Profile `base` 版本追踪与 `Default updated` 升级提示 | `Usable` | `RoleProfileLoader` 持久化 `.profile-bases.json` + 行级 diff + `ProfileVersionPanel.tsx` | `test/v25-scheduling-and-evolution.test.ts` | 支持系统 Prompt 模板共用同一套版本 diff 面板 |
