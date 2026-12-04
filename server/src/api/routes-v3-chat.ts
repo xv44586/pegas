@@ -1,12 +1,36 @@
 import type { ServerResponse } from 'node:http';
-import type { ChatReplyStreamEvent } from '@pegas/contracts';
+import type { ChatReplyStreamEvent, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import type { RouterTrace } from '../domain/router-service.js';
 import type { TransactionManager } from '../storage/db.js';
-import { readRoutingReceipt, sendRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingReceiptDeps } from './routes-v3-clarification.js';
-import type { ChatReply } from './routes-message-replies.js';
+import { commitRoutingReceipt, readRoutingReceipt, sendRoutingReceipt, type Receipt, type Reply, type RequestKey, type RoutingReceiptDeps } from './routes-v3-clarification.js';
+import { recordAssistantReply, type ChatReply } from './routes-message-replies.js';
+import type { SseHub } from './sse-hub.js';
 
 type ChatDeps = RoutingReceiptDeps & { tx: TransactionManager };
 const activeChats = new WeakMap<TransactionManager, Map<string, Promise<Receipt>>>();
+
+export function commitChatReply(deps: ChatDeps & { sse: SseHub }, data: {
+  request?: RequestKey; sourceChannel: TimelineEvent['sourceChannel']; routerTrace: RouterTrace; text: string;
+  recordOrigin: () => string;
+}, { reply, usage, interrupted, usageUnknown }: ChatReply): Receipt {
+  const { request, sourceChannel, routerTrace, text, recordOrigin } = data;
+  const { receipt, created } = commitRoutingReceipt(deps, request, () => {
+    const originEventId = recordOrigin();
+    const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, {
+      replyToEventId: originEventId,
+      ...(interrupted ? { chatInterrupted: true } : {}),
+      ...(usageUnknown ? { chatUsageUnknown: true } : {}),
+    }, false);
+    if (usage) deps.ops?.recordUsage(usage);
+    return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
+  });
+  if (created) {
+    deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
+    if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
+  }
+  return receipt;
+}
 
 export function readChatFlight(deps: ChatDeps, request: RequestKey | undefined): Promise<Receipt> | undefined {
   if (!request) return;

@@ -24,7 +24,7 @@ import { loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, generateChatReply, recordAssistantReply, type ChatReply } from './routes-message-replies.js';
-import { readChatFlight, sendV3ChatReply } from './routes-v3-chat.js';
+import { commitChatReply, readChatFlight, sendV3ChatReply } from './routes-v3-chat.js';
 import { isTaskTargetConflict, selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
@@ -176,8 +176,7 @@ export async function handlePostMessage(
         ...trace, finalAction: 'needs_confirmation', overriddenBy: 'readback_target_conflict',
       });
     }
-    await executeContinue(target, s0Dec.subAction, s0Dec.instruction, trace, knownReadback);
-    return;
+    return executeContinue(target, s0Dec.subAction, s0Dec.instruction, trace, knownReadback);
   }
 
   let shouldCreateTask = (body.mode === 'task' && !knownReadback) || stage0.decision?.action === 'create_task';
@@ -221,23 +220,9 @@ export async function handlePostMessage(
     return userEvId;
   };
 
-  const commitV3ChatReply = ({ reply, usage, interrupted, usageUnknown }: ChatReply) => {
-    const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
-      const originEventId = recordRootMessage(undefined, false);
-      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, {
-        replyToEventId: originEventId,
-        ...(interrupted ? { chatInterrupted: true } : {}),
-        ...(usageUnknown ? { chatUsageUnknown: true } : {}),
-      }, false);
-      if (usage) deps.ops?.recordUsage(usage);
-      return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
-    });
-    if (created) {
-      deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
-      if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
-    }
-    return receipt;
-  };
+  const commitV3ChatReply = (reply: ChatReply) => commitChatReply(deps, {
+    request: clarificationRequest, sourceChannel, routerTrace, text, recordOrigin: () => recordRootMessage(undefined, false),
+  }, reply);
   const replyInChat = (reply: string) => {
     if (candidate) return sendRoutingReceipt(res, commitV3ChatReply({ reply }));
     const originEventId = recordRootMessage();
@@ -503,11 +488,9 @@ export async function handlePostMessage(
     return;
   }
 
-  if (candidate) {
-    if (hasImage) replyInChat('图片已保留。要读取图片，请将它发给当前事项或新建事项。');
-    else await generateV3Chat(priorEvents, activeProjects);
-    return;
-  }
+  if (candidate) return hasImage
+    ? replyInChat('图片已保留。要读取图片，请将它发给当前事项或新建事项。')
+    : generateV3Chat(priorEvents, activeProjects);
   const originEventId = recordRootMessage();
   const replyText = await composeChatReply(deps, priorEvents, text, activeProjects);
   const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText, null, { replyToEventId: originEventId });
