@@ -3,11 +3,13 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync 
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
-import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, type BridgeHandbackInput } from '@pegas/contracts';
+import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, WorkerQuestionSchema, type BridgeHandbackInput, type WorkerQuestion } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { WorkspaceToolSession, type WorkspaceToolScope } from './workspace-tools.js';
+
+type AskClarification = (input: WorkerQuestion) => { ok: true; parked: true; message: string };
 
 interface RunCapability {
   runId: string;
@@ -17,6 +19,7 @@ interface RunCapability {
   filePath: string;
   requireLiveRun: boolean;
   workspaceTools?: WorkspaceToolSession;
+  askClarification?: AskClarification;
 }
 
 export interface LocalBridgeHandlers {
@@ -94,13 +97,14 @@ export class LocalBridgeServer {
     runId: string,
     projectId: string | null,
     taskId: string | null = null,
-    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope },
+    options?: { requireLiveRun?: boolean; workspaceTools?: WorkspaceToolScope; askClarification?: AskClarification },
   ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
     this.#caps.set(secret, {
       runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools),
+      askClarification: options?.askClarification,
       workspaceTools: options?.workspaceTools ? new WorkspaceToolSession(options.workspaceTools) : undefined,
     });
     return filePath;
@@ -118,15 +122,24 @@ export class LocalBridgeServer {
       if (cap.runId === runId) {
         this.#caps.delete(secret);
         if (cap.taskId) affectedTaskIds.add(cap.taskId);
-        if (existsSync(cap.filePath)) unlinkSync(cap.filePath);
+        try {
+          unlinkSync(cap.filePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            console.warn(`Could not remove revoked Run capability file ${runId}.`);
+          }
+        }
       }
     }
     for (const taskId of affectedTaskIds) {
-      const task = this.tasks?.getTask(taskId);
-      const replacing = task?.activeRunId && task.activeRunId !== runId
-        && (task.status === 'running' || task.status === 'queued');
-      if (!replacing && ![...this.#caps.values()].some((cap) => cap.taskId === taskId)) {
-        this.#steerQueues.delete(taskId);
+      if ([...this.#caps.values()].some((cap) => cap.taskId === taskId)) continue;
+      try {
+        const task = this.tasks?.getTask(taskId);
+        const replacing = task?.activeRunId && task.activeRunId !== runId
+          && (task.status === 'running' || task.status === 'queued');
+        if (!replacing) this.#steerQueues.delete(taskId);
+      } catch {
+        // A store failure must not interrupt revocation or discard a replacement Run's pending instructions.
       }
     }
   }
@@ -222,6 +235,16 @@ export class LocalBridgeServer {
             throw new HttpError(403, 'steering_evidence_unavailable', 'This Run cannot report steering evidence.');
           }
           const result = this.#handlers.onSteeringEvidence(body, { taskId: cap.taskId, runId: cap.runId });
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/ask-clarification') {
+          if (!cap.requireLiveRun || !cap.taskId || !cap.askClarification) {
+            throw new HttpError(403, 'clarification_unavailable', 'This Run cannot ask the user for clarification.');
+          }
+          const input = WorkerQuestionSchema.safeParse(body);
+          if (!input.success) throw new HttpError(400, 'invalid_worker_question', 'Provide one question and its reason (600 characters each).');
+          const result = cap.askClarification(input.data);
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
           return;
         }

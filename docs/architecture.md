@@ -69,6 +69,8 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 - V3 审批挂起时发送纠偏会保存与原指令、当前 Run 和来源绑定的确认卡。确认前原申请仍待审批。明确选择按新指令继续时，SQLite 原子作废原审批并创建同一事项的续跑。已确认目标和该轮附件引用可随后续审批恢复；可读次目录必须同时满足原 Run 绑定和当前项目配置。新方向的操作按策略重新申请。详见 [RT-09 验收](tasks/rt-09-v3-approval-redirect.md)。
 
+- V3 Worker 澄清从已鉴权的 Local Bridge 进入。SQLite 同时落下当前 Run 的问题、原因、进展摘要和待发通知，将事项置为 `clarifying`。旧进程退出后才释放槽位。主对话、详情和原 Telegram 通知共用问题标识；答复在同一事务写入原问题下的用户消息与唯一续跑。详见 [RT-10 验收](tasks/rt-10-v3-worker-clarification.md)。
+
 ## **2.4 统一事件流、双向附件与产物**
 
 用户消息、进度、失败与交付类型由 [TimelineEventKindSchema](../packages/contracts/src/domain.ts) 定义。审批动作、附件方向和产物类型使用同一文件的 Zod 契约。文件和产物载荷留在受管目录，时间线保存归属与展示所需的引用。

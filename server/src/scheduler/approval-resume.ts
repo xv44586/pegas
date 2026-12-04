@@ -9,7 +9,7 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 
 export interface ResumePayload {
-  kind?: 'approval' | 'budget' | 'approval_redirect';
+  kind?: 'approval' | 'budget' | 'approval_redirect' | 'worker_clarification';
   resumeNote?: string;
   maxToolSteps?: number;
   resumeFromRunId?: string | null;
@@ -22,19 +22,27 @@ export interface ResumePayload {
 export interface RunInput {
   attachments: UploadedAttachment[];
   redirectedGoal?: string;
+  clarifications?: Array<{ question: string; answer: string }>;
 }
 
 interface Stores { tasks: TaskRepository; ops: OpsRepository }
 
 export const resumePayloadKey = (runId: string) => `resume.payload.${runId}`;
+export function hasContinuationInput(input: RunInput | null): input is RunInput {
+  return Boolean(input?.redirectedGoal || input?.clarifications?.length);
+}
+
 export const runInputKey = (runId: string) => `run.input.${runId}`;
 
-export function queueApprovalResume(
+export function queueParkedResume(
   { tasks, ops }: Stores, task: Task, parent: Run,
-  payload: Pick<ResumePayload, 'grantedDirs' | 'triggerInstruction'> & { kind: 'approval' | 'approval_redirect'; resumeNote: string }, input?: RunInput,
+  payload: Pick<ResumePayload, 'grantedDirs' | 'triggerInstruction'> & { kind: 'approval' | 'approval_redirect' | 'worker_clarification'; resumeNote: string }, input?: RunInput,
 ): { task: Task; run: Run } {
-  if (!tasks.getCurrentParkedRun(tasks.getTask(task.id), parent.id, 'waiting_approval')) {
-    throw new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
+  const clarification = payload.kind === 'worker_clarification';
+  if (!tasks.getCurrentParkedRun(tasks.getTask(task.id), parent.id, clarification ? 'clarifying' : 'waiting_approval')) {
+    throw clarification
+      ? new HttpError(409, 'clarification_run_changed', '事项已离开此澄清轮次，请刷新后查看。')
+      : new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
   }
   const run: Run = {
     id: `run-${randomUUID().slice(0, 8)}`,
@@ -46,7 +54,7 @@ export function queueApprovalResume(
     startedAt: null, finishedAt: null, createdAt: new Date().toISOString(),
   };
   const previousInput = ops.getKv<RunInput>(runInputKey(parent.id));
-  const nextInput = input ?? (previousInput?.redirectedGoal ? previousInput : null);
+  const nextInput = input ?? (hasContinuationInput(previousInput) ? previousInput : null);
   if (nextInput) ops.setKv(runInputKey(run.id), nextInput);
   ops.setKv(resumePayloadKey(run.id), { ...payload, parentRunId: parent.id, resumeFromRunId: parent.id, resumeSessionRef: parent.executorSessionRef });
   tasks.incrementReopened(task.id, run.id);
@@ -58,7 +66,7 @@ export function queueApprovalResume(
 export function claimDurableRun(ops: OpsRepository, tasks: TaskRepository, taskId: string, runId: string, trigger?: Run['triggerKind']): boolean {
   return ops.inTransaction(() => {
     if (!tasks.claimQueuedRun(taskId, runId)) return false;
-    if (trigger === 'resume_child' && !ops.getKv<RunInput>(runInputKey(runId))?.redirectedGoal
+    if (trigger === 'resume_child' && !hasContinuationInput(ops.getKv<RunInput>(runInputKey(runId)))
       && !ops.getKv(workspaceEditTicketKey(runId))) ops.deleteKv(resumePayloadKey(runId));
     return true;
   });

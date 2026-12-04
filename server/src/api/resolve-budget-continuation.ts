@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BudgetDecisionSchema, BudgetPauseSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { formatBudgetProgress } from '../executor/worker-step-budget.js';
-import { dispatchQueuedResume, resumePayloadKey, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import { dispatchQueuedResume, hasContinuationInput, resumePayloadKey, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import type { ServerDeps } from './server.js';
 
 export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: unknown): { resumedRunId: string | null } {
@@ -61,7 +61,7 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
       const resumeNote = `${scope}请从断点继续，避免重复已完成的工作。\n\n${source}\n${formatBudgetProgress(pause.data.progress)}`;
       const maxToolSteps = choice.action === 'extend' ? choice.steps : undefined;
       const input = ops.getKv<RunInput>(runInputKey(previous.id));
-      if (input?.redirectedGoal) ops.setKv(runInputKey(nextRunId), {
+      if (hasContinuationInput(input)) ops.setKv(runInputKey(nextRunId), {
         ...input, redirectedGoal: choice.action === 'narrow_scope' ? choice.scope : input.redirectedGoal,
       } satisfies RunInput);
       ops.setKv(resumePayloadKey(nextRunId), {

@@ -69,7 +69,7 @@ export const ActiveTaskDock: React.FC<ActiveTaskDockProps> = ({
       {visibleTasks.map((task) => {
         const meta = getPillMeta(task, approvalTaskIds, livenessByTask[task.id]);
         const isHighlighted = selectedTaskId === task.id || targetTaskId === task.id;
-        const actionLabel = task.status === 'running' ? '插话' : task.status === 'clarifying' ? '补充' : '继续';
+        const actionLabel = task.status === 'running' ? '插话' : task.status === 'clarifying' ? '答复' : '继续';
         return (
           <div
             key={task.id}
@@ -95,8 +95,8 @@ export const ActiveTaskDock: React.FC<ActiveTaskDockProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onSelectTarget(task)}
-              title={`定向发送给「${cleanTaskTitle(task.title)}」`}
+              onClick={() => task.status === 'clarifying' ? onOpenTask(task) : onSelectTarget(task)}
+              title={task.status === 'clarifying' ? '打开澄清卡' : `定向发送给「${cleanTaskTitle(task.title)}」`}
               className="pl-1.5 pr-2.5 py-1 text-[11px] font-medium border-l rounded-r-full hover-soft inline-flex items-center gap-0.5 shrink-0 tr-fast"
               style={{
                 borderColor: 'var(--border)',

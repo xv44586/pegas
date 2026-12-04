@@ -160,7 +160,7 @@ export function recoverUnverifiedApprovals(
       tasks.finishRun(approval.runId, 'failed', null, note);
       tasks.updateTaskStatusIfActiveRun(approval.taskId, 'failed', approval.runId);
       deskRepo.interruptUnverifiedApproval(approval.runId, note);
-      outbox.suppressRunApprovalNotifications(approval.runId);
+      outbox.suppressRunDecisionNotifications(approval.runId);
     }
   });
 }

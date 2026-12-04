@@ -5,6 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
 import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { assertTaskTransitionAllowed, TERMINAL_TASK_STATUSES } from '../domain/task-transition.js';
+import { currentWorkerQuestion } from '../executor/worker-clarification.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
@@ -13,24 +15,7 @@ import { dispatchRoutedSteer, handleRoutedFollowUpRetry, type TaskReopenInput } 
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import type { ServerDeps } from './server.js';
 
-export type TaskTransitionAction = 'reopen' | 'supersede_now' | 'edit' | 'steer' | 'merge';
-
-const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'failed', 'cancelled']);
-
-export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: TaskTransitionAction): void {
-  if (action === 'merge') {
-    if (!TERMINAL_TASK_STATUSES.has(task.status)) {
-      throw new HttpError(409, 'task_not_terminal', `当前任务处于 ${task.status} 状态，仅已结束任务允许合并。`);
-    }
-    return;
-  }
-  if (task.status === 'waiting_approval') {
-    throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
-  }
-  if (task.status === 'waiting_continue') {
-    throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
-  }
-}
+export { assertTaskTransitionAllowed } from '../domain/task-transition.js';
 
 export async function handleExtendedRoutes(
   req: IncomingMessage,
@@ -90,6 +75,7 @@ export async function handleExtendedRoutes(
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
         runs,
         events: eventPage.events,
+        pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),
         hasMoreEvents: eventPage.hasMore,
         oldestEventAt: eventPage.oldestAt,
         oldestEventId: eventPage.oldestId,
@@ -269,8 +255,11 @@ export async function handleExtendedRoutes(
 
     if (action === 'cancel') {
       if (!deps.runManager && task.status !== 'cancelled') throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
-      if (task.status === 'waiting_continue' && deps.ops) deps.ops.expireBudgetContinuation(taskId);
-      await deps.runManager?.cancel(taskId);
+      const { clarificationRunId } = (await readJson(req) ?? {}) as { clarificationRunId?: string };
+      const scope = clarificationRunId === undefined ? undefined : { expectedRunId: clarificationRunId, requireClarification: true };
+      if (!scope && task.status === 'waiting_continue') deps.ops?.expireBudgetContinuation(taskId);
+      if (scope) await deps.runManager?.cancel(taskId, 'cancelled', scope);
+      else await deps.runManager?.cancel(taskId);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, status: 'cancelled' }));
       return true;

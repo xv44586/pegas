@@ -252,16 +252,20 @@ async function startService(
     onOutboxDeliver: async (msg) => {
       const tgCfg = settings.getTelegramStored();
       if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgBot && tgCfg.enabled) {
+        const clarification = config.piRpcBinary && msg.kind === 'clarification_question';
+        const allowClarification = clarification && tgCfg.notifyApproval;
         const allowApproval = msg.kind === 'approval_request' && tgCfg.notifyApproval;
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
-        const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
-        if (allowApproval || allowDelivery || allowOther) {
+        const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card' && !clarification;
+        if (allowApproval || allowDelivery || allowOther || allowClarification) {
           const dedupeKey = msg.dedupeKey;
           const showEditHint = config.piRpcBinary && allowApproval && dedupeKey?.startsWith('apr:')
             && isWorkspaceEditApproval(dedupeKey.slice(4));
-          const hint = showEditHint ? '\n回复「查看修改」可核对本次文件修改。' : '';
+          const hint = allowClarification ? '\n请直接回复这条消息。' : showEditHint ? '\n回复「查看修改」可核对本次文件修改。' : '';
           const messageId = await tgBot.sendText(msg.summaryText + hint, { urgent: msg.priority === 'urgent' });
-          return { externalId: config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId) : String(messageId) };
+          const externalId = config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId) : String(messageId);
+          if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);
+          return { externalId };
         }
       }
       return { externalId: `web-${Date.now()}` };

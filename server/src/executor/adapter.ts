@@ -48,6 +48,7 @@ export interface ExecutionRequest {
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
   workspaceAliases?: string[];
   steeringEvidence?: boolean;
+  canAskClarification?: boolean;
   budgetLimits: { maxUsd: number; maxToolSteps: number };
 }
 

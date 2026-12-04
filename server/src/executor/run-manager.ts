@@ -11,8 +11,8 @@ import { HttpError } from '../domain/errors.js';
 import { finishSteering } from '../domain/steering-evidence.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
-import { parseProjectDelivery, PROJECT_ARTIFACT_INSTRUCTION, projectArtifactRoots } from '../domain/project-artifacts.js';
-import { readProgressCheckpoint, writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
+import { parseProjectDelivery, projectArtifactRoots } from '../domain/project-artifacts.js';
+import { writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import { RunTelemetryTracker } from '../domain/turn-checks.js';
@@ -25,9 +25,9 @@ import type { SleepGuard } from './caffeinate.js';
 import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
-import { approvalResumeProgress, recordWorkerApproval } from './run-approval.js';
+import { recordWorkerApproval } from './run-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, recordRunCancellation, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
+import { assembleRunContext, maybeConvertBlockedToIntervention, recordRunCancellation, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
@@ -35,7 +35,7 @@ import { parkWorkerAtToolBudget, publishBudgetProgress } from './worker-budget-c
 import { parseWorkerBudgetProgress, WorkerStepBudget } from './worker-step-budget.js';
 import type { WorktreeManager } from './worktree-manager.js';
 import { noteWorkspaceStopped, prepareRunWorkspace, prepareWorkspaceControls, waitForParkedWorker } from './run-workspace.js';
-import { claimDurableRun, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import { claimDurableRun } from '../scheduler/approval-resume.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -173,44 +173,37 @@ export class RunManager {
       const projectRoots = projectArtifactRoots(workDir, runOpts?.grantedDirs);
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
-      const { approvalPolicy, workspaceTools, decorate, editOutcome } = await prepareWorkspaceControls({
+      const stopParkedRun = (failure?: string) => {
+        if (failure && this.config.piRpcBinary) this.bridge?.revokeCapability(runId);
+        const handle = startedHandle;
+        if (handle) void this.#withTaskGate(task.id, async () => {
+          await this.#stopWorkspaceWorker(handle, runId);
+          if (failure) this.#recordFailure(task, runId, execId, failure);
+        }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
+      };
+      const { approvalPolicy, workspaceTools, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
         config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget,
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
         publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),
-        approvals: { ledger: this.#approvalDeps(), stop: (failure) => {
-          const handle = startedHandle;
-          if (handle) void this.#withTaskGate(task.id, async () => {
-            await this.#stopWorkspaceWorker(handle, runId);
-            if (failure) this.#recordFailure(task, runId, execId, failure);
-          }).catch((error) => console.warn(`Could not stop parked Run ${runId}.`, error));
-        } },
+        approvals: { ledger: this.#approvalDeps(), stop: stopParkedRun },
       });
-      if (editOutcome) instruction = [instruction, editOutcome].filter(Boolean).join('\n\n');
-      const input = this.config.piRpcBinary ? this.ops.getKv<RunInput>(runInputKey(runId)) : null;
-      if (this.config.piRpcBinary) this.ops.setKv(runInputKey(runId), { ...input, attachments: attachments ?? [] } satisfies RunInput);
-      const goal = input?.redirectedGoal ?? task.clarifiedGoal;
-      const mergedGoal = instruction && goal ? `${goal}\n\n[继续指令] ${instruction}` : instruction ?? goal;
-      const effectiveTask: Task = { ...task, clarifiedGoal: `${mergedGoal ?? task.intent}\n\n${PROJECT_ARTIFACT_INSTRUCTION}\n\n${budget.instruction}` };
-      const loadedProfile = this.profiles ? this.profiles.load(effectiveTask.workerProfile) : null;
-      const progressMarkdown = approvalResumeProgress(this.tasks, task.id, runOpts?.resumeFromRunId) ?? readProgressCheckpoint(this.config.artifactsDir, task.id);
-      const pastMessages = this.alwaysOn ? this.alwaysOn.listPastMessageDigests(15, task.id) : [];
-      const upstreamDeliveries = collectUpstreamDeliveries(this.tasks, task, runId);
-      const assembled = this.contextAssembler
-        ? this.contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments, upstreamDeliveries, profile: loadedProfile, pastMessages, progressMarkdown })
-        : buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
+      const assembled = assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
+        contextAssembler: this.contextAssembler, profiles: this.profiles, task, runId, project, attachments,
+        instruction: editOutcome ? [instruction, editOutcome].filter(Boolean).join('\n\n') : instruction,
+        resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction });
       const executorStateDir = resolveExecutorStateDir(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id,
-        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools }) ?? this.config.tmpDir;
+        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, askClarification }) ?? this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
       const worker = await adapter.startRun({
-        runId, taskId: task.id, workerProfile: effectiveTask.workerProfile,
-        executionMode: effectiveTask.executionMode ?? 'standard',
+        runId, taskId: task.id, workerProfile: task.workerProfile,
+        executionMode: task.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
-        steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge),
+        steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
@@ -242,7 +235,7 @@ export class RunManager {
       if (runOpts?.consumedFollowUpEventIds?.length) {
         this.tasks.markFollowUpsConsumed(runOpts.consumedFollowUpEventIds, runId, 'consumed_by_next_run');
       }
-      this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${effectiveTask.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
+      this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${task.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
       this.sse.broadcast({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
       this.watchdog?.recordRunStarted({ taskId: task.id, runId, taskTitle: task.title, executorId: execId, pgid: handle.pgid, phase: `执行中 (${execId})` });
       void this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);
@@ -285,12 +278,15 @@ export class RunManager {
     return forwardLiveApproval(this.#activeHandles.get(taskId), approvalId, decision, note);
   }
   #approvalDeps() {
-    return { tasks: this.tasks, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir,
+    return { tasks: this.tasks, projects: this.projects, ops: this.ops, sse: this.sse, artifactsDir: this.config.artifactsDir,
       watchdog: this.watchdog, alwaysOn: this.alwaysOn, onNotify: this.onNotify };
   }
-  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean; requireWaitingContinuation?: boolean }): Promise<void> {
+  async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean; requireWaitingContinuation?: boolean; requireClarification?: boolean }): Promise<void> {
     await this.#withTaskGate(taskId, async () => {
       const task = this.tasks.getTask(taskId);
+      if (opts?.requireClarification && (task?.status !== 'clarifying' || task.activeRunId !== opts.expectedRunId)) {
+        throw new HttpError(409, 'worker_clarification_closed', '这项澄清已处理或已失效，请查看事项当前状态。');
+      }
       if (opts?.requireWaitingContinuation && (task?.status !== 'waiting_continue' || task.activeRunId !== opts.expectedRunId)) {
         throw new HttpError(409, 'budget_decision_changed', '事项已离开此预算暂停轮次，请刷新后查看。');
       }
@@ -302,9 +298,12 @@ export class RunManager {
       if (liveRunId && canCancelHandle) this.#cancelledRuns.add(liveRunId);
       const handle = this.#activeHandles.get(taskId);
       const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
+      const wasClarifying = task.status === 'clarifying' && task.activeRunId === activeRunId;
+      const cancellation = { tasks: this.tasks, ops: this.ops, taskId, runId: activeRunId, status: finalRunStatus,
+        keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate), decisions: wasClarifying ? this.alwaysOn : undefined };
+      const cancelledWhileParked = wasClarifying && recordRunCancellation(cancellation);
       if (confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId);
-      const cancelled = recordRunCancellation({ tasks: this.tasks, ops: this.ops, taskId, runId: activeRunId,
-        status: finalRunStatus, keepTaskStatus: Boolean(opts?.skipTaskStatusUpdate) });
+      const cancelled = wasClarifying ? cancelledWhileParked : recordRunCancellation(cancellation);
       if (cancelled) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
       if (handle && canCancelHandle) {
         if (!confirmStop) await this.#stopWorkspaceWorker(handle, liveRunId).catch(() => undefined);
@@ -361,7 +360,8 @@ export class RunManager {
       for await (const rawEv of handle.events()) {
         if (this.#cancelledRuns.has(runId)) break;
         let ev = rawEv;
-        if (rawEv.type === 'completed' || rawEv.type === 'approval_needed') {
+        if (rawEv.type === 'completed' || rawEv.type === 'approval_needed'
+          || (this.config.piRpcBinary && rawEv.type !== 'usage' && rawEv.type !== 'steer_deferred')) {
           const current = this.tasks.getTask(task.id);
           if (current?.activeRunId !== runId || current.status !== 'running') continue;
         }

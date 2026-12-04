@@ -16,7 +16,7 @@ import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { noteWorkspaceStopped, prepareRunWorkspace } from '../server/src/executor/run-workspace.js';
 import { applyWorkspaceEditTicket, bindWorkspaceEditTicket, parkWorkspaceEdit, recoverWorkspaceEditRuns, workspaceEditTicketKey } from '../server/src/executor/workspace-approval.js';
-import { claimDurableRun, dispatchQueuedResume, queueApprovalResume, resumePayloadKey, runInputKey } from '../server/src/scheduler/approval-resume.js';
+import { claimDurableRun, dispatchQueuedResume, queueParkedResume, resumePayloadKey, runInputKey } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -306,7 +306,7 @@ describe('V3 approval redirect', () => {
       } });
       const approval = ops.listPendingApprovals().find((entry) => entry.runId === runId)!;
       const resumed = ops.inTransaction(() => {
-        const result = queueApprovalResume({ tasks, ops }, task, tasks.getRun(runId)!, { kind: 'approval', resumeNote: '批准' });
+        const result = queueParkedResume({ tasks, ops }, task, tasks.getRun(runId)!, { kind: 'approval', resumeNote: '批准' });
         bindWorkspaceEditTicket(ops, task, approval, result.run.id);
         ops.resolveApproval(approval.id, 'approved', null, result.run.id);
         return result;

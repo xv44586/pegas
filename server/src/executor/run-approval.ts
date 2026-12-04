@@ -102,15 +102,16 @@ export function recordWorkerApproval(
   // True Park-and-Resume: immediately cancel handle and break to release Worker slot
 }
 
-export function approvalResumeProgress(tasks: TaskRepository, taskId: string, previousRunId?: string): string | null {
+export function parkedRunProgress(tasks: TaskRepository, taskId: string, previousRunId?: string): string | null {
   if (!previousRunId) return null;
-  const entry = tasks.listAuditByTask(taskId, 100).find((row) => row.runId === previousRunId && row.entryType === 'approval_requested');
+  const entry = tasks.listAuditByTask(taskId, 100).find((row) => row.runId === previousRunId && (row.entryType === 'approval_requested' || row.entryType === 'worker_clarification'));
   if (!entry) return null;
+  const label = entry.entryType === 'worker_clarification' ? '上次待澄清' : '上次审批请求';
   try {
     const parsed = JSON.parse(entry.detailJson) as { completedSteps?: unknown } | null;
     const steps = Array.isArray(parsed?.completedSteps) ? parsed.completedSteps.filter((step) => typeof step === 'string').slice(-12) : [];
-    return [`上次审批请求：${entry.summary}`, ...steps.map((step) => `已完成：${step}`)].join('\n');
+    return [`${label}：${entry.summary}`, ...steps.map((step) => `已完成：${step}`)].join('\n');
   } catch {
-    return `上次审批请求：${entry.summary}`;
+    return `${label}：${entry.summary}`;
   }
 }

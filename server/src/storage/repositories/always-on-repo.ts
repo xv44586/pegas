@@ -375,10 +375,10 @@ export class AlwaysOnRepository {
     });
   }
 
-  suppressRunApprovalNotifications(runId: string): void {
+  suppressRunDecisionNotifications(runId: string): void {
     this.tx.db.prepare(`
       UPDATE outbox_messages SET status = 'suppressed', suppress_reason = 'task_cancelled'
-      WHERE run_id = ? AND kind = 'approval_request' AND status IN ('pending', 'deferred_dnd', 'failed')
+      WHERE run_id = ? AND kind IN ('approval_request', 'clarification_question') AND status IN ('pending', 'deferred_dnd', 'failed')
     `).run(runId);
   }
 
@@ -413,6 +413,18 @@ export class AlwaysOnRepository {
       ORDER BY sent_at DESC LIMIT 1
     `).get(externalMessageId) as { task_id: string | null } | undefined;
     return row?.task_id ?? null;
+  }
+
+  linkWorkerClarificationNotice(outboxId: string, externalId: string): void {
+    this.tx.db.prepare("UPDATE outbox_messages SET external_message_id = ? WHERE id = ? AND kind = 'clarification_question'")
+      .run(externalId, outboxId);
+  }
+
+  findWorkerClarificationNotification(externalMessageId: string): string | null {
+    const row = this.tx.db.prepare(`SELECT timeline_event_id FROM outbox_messages
+      WHERE external_message_id = ? AND kind = 'clarification_question' AND target_channel IN ('telegram', 'all')
+        ORDER BY created_at DESC LIMIT 1`).get(externalMessageId) as { timeline_event_id: string | null } | undefined;
+    return row?.timeline_event_id ?? null;
   }
 
   findApprovalNotification(externalMessageId: string): { taskId: string; runId: string; approvalId: string | null } | null {

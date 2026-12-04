@@ -31,6 +31,7 @@ export async function routeTelegramUpdate(
   const redirectId = candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.approvalRedirect ? replyEvent.id : null;
   const review = candidate && target !== undefined ? ops.getKv<TelegramApprovalReview>(telegramApprovalReviewKey(external(target))) : null;
   const approval = review ?? (candidate && target !== undefined ? alwaysOn.findApprovalNotification(external(target)) : null);
+  const workerPromptId = candidate && target !== undefined ? alwaysOn.findWorkerClarificationNotification(external(target)) : null;
   const choice = promptId ? parseChoice(text) : null;
   const sendKey = candidate ? `telegram.routing.sent.${external(message.message_id)}` : null;
   if (sendKey && ops.getKv<number>(sendKey)) return;
@@ -41,15 +42,15 @@ export async function routeTelegramUpdate(
   if (promptId && !choice) {
     return acknowledge('请回复「新建」，或回复「继续 #事项ID」。');
   }
-  const redirects = candidate && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
-  const approves = candidate && /^(?:批准|同意审批)$/u.test(text);
-  if ((approves || (candidate && text === '查看修改')) && approval?.approvalId?.startsWith('budget:')) {
+  const redirects = candidate && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
+  const approves = candidate && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
+  if ((approves || (candidate && !workerPromptId && text === '查看修改')) && approval?.approvalId?.startsWith('budget:')) {
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId === approval.runId && task.status === 'waiting_continue') {
       return acknowledge('此事项在等待预算决定。请在桌面选择缩小范围、追加步数或接受部分结果。');
     }
   }
-  if (candidate && text === '查看修改') {
+  if (candidate && !workerPromptId && text === '查看修改') {
     if (!approval) return acknowledge('请回复原审批消息，查看对应的修改。');
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId !== approval.runId || task.status !== 'waiting_approval') {
@@ -63,7 +64,7 @@ export async function routeTelegramUpdate(
     });
     return;
   }
-  if ((redirects || (candidate && text === '确认')) && !redirectId) return acknowledge('请回复改方向确认卡，输入「确认改方向」。');
+  if ((redirects || (candidate && !workerPromptId && text === '确认')) && !redirectId) return acknowledge('请回复改方向确认卡，输入「确认改方向」。');
   if (redirectId && !redirects) return acknowledge('要改方向，请回复这条确认卡，输入「确认改方向」。');
   if (approves && !approval) return acknowledge('请回复原审批消息，或在桌面打开当前审批。');
   const digest = review?.digest;
@@ -74,14 +75,17 @@ export async function routeTelegramUpdate(
   }
   const replyToTaskId = approval?.taskId ?? replyRef?.taskId ?? (target === undefined ? null : alwaysOn.findTaskIdByExternalMessage(external(target)));
   const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
-  const path = approves && approval?.approvalId ? `/v1/approvals/${encodeURIComponent(approval.approvalId)}/resolve`
+  const path = workerPromptId ? `/v1/messages/worker-clarifications/${encodeURIComponent(workerPromptId)}/resolve`
+    : approves && approval?.approvalId ? `/v1/approvals/${encodeURIComponent(approval.approvalId)}/resolve`
     : redirectId ? `/v1/messages/approval-redirects/${encodeURIComponent(redirectId)}/resolve`
       : promptId ? `/v1/messages/clarifications/${encodeURIComponent(promptId)}/resolve` : '/v1/messages';
   const source = { sourceChannel: 'telegram', telegramChatId: String(message.chat.id), externalMessageId: external(message.message_id) };
   const response = await fetch(`http://${localHost}:${config.port}${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json', 'x-pegas-telegram-ingress': ingressToken },
-    body: JSON.stringify(approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest }
+    body: JSON.stringify(workerPromptId ? { sourceChannel: 'telegram', telegramChatId: source.telegramChatId,
+      clientMessageId: source.externalMessageId, replyToExternalMessageId: external(target!), text }
+      : approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest }
       : redirectId ? { sourceChannel: 'telegram', telegramChatId: String(message.chat.id) }
         : promptId ? { ...source, clientMessageId: external(message.message_id), choice }
           : { ...source, text, mode: 'auto', dedupeKey: `tg:${update.update_id}`, replyToTaskId, expectedRunId: approval?.runId }),

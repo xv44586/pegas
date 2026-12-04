@@ -56,7 +56,7 @@ export function saveUploadedAttachment(
   };
 }
 
-export function resolveUploadedAttachments(inboxFilesDir: string, refs: UploadedAttachment[], ops?: OpsRepository): UploadedAttachment[] {
+export function resolveUploadedAttachments(inboxFilesDir: string, refs: Array<Pick<UploadedAttachment, 'id'>>, ops?: OpsRepository): UploadedAttachment[] {
   if (refs.length === 0) return [];
   const root = realpathSync(inboxFilesDir);
   return refs.map((ref) => {

@@ -70,7 +70,8 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
   const requestedSession = request.resumeSessionRef;
   const resumeFile = requestedSession && await findPiResumeFile(sessionDir, requestedSession, binding);
   const agentDir = await mkdtemp(join(taskDir, 'agent-'));
-  const tools = request.workspaceToolReceipt ? piWorkspaceTools(request.approvalPolicy === 'read_only') : [];
+  const workspaceTools = request.workspaceToolReceipt ? piWorkspaceTools(request.approvalPolicy === 'read_only') : [];
+  const tools = [...workspaceTools, ...(request.canAskClarification ? ['pegas_ask_clarification' as const] : [])];
   const extensionFile = join(agentDir, 'pegas-workspace.mjs');
   const readyFile = join(agentDir, 'pegas-workspace-ready.json');
   const steeringFile = join(agentDir, 'pegas-steering.mjs');
@@ -220,8 +221,8 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
                 request.context.sections?.manualAndPinned,
                 taskAndHistory ?? buildCliTaskPrompt(request.context),
                 taskAndHistory ? formatPromptAttachments(request.context.attachments, taskAndHistory) : null,
-                tools.length > 0 ? 'Use the registered workspace tools for local file operations.'
-                  : 'This Pi candidate has no execution tools. Answer from the context provided.',
+                workspaceTools.length > 0 ? 'Use the registered workspace tools for local file operations.'
+                  : 'Use the available task context. Workspace file operations are unavailable.',
                 request.workspaceAliases?.length ? `Registered secondary directory aliases: ${JSON.stringify(request.workspaceAliases)}. Use root with the exact alias. Edits there and edits of SKILL.md require approval.` : null,
               ].filter(Boolean).join('\n\n');
               send('prompt', 'prompt', masker.mask(prompt));

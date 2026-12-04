@@ -13,7 +13,7 @@ import { WorkspaceToolSession, type WorkspaceToolScope } from '../server/src/bri
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
-import { approvalResumeProgress } from '../server/src/executor/run-approval.js';
+import { parkedRunProgress } from '../server/src/executor/run-approval.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { waitForParkedWorker } from '../server/src/executor/run-workspace.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit, recoverWorkspaceEditRuns, workspaceEditTicketKey } from '../server/src/executor/workspace-approval.js';
@@ -136,7 +136,7 @@ describe('V3 Worker edit approval', () => {
       expect(ops.getKv(workspaceEditTicketKey(resumedRunId))).toBeNull();
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: task.id, status: 'queued' }), resumedRunId,
         expect.stringContaining('Keep the original note and write a summary.'), undefined, 'human', expect.objectContaining({ triggerKind: 'resume_child' }));
-      expect(approvalResumeProgress(tasks, task.id, parkedRunId)).toContain('已完成：Read note.txt');
+      expect(parkedRunProgress(tasks, task.id, parkedRunId)).toContain('已完成：Read note.txt');
       expect(readFileSync(target, 'utf8')).toBe(oldContent);
     });
   });

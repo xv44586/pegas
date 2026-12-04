@@ -45,6 +45,9 @@ export async function executeMetaDecision(
     const task = deps.tasks.getTask(taskId);
     const targetProject = deps.projects.listActive().find((project) => project.id === targetProjectId);
     if (!task || !targetProject) return '任务或目标项目不存在。';
+    if (deps.config?.piRpcBinary && task.status === 'clarifying') {
+      throw new HttpError(409, 'clarification_reply_required', '请先处理该事项的澄清，再变更项目。');
+    }
     if (deps.config?.piRpcBinary) assertTaskUnaccepted(task);
     const primary = targetProject.workspacePaths.find((w) => w.isPrimary) ?? targetProject.workspacePaths[0];
     const currentPath = task.workspaceMode.kind === 'git_worktree'

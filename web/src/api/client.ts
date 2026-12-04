@@ -148,6 +148,7 @@ export interface TaskArtifactPayload {
 export interface TaskDetailPayload {
   task: Task;
   acceptanceRunId?: string | null;
+  pendingWorkerQuestion?: TimelineEvent | null;
   runs: Run[];
   events: TimelineEvent[];
   hasMoreEvents?: boolean;
@@ -275,6 +276,8 @@ export const pegasApi = {
   confirmApprovalRedirect: (eventId: string) => apiFetch<{ task: Task; resumedRunId: string }>(
     `/v1/messages/approval-redirects/${encodeURIComponent(eventId)}/resolve`, { method: 'POST', body: '{}' },
   ),
+  answerWorkerClarification: (id: string, body: { text: string; clientMessageId: string; attachments: Array<{ id: string }> }) =>
+    apiFetch<{ task: Task; resumedRunId: string }>(`/v1/messages/worker-clarifications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(body) }),
   editMessage: (eventId: string, text: string) =>
     apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
       method: 'POST', body: JSON.stringify({ text }),
@@ -306,7 +309,8 @@ export const pegasApi = {
     }),
   resolveFollowUp: (taskId: string, eventId: string, action: 'cancel' | 'supersede_now' | 'switch_to_append') =>
     apiFetch<{ ok: boolean; status?: string; runId?: string | null }>(`/v1/tasks/${encodeURIComponent(taskId)}/followups/${encodeURIComponent(eventId)}`, { method: 'POST', body: JSON.stringify({ action }) }),
-  cancelTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' }),
+  cancelTask: (id: string, clarificationRunId?: string) =>
+    apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ clarificationRunId }) }),
   reopenTask: (
     id: string,
     instruction?: string,

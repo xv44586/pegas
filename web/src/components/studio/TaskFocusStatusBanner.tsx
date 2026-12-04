@@ -106,7 +106,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     setCancelling(true);
     setCancelFeedback(null);
     try {
-      await pegasApi.cancelTask(task.id);
+      await pegasApi.cancelTask(task.id, task.status === 'clarifying' ? task.activeRunId ?? undefined : undefined);
       onRefresh();
     } catch (err) {
       setCancelFeedback(err instanceof Error ? err.message : '中止失败，请重试。');
@@ -170,7 +170,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             {accepting ? '验收中…' : '验收'}
           </button>
         )}
-        {isRunning && (
+        {(isRunning || task.status === 'clarifying') && (
           <button
             type="button"
             disabled={cancelling}

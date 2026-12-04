@@ -4,7 +4,7 @@ import { applyApprovedWorkspaceEdit, type WorkspaceEdit, type WorkspaceToolScope
 import { verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
-import { resumePayloadKey, runInputKey, type ResumePayload, type RunInput } from '../scheduler/approval-resume.js';
+import { hasContinuationInput, resumePayloadKey, runInputKey, type ResumePayload, type RunInput } from '../scheduler/approval-resume.js';
 import type { TransactionManager } from '../storage/db.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -126,7 +126,7 @@ export function recoverWorkspaceEditRuns(tx: TransactionManager, ops: OpsReposit
         ops.setKv(key, { ...ticket, state: 'unknown' });
         tasks.markRunFailed(run.id, '审批操作在中断前已认领，结果待人工核对。Pegas 不会自动再次写入。');
       });
-    } else if (payload && (ticket?.state === 'ready' || ticket?.state === 'applied' || (!ticket && input?.redirectedGoal))) {
+    } else if (payload && (ticket?.state === 'ready' || ticket?.state === 'applied' || (!ticket && hasContinuationInput(input)))) {
       tx.run(() => {
         const changed = tx.db.prepare(`UPDATE runs SET status = 'queued'
           WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS NULL AND started_at IS NULL

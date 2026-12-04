@@ -1,3 +1,4 @@
+import { HttpError } from './errors.js';
 import type { DeliveryIntent, Task } from '@pegas/contracts';
 import { stripTaskReferences } from './router.js';
 
@@ -38,4 +39,26 @@ export function taskReadbackScope(text: string, taskTitles: string[] = []): 'cur
   if (/上一轮/u.test(normalized)) return 'previous_delivery';
   if (!/本轮/u.test(normalized) && /结果|结论|产物|改动|交付|diff|result|delivery/iu.test(normalized)) return 'latest_delivery';
   return 'current';
+}
+
+export type TaskTransitionAction = 'reopen' | 'supersede_now' | 'edit' | 'steer' | 'merge';
+
+export const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'failed', 'cancelled']);
+
+export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: TaskTransitionAction): void {
+  if (action === 'merge') {
+    if (!TERMINAL_TASK_STATUSES.has(task.status)) {
+      throw new HttpError(409, 'task_not_terminal', `当前任务处于 ${task.status} 状态，仅已结束任务允许合并。`);
+    }
+    return;
+  }
+  if (task.status === 'waiting_approval') {
+    throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
+  }
+  if (task.status === 'clarifying') {
+    throw new HttpError(409, 'clarification_reply_required', '请从这件事项的澄清卡回复。');
+  }
+  if (task.status === 'waiting_continue') {
+    throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
+  }
 }

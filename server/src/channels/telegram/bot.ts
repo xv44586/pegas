@@ -55,7 +55,8 @@ export async function readTelegramRoutingResult(response: Response): Promise<Tel
     if (typeof failure.message === 'string' &&
       ['task_target_ambiguous', 'task_target_conflict', 'task_target_missing', 'project_target_ambiguous',
         'route_target_changed', 'route_target_paused', 'approval_decision_required', 'budget_decision_required', 'clarification_reply_required',
-        'invalid_routing_answer', 'clarification_not_found', 'clarification_closed', 'readback_target_required',
+        'invalid_routing_answer', 'invalid_worker_clarification_answer', 'worker_clarification_not_found',
+        'worker_clarification_closed', 'clarification_run_changed', 'clarification_not_found', 'clarification_closed', 'readback_target_required',
         'attachment_unavailable', 'message_id_conflict', 'approval_redirect_closed', 'approval_redirect_not_found',
         'approval_already_resolved', 'approval_run_changed', 'approval_digest_required', 'approval_payload_drift', 'approval_lock_missing'].some((code) => code === failure.error)) {
       return { route: 'chat', reply: failure.message };

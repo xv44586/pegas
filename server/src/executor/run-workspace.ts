@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Project, Run, Task } from '@pegas/contracts';
+import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
@@ -18,6 +18,7 @@ import { readLocalGit } from './controlled-git.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
+import { parkWorkerClarification } from './worker-clarification.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
@@ -365,7 +366,7 @@ export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
   task: Task; runId: string; budget: WorkerStepBudget; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
   publishProgress: (text: string) => void;
-  approvals: { ledger: Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
+  approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
   const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning } = params;
   const policy = readPolicy();
@@ -396,5 +397,9 @@ export async function prepareWorkspaceControls(params: {
   const editOutcome = applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspaceTools, workspace.authorizeLegacyTicketRoot,
   );
-  return { approvalPolicy, workspaceTools, decorate, editOutcome };
+  const askClarification = config.piRpcBinary && bridge ? (input: WorkerQuestion) => {
+    if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
+    return parkWorkerClarification(params.approvals.ledger, task.id, runId, input, params.approvals.stop);
+  } : undefined;
+  return { approvalPolicy, workspaceTools, askClarification, decorate, editOutcome };
 }

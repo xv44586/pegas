@@ -8,6 +8,7 @@ import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CumulativeFilesDrawer, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
+import { WorkerClarificationCard } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
 
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
@@ -148,8 +149,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
   const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === displayedTask.activeRunId));
   const statusTurn = activeTurn ?? (isRunning ? null : turns[turns.length - 1]);
+  const needsAnswer = displayedTask.status === 'clarifying';
+  const pendingQuestion = needsAnswer && activeDetail?.pendingWorkerQuestion?.runId === displayedTask.activeRunId
+    ? activeDetail.pendingWorkerQuestion : null;
   const activeDirection = activeTurn?.followUpMessages.findLast((message) => message.status === 'redirected');
-  const statusHeadline = taskApproval?.summary || statusTurn?.errorMessage || statusTurn?.summary
+  const statusHeadline = (needsAnswer ? '答复后从当前工作区继续。' : taskApproval?.summary) || statusTurn?.errorMessage || statusTurn?.summary
     || activeDirection?.content || task.clarifiedGoal || task.intent;
   const redirects = new Map<string, TimelineEvent>();
   if (displayedTask.status === 'waiting_approval') {
@@ -281,6 +285,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             taskApproval={taskApproval}
             onRefresh={() => { void refreshDetail(); onRefresh(); }}
           />
+          {pendingQuestion && <WorkerClarificationCard key={pendingQuestion.id} event={pendingQuestion} task={displayedTask}
+            onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
           {[...redirects.values()].map((event) => <ApprovalRedirectCard key={event.id} event={event} task={displayedTask}
             onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
 
@@ -316,7 +322,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       </div>
 
       {/* Dedicated Scoped Bottom Composer */}
-      <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t" style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}>
+      {!needsAnswer && <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t" style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}>
         <div className="max-w-[740px] mx-auto space-y-2">
           {isRunning && (
             <div className="flex items-center gap-1.5 flex-wrap t-xs">
@@ -371,7 +377,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 };

@@ -152,7 +152,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             </button>
           </div>
         )}
-        {!editing && !ev.metadata.approvalRedirectForRunId && meta.routedTo !== 'routing_answer' && !(meta.routingClarificationId && !ev.taskId) && (
+        {!editing && !ev.metadata.approvalRedirectForRunId && !ev.metadata.workerClarificationQuestionId && meta.routedTo !== 'routing_answer' && !(meta.routingClarificationId && !ev.taskId) && (
           <button
             type="button"
             onClick={startEdit}

@@ -16,6 +16,15 @@ export interface RunOptions {
 }
 import type { SseHub } from '../api/sse-hub.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { UploadedAttachment } from '../api/upload-and-telegram.js';
+import type { PegasConfig } from '../config.js';
+import type { ContextAssembler } from '../domain/context-assembler.js';
+import type { RoleProfileLoader } from '../domain/profile-loader.js';
+import { PROJECT_ARTIFACT_INSTRUCTION } from '../domain/project-artifacts.js';
+import { readProgressCheckpoint } from '../domain/progress-checkpoint.js';
+import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
+import { parkedRunProgress } from './run-approval.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -145,6 +154,29 @@ export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorL
   };
 }
 
+export function assembleRunContext(params: {
+  config: PegasConfig; ops: OpsRepository; tasks: TaskRepository; alwaysOn?: AlwaysOnRepository;
+  contextAssembler?: ContextAssembler; profiles?: RoleProfileLoader;
+  task: Task; runId: string; project: Project | null; attachments?: UploadedAttachment[];
+  instruction?: string; resumeFromRunId?: string; budgetInstruction: string;
+}) {
+  const { config, ops, tasks, alwaysOn, contextAssembler, profiles, task, runId, project, attachments, instruction, resumeFromRunId, budgetInstruction } = params;
+  const input = config.piRpcBinary ? ops.getKv<RunInput>(runInputKey(runId)) : null;
+  if (config.piRpcBinary) ops.setKv(runInputKey(runId), { ...input, attachments: attachments ?? [] } satisfies RunInput);
+  const goal = input?.redirectedGoal ?? task.clarifiedGoal ?? (input ? task.intent : null);
+  const mergedGoal = instruction && goal ? `${goal}\n\n[继续指令] ${instruction}` : instruction ?? goal ?? task.intent;
+  const answers = input?.clarifications?.map(({ question, answer }) => `问题：${question}\n用户答复：${answer}`).join('\n\n');
+  const effectiveTask: Task = { ...task, clarifiedGoal: [mergedGoal,
+    answers ? `## 用户已确认的澄清\n${answers}` : null, PROJECT_ARTIFACT_INSTRUCTION, budgetInstruction].filter(Boolean).join('\n\n') };
+  const upstreamDeliveries = collectUpstreamDeliveries(tasks, task, runId);
+  if (!contextAssembler) return buildFallbackAssembledContext(effectiveTask, project, attachments, upstreamDeliveries);
+  return contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments, upstreamDeliveries,
+    progressMarkdown: parkedRunProgress(tasks, task.id, resumeFromRunId) ?? readProgressCheckpoint(config.artifactsDir, task.id),
+    profile: profiles?.load(effectiveTask.workerProfile),
+    pastMessages: alwaysOn?.listPastMessageDigests(15, task.id),
+  });
+}
+
 export function buildFallbackAssembledContext(
   effectiveTask: Task,
   project: Project | null,
@@ -206,7 +238,7 @@ export function recordRunFailure(tasks: TaskRepository, ops: OpsRepository, sse:
 
 export function recordRunCancellation(params: {
   tasks: TaskRepository; ops: OpsRepository; taskId: string; runId: string | null;
-  status: 'cancelled' | 'superseded'; keepTaskStatus: boolean;
+  status: 'cancelled' | 'superseded'; keepTaskStatus: boolean; decisions?: AlwaysOnRepository;
 }): boolean {
   const { tasks, ops, taskId, runId, status, keepTaskStatus } = params;
   return ops.inTransaction(() => {
@@ -217,6 +249,7 @@ export function recordRunCancellation(params: {
     }
     if (keepTaskStatus || tasks.getTask(taskId)?.activeRunId !== runId) return false;
     tasks.updateTaskStatus(taskId, 'cancelled');
+    if (runId) params.decisions?.suppressRunDecisionNotifications(runId);
     return true;
   });
 }

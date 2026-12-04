@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Run, Task } from '@pegas/contracts';
 import { z } from 'zod';
+import { workspaceSelectionDigest } from '../domain/workspace-selection.js';
 import { HttpError } from '../domain/errors.js';
-import { dispatchQueuedResume, queueApprovalResume, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import { dispatchQueuedResume, queueParkedResume, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { routedFollowUpKey, type RoutedFollowUps } from '../scheduler/routed-message-runs.js';
 import { routingAccount, routingSource, type RoutingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
@@ -23,7 +24,7 @@ function closed(): HttpError {
 
 function workspaceDigest(deps: ServerDeps, task: Task): string {
   const project = task.projectId ? deps.projects.getById(task.projectId) : null;
-  return createHash('sha256').update(JSON.stringify([task.workspaceMode, project?.workspacePaths, project?.archivedAt])).digest('hex');
+  return workspaceSelectionDigest(task, project);
 }
 
 export function stageApprovalRedirect(
@@ -88,11 +89,11 @@ export function confirmApprovalRedirect(req: IncomingMessage, res: ServerRespons
       || origin.sourceChannel !== source || origin.metadata.supersededByEventId) throw closed();
     const attachments = collectAttachments(deps, parent, (origin.metadata.attachments ?? []) as UploadedAttachment[]);
     if (!ops.expireApproval(approval.id, '用户确认放弃本次申请并按新指令继续。')) throw closed();
-    const resumed = queueApprovalResume({ ops, tasks }, task, parent, {
+    const resumed = queueParkedResume({ ops, tasks }, task, parent, {
       kind: 'approval_redirect', triggerInstruction: origin.content,
       resumeNote: '用户已放弃上一轮待批准的操作。请按当前目标继续，任何需要审批的操作须重新申请。',
-    }, { attachments, redirectedGoal: origin.content });
-    deps.alwaysOn?.suppressRunApprovalNotifications(parent.id);
+    }, { ...ops.getKv<RunInput>(runInputKey(parent.id)), attachments, redirectedGoal: origin.content });
+    deps.alwaysOn?.suppressRunDecisionNotifications(parent.id);
     deps.deskRepo?.resolveApprovalSnapshot(parent.id, 'rejected', '已按新指令继续。');
     tasks.updateTimelineEventMetadata(prompt.id, { approvalRedirect: { ...state, status: 'confirmed', resumedRunId: resumed.run.id } });
     tasks.updateTimelineEventMetadata(origin.id, { approvalRedirectRunId: resumed.run.id });

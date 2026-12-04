@@ -193,7 +193,7 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
 function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
   const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string };
   const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
-  const status = ev.metadata.approvalRedirectRunId ? 'redirected'
+  const status = ev.metadata.workerClarificationQuestionId ? 'clarified' : ev.metadata.approvalRedirectRunId ? 'redirected'
     : meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
     : typeof meta.followUpStatus === 'string'
     ? meta.followUpStatus
@@ -263,7 +263,7 @@ export function buildTaskTurns(
 
   const isFollowUpEvent = (m: TimelineEvent): boolean => {
     const mode = ((m.metadata ?? {}) as { followUpMode?: string }).followUpMode;
-    return mode === 'steer' || mode === 'append' || Boolean(m.metadata.approvalRedirectForRunId);
+    return mode === 'steer' || mode === 'append' || Boolean(m.metadata.approvalRedirectForRunId || m.metadata.workerClarificationQuestionId);
   };
 
   // First pass: pick each turn's primary opening user_message safely

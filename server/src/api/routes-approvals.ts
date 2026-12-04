@@ -3,7 +3,7 @@ import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/appro
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { bindWorkspaceEditTicket, isWorkspaceEditApproval } from '../executor/workspace-approval.js';
-import { dispatchQueuedResume, queueApprovalResume } from '../scheduler/approval-resume.js';
+import { dispatchQueuedResume, queueParkedResume } from '../scheduler/approval-resume.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import { routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
@@ -103,7 +103,7 @@ export async function handleApprovalRoutes(
         verifiedDigest = lockCheck.actualDigest;
       }
 
-      let resumed: ReturnType<typeof queueApprovalResume> | null = null;
+      let resumed: ReturnType<typeof queueParkedResume> | null = null;
       if (shouldResume && runManager) {
         const grantedDirs = workspaceEdit ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
         const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
@@ -113,7 +113,7 @@ export async function handleApprovalRoutes(
           : pendingBefore.actionKind === 'human_intervention'
             ? `人工介入已回复${resolutionNote ? `：${resolutionNote}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
             : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${resolutionNote ? `，备注：${resolutionNote}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
-        resumed = queueApprovalResume({ tasks, ops }, task, parentRun, {
+        resumed = queueParkedResume({ tasks, ops }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);

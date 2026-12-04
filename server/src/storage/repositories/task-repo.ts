@@ -168,6 +168,9 @@ export class TaskRepository {
       const prev = this.getTask(taskId);
       if (!prev) throw new HttpError(404, 'not_found', 'Task not found.');
       if (opts?.requireUnaccepted) assertTaskUnaccepted(prev);
+      if (prev.activeRunId && this.getCurrentParkedRun(prev, prev.activeRunId, 'clarifying')) {
+        throw new HttpError(409, 'clarification_reply_required', '请从这件事项的澄清卡回复。');
+      }
       if (prev.status === 'waiting_approval') throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
       if (prev.status === 'waiting_continue') throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
       if (opts?.requireFailed && prev.status !== 'failed') throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');
@@ -300,7 +303,7 @@ export class TaskRepository {
     const row = this.tx.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? mapRun(row) : null;
   }
-  getCurrentParkedRun(task: Task | null, runId: string, status: 'waiting_approval' | 'waiting_continue'): Run | null {
+  getCurrentParkedRun(task: Task | null, runId: string, status: 'waiting_approval' | 'waiting_continue' | 'clarifying'): Run | null {
     if (task?.status !== status || task.activeRunId !== runId) return null;
     const run = this.getRun(runId);
     return run?.taskId === task.id && run.status === 'waiting_approval' ? run : null;
@@ -433,10 +436,7 @@ export class TaskRepository {
   }
 
   markTimelineEventSuperseded(eventId: string, supersededByEventId: string): void {
-    const ev = this.getTimelineEventById(eventId);
-    if (!ev) return;
-    const nextMeta = { ...(ev.metadata ?? {}), supersededByEventId };
-    this.tx.db.prepare('UPDATE timeline_events SET metadata_json = ? WHERE id = ?').run(JSON.stringify(nextMeta), eventId);
+    this.updateTimelineEventMetadata(eventId, { supersededByEventId });
   }
 
   updateTimelineEventMetadata(eventId: string, patch: Record<string, unknown>, steerConsumedByRunId?: string | null): TimelineEvent | null {

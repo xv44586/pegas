@@ -5,7 +5,7 @@ export interface ProgressCheckpoint {
   taskId: string;
   runId: string;
   executorId: string;
-  status: 'running' | 'parked_for_approval' | 'completed' | 'failed';
+  status: 'running' | 'parked_for_approval' | 'parked_for_clarification' | 'completed' | 'failed';
   completedSteps: string[];
   remainingSteps: string[];
   keyDecisions: string[];

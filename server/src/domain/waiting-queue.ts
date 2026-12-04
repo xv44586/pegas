@@ -23,6 +23,7 @@ export interface WaitingQueueSnapshot {
   generatedAt: string;
   totalCount: number;
   approvals: WaitingApprovalItem[];
+  clarifications: Array<{ taskId: string; title: string; question: string }>;
   continuations: Array<{
     taskId: string;
     title: string;
@@ -52,6 +53,10 @@ export function buildWaitingQueue(deps: {
     : [];
 
   const activeTasks: Task[] = deps.tasks.listActiveTasks();
+  const clarifications = activeTasks.flatMap((task) => {
+    const run = task.activeRunId && deps.tasks.getCurrentParkedRun(task, task.activeRunId, 'clarifying');
+    return run ? [{ taskId: task.id, title: task.title, question: run.summary ?? '请打开事项查看问题。' }] : [];
+  });
   const continuations = activeTasks
     .filter((t) => t.status === 'waiting_continue')
     .map((t) => ({
@@ -86,7 +91,8 @@ export function buildWaitingQueue(deps: {
 
   return {
     generatedAt: new Date().toISOString(),
-    totalCount: approvals.length + continuations.length + schedules.length + outbox.length,
+    totalCount: approvals.length + clarifications.length + continuations.length + schedules.length + outbox.length,
+    clarifications,
     approvals,
     continuations,
     schedules,
@@ -96,7 +102,7 @@ export function buildWaitingQueue(deps: {
 
 export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
   if (q.totalCount === 0) {
-    return '当前等待队列为空（无待审批、待续跑、启用中的定时任务或待发外发消息）。';
+    return '当前等待队列为空（无待审批、待答复、待续跑、启用中的定时任务或待发外发消息）。';
   }
   const lines: string[] = [`当前等待队列（共 ${q.totalCount} 项）：`];
   if (q.approvals.length > 0) {
@@ -105,6 +111,10 @@ export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
       const lock = a.payloadDigest ? `摘要 ${a.payloadDigest.slice(0, 12)}` : '旧审批缺少可验证摘要';
       lines.push(`- \`${a.id}\` [${a.actionKind}] ${a.summary}（${lock}）`);
     }
+  }
+  if (q.clarifications.length > 0) {
+    lines.push(`\n**待答复（${q.clarifications.length}）**`);
+    for (const c of q.clarifications) lines.push(`- \`${c.taskId}\` ${c.title} · ${c.question}`);
   }
   if (q.continuations.length > 0) {
     lines.push(`\n**待续跑（${q.continuations.length}）**`);

@@ -2,7 +2,15 @@ import type { WorkspaceToolName } from '../../bridge/workspace-tools.js';
 
 const pathParameter = { type: 'string', description: 'Path relative to the assigned workspace. Use / between components.' };
 const rootParameter = { type: 'string', description: 'Optional alias of a registered secondary directory. Edits there require approval.' };
+type BridgeToolName = WorkspaceToolName | 'pegas_ask_clarification';
+
 const definitions = {
+  pegas_ask_clarification: {
+    label: 'Ask the user',
+    description: 'Ask one question when a genuine ambiguity blocks this task after checking available context. Explain why the answer changes the plan. This pauses the current run.',
+    properties: { question: { type: 'string', maxLength: 600 }, reason: { type: 'string', maxLength: 600 } },
+    required: ['question', 'reason'],
+  },
   list_dir: {
     label: 'List workspace directory',
     description: 'List ordinary files and directories in the assigned workspace. Use . for its root.',
@@ -27,13 +35,13 @@ const definitions = {
     },
     required: ['path', 'version', 'oldText', 'newText'],
   },
-} satisfies Record<WorkspaceToolName, object>;
+} satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
   return readOnly ? ['list_dir', 'read_file'] : ['list_dir', 'read_file', 'edit_file'];
 }
 
-export function buildPiWorkspaceExtension(names: WorkspaceToolName[], readyFile: string): string {
+export function buildPiWorkspaceExtension(names: BridgeToolName[], readyFile: string): string {
   const tools = names.map((name) => ({ name, ...definitions[name] }));
   return `
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -44,13 +52,14 @@ const allowed = tools.map(({ name }) => name).sort();
 const readyFile = ${JSON.stringify(readyFile)};
 const capability = JSON.parse(readFileSync(process.env.PEGAS_RUN_CAP_FILE, 'utf8'));
 
-function invokeWorkspaceTool(tool, callId, args, signal) {
-  const payload = JSON.stringify({ tool, callId, args });
+function invokeBridgeTool(tool, callId, args, signal) {
+  const asksQuestion = tool === 'pegas_ask_clarification';
+  const payload = JSON.stringify(asksQuestion ? args : { tool, callId, args });
   return new Promise((resolve, reject) => {
     const req = request({
       socketPath: capability.socketPath,
       method: 'POST',
-      path: '/bridge/workspace',
+      path: asksQuestion ? '/bridge/ask-clarification' : '/bridge/workspace',
       signal,
       headers: {
         'x-pegas-cap': capability.secret,
@@ -98,7 +107,7 @@ export default function (pi) {
       parameters: { type: 'object', properties, required, additionalProperties: false },
       executionMode: 'sequential',
       async execute(callId, args, signal, _update, ctx) {
-        const { parked, ...result } = await invokeWorkspaceTool(name, callId, args, signal);
+        const { parked, ...result } = await invokeBridgeTool(name, callId, args, signal);
         if (parked) {
           ctx.abort();
           ctx.shutdown();
