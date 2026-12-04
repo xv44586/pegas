@@ -42,3 +42,35 @@ jobs:
 
       - name: End-to-End Smoke Test
         run: pnpm smoke
+
+  windows-desktop:
+    name: Windows Desktop Backend
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop resources
+        run: pnpm --filter @pegas/desktop build:resources
+
+      - name: Create unsigned unpacked desktop app
+        run: pnpm --filter @pegas/desktop exec electron-builder --win --dir -c.win.signAndEditExecutable=false
+
+      - name: Verify the packaged backend
+        env:
+          PEGAS_TEST_WINDOWS_PACKAGE: '1'
+        run: pnpm exec vitest run test/dsk-04-windows-bridge.test.ts

@@ -108,7 +108,7 @@ export class LocalBridgeServer {
     }
   }
 
-  async start(): Promise<void> {
+  async #prepareUnixSocket(): Promise<void> {
     mkdirSync(dirname(this.socketPath), { recursive: true, mode: 0o700 });
     const existing = lstatSync(this.socketPath, { throwIfNoEntry: false });
     if (existing) {
@@ -128,6 +128,10 @@ export class LocalBridgeServer {
         unlinkSync(this.socketPath);
       }
     }
+  }
+
+  async start(): Promise<void> {
+    if (process.platform !== 'win32') await this.#prepareUnixSocket();
     this.#server = createServer(async (req, res) => {
       try {
         const secret = String(req.headers['x-pegas-cap'] ?? '');
@@ -268,6 +272,7 @@ export class LocalBridgeServer {
         resolve();
       });
     });
+    if (process.platform === 'win32') return;
     try {
       chmodSync(this.socketPath, 0o600);
     } catch {
