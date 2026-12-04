@@ -1,104 +1,59 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
-import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
-import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
-import { listPendingFollowUpRows } from '../server/src/storage/repositories/task-followup-repo.js';
-import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-const tempDirs: string[] = [];
+const origin = Date.parse('2026-04-01T00:00:00.000Z');
+const isoAt = (offsetMs: number) => new Date(origin + offsetMs).toISOString();
 
-function createFixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'pegas-p1-ao-perf-'));
-  tempDirs.push(dir);
-  const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
-  const alwaysOn = new AlwaysOnRepository(tx);
-  const ops = new OpsRepository(tx);
-  const tasks = new TaskRepository(tx, new PrivacyMasker());
-  return { dir, tx, alwaysOn, ops, tasks };
+function recordSpend(ops: OpsRepository, amount: number, offsetMs: number) {
+  vi.setSystemTime(new Date(isoAt(offsetMs)));
+  ops.recordUsage({
+    source: 'executor', projectId: null, taskId: null, runId: null, executorId: 'mock',
+    provider: 'test', model: 'test', inputTokens: 20, outputTokens: 10,
+    cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: amount,
+  });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+function withLedger(test: (tx: TransactionManager, ops: OpsRepository) => void) {
+  const tx = new TransactionManager(':memory:');
+  try {
+    test(tx, new OpsRepository(tx));
+  } finally {
+    tx.close();
   }
-});
+}
 
-describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance', () => {
-  it('caches OpsRepository.dailySpendUsd with 5s TTL, invalidates on recordUsage, and supports deleteKv', () => {
-    const { tx, ops } = createFixture();
-    vi.useFakeTimers({ now: new Date('2026-04-01T12:00:00.000Z'), toFake: ['Date'] });
-    try {
-      const since = '2026-04-01T00:00:00.000Z';
-      ops.recordUsage({
-        source: 'chat',
-        projectId: null,
-        taskId: null,
-        runId: null,
-        executorId: null,
-        provider: 'openai',
-        model: 'gpt-4o-mini',
-        inputTokens: 100,
-        outputTokens: 50,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        estimatedCostUsd: 1.25,
-      });
+afterEach(() => vi.useRealTimers());
 
-      expect(ops.dailySpendUsd(since)).toBeCloseTo(1.25, 6);
+describe('GW-02 exact spend queries', () => {
+  it('uses one SQL preparation for changing cutoffs and counts entries at the exact boundary', () =>
+    withLedger((tx, ops) => {
+      const prepare = vi.spyOn(tx.db, 'prepare');
+      recordSpend(ops, 1.25, 0);
+      recordSpend(ops, 0.75, 17);
 
-      // Direct SQL insert bypassing recordUsage should still hit the 5s in-memory cache
-      tx.db
-        .prepare(`
-          INSERT INTO usage_records (
-            source, project_id, task_id, run_id, executor_id, provider, model,
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, created_at
-          ) VALUES ('chat', NULL, NULL, NULL, NULL, 'openai', 'gpt-4o-mini', 10, 10, 0, 0, 0.50, ?)
-        `)
-        .run('2026-04-01T12:00:01.000Z');
-      expect(ops.dailySpendUsd(since)).toBeCloseTo(1.25, 6);
+      expect(ops.dailySpendUsd(isoAt(0))).toBe(2);
+      expect(ops.dailySpendUsd(isoAt(1))).toBe(0.75);
+      expect(ops.dailySpendUsd(isoAt(17))).toBe(0.75);
+      expect(ops.dailySpendUsd(isoAt(18))).toBe(0);
+      const spendStatements = prepare.mock.calls.filter(([sql]) => sql.includes('SUM(estimated_cost_usd)'));
+      expect(spendStatements).toHaveLength(1);
+    }));
 
-      // recordUsage must immediately invalidate the cache so the next read reflects all rows
-      ops.recordUsage({
-        source: 'executor',
-        projectId: null,
-        taskId: null,
-        runId: null,
-        executorId: 'mock',
-        provider: 'openai',
-        model: 'gpt-4o-mini',
-        inputTokens: 20,
-        outputTokens: 20,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        estimatedCostUsd: 0.75,
-      });
-      expect(ops.dailySpendUsd(since)).toBeCloseTo(2.5, 6);
+  it('reads new spend immediately and never exposes a rolled-back write', () =>
+    withLedger((tx, ops) => {
+      const cutoff = isoAt(0);
+      recordSpend(ops, 1.25, 1);
+      expect(ops.dailySpendUsd(cutoff)).toBe(1.25);
 
-      // After TTL (>5s) expires, direct SQL changes become visible
-      tx.db
-        .prepare(`
-          INSERT INTO usage_records (
-            source, project_id, task_id, run_id, executor_id, provider, model,
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, created_at
-          ) VALUES ('chat', NULL, NULL, NULL, NULL, 'openai', 'gpt-4o-mini', 10, 10, 0, 0, 0.25, ?)
-        `)
-        .run('2026-04-01T12:00:02.000Z');
-      vi.advanceTimersByTime(5_001);
-      expect(ops.dailySpendUsd(since)).toBeCloseTo(2.75, 6);
+      expect(() => tx.run(() => {
+        recordSpend(ops, 0.75, 2);
+        expect(ops.dailySpendUsd(cutoff)).toBe(2);
+        throw new Error('rollback fixture');
+      })).toThrow('rollback fixture');
 
-      // deleteKv removes stored keys
-      ops.setKv('resume.payload.run-1', { step: 3 });
-      expect(ops.getKv<{ step: number }>('resume.payload.run-1')).toEqual({ step: 3 });
-      ops.deleteKv('resume.payload.run-1');
-      expect(ops.getKv('resume.payload.run-1')).toBeNull();
-    } finally {
-      tx.close();
-    }
-  });
+      expect(ops.dailySpendUsd(cutoff)).toBe(1.25);
+      tx.run(() => recordSpend(ops, 0.5, 3));
+      expect(ops.dailySpendUsd(cutoff)).toBe(1.75);
+    }));
 });

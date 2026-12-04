@@ -57,7 +57,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `GW-01` | 四协议统一客户端（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | `Usable` | 支持 Magpie 一键预设、草稿直测连通性、实时拉取 `/models` | `test/llm-multi-protocol.test.ts` | — |
-| `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。本次覆盖预算用量读取缓存。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
+| `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。滚动费用查询复用 SQLite 预编译语句，按每次的精确截止时间读取账本。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
 | `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式 | `test/architecture-guard.test.ts`、`test/audit-regressions.test.ts` | 设置页增加脱敏开关与规则查看 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | Phase 3 TODO（见 `docs/engineering-todo.md` `ENG-07`）：补齐外部 MCP Client 传输层、per-server OAuth 刷新锁与连接失败静默降级 |
 

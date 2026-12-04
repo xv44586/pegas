@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { StatementSync } from 'node:sqlite';
 import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
@@ -44,8 +45,7 @@ export interface CapabilityOrConnection {
 }
 
 export class OpsRepository {
-  static readonly #DAILY_SPEND_TTL_MS = 5_000;
-  #dailySpendCache = new Map<string, { value: number; expiresAt: number }>();
+  #dailySpendStatement?: StatementSync;
 
   constructor(private readonly tx: TransactionManager) {}
 
@@ -162,24 +162,14 @@ export class OpsRepository {
         u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.estimatedCostUsd,
         new Date().toISOString(),
       );
-    this.#dailySpendCache.clear();
   }
 
   dailySpendUsd(sinceIso: string): number {
-    const now = Date.now();
-    const cached = this.#dailySpendCache.get(sinceIso);
-    if (cached && cached.expiresAt > now) {
-      return cached.value;
-    }
-    const row = this.tx.db
-      .prepare('SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?')
-      .get(sinceIso) as { total: number };
-    const total = Number(row?.total ?? 0);
-    if (this.#dailySpendCache.size >= 32) {
-      this.#dailySpendCache.clear();
-    }
-    this.#dailySpendCache.set(sinceIso, { value: total, expiresAt: now + OpsRepository.#DAILY_SPEND_TTL_MS });
-    return total;
+    const statement = this.#dailySpendStatement ??= this.tx.db.prepare(
+      'SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?',
+    );
+    const row = statement.get(sinceIso) as { total: number };
+    return Number(row?.total ?? 0);
   }
 
   upsertCapability(item: CapabilityOrConnection): void {
