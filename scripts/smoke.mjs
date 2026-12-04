@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -44,15 +44,25 @@ async function waitForHealthz(baseUrl, timeoutMs = 15000) {
 }
 
 async function main() {
+  const useDist = process.argv.includes('--dist') || process.env.PEGAS_SMOKE_DIST === '1';
   const homeDir = mkdtempSync(join(tmpdir(), 'pegas-smoke-'));
   const port = await allocatePort();
   const apiToken = 'pegas-smoke-token';
   const baseUrl = `http://127.0.0.1:${port}`;
   const tsxCli = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const serverEntry = join(ROOT, 'server', 'src', 'index.ts');
+  const distEntry = join(ROOT, 'server', 'dist', 'index.js');
+  const srcEntry = join(ROOT, 'server', 'src', 'index.ts');
 
+  if (useDist && !existsSync(distEntry)) {
+    rmSync(homeDir, { recursive: true, force: true });
+    console.error(`[smoke] FAILED: Compiled server entry not found at ${distEntry}. Run build first.`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const spawnArgs = useDist ? [distEntry] : [tsxCli, srcEntry];
   const logs = [];
-  const child = spawn(process.execPath, [tsxCli, serverEntry], {
+  const child = spawn(process.execPath, spawnArgs, {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -117,7 +127,7 @@ async function main() {
     }
 
     console.log(
-      `[smoke] OK: /healthz (schemaVersion=${health.schemaVersion}), auth (401/200), SSE (/v1/sse), graceful SIGTERM shutdown`,
+      `[smoke] OK (${useDist ? 'dist' : 'tsx'}): /healthz (schemaVersion=${health.schemaVersion}), auth (401/200), SSE (/v1/sse), graceful SIGTERM shutdown`,
     );
   } catch (err) {
     try {
