@@ -1,3 +1,4 @@
+import type { CuaSetupStatus } from '@pegas/contracts';
 import type {
   BudgetDecision,
   DecisionContext,
@@ -127,6 +128,7 @@ export interface PegasDesktopBridge {
   isDesktop?: boolean;
   nativeApprovalNotifications?: boolean;
   platform?: string;
+  setupDoctor?: { status: () => Promise<CuaSetupStatus>; grant: () => Promise<CuaSetupStatus> };
   apiBaseUrl?: string;
   apiToken?: string;
   notify?: (title: string, body: string) => void;

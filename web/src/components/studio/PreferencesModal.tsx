@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Sun, Moon, Monitor, Cpu, Shield, BarChart3 } from 'lucide-react';
 import {
   getApiToken,
+  getDesktopBridge,
   pegasApi,
   setApiToken,
   type ExecutorHealthItem,
@@ -12,6 +13,7 @@ import type { ResolvedTheme, ThemePreference } from '../../hooks/useTheme.js';
 import { ProfileVersionPanel } from '../ProfileVersionPanel.js';
 import { ProviderPoolPanel } from '../ProviderPoolPanel.js';
 import { TelegramSettingsCard } from '../TelegramSettingsCard.js';
+import { SetupDoctorCard } from './SetupDoctorCard.js';
 import { StudioDialog } from './StudioDialog.js';
 
 export type PrefSection = 'appearance' | 'models' | 'channels' | 'usage';
@@ -35,6 +37,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   onClose,
   onSettingsSaved,
 }) => {
+  const setupDoctor = getDesktopBridge()?.setupDoctor;
   const [section, setSection] = useState<PrefSection>(initialSection);
   const [settings, setSettings] = useState<PublicRuntimeSettings | null>(null);
   const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
@@ -178,6 +181,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
 
             {section === 'channels' && (
               <div className="space-y-4">
+                {open && setupDoctor && <SetupDoctorCard doctor={setupDoctor} />}
                 <TelegramSettingsCard />
                 <ProfileVersionPanel />
                 <div className="studio-well p-4 space-y-2.5">

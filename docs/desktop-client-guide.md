@@ -8,6 +8,7 @@
 - **远程连接**。在启动桌面端的环境设置 `PEGAS_REMOTE_URL` 和与服务一致的 `PEGAS_API_TOKEN`。桌面端使用远程 HTTP/SSE 端点，服务继续由部署侧管理。
 - **打包**。使用 `pnpm --filter @pegas/desktop pack` 生成本平台解包应用。macOS 和 Windows 的安装包命令为 `pnpm --filter @pegas/desktop dist:mac` 及 `pnpm --filter @pegas/desktop dist:win`。构建产物位于 `desktop/release/`，包含 Web、后端 bundle 和 SQLite 迁移。
 - **macOS V3 候选**。解包应用自带 Pi 1.7.0，并复用 Electron 45.6.1 内置的 Node 24 运行本地服务和 Pi。在独立 `PEGAS_HOME` 以 `PEGAS_V3_PI_RPC=1` 启动 macOS 候选，应用从包内绝对路径启动 Pi。远程连接模式继续使用部署端的运行时。打包从锁定清单安装依赖，用户启动时可离线。
+- **桌面操控权限**。在 macOS 本地桌面的「偏好设置 → 通道与安全」检查独立版 CuaDriver。需要时点击「打开授权引导」，在系统设置为 CuaDriver 开启辅助功能和屏幕录制，再返回 Pegas。报告显示 macOS 授权状态，实际桌面捕获另行验证。
 - **数据与调试**。安装包资源与 `PEGAS_HOME` 数据目录分离。日志位于 `$PEGAS_HOME/logs/desktop.log`。本机后端绑定回环地址，渲染端通过受限 preload 获得连接配置。Windows 使用按数据目录派生的命名管道，macOS 和 Linux 使用 Unix socket。
 - **验证范围**。macOS 未签名包验证了渲染、鉴权 REST/SSE 和重启后状态保留。Windows CI 验证未签名包的后端启动、鉴权与重复启动保护。签名、公证和完整安装体验仍待核验。 [发布说明](release-notes-v2-8-0.md)
 

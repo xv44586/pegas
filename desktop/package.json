@@ -14,6 +14,7 @@
     "build:resources": "pnpm --filter @pegas/contracts build && pnpm --filter @pegas/web build && pnpm build && node scripts/stage-server.mjs"
   },
   "devDependencies": {
+    "@pegas/contracts": "workspace:*",
     "electron": "45.6.1",
     "electron-builder": "^25.1.8",
     "typescript": "^5.8.0",

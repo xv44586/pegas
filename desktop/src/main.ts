@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { requirePackagedPi } from './packaged-pi-runtime.js';
+import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
 import {
   appendDesktopLog,
@@ -83,6 +84,7 @@ interface ElectronBrowserWindow {
   webContents: ElectronWebContents;
   isDestroyed: () => boolean;
   isMinimized: () => boolean;
+  isFocused: () => boolean;
   isVisible: () => boolean;
   restore: () => void;
   show: () => void;
@@ -245,6 +247,7 @@ function bootstrap(): void {
   const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
+  const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local' ? createSetupDoctor() : undefined;
   const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
   const resourcesPath = (process as ElectronProcess).resourcesPath;
   const builtWebDir = app.isPackaged && resourcesPath
@@ -423,6 +426,7 @@ function bootstrap(): void {
   const rendererConfig = () => ({
     apiBaseUrl: endpoint.apiBaseUrl, apiToken: endpoint.apiToken, platform: process.platform,
     nativeApprovalNotifications: Boolean(approvalNotifications),
+    setupDoctor: Boolean(setupDoctor),
   });
   ipcMain.handle('pegas:get-config', (event: ElectronIpcMainInvokeEvent) => {
     const senderUrl = event.senderFrame?.url;
@@ -445,6 +449,18 @@ function bootstrap(): void {
       return;
     }
     event.returnValue = rendererConfig();
+  });
+
+  ipcMain.handle('pegas:setup-status', (event: ElectronIpcMainInvokeEvent) => {
+    if (!setupDoctor || !isTrustedMainFrame(event)) throw new Error('Setup Doctor is unavailable.');
+    return setupDoctor.status();
+  });
+
+  ipcMain.handle('pegas:setup-grant', (event: ElectronIpcMainInvokeEvent) => {
+    if (!setupDoctor || !isTrustedMainFrame(event) || !mainWindow?.isFocused()) {
+      throw new Error('Open the local desktop settings to start permission guidance.');
+    }
+    return setupDoctor.grant();
   });
 
   ipcMain.on('pegas:notify', (event: ElectronIpcMainEvent, rawPayload: unknown) => {
@@ -497,6 +513,7 @@ function bootstrap(): void {
   app.on('before-quit', () => {
     isQuitting = true;
     approvalNotifications?.stop();
+    setupDoctor?.close();
     globalShortcut.unregisterAll();
     rendererServer?.close();
     if (serverChild && !serverChild.killed) {
