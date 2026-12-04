@@ -151,6 +151,8 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 
 Pi 默认并行执行同一批工具，单个调用的 `terminate` 无法保证整批停止。长时间等待审批时，Pegas 将挂起状态交给服务端持久化，确认执行器退出后归还槽位。可对照 [Pi 工具事件](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#tool-call-events)和 [Pi 插话协议](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md#steer)。
 
+Phase 0 用 Pi 1.7.0 验证了 `executionMode: "sequential"` 的受控工具。挂起提交后，适配器须中断当前执行并请求进程退出。单用 `ctx.shutdown()` 时，同批工具仍可能执行。已接收的插话可能在中断后留在 Pi 历史中，即使模型从未收到。Pegas 队列以实际投递证据为准。`agent_settled` 表示 Pi 已经处理完当前执行及其自动后续，`agent_end` 可以早于此事件。
+
 ### 4.2 `PEGAS_RUN_CAP_FILE` V3 凭证与 Local Bridge V3 契约
 每次 Run 启动前通过 `0600` 一次性文件传递运行态能力与单次放行票据：
 
@@ -204,7 +206,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - **先停止派发，再归还槽位。** 挂起提交后拒绝该 Run 的新工具调用，保留旧执行器所有权直到确认退出。RunManager 清理进程后释放槽位，依据当前 Run 和挂起状态忽略晚到终止事件。收到审批或答复后可以持久化续跑意图，等旧执行器退出才派发。
 
 ### 4.5 双层断点恢复
-1. **一级无损恢复**：审批通过、附理由拒绝续跑、回答澄清、未合并 `reopen` 时，优先带 `--session-id <executorSessionRef>` 续接原 Pi JSONL 会话（命中 Prompt Cache）；
+1. **一级恢复**。审批通过、附理由拒绝续跑、回答澄清、未验收事项重开时，先校验对应会话文件仍在本事项的受管目录且包含预期历史，再带原 `--session-id` 续接。Pi 对缺失的会话可以成功创建相同 ID 的空会话，服务端通过已保存的文件和历史区分续接与新建。
 2. **二级兜底恢复**：切换模型/Provider 或 Session 损坏时，以 SQLite 中的当前 Run 和可信摘要创建新 Session。可用的 `progress.md` 提供补充上下文。续跑的污点和权限从服务端记录恢复。
 
 ## 5. 模块 3：外部能力层（MCP Client + Playwright + `trycua/cua` + Skill 元能力）

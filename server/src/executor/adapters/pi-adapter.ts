@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
 import { applyIsolatedLlmEnv, buildCliTaskPrompt, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
-import { resolveStandardProviderSpec } from './dsh-adapter.js';
+import { resolveStandardProviderSpec } from '../llm-binding.js';
 
 export function buildPiModelsJson(binding: ExecutorLlmBinding): Record<string, unknown> {
   const spec = resolveStandardProviderSpec(binding);

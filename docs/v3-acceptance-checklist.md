@@ -14,7 +14,13 @@
 | Phase 3 · 外部能力与跨端 | 完成 MCP、L2、实际桌面急停、桌面分发、首页及 Telegram 条目。 |
 | Phase 4 · 实战 | 记录一周主力开发、个人事务与 Pegas 自举的实例及阻塞。个人事务包含可在重启后触发并送达的提醒。 |
 
-2026-12-04 协议探针使用本机 Pi 1.7.0。在空配置和空工作目录中以 RPC 模式启动，`get_state` 返回成功，关闭标准输入后进程正常退出。首批模型绑定、串行工具和挂起续跑仍待 Phase 0 验证。
+2026-12-04 Phase 0 在 macOS 与 Node 24.22.1 上验证 `@earendil-works/pi-coding-agent@1.7.0`。首批配置为当前本地网关的 OpenAI Chat 协议和 `deepseek/deepseek-flash`。Pi RPC 和 Pegas 的模型客户端都收到了真实回复。最终探针报告输入 488 Token，其中 256 Token 为缓存命中，输出 7 Token。
+
+- `python3 scripts/verify-pi-rpc-protocol.py` 使用真实 Pi 和临时 loopback 模型响应，验证串行工具、插话接受与应用、挂起退出、原会话恢复和缺失会话。
+- `pnpm exec vitest run test/pi-rpc-probe.test.ts` 验证 LF 分帧、UTF-8 分块和截断处理。
+- `pnpm exec tsx scripts/probe-pi-rpc.ts` 使用调用方环境中的 `PEGAS_PI_PROBE_BASE_URL`、`PEGAS_PI_PROBE_MODEL` 和 `PEGAS_PI_PROBE_API_KEY` 复验真实模型绑定。探针只输出协议、模型标识和用量。
+
+Phase 1 仍需在 Pegas 中通过 AC-2.1、AC-2.3 和 AC-2.4，覆盖实际事项、SQLite、权限限制、槽位与账本。
 
 ## 模块 0：物理减法与干净建库
 
