@@ -2,10 +2,6 @@ import type { ActionTaintContext, LastingWriteKind } from '@pegas/contracts';
 
 export const MAX_TAINT_SCAN_CHARS = 64 * 1024;
 
-export type ActionTaintContextWithScan = ActionTaintContext & {
-  scanTruncated?: boolean;
-};
-
 const IGNORED_LOCAL_HOSTS = new Set([
   'localhost',
   'localhost.localdomain',
@@ -229,10 +225,9 @@ export class RunTaintTracker {
   recordExternalObservation(text: string): void {
     this.#observedExternalContent = true;
     if (!text) return;
-    if (text.length > MAX_TAINT_SCAN_CHARS) {
-      this.#scanTruncated = true;
-    }
-    for (const target of extractTargets(text)) {
+    const { targets, truncated } = extractTargetsWindowed(text);
+    if (truncated) this.#scanTruncated = true;
+    for (const target of targets) {
       const atIdx = target.indexOf('@');
       if (atIdx > 0) {
         this.#externalEmails.add(target);
@@ -275,16 +270,15 @@ export class RunTaintTracker {
   buildTaintContext(
     actionPayload: string | Record<string, unknown>,
     opts?: { lastingWriteKind?: LastingWriteKind; ownerIntentDigest?: string },
-  ): ActionTaintContextWithScan {
+  ): ActionTaintContext {
     const serialized = serializePayload(actionPayload);
     const payloadTruncated = serialized.length > MAX_TAINT_SCAN_CHARS;
-    const ctx: ActionTaintContextWithScan = {
+    const ctx: ActionTaintContext = {
       observedExternalContent: this.#observedExternalContent,
       outsideOnlyTargets: this.computeOutsideOnlyTargets(serialized),
     };
-    if (this.#scanTruncated || payloadTruncated) {
-      ctx.scanTruncated = true;
-    }
+    if (this.#scanTruncated || payloadTruncated) ctx.scanTruncated = true;
+    if (payloadTruncated) ctx.actionScanTruncated = true;
     if (opts?.lastingWriteKind) {
       ctx.lastingWriteKind = opts.lastingWriteKind;
     }

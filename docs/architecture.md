@@ -321,7 +321,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 * **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
 * **四层判定流水线**：L0 硬规则与策略层（0ms）→ L1 工作区内读写与只读工具快通（0ms）→ L2 轻量分类器（复用 `models.yaml` `fast` 槽位，**严格剥离 Agent 推理独白与外部工具返回值**，仅输入「Task 原始意图 \+ `manual.md` \+ 待审调用参数」，输出 `allow / block_and_redirect / escalate_to_human`）→ L3 熔断与 Fail-Closed（单 Run 连续拦截 3 次或累计 10 次、或分类器不可用时强制转 `park_for_approval` 释放槽位）。  
 * **异构 Core 防双层审查**：`builtin` 全量走 `auto-guard.ts`；已自带 Auto Mode 的 `claude_code` 由 Pegas 守住 MCP Hub、Credential Proxy、主进程 Git 与宿主机沙箱（`sandbox-exec` / `bwrap`）外围边界。  
-* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
+* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批。操作参数超出扫描上限时拦截并提示拆分，外部观测扫描不完整时写操作须经人工确认（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 

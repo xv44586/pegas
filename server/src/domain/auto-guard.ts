@@ -7,12 +7,9 @@ import {
   type PermissionPolicyConfig,
 } from '@pegas/contracts';
 import type { ChatCompletionMessage, LlmCompletionResult } from './llm-client.js';
+import { MAX_TAINT_SCAN_CHARS } from './taint-tracker.js';
 
 export type ClassifierRubric = 'external_exfil' | 'lasting_write' | 'general_irreversible';
-
-export type GuardTaintContext = ActionTaintContext & {
-  scanTruncated?: boolean;
-};
 
 export interface ClassifierPromptBundle {
   rubric: ClassifierRubric;
@@ -25,7 +22,8 @@ export interface GuardedActionRequest {
   toolName: string;
   targetSummary: string;
   rawPayload: string;
-  taint?: GuardTaintContext;
+  serializedArgs?: string;
+  taint?: ActionTaintContext;
   manualExcerpt?: string;
   ownerIntent?: string;
 }
@@ -163,7 +161,7 @@ export function shouldEscalateForTaint(req: GuardedActionRequest): boolean {
   return false;
 }
 
-export function formatTaintBadge(taint?: GuardTaintContext, taintEscalated = false): string {
+export function formatTaintBadge(taint?: ActionTaintContext, taintEscalated = false): string {
   if (!taint) return '';
   const parts: string[] = [];
   if (taint.outsideOnlyTargets.length > 0) {
@@ -251,9 +249,22 @@ export class AutoGuardPipeline {
     const taintEscalated = shouldEscalateForTaint(req);
     const taintBadge = formatTaintBadge(req.taint, taintEscalated);
 
+    const exceedsInspectionLimit = Math.max(req.rawPayload.length, req.serializedArgs?.length ?? 0) > MAX_TAINT_SCAN_CHARS;
+    if (exceedsInspectionLimit || req.taint?.actionScanTruncated) {
+      return {
+        decision: 'deny',
+        layer: 'L0',
+        reason: withTaintBadge('Action exceeds the inspection limit. Split the action into smaller calls.', taintBadge),
+        taintEscalated,
+      };
+    }
+
     // L0: Unoverridable hard_deny redlines (0ms)
     for (const rule of HARD_DENY_PATTERNS) {
-      if (rule.pattern.test(req.rawPayload) || rule.pattern.test(req.targetSummary)) {
+      if (
+        rule.pattern.test(req.rawPayload) || rule.pattern.test(req.targetSummary)
+        || (req.serializedArgs !== undefined && rule.pattern.test(req.serializedArgs))
+      ) {
         return {
           decision: 'deny',
           layer: 'L0',
@@ -301,6 +312,16 @@ export class AutoGuardPipeline {
 
     // L2: Lightweight classifier pre-check for auto_guard (rubric-scoped, Fail-Closed)
     const rubric = selectClassifierRubric(req);
+    if (req.taint?.scanTruncated && taintEscalated) {
+      return {
+        decision: 'park_for_approval',
+        layer: 'L2',
+        reason: withTaintBadge('An external observation exceeded the scan limit. A person must confirm this action.', taintBadge),
+        circuitTripped: false,
+        rubric,
+        taintEscalated,
+      };
+    }
     if (!this.classifier) {
       return {
         decision: 'park_for_approval',
