@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
-import { runStage0Router } from '../domain/router.js';
+import { runStage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
 import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
 import {
   ACTIONABLE_RE,
@@ -67,7 +67,19 @@ export async function handlePostMessage(
   const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId]);
 
   let { priorEvents, activeProjects, candidateTasks, recentMsgs } = loadRoutingSnapshot();
-  const stage0 = runStage0Router({ text, explicitTaskId: body.taskId, replyToTaskId: body.replyToTaskId }, activeProjects, candidateTasks);
+  const input = { text, taskReferenceText: rawText, explicitTaskId: body.taskId, replyToTaskId: body.replyToTaskId };
+  const routeDirect = (projects: typeof activeProjects, candidates: Task[]): Stage0Result => {
+    const targets = new Map(candidates.map((task) => [task.id, task]));
+    for (const id of [body.taskId, body.replyToTaskId]) {
+      const task = id ? deps.tasks.getTask(id) : null;
+      if (task) targets.set(task.id, task);
+    }
+    for (const reference of taskReferencesInText(rawText)) {
+      for (const task of deps.tasks.findTasksForReference(reference)) targets.set(task.id, task);
+    }
+    return runStage0Router(input, projects, [...targets.values()]);
+  };
+  const stage0: Stage0Result = body.mode === 'chat' ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
   const executeContinue = async (
     target: Task,
@@ -177,18 +189,17 @@ export async function handlePostMessage(
   // Stage 0 explicit #task continuation
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'continue_task') {
     const s0Dec = stage0.decision;
-    const target = deps.tasks.getTask(s0Dec.taskId) ?? candidateTasks.find((t) => t.id === s0Dec.taskId);
-    if (target) {
-      await executeContinue(target, s0Dec.subAction, s0Dec.instruction, {
-        stage: 0,
-        systemPrompt: 'Stage 0 deterministic #task router',
-        userPrompt: text,
-        rawResponse: JSON.stringify(s0Dec, null, 2),
-        decision: s0Dec,
-        finalAction: 'continue_task',
-      });
-      return;
-    }
+    const target = deps.tasks.getTask(s0Dec.taskId);
+    if (!target) throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请从事项列表重新选择。');
+    await executeContinue(target, s0Dec.subAction, s0Dec.instruction, {
+      stage: 0,
+      systemPrompt: 'Stage 0 deterministic #task router',
+      userPrompt: text,
+      rawResponse: JSON.stringify(s0Dec, null, 2),
+      decision: s0Dec,
+      finalAction: 'continue_task',
+    });
+    return;
   }
 
   let shouldCreateTask = body.mode === 'task' || stage0.decision?.action === 'create_task';
@@ -258,11 +269,15 @@ export async function handlePostMessage(
           candidateTasks = fresh.candidateTasks;
           recentMsgs = fresh.recentMsgs;
           return {
-            input: { text },
+            input,
             projects: fresh.activeProjects,
             candidateTasks: fresh.candidateTasks,
             recentMessages: fresh.recentMsgs,
-            options: { forceTask: body.mode === 'task', taskSummaries: fresh.taskSummaries },
+            options: {
+              forceTask: body.mode === 'task',
+              taskSummaries: fresh.taskSummaries,
+              stage0: routeDirect(fresh.activeProjects, fresh.candidateTasks),
+            },
           };
         });
         routerTrace = outcome.trace;
@@ -337,6 +352,7 @@ export async function handlePostMessage(
           }
         }
       } catch (err) {
+        if (err instanceof HttpError) throw err;
         const errMsg = err instanceof Error ? err.message : String(err);
         routerTrace = { ...routerTrace, stage: 'heuristic', parseError: errMsg, finalAction: 'needs_confirmation' };
         replyInChat('路由模型暂时不可用或返回了无法识别的结果，这条消息没有启动新任务。请重试，或显式切换到“任务”模式。');

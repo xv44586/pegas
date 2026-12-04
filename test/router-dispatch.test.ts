@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Run, Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { executeMetaDecision } from '../server/src/api/routes-message-meta.js';
@@ -44,6 +45,113 @@ function run(taskId: string, id: string, status: Run['status']): Run {
 }
 
 describe('Router-to-Worker dispatch closure', () => {
+  it('rejects conflicting and ambiguous task references before dispatch through HTTP', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-router-targets-'));
+    dirs.push(home);
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_PORT: '0' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const projects = new ProjectRepository(tx);
+    const { server } = createApiServer({ config, tx, projects, tasks, executors: new ExecutorRegistry(), sse: new SseHub() });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
+    const send = (body: { text: string; taskId?: string }) => fetch(`${base}/v1/messages`, {
+      method: 'POST', headers, body: JSON.stringify({ ...body, mode: 'task' }),
+    });
+
+    try {
+      for (let i = 0; i < 25; i += 1) tasks.insertTask(task(`task-recent-${i}`, 'completed'));
+      for (const id of ['task-old-a', 'task-old-b']) {
+        tasks.insertTask({ ...task(id, 'completed'), title: '财务月报', updatedAt: '2026-01-01T00:00:00Z' });
+      }
+      for (const [body, code] of [
+        [{ text: '#月报 补一个对照', taskId: 'task-recent-1' }, 'task_target_ambiguous'],
+        [{ text: '#task-old-a 补一个对照', taskId: 'task-recent-1' }, 'task_target_conflict'],
+        [{ text: '#task-missing 补一个对照' }, 'task_target_missing'],
+      ] as const) {
+        const response = await send(body);
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: code });
+      }
+      expect(tasks.listTasks(50)).toHaveLength(27);
+      expect(tasks.listTimelineEvents()).toEqual([]);
+      expect(tasks.listRunsByTask('task-old-a')).toEqual([]);
+      const explicit = await send({ text: '#task-old-a 补一个对照' });
+      expect(explicit.status).toBe(200);
+      expect(await explicit.json()).toMatchObject({
+        continued: true,
+        task: { id: 'task-old-a' },
+        routerTrace: { stage: 0 },
+      });
+      expect(tasks.listTimelineEvents().map((event) => event.taskId)).toEqual(['task-old-a']);
+    } finally {
+      server.close();
+      tx.close();
+    }
+  });
+
+  it('rechecks the full task reference when a message waits for the router', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-router-target-race-'));
+    dirs.push(home);
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_PORT: '0' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const ops = new OpsRepository(tx);
+    const gatewayStarted = Promise.withResolvers<void>();
+    const releaseGateway = Promise.withResolvers<void>();
+    const firstTargetLookup = Promise.withResolvers<void>();
+    let calls = 0;
+    const gateway = createServer(async (request, response) => {
+      request.resume();
+      calls += 1;
+      gatewayStarted.resolve();
+      await releaseGateway.promise;
+      const content = JSON.stringify({ action: 'direct_reply', reply: '收到', confidence: 0.95 });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+    const settings = new SettingsService(ops, { PEGAS_LLM_BASE_URL: `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1` });
+    const { server } = createApiServer({
+      config, tx, ops, settings, tasks, projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub(),
+    });
+    const lookup = tasks.findTasksForReference.bind(tasks);
+    vi.spyOn(tasks, 'findTasksForReference').mockImplementation((reference) => {
+      const result = lookup(reference);
+      firstTargetLookup.resolve();
+      return result;
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const send = (text: string) => fetch(`${base}/v1/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(3000),
+    });
+    try {
+      const first = send('你好');
+      await gatewayStarted.promise;
+      const second = send('#月报 补一个对照');
+      await firstTargetLookup.promise;
+      for (let i = 0; i < 22; i += 1) tasks.insertTask(task(`task-filler-${i}`, 'completed'));
+      tasks.insertTask({ ...task('task-current', 'completed'), title: '财务月报' });
+      tasks.insertTask({ ...task('task-old', 'completed'), title: '财务月报', updatedAt: '2026-01-01T00:00:00Z' });
+      releaseGateway.resolve();
+      expect((await first).status).toBe(200);
+      const result = await second;
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({ error: 'task_target_ambiguous' });
+      expect(tasks.getTask('task-current')?.reopenedCount).toBe(0);
+      expect(calls).toBe(1);
+    } finally {
+      releaseGateway.resolve();
+      await Promise.all([server, gateway].map((listener) => new Promise<void>((resolve) => listener.close(() => resolve()))));
+      tx.close();
+    }
+  });
+
   it('executes /tasks and /stop and closes paused Runs when stopping', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-router-dispatch-'));
     dirs.push(home);

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { isInQuietHours } from '../server/src/channels/telegram/bot.js';
+import { isInQuietHours, readTelegramRoutingResult, TelegramBotChannel } from '../server/src/channels/telegram/bot.js';
 import { assertSafeProviderUrl } from '../server/src/domain/llm-client.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -16,6 +16,46 @@ afterEach(() => {
 });
 
 describe('M2 Telegram Quiet Hours, SSRF Guard, Approvals & Capabilities', () => {
+  it('acknowledges a routing clarification and processes the next Telegram update', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-telegram-target-'));
+    dirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const ops = new OpsRepository(tx);
+    const sent: string[] = [];
+    const gateway = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      response.setHeader('content-type', 'application/json');
+      if (request.url?.includes('/getUpdates')) {
+        response.end(JSON.stringify({ ok: true, result: [101, 102].map((id) => ({
+          update_id: id, message: { message_id: id, text: 'hello', chat: { id: 123 } },
+        })) }));
+        return;
+      }
+      sent.push((JSON.parse(Buffer.concat(chunks).toString()) as { text: string }).text);
+      response.end(JSON.stringify({ ok: true, result: { message_id: 100 + sent.length } }));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (gateway.address() as { port: number }).port;
+      const bot = new TelegramBotChannel('fixture', 123, ops, dir, null, { apiBaseUrl: `http://127.0.0.1:${port}` });
+      await bot.pollOnce(async (update) => {
+        const response = update.update_id === 101
+          ? Response.json({ error: 'task_target_ambiguous', message: '请选择一个事项' }, { status: 409 })
+          : Response.json({ route: 'chat', reply: '收到' });
+        const result = await readTelegramRoutingResult(response);
+        if (result.reply) await bot.sendText(result.reply);
+      });
+      expect(sent).toEqual(['请选择一个事项', '收到']);
+      expect(ops.getKv<number>('telegram_last_update_id')).toBe(102);
+      await expect(readTelegramRoutingResult(Response.json({ error: 'unexpected' }, { status: 409 })))
+        .rejects.toThrow('routing failed (409)');
+    } finally {
+      await new Promise<void>((resolve) => gateway.close(() => resolve()));
+      tx.close();
+    }
+  });
+
   it('computes overnight quiet hours accurately', () => {
     const quiet = { startHour: 23, endHour: 8 };
     expect(isInQuietHours(23, quiet)).toBe(true);

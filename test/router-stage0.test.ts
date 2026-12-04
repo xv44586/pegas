@@ -82,6 +82,28 @@ describe('Pure Router Stage 0 & Contracts', () => {
     expect(res.explicitProjectId).toBe('proj-toy');
   });
 
+  it('requires a unique task binding before choosing a target', () => {
+    const mixed = { text: '#task-104 补充测试', explicitTaskId: 'task-101' };
+    expect(() => runStage0Router(mixed, projects, tasks)).toThrow(expect.objectContaining({ code: 'task_target_conflict' }));
+    expect(() => runStage0Router({ text: '补充测试', explicitTaskId: 'task-101', replyToTaskId: 'task-104' }, projects, tasks))
+      .toThrow(expect.objectContaining({ code: 'task_target_conflict' }));
+
+    const sameTitle = { ...tasks[0]!, id: 'task-202' };
+    for (const candidates of [[sameTitle, ...tasks], [...tasks, sameTitle]]) {
+      expect(() => runStage0Router({ text: '#心跳 补充测试' }, projects, candidates))
+        .toThrow(expect.objectContaining({ code: 'task_target_ambiguous' }));
+    }
+  });
+
+  it('fails a stale task reference and retains ordinary non-task hashtags', () => {
+    expect(() => runStage0Router({ text: '#task-999 补充测试' }, projects, tasks))
+      .toThrow(expect.objectContaining({ code: 'task_target_missing' }));
+    expect(runStage0Router({ text: '写一篇 #开发 日志' }, projects, tasks).handled).toBe(false);
+    expect(runStage0Router({ text: '读取 https://example.test/manual#task-setup' }, projects, tasks).handled).toBe(false);
+    expect(runStage0Router({ text: '基于 #task-101（新增设备心跳）衍生跟进：补测试' }, projects, tasks).decision)
+      .toMatchObject({ action: 'continue_task', taskId: 'task-101' });
+  });
+
   it('enforces Pure Router Zod schema variants and rejects out-of-range confidence', () => {
     expect(RouterDecisionSchema.safeParse({ action: 'route_to_chat', confidence: 0.9 }).success).toBe(true);
     expect(RouterDecisionSchema.safeParse({

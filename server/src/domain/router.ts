@@ -1,9 +1,11 @@
 import type { Project, RouterDecision, Task } from '@pegas/contracts';
+import { HttpError } from './errors.js';
 
 export interface InboundMessage {
   text: string;
   explicitTaskId?: string | null;
   replyToTaskId?: string | null;
+  taskReferenceText?: string;
 }
 
 export interface Stage0Result {
@@ -11,6 +13,42 @@ export interface Stage0Result {
   decision?: RouterDecision;
   explicitProjectId?: string | null;
   matchedProjectId?: string | null;
+}
+
+export function taskReferencesInText(text: string): string[] {
+  return [...new Set(Array.from(
+    text.matchAll(/(?:^|[\s(（【「])#([^\s#，。！？、；：,.!?;:()\[\]（）【】「」<>]+)/gu),
+    (match) => match[1]!,
+  ))];
+}
+
+function resolveTaskTarget(input: InboundMessage, tasks: Task[]): Task | undefined {
+  const targetIds = new Set([input.explicitTaskId, input.replyToTaskId].filter((id): id is string => Boolean(id)));
+  for (const reference of taskReferencesInText(input.taskReferenceText ?? input.text)) {
+    const exact = tasks.find((task) => task.id === reference);
+    if (exact) {
+      targetIds.add(exact.id);
+      continue;
+    }
+    if (reference.startsWith('task-')) {
+      throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请从事项列表重新选择。');
+    }
+    const matches = tasks.filter((task) => task.title.includes(reference));
+    if (matches.length > 1) {
+      throw new HttpError(409, 'task_target_ambiguous', '有多个事项匹配这个标题。请打开要继续的事项或使用它的 ID。');
+    }
+    if (matches[0]) targetIds.add(matches[0].id);
+  }
+  if (targetIds.size === 0) return undefined;
+  if (targetIds.size > 1) {
+    throw new HttpError(409, 'task_target_conflict', '聚焦、回复或消息中指定了不同事项。请确认要继续哪一项。');
+  }
+  const [targetId] = targetIds;
+  const target = tasks.find((task) => task.id === targetId);
+  if (!target) {
+    throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请从事项列表重新选择。');
+  }
+  return target;
 }
 
 export function matchMentionedProject(text: string, projects: Project[]): Project | null {
@@ -74,32 +112,13 @@ export function runStage0Router(
     }
   }
 
-  const directTaskId = input.explicitTaskId ?? input.replyToTaskId ?? null;
-  if (directTaskId) {
-    const target = activeTasks.find((t) => t.id === directTaskId);
-    const subAction = target?.status === 'clarifying' ? 'answer_clarification' : 'steer_running';
+  const target = resolveTaskTarget(input, activeTasks);
+  if (target) {
+    const subAction = target.status === 'clarifying' ? 'answer_clarification' : 'steer_running';
     return {
       handled: true,
-      decision: { action: 'continue_task', taskId: directTaskId, subAction, instruction: clean, confidence: 1 },
+      decision: { action: 'continue_task', taskId: target.id, subAction, instruction: clean, confidence: 1 },
     };
-  }
-
-  const hashMatch = clean.match(/#([^\s]+)/);
-  if (hashMatch?.[1]) {
-    const kw = hashMatch[1];
-    const matchedTask = activeTasks.find((t) => t.id === kw || t.title.includes(kw));
-    if (matchedTask) {
-      return {
-        handled: true,
-        decision: {
-          action: 'continue_task',
-          taskId: matchedTask.id,
-          subAction: matchedTask.status === 'clarifying' ? 'answer_clarification' : 'steer_running',
-          instruction: clean,
-          confidence: 1,
-        },
-      };
-    }
   }
 
   let explicitProjectId: string | null = null;

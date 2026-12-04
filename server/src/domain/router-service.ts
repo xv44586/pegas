@@ -4,7 +4,7 @@ import { ROUTER_CONFIDENCE_THRESHOLD, RouterDecisionSchema, type Project, type R
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { LlmClient } from './llm-client.js';
 import type { ChatCompletionMessage } from './llm-client.js';
-import { runStage0Router, type InboundMessage } from './router.js';
+import { runStage0Router, type InboundMessage, type Stage0Result } from './router.js';
 
 export const STATIC_ROUTER_PROMPT = [
   'You are Pegas Pure Router. NEVER write business answers or ask business clarification questions.',
@@ -47,6 +47,7 @@ export interface RouterTrace {
 export interface RouteOptions {
   forceTask?: boolean;
   taskSummaries?: Record<string, string>;
+  stage0?: Stage0Result;
 }
 
 export interface RouteRequest {
@@ -179,7 +180,7 @@ export class PureRouterService {
     recentMessages: string[],
     options?: RouteOptions,
   ): Promise<RouteOutcome> {
-    const stage0 = runStage0Router(input, projects, candidateTasks);
+    const stage0 = options?.stage0 ?? runStage0Router(input, projects, candidateTasks);
     if (stage0.handled && stage0.decision) {
       const trace: RouterTrace = {
         stage: 0,

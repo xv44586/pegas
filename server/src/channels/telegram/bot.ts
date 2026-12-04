@@ -37,6 +37,26 @@ export interface TelegramUpdate {
   };
 }
 
+interface TelegramRoutingResult {
+  route: 'chat' | 'task';
+  reply?: string | null;
+  task?: { id: string; title: string } | null;
+  originEventId?: string;
+  replyEventId?: string;
+}
+
+export async function readTelegramRoutingResult(response: Response): Promise<TelegramRoutingResult> {
+  if (response.ok) return await response.json() as TelegramRoutingResult;
+  if (response.status === 409) {
+    const failure = await response.json() as { error?: string; message?: string };
+    if (typeof failure.message === 'string' &&
+      ['task_target_ambiguous', 'task_target_conflict', 'task_target_missing'].some((code) => code === failure.error)) {
+      return { route: 'chat', reply: failure.message };
+    }
+  }
+  throw new Error(`Telegram message routing failed (${response.status}).`);
+}
+
 export class TelegramBotChannel {
   readonly #apiOrigin: string;
   readonly #apiBase: string;

@@ -5,7 +5,7 @@ import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
-import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { readTelegramRoutingResult, TelegramBotChannel } from './channels/telegram/bot.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
@@ -195,14 +195,7 @@ async function startService(
             dedupeKey: `tg:${update.update_id}`, replyToTaskId,
           }),
         });
-        if (!response.ok) throw new Error(`Telegram message routing failed (${response.status}).`);
-        const result = await response.json() as {
-          route: 'chat' | 'task';
-          reply?: string | null;
-          task?: { id: string; title: string } | null;
-          originEventId?: string;
-          replyEventId?: string;
-        };
+        const result = await readTelegramRoutingResult(response);
         const reply = result.reply ?? (result.task ? `已派发到任务「${result.task.title}」（${result.task.id}）。` : '消息已处理。');
         const sentMessageId = await tgBot.sendText(reply);
         if (result.replyEventId) tasks.updateTimelineExternalMessage(result.replyEventId, String(sentMessageId));

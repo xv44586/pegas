@@ -40,6 +40,14 @@ export class TaskRepository {
     return rows.map(mapTask);
   }
 
+  findTasksForReference(reference: string): Task[] {
+    const exact = this.getTask(reference);
+    if (exact) return [exact];
+    if (reference.startsWith('task-')) return [];
+    const rows = this.tx.db.prepare('SELECT * FROM tasks WHERE instr(title, ?) > 0 LIMIT 2').all(reference) as Array<Record<string, unknown>>;
+    return rows.map(mapTask);
+  }
+
   listCompletedTasksByProject(projectId: string | null, taskId: string | null, limit = 20): Task[] {
     const capped = Math.min(Math.max(1, limit), 200);
     if (projectId !== null) {
