@@ -109,7 +109,10 @@ export const App: React.FC = () => {
 
   const openTaskFocus = useCallback((task: Task) => setFocusedTaskId(task.id), []);
   const closeTaskFocus = useCallback(() => setFocusedTaskId(null), []);
-  const openOtherTaskFocus = useCallback((id: string) => setFocusedTaskId(id), []);
+  const openOtherTaskFocus = useCallback((id: string, snapshot?: Task) => {
+    if (snapshot?.id === id) patchTask(snapshot);
+    setFocusedTaskId(id);
+  }, [patchTask]);
 
   const focusedTask = useMemo(
     () => (focusedTaskId ? tasks.find((t) => t.id === focusedTaskId) ?? null : null),

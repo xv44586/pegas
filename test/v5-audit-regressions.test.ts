@@ -285,6 +285,23 @@ describe('V5 Codex Audit P1/P2 Regressions', () => {
     expect(liveTaskStore.getTaskSlice(taskId).liveDeltaRunId).toBeUndefined();
   });
 
+  it('displays the acceptance action only for the current successful delivery', () => {
+    const render = (task: Task, acceptanceRunId: string | null) => renderToStaticMarkup(React.createElement(TaskFocusStatusBanner, {
+      task, acceptanceRunId, turnCount: 1, headline: 'Delivery summary', archived: false, isRunning: false,
+      taskApproval: null, onRefresh: () => undefined,
+    }));
+    const completed = makeTask({ status: 'completed', activeRunId: 'run-delivered', mergedAt: null });
+    const ready = render(completed, 'run-delivered');
+    expect(ready).toContain('待验收');
+    expect(ready).toContain('>验收</button>');
+    expect(ready).toContain('role="status"');
+    expect(render(completed, 'run-old')).not.toContain('>验收</button>');
+    expect(render(completed, null)).not.toContain('>验收</button>');
+    const accepted = render({ ...completed, mergedAt: '2026-12-01T10:00:00.000Z' }, 'run-delivered');
+    expect(accepted).toContain('已验收');
+    expect(accepted).not.toContain('>验收</button>');
+  });
+
   it('v2.7.3: TaskFocusStatusBanner renders human_intervention labels and approval payloadPreview', () => {
     const task = makeTask({ status: 'waiting_approval' });
     const hiHtml = renderToStaticMarkup(

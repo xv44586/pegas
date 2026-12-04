@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X, RefreshCw, Send, CheckCircle2, RotateCcw, OctagonX, Maximize2 } from 'lucide-react';
 import type { Project, RunFeedback, Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import { pegasApi, type TaskArtifactPayload, type TaskDetailPayload } from '../../api/client.js';
-import { ContextInspector } from '../ContextInspector.js';
+import { ArchiveAuditView } from './ArchiveAuditView.js';
 import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import type { ActivityEntry } from './run-activity-grouping.js';
@@ -86,7 +86,11 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   }, [task.id, task.status]);
 
   const activeSnap = probedSnap ?? liveness;
-  const activeTask = detail?.task ?? task;
+  const displayedDetail = detail?.task.id === task.id ? detail : null;
+  const activeTask = displayedDetail?.task ?? task;
+  const acceptanceRunId = displayedDetail?.acceptanceRunId;
+  const canAccept = Boolean(displayedDetail && !activeTask.mergedAt && activeTask.status === 'completed'
+    && (acceptanceRunId === undefined || (acceptanceRunId && acceptanceRunId === activeTask.activeRunId)));
   const displayTitle = cleanTaskTitle(activeTask.title);
   const projectLabel = useMemo(
     () => projects.find((p) => p.id === activeTask.projectId)?.name ?? '独立事项',
@@ -94,7 +98,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   );
   const hMeta = healthMeta(activeSnap?.health);
 
-  const registeredArtifacts = detail?.task.id === task.id ? detail.artifacts : [];
+  const registeredArtifacts = displayedDetail?.artifacts ?? [];
   const artifacts: ArtifactCardData[] = registeredArtifacts.map((a) => ({
     id: a.id,
     kind: a.kind as ArtifactCardData['kind'],
@@ -142,14 +146,16 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     }
   };
 
-  const handleAction = async (kind: 'cancel' | 'reopen' | 'merge' | 'builtin') => {
+  const handleAction = async (kind: 'cancel' | 'reopen' | 'accept' | 'builtin') => {
     if (probing) return;
     setProbing(true);
     try {
       if (kind === 'cancel') await pegasApi.cancelTask(activeTask.id);
-      else if (kind === 'merge') await pegasApi.mergeTask(activeTask.id);
-      else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
-      setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'merge' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
+      else if (kind === 'accept') {
+        if (!canAccept) return;
+        await pegasApi.acceptTaskDelivery(activeTask.id, acceptanceRunId ?? undefined);
+      } else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
+      setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'accept' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
       loadAll(activeTask.id); onRefresh();
     } catch (err) { setActionMsg(err instanceof Error ? err.message : '操作失败，请重试'); } finally { setProbing(false); }
   };
@@ -167,8 +173,9 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         await pegasApi.reopenTask(activeTask.id, text, undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
         setActionMsg('已带要求退回并拉起新一轮 Run');
       } else {
-        await pegasApi.sendMessage(`基于 #${activeTask.id}（${displayTitle}）衍生跟进：${text}`, 'task');
-        setActionMsg('已派生继承上下文的新 Task');
+        const result = await pegasApi.sendMessage(text, 'auto', [], { taskId: activeTask.id });
+        const newTask = result.task && result.task.id !== activeTask.id ? result.task : null;
+        setActionMsg(newTask ? `已创建后续事项「${cleanTaskTitle(newTask.title)}」` : result.reply ?? '已发送。');
       }
       setInputText('');
       loadAll(activeTask.id); onRefresh();
@@ -200,7 +207,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
           <div className="min-w-0">
             <div className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{displayTitle}</div>
             <div className="t-xs t-num truncate" style={{ color: 'var(--ink-3)' }}>
-              {projectLabel} · {activeTask.executorId} · {taskStatusLabel(activeTask.status)}
+              {projectLabel} · {activeTask.executorId} · {activeTask.mergedAt ? '已验收' : canAccept ? '待验收' : taskStatusLabel(activeTask.status)}
               {activeTask.status === 'running' && (
                 <> · 已运行 {formatElapsed((activeSnap?.elapsedSec ?? 0) + tickSec)} · <span style={{ color: hMeta.color }}>{hMeta.label}</span></>
               )}
@@ -221,13 +228,13 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
               </button>
             </>
           )}
-          {activeTask.status === 'completed' && !activeTask.mergedAt && (
-            <button type="button" disabled={probing} title="仅标记任务已验收完结，不会自动执行 Git 合并" onClick={() => void handleAction('merge')} className="px-3 py-1 btn-brand t-xs font-medium inline-flex items-center gap-1">
+          {canAccept && (
+            <button type="button" disabled={probing} onClick={() => void handleAction('accept')} className="px-3 py-1 btn-brand t-xs font-medium inline-flex items-center gap-1">
               <CheckCircle2 size={13} strokeWidth={1.7} />
-              <span>标记已验收</span>
+              <span>验收</span>
             </button>
           )}
-          {activeTask.status !== 'running' && activeTask.status !== 'queued' && activeTask.status !== 'waiting_approval' && activeTask.status !== 'waiting_continue' && (
+          {!activeTask.mergedAt && activeTask.status !== 'running' && activeTask.status !== 'queued' && activeTask.status !== 'waiting_approval' && activeTask.status !== 'waiting_continue' && (
             <button type="button" disabled={probing} onClick={() => void handleAction('reopen')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
               <RotateCcw size={12} strokeWidth={1.6} />
               <span>重跑</span>
@@ -273,7 +280,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             </button>
           ))}
         </div>
-        {actionMsg && <span className="t-xs shrink-0" style={{ color: 'var(--ok)' }}>{actionMsg}</span>}
+        <span role="status" className="t-xs shrink-0" style={{ color: 'var(--ink-2)' }}>{actionMsg}</span>
       </div>
 
       {/* Main Scrollable Content */}
@@ -281,7 +288,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         {tab === 'history' && (
           <ArchiveHistoryView
             task={activeTask}
-            detail={detail}
+            detail={displayedDetail}
             tools={tools}
             liveActivity={activity}
             liveDelta={liveDelta}
@@ -294,7 +301,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         {tab === 'map' && (
           <SingleTaskCausalMap
             task={activeTask}
-            detail={detail}
+            detail={displayedDetail}
             tools={tools}
             liveness={activeSnap}
             onJumpTab={(next) => setTab(next)}
@@ -321,33 +328,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
           </div>
         )}
 
-        {tab === 'audit' && (
-          <div className="space-y-4">
-            <ContextInspector snapshot={detail?.contextSnapshot} audit={detail?.audit ?? []} />
-            <div className="space-y-2">
-              <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>多轮 Run 历史（{detail?.runs.length ?? 0}）</div>
-              {(detail?.runs ?? []).map((r) => (
-                <div key={r.id} className="studio-well p-3 space-y-1 t-sm">
-                  <div className="flex items-center justify-between gap-2 t-mono">
-                    <span style={{ color: 'var(--ink)' }}>{r.id} · {r.executorId}</span>
-                    <span style={{ color: r.status === 'failed' ? 'var(--danger)' : 'var(--ok)' }}>{r.status}</span>
-                  </div>
-                  {r.summary && <div style={{ color: 'var(--ink-2)' }}>{r.summary}</div>}
-                  {r.errorMessage && <div className="t-mono" style={{ color: 'var(--danger)' }}>{r.errorMessage}</div>}
-                </div>
-              ))}
-            </div>
-            <div className="space-y-2">
-              <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>审计日志（{detail?.audit.length ?? 0}）</div>
-              {(detail?.audit ?? []).map((a) => (
-                <div key={a.id} className="studio-well px-3 py-2 flex items-center justify-between gap-2 t-xs t-mono">
-                  <span className="truncate" style={{ color: 'var(--ink-2)' }}>[{a.entryType}] {a.summary}</span>
-                  <span className="shrink-0" style={{ color: 'var(--ink-3)' }}>{a.createdAt.slice(11, 19)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {tab === 'audit' && <ArchiveAuditView detail={displayedDetail} />}
       </div>
 
       {/* Bottom Single-Task Dedicated Input */}

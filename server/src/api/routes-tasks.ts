@@ -7,6 +7,7 @@ import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
+import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import type { ServerDeps } from './server.js';
@@ -85,6 +86,7 @@ export async function handleExtendedRoutes(
     res.end(
       JSON.stringify({
         task,
+        acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
         runs,
         events: eventPage.events,
         hasMoreEvents: eventPage.hasMore,
@@ -137,6 +139,7 @@ export async function handleExtendedRoutes(
     const ev = deps.tasks.getTimelineEventById(eventId);
     if (!ev || ev.taskId !== taskId) throw new HttpError(404, 'not_found', 'Follow-up event not found.');
     const body = (await readJson(req)) as { action?: 'cancel' | 'supersede_now' | 'switch_to_append' };
+    if (deps.config.piRpcBinary) assertTaskUnaccepted(deps.tasks.getTask(taskId));
     if (body.action === 'cancel') {
       deps.tasks.updateTimelineEventMetadata(eventId, { followUpStatus: 'cancelled' });
       deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
@@ -192,6 +195,7 @@ export async function handleExtendedRoutes(
       const instruction = (body.instruction ?? '').trim();
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
       const mode = body.mode ?? 'steer';
+      const writeAhead = Boolean(deps.config.piRpcBinary) || mode === 'append' || mode === 'supersede';
       const evId = `ev-${randomUUID().slice(0, 8)}`;
 
       // Validate latest task snapshot & activeRunId AFTER await readJson(req) inside atomic tx
@@ -199,15 +203,16 @@ export async function handleExtendedRoutes(
         const latest = deps.tasks.getTask(taskId);
         if (!latest) throw new HttpError(404, 'not_found', 'Task not found.');
         assertTaskTransitionAllowed(latest, 'steer');
+        if (deps.config.piRpcBinary) assertTaskUnaccepted(latest);
         if (latest.status !== 'running' && latest.status !== 'queued') {
           throw new HttpError(409, 'task_not_running', '任务已不在运行中，请刷新后直接发送新消息。');
         }
         if (body.expectedRunId !== undefined && latest.activeRunId !== body.expectedRunId) {
           throw new HttpError(409, 'run_changed', '任务运行轮次已变化，请刷新后重试。');
         }
-        if (mode === 'supersede' || mode === 'append') {
+        if (writeAhead) {
           deps.tasks.insertTimelineEvent({
-            id: evId, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+            id: evId, taskId, runId: mode === 'steer' ? latest.activeRunId : null, sourceChannel: 'web', externalMessageId: null,
             kind: 'user_message', content: instruction, steerConsumedByRunId: null,
             metadata: {
               routedTo: 'continue_task', followUpMode: mode, followUpStatus: 'queued',
@@ -234,15 +239,22 @@ export async function handleExtendedRoutes(
       }
 
       const steered = (await deps.runManager?.steer(taskId, instruction)) ?? false;
-      deps.tasks.insertTimelineEvent({
-        id: evId, taskId, runId: checkedTask.activeRunId, sourceChannel: 'web', externalMessageId: null,
-        kind: 'user_message', content: instruction, steerConsumedByRunId: null,
-        metadata: {
-          routedTo: 'continue_task', steered, followUpMode: 'steer', followUpStatus: 'steered',
-          followUpInstruction: instruction, queuedForAfterRunId: checkedTask.activeRunId,
-        },
-        createdAt: new Date().toISOString(),
-      });
+      if (writeAhead) {
+        const current = deps.tasks.getTimelineEventById(evId);
+        if (current?.metadata?.followUpStatus === 'queued' && steered) {
+          deps.tasks.updateTimelineEventMetadata(evId, { steered, followUpStatus: 'steered' });
+        }
+      } else {
+        deps.tasks.insertTimelineEvent({
+          id: evId, taskId, runId: checkedTask.activeRunId, sourceChannel: 'web', externalMessageId: null,
+          kind: 'user_message', content: instruction, steerConsumedByRunId: null,
+          metadata: {
+            routedTo: 'continue_task', steered, followUpMode: 'steer', followUpStatus: 'steered',
+            followUpInstruction: instruction, queuedForAfterRunId: checkedTask.activeRunId,
+          },
+          createdAt: new Date().toISOString(),
+        });
+      }
       deps.sse.broadcast({ type: 'timeline_updated', eventId: evId, taskId });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, mode: 'steer', steered, eventId: evId }));
@@ -278,7 +290,7 @@ export async function handleExtendedRoutes(
       const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, newRunId, {
         executorId: body.executorId,
         expectedActiveRunId: expectedRunId,
-        requireFailed: isFailedRetry,
+        requireFailed: isFailedRetry, requireUnaccepted: Boolean(deps.config.piRpcBinary),
       });
       const priorRuns = deps.tasks.listRunsByTask(taskId);
       const baseRun = (body.baseRunId ? priorRuns.find((r) => r.id === body.baseRunId) : null)
@@ -308,6 +320,17 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'merge') {
+      if (deps.config.piRpcBinary) {
+        const body = (await readJson(req)) as { expectedRunId?: unknown } | null;
+        if (typeof body?.expectedRunId !== 'string' || !body.expectedRunId.trim()) {
+          throw new HttpError(400, 'delivery_run_required', '请先打开本轮交付再验收。');
+        }
+        const result = deps.tasks.acceptDelivery(taskId, body.expectedRunId);
+        if (result.changed) deps.sse.broadcast({ type: 'task_updated', taskId, status: 'completed' });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, merged: true, acceptedAt: result.acceptedAt, runId: body.expectedRunId }));
+        return true;
+      }
       deps.tasks.markTaskMerged(taskId);
       deps.sse.broadcast({ type: 'task_updated', taskId, status: task.status });
       res.writeHead(200, { 'content-type': 'application/json' });

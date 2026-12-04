@@ -59,6 +59,7 @@ export const CumulativeFilesDrawer: React.FC<CumulativeFilesDrawerProps> = ({ fi
 
 export interface TaskFocusStatusBannerProps {
   task: Task;
+  acceptanceRunId?: string | null;
   turnCount: number;
   headline: string;
   archived: boolean;
@@ -69,6 +70,7 @@ export interface TaskFocusStatusBannerProps {
 
 export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   task,
+  acceptanceRunId,
   turnCount,
   headline,
   archived,
@@ -80,7 +82,14 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const resolving = Boolean(taskApproval && submittingId === taskApproval.id);
   const [cancelling, setCancelling] = useState(false);
   const [cancelFeedback, setCancelFeedback] = useState<string | null>(null);
+  const [accepting, setAccepting] = useState(false);
+  const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
   const statusMeta = STATUS_META[task.status];
+  const canAccept = !isRunning && !task.mergedAt && task.status === 'completed'
+    && Boolean(acceptanceRunId && acceptanceRunId === task.activeRunId);
+  const statusLabel = task.mergedAt ? '已验收' : canAccept ? '待验收' : statusMeta.label;
+  const ownerLabel = task.mergedAt ? '新要求会创建后续事项'
+    : task.status === 'completed' && acceptanceRunId === null ? '可继续追问' : statusMeta.owner;
 
   useEffect(() => {
     setApprovalFeedback(null);
@@ -105,6 +114,21 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     }
   };
 
+  const handleAccept = async () => {
+    if (!canAccept || !acceptanceRunId || accepting) return;
+    setAccepting(true);
+    setAcceptanceFeedback(null);
+    try {
+      await pegasApi.acceptTaskDelivery(task.id, acceptanceRunId);
+      setAcceptanceFeedback('本轮交付已验收。');
+    } catch (err) {
+      setAcceptanceFeedback(err instanceof Error ? err.message : '验收失败，请刷新后重试。');
+    } finally {
+      setAccepting(false);
+      onRefresh();
+    }
+  };
+
   const handleResolveApproval = async (decision: 'approved' | 'rejected') => {
     if (!taskApproval || resolving) return;
     await resolveApprovalAction(taskApproval.id, decision, { payloadDigest: taskApproval.payloadDigest });
@@ -123,10 +147,10 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               className="inline-flex items-center px-2 py-0.5 rounded-full t-xs font-semibold"
               style={{ background: statusMeta.bg, color: statusMeta.color }}
             >
-              {statusMeta.label}
+              {statusLabel}
             </span>
             <span className="t-xs" style={{ color: 'var(--ink-3)' }}>
-              {statusMeta.owner} · 共 {turnCount} 轮
+              {ownerLabel} · 共 {turnCount} 轮
             </span>
             {archived && (
               <span className="t-xs px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
@@ -136,7 +160,14 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
           </div>
           <p className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>{headline}</p>
           {cancelFeedback && <p className="t-xs" style={{ color: 'var(--danger)' }}>{cancelFeedback}</p>}
+          <div role="status" className="t-xs" style={{ color: 'var(--ink-2)' }}>{acceptanceFeedback}</div>
         </div>
+        {canAccept && (
+          <button type="button" aria-disabled={accepting} onClick={() => void handleAccept()}
+            className="inline-flex min-h-8 items-center px-3 rounded-[8px] btn-brand t-xs shrink-0">
+            {accepting ? '验收中…' : '验收'}
+          </button>
+        )}
         {isRunning && (
           <button
             type="button"

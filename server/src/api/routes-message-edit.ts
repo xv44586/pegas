@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { recordAssistantReply } from './routes-message-replies.js';
 import { assertTaskTransitionAllowed } from './routes-tasks.js';
 import type { ServerDeps } from './server.js';
@@ -124,6 +125,7 @@ export async function handleEditMessage(
 
   const newRunId = `run-${randomUUID().slice(0, 8)}`;
   deps.tx.run(() => {
+    if (deps.config.piRpcBinary) assertTaskUnaccepted(deps.tasks.getTask(task.id));
     deps.tasks.markTimelineEventSuperseded(original.id, newEventId);
     deps.tasks.updateTaskGoal(task.id, text);
     deps.tasks.incrementReopened(task.id, newRunId);

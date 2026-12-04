@@ -270,7 +270,7 @@ export class RunManager {
 
   #followUpDeps() {
     return {
-      tasks: this.tasks, ops: this.ops, sse: this.sse,
+      tasks: this.tasks, ops: this.ops, sse: this.sse, requireUnaccepted: Boolean(this.config.piRpcBinary),
       cancelTask: this.cancel.bind(this),
       startRun: this.startRun.bind(this),
     };

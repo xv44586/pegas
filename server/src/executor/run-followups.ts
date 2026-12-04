@@ -42,6 +42,7 @@ export interface FollowUpRunDeps {
     terminalStatus?: 'cancelled' | 'superseded',
     opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean },
   ) => Promise<void>;
+  requireUnaccepted?: boolean;
   startRun: (
     task: Task,
     runId: string,
@@ -62,7 +63,7 @@ export async function supersedeAndRerunTask(
 ): Promise<{ task: Task; runId: string } | null> {
   const nextRunId = `run-${randomUUID().slice(0, 8)}`;
   const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, nextRunId, {
-    expectedActiveRunId,
+    expectedActiveRunId, requireUnaccepted: deps.requireUnaccepted,
   });
   const prevRunId = prevTask.activeRunId;
   if (prevTask.status === 'running' || prevTask.status === 'queued') {
@@ -98,7 +99,7 @@ export function drainQueuedFollowUps(deps: FollowUpRunDeps, taskId: string, fini
   const pending = deps.tasks.listPendingFollowUps(taskId);
   if (pending.length === 0) return;
   const latest = deps.tasks.getTask(taskId);
-  if (!latest || latest.status !== 'completed') return;
+  if (!latest || latest.status !== 'completed' || (deps.requireUnaccepted && latest.mergedAt)) return;
   const combined = pending
     .map((ev) => {
       const meta = ev.metadata as { followUpInstruction?: string };

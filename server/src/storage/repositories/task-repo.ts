@@ -1,3 +1,4 @@
+import { acceptCurrentDelivery, assertTaskUnaccepted, successfulDeliveryRunId } from './task-delivery-acceptance.js';
 import { mapRun, mapTask, mapTimelineEventRow, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -133,6 +134,14 @@ export class TaskRepository {
     this.tx.db.prepare('UPDATE tasks SET merged_at = ?, updated_at = ? WHERE id = ?').run(now, now, taskId);
   }
 
+  getSuccessfulDeliveryRunId(task: Pick<Task, 'id' | 'status' | 'activeRunId'>): string | null {
+    return successfulDeliveryRunId(this.tx, task);
+  }
+
+  acceptDelivery(taskId: string, expectedRunId: string) {
+    return acceptCurrentDelivery(this.tx, taskId, expectedRunId);
+  }
+
   setTaskUiArchived(taskId: string, archived: boolean, legacyMigration = false): Task | null {
     return this.tx.run(() => {
       const task = this.getTask(taskId);
@@ -153,11 +162,12 @@ export class TaskRepository {
   claimTaskReopen(
     taskId: string,
     newRunId: string,
-    opts?: { executorId?: string; expectedActiveRunId?: string | null; requireFailed?: boolean; targetStatus?: 'running' | 'queued' },
+    opts?: { executorId?: string; expectedActiveRunId?: string | null; requireFailed?: boolean; requireUnaccepted?: boolean; targetStatus?: 'running' | 'queued' },
   ): { prevTask: Task; nextTask: Task } {
     return this.tx.run(() => {
       const prev = this.getTask(taskId);
       if (!prev) throw new HttpError(404, 'not_found', 'Task not found.');
+      if (opts?.requireUnaccepted) assertTaskUnaccepted(prev);
       if (prev.status === 'waiting_approval') throw new HttpError(409, 'approval_decision_required', '请先处理该任务的审批卡，再继续运行。');
       if (prev.status === 'waiting_continue') throw new HttpError(409, 'budget_decision_required', '请先处理该任务的预算暂停决策卡，再继续运行。');
       if (opts?.requireFailed && prev.status !== 'failed') throw new HttpError(409, 'run_changed', '任务状态已更新，请刷新后查看最新运行。');

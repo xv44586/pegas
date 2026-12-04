@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { WorkspaceMode } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { buildWaitingQueue, formatWaitingQueueMarkdown } from '../domain/waiting-queue.js';
 import type { ServerDeps } from './server.js';
 
@@ -44,6 +45,7 @@ export async function executeMetaDecision(
     const task = deps.tasks.getTask(taskId);
     const targetProject = deps.projects.listActive().find((project) => project.id === targetProjectId);
     if (!task || !targetProject) return '任务或目标项目不存在。';
+    if (deps.config?.piRpcBinary) assertTaskUnaccepted(task);
     const primary = targetProject.workspacePaths.find((w) => w.isPrimary) ?? targetProject.workspacePaths[0];
     const currentPath = task.workspaceMode.kind === 'git_worktree'
       ? task.workspaceMode.repoPath
@@ -58,6 +60,7 @@ export async function executeMetaDecision(
     if (wasRunning && dirChanged && deps.runManager) {
       await deps.runManager.cancel(taskId);
     }
+    if (deps.config?.piRpcBinary) assertTaskUnaccepted(deps.tasks.getTask(taskId));
     deps.tasks.updateTaskWorkspace(taskId, { projectId: targetProjectId, workspaceMode: nextWorkspaceMode });
     const eventId = `ev-${randomUUID().slice(0, 8)}`;
     deps.tasks.insertTimelineEvent({

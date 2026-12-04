@@ -133,18 +133,20 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
         </div>
         {task && (
           <div className="flex items-center gap-2 shrink-0 t-xs" style={{ color: 'var(--ink-3)' }}>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void pegasApi.reopenTask(task.id, undefined, undefined, undefined, { mode: 'retry_sibling', baseRunId: ev.runId ?? undefined }).then(onRefresh);
-              }}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full hover-soft tr-fast"
-              style={{ color: 'var(--ink-3)' }}
-            >
-              <RotateCcw size={11} strokeWidth={1.6} />
-              <span>重跑</span>
-            </button>
+            {!task.mergedAt && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void pegasApi.reopenTask(task.id, undefined, undefined, undefined, { mode: 'retry_sibling', baseRunId: ev.runId ?? undefined }).then(onRefresh, onRefresh);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full hover-soft tr-fast"
+                style={{ color: 'var(--ink-3)' }}
+              >
+                <RotateCcw size={11} strokeWidth={1.6} />
+                <span>重跑</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onOpenTask(task); }}

@@ -17,26 +17,15 @@ import type {
   TimelineEvent,
   WorkerSlotStatus,
 } from '@pegas/contracts';
+import { ApiError } from './api-error.js';
+
+export { ApiError } from './api-error.js';
 
 const TOKEN_KEY = 'pegas_api_token';
 
 export type LlmProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini';
 export type LlmAuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
 export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
-
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  override readonly cause?: unknown;
-
-  constructor(status: number, message: string, opts?: { code?: string; cause?: unknown }) {
-    super(message, opts?.cause !== undefined ? { cause: opts.cause } : undefined);
-    this.name = 'ApiError';
-    this.status = status;
-    this.code = opts?.code;
-    this.cause = opts?.cause;
-  }
-}
 
 export interface UploadedAttachment {
   id: string;
@@ -163,6 +152,7 @@ export interface TaskArtifactPayload {
 
 export interface TaskDetailPayload {
   task: Task;
+  acceptanceRunId?: string | null;
   runs: Run[];
   events: TimelineEvent[];
   hasMoreEvents?: boolean;
@@ -324,7 +314,15 @@ export const pegasApi = {
     apiFetch<{ ok: boolean; task: Task; runId: string }>(`/v1/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST', body: JSON.stringify({ instruction, executorId, expectedFailedRunId, ...opts }),
     }),
-  mergeTask: (id: string) => apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/merge`, { method: 'POST', body: '{}' }),
+  acceptTaskDelivery: (id: string, expectedRunId?: string) =>
+    apiFetch<{ ok: boolean; acceptedAt?: string; runId?: string }>(`/v1/tasks/${encodeURIComponent(id)}/merge`, {
+      method: 'POST', body: JSON.stringify({ expectedRunId }),
+    }).catch((error: unknown) => {
+      const body = error instanceof ApiError ? error.cause : null;
+      const message = body && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
+        ? body.message : '验收失败，请刷新后重试。';
+      throw new Error(message, { cause: error });
+    }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveBudget: (id: string, decision: BudgetDecision) =>
     apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${encodeURIComponent(id)}/budget`, { method: 'POST', body: JSON.stringify(decision) }),

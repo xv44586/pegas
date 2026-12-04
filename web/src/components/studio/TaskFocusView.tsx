@@ -67,7 +67,7 @@ export interface TaskFocusViewProps {
   approvals: PendingApprovalItem[];
   archived: boolean;
   onBack: () => void;
-  onOpenOtherTask: (taskId: string) => void;
+  onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
   onOpenArchive?: (task: Task) => void;
   onToggleArchive: (taskId: string) => void;
   onUnarchive: (taskId: string) => void;
@@ -92,8 +92,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const project = projects.find((p) => p.id === task.projectId);
   const taskApproval = approvals.find((a) => a.taskId === task.id) ?? null;
   const otherApprovals = approvals.filter((a) => a.taskId !== task.id);
-  const isRunning = task.status === 'running' || task.status === 'queued';
   const activeDetail = detail?.task.id === task.id ? detail : null;
+  const displayedTask = activeDetail?.task ?? task;
+  const isRunning = displayedTask.status === 'running' || displayedTask.status === 'queued';
 
   const refreshDetail = useCallback((isCancelled?: () => boolean) =>
     pegasApi.getTaskDetail(task.id)
@@ -141,7 +142,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     [task, activeDetail, liveSlice.activity, liveSlice.tools],
   );
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
-  const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === task.activeRunId));
+  const activeTurn = turns.find((turn) => turn.runs.some((run) => run.id === displayedTask.activeRunId));
   const statusTurn = activeTurn ?? (isRunning ? null : turns[turns.length - 1]);
   const statusHeadline = taskApproval
     ? taskApproval.summary
@@ -154,7 +155,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     setSendFeedback(null);
     try {
       if (isRunning) {
-        const res = await pegasApi.steerTask(task.id, text, steerMode, task.activeRunId);
+        const res = await pegasApi.steerTask(task.id, text, steerMode, displayedTask.activeRunId);
         if (archived) onUnarchive(task.id);
         setSendFeedback(
           steerMode === 'supersede'
@@ -165,7 +166,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       } else {
         const res = await pegasApi.sendMessage(text, 'auto', [], { taskId: task.id });
         if (res.continued === false && res.reply) setSendFeedback(res.reply);
-        else { if (archived) onUnarchive(task.id); setDraft(''); }
+        else {
+          if (res.task && res.task.id !== task.id) onOpenOtherTask(res.task.id, res.task);
+          else if (archived) onUnarchive(task.id);
+          setDraft('');
+        }
       }
       void refreshDetail();
       onRefresh();
@@ -238,13 +243,14 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       <div className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
         <div className="max-w-[740px] mx-auto space-y-6">
           <TaskFocusStatusBanner
-            task={task}
+            task={displayedTask}
+            acceptanceRunId={activeDetail?.acceptanceRunId}
             turnCount={turns.length}
             headline={statusHeadline}
             archived={archived}
             isRunning={isRunning}
             taskApproval={taskApproval}
-            onRefresh={onRefresh}
+            onRefresh={() => { void refreshDetail(); onRefresh(); }}
           />
 
           {loading && !activeDetail ? (
@@ -303,6 +309,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               ref={textareaRef}
               rows={1}
               value={draft}
+              aria-label={displayedTask.mergedAt ? '后续事项的执行要求' : '事项指令'}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -313,7 +320,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               placeholder={
                 taskApproval
                   ? '待拍板审批需点击上方按钮确认（此处输入将被后端安全拦截）…'
-                  : isRunning ? '补充说明或排队下一轮指令…' : `继续推进「${cleanTaskTitle(task.title)}」…`
+                  : isRunning ? '补充说明或排队下一轮指令…'
+                    : displayedTask.mergedAt ? '输入后续事项的执行要求…' : `继续推进「${cleanTaskTitle(task.title)}」…`
               }
               className="flex-1 resize-none bg-transparent outline-none t-body max-h-36 clean-scroll"
               style={{ color: 'var(--ink)' }}
