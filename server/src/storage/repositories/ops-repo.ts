@@ -44,6 +44,9 @@ export interface CapabilityOrConnection {
 }
 
 export class OpsRepository {
+  static readonly #DAILY_SPEND_TTL_MS = 5_000;
+  #dailySpendCache = new Map<string, { value: number; expiresAt: number }>();
+
   constructor(private readonly tx: TransactionManager) {}
 
   inTransaction<T>(callback: () => T): T {
@@ -154,13 +157,24 @@ export class OpsRepository {
         u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.estimatedCostUsd,
         new Date().toISOString(),
       );
+    this.#dailySpendCache.clear();
   }
 
   dailySpendUsd(sinceIso: string): number {
+    const now = Date.now();
+    const cached = this.#dailySpendCache.get(sinceIso);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
     const row = this.tx.db
       .prepare('SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?')
       .get(sinceIso) as { total: number };
-    return Number(row?.total ?? 0);
+    const total = Number(row?.total ?? 0);
+    if (this.#dailySpendCache.size >= 32) {
+      this.#dailySpendCache.clear();
+    }
+    this.#dailySpendCache.set(sinceIso, { value: total, expiresAt: now + OpsRepository.#DAILY_SPEND_TTL_MS });
+    return total;
   }
 
   upsertCapability(item: CapabilityOrConnection): void {
