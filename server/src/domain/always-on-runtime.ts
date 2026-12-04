@@ -1,9 +1,9 @@
 import type { EventInboxRecord, OutboxMessageRecord } from '@pegas/contracts';
+import { OutboxDeliveryError } from './errors.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 
 export interface AlwaysOnRuntimeHandlers {
   onInboxBatch: (batch: EventInboxRecord[]) => Promise<void>;
-  onInboxEvent?: (event: EventInboxRecord) => Promise<void>;
   onOutboxDeliver: (msg: OutboxMessageRecord) => Promise<{ externalId?: string | null }>;
 }
 
@@ -64,11 +64,7 @@ export class AlwaysOnRuntime {
     let processed = 0;
     for (const item of batch) {
       try {
-        if (this.handlers.onInboxEvent) {
-          await this.handlers.onInboxEvent(item);
-        } else {
-          await this.handlers.onInboxBatch([item]);
-        }
+        await this.handlers.onInboxBatch([item]);
         this.repo.ackInboxEvent(item.id);
         processed += 1;
       } catch (err) {
@@ -83,12 +79,12 @@ export class AlwaysOnRuntime {
     const pending = this.repo.listPendingOutbox(20);
     let sent = 0;
     for (const msg of pending) {
+      if (!this.repo.isOutboxDeliverable(msg.id)) continue;
       try {
         const res = await this.handlers.onOutboxDeliver(msg);
-        this.repo.markOutboxSent(msg.id, res.externalId ?? null);
-        sent += 1;
+        if (this.repo.markOutboxSent(msg.id, res.externalId ?? null)) sent += 1;
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
+        const errMsg = err instanceof OutboxDeliveryError ? err.message : 'Outbox delivery failed.';
         this.repo.failOutboxMessage(msg.id, errMsg);
       }
     }

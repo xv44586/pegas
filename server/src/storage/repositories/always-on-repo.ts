@@ -11,6 +11,8 @@ import type {
 } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
+const OUTBOX_DELIVERABLE = "status IN ('pending', 'deferred_dnd', 'failed')";
+
 export class AlwaysOnRepository {
   constructor(private readonly tx: TransactionManager) {}
 
@@ -23,6 +25,7 @@ export class AlwaysOnRepository {
     payload: InboxPayload;
     debounceMs?: number;
     maxAttempts?: number;
+    alreadyProcessed?: boolean;
   }): { id: string; inserted: boolean } {
     const id = `inb-${randomUUID().slice(0, 8)}`;
     const now = Date.now();
@@ -33,8 +36,8 @@ export class AlwaysOnRepository {
         .prepare(
           `INSERT OR IGNORE INTO event_inbox (
             id, source_channel, event_type, dedupe_key, batch_key, task_id,
-            payload_json, status, available_at, attempt_count, max_attempts, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)`,
+            payload_json, status, available_at, attempt_count, max_attempts, created_at, processed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
         )
         .run(
           id,
@@ -44,9 +47,11 @@ export class AlwaysOnRepository {
           input.batchKey,
           input.taskId ?? null,
           JSON.stringify(input.payload),
+          input.alreadyProcessed ? 'done' : 'pending',
           availableAt,
           input.maxAttempts ?? 3,
           createdAt,
+          input.alreadyProcessed ? createdAt : null,
         );
       return { id, inserted: Number(info.changes) > 0 };
     });
@@ -215,7 +220,7 @@ export class AlwaysOnRepository {
     const rows = this.tx.db
       .prepare(
         `SELECT * FROM outbox_messages
-         WHERE status IN ('pending', 'deferred_dnd', 'failed') AND deliver_after <= ?
+         WHERE ${OUTBOX_DELIVERABLE} AND deliver_after <= ?
          ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at ASC
          LIMIT ?`,
       )
@@ -227,7 +232,7 @@ export class AlwaysOnRepository {
     const rows = this.tx.db
       .prepare(
         `SELECT * FROM outbox_messages
-         WHERE status IN ('pending', 'deferred_dnd', 'failed')
+         WHERE ${OUTBOX_DELIVERABLE}
          ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at ASC
          LIMIT ?`,
       )
@@ -308,27 +313,30 @@ export class AlwaysOnRepository {
     });
   }
 
-  markOutboxSent(id: string, externalMessageId: string | null = null): void {
-    const nowIso = new Date().toISOString();
-    this.tx.run(() => {
-      this.tx.db
-        .prepare(`UPDATE outbox_messages SET status = 'sent', external_message_id = ?, sent_at = ? WHERE id = ?`)
-        .run(externalMessageId, nowIso, id);
-    });
+  isOutboxDeliverable(id: string): boolean {
+    return Boolean(this.tx.db
+      .prepare(`SELECT 1 FROM outbox_messages WHERE id = ? AND ${OUTBOX_DELIVERABLE} AND deliver_after <= ?`)
+      .get(id, new Date().toISOString()));
+  }
+
+  markOutboxSent(id: string, externalMessageId: string | null = null): boolean {
+    const info = this.tx.db
+      .prepare(`UPDATE outbox_messages SET status = 'sent', external_message_id = ?, sent_at = ?
+        WHERE id = ? AND ${OUTBOX_DELIVERABLE}`)
+      .run(externalMessageId, new Date().toISOString(), id);
+    return Number(info.changes) > 0;
   }
 
   failOutboxMessage(
     id: string,
     error: string,
     baseDelayMs = 2000,
-  ): { status: 'pending' | 'dead_letter'; attemptCount: number } {
+  ): { status: 'pending' | 'dead_letter'; attemptCount: number } | null {
     return this.tx.run(() => {
       const row = this.tx.db
-        .prepare('SELECT attempt_count, max_attempts FROM outbox_messages WHERE id = ?')
+        .prepare(`SELECT attempt_count, max_attempts FROM outbox_messages WHERE id = ? AND ${OUTBOX_DELIVERABLE}`)
         .get(id) as { attempt_count?: number; max_attempts?: number } | undefined;
-      if (!row) {
-        return { status: 'pending' as const, attemptCount: 0 };
-      }
+      if (!row) return null;
       const attemptCount = Number(row.attempt_count ?? 0) + 1;
       const maxAttempts = Number(row.max_attempts ?? 5);
       const truncatedError = error.slice(0, 500);
@@ -360,7 +368,7 @@ export class AlwaysOnRepository {
       const info = this.tx.db
         .prepare(
           `UPDATE outbox_messages SET status = 'suppressed', suppress_reason = 'task_cancelled'
-           WHERE id = ? AND status IN ('pending', 'deferred_dnd', 'failed')`,
+           WHERE id = ? AND ${OUTBOX_DELIVERABLE}`,
         )
         .run(id);
       return Number(info.changes) > 0;

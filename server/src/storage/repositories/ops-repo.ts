@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
+// Match the expression indexed by Migration 012 without changing raw occurrence stamps.
+const SCHEDULE_DUE_INSTANT = "COALESCE(CASE WHEN lower(trim(next_run_at)) != 'now' THEN julianday(next_run_at) END, -1)";
+
 const HAS_TZ_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
 
 function normalizeNextRunAt(value: string): string {
@@ -214,19 +217,13 @@ export class OpsRepository {
   }
 
   listDueSchedules(nowIso: string) {
-    const normalizedNow = normalizeNextRunAt(nowIso);
     const rows = this.tx.db
       .prepare(`
         SELECT * FROM schedules
-        WHERE enabled = 1 AND dispatch_mode != 'off' AND next_run_at <= ?
-        UNION ALL
-        SELECT * FROM schedules
-        WHERE enabled = 1 AND dispatch_mode != 'off'
-          AND next_run_at > '2099-12-31T23:59:59.999Z'
-          AND next_run_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-        ORDER BY next_run_at ASC LIMIT 20
+        WHERE enabled = 1 AND dispatch_mode != 'off' AND ${SCHEDULE_DUE_INSTANT} <= julianday(?)
+        ORDER BY ${SCHEDULE_DUE_INSTANT}, next_run_at ASC LIMIT 20
       `)
-      .all(normalizedNow) as Array<Record<string, unknown>>;
+      .all(normalizeNextRunAt(nowIso)) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       projectId: row.project_id ? String(row.project_id) : null,

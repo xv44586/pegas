@@ -3,8 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
+import { BriefingService } from '../server/src/domain/briefing-service.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
+import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
@@ -171,6 +176,61 @@ describe('Storage, Migrations & Transactions', () => {
     expect(reopenedTasks.getTask('legacy-task')?.uiArchivedAt).toBe(archivedAt);
     expect(reopenedTasks.setTaskUiArchived('legacy-task', false)?.uiArchivedAt).toBeNull();
     reopened.close();
+  });
+
+  it('upgrades schema 011 without rewriting schedule occurrence stamps or invalid legacy text', async () => {
+    const { db, dbPath } = makeLegacyDb(11);
+    const schedules = [
+      ['due', '2026-04-01T09:00:00-05:00'],
+      ['future', '2026-04-01 15:00:00'],
+      ['bad', '2026-99-09T00:00:00+05:00'],
+      ['cron', '0 5 * * *'],
+      ['relative', 'now'],
+    ];
+    try {
+      const insert = db.prepare(`
+        INSERT INTO schedules (id, kind, title, cron_or_run_at, next_run_at, created_at, dispatch_mode)
+        VALUES (?, 'reminder', 'Legacy fixture', '0 5 * * *', ?, '2026-03-01T00:00:00Z', 'auto')
+      `);
+      for (const [id, stamp] of schedules) insert.run(id!, stamp!);
+    } finally {
+      db.close();
+    }
+
+    for (let boot = 0; boot < 2; boot += 1) {
+      const upgraded = new TransactionManager(dbPath);
+      try {
+        expect(upgraded.currentSchemaVersion()).toBe(12);
+        expect(upgraded.db.prepare('SELECT id, next_run_at FROM schedules ORDER BY rowid').all())
+          .toEqual(schedules.map(([id, next_run_at]) => ({ id, next_run_at })));
+        const due = new OpsRepository(upgraded).listDueSchedules('2026-04-01T14:00:00.000Z');
+        expect(due.map((item) => item.id).sort()).toEqual(['bad', 'cron', 'due', 'relative']);
+        expect(due.find((item) => item.id === 'due')?.nextRunAt).toBe('2026-04-01T09:00:00-05:00');
+      } finally {
+        upgraded.close();
+      }
+    }
+
+    const upgraded = new TransactionManager(dbPath);
+    try {
+      upgraded.db.exec("UPDATE schedules SET enabled = 0 WHERE id != 'due'");
+      const projects = new ProjectRepository(upgraded);
+      const ops = new OpsRepository(upgraded);
+      const masker = new PrivacyMasker();
+      const briefing = new BriefingService(projects, new TaskRepository(upgraded, masker), new MemoryRepository(upgraded, masker), ops);
+      const alwaysOn = new AlwaysOnRepository(upgraded);
+      const stamp = '2026-04-01T09:00:00-05:00';
+      const key = `timer:due:${stamp}`;
+      alwaysOn.enqueueInbox({
+        sourceChannel: 'scheduler', eventType: 'timer_fired', batchKey: 'schedule:due', dedupeKey: key,
+        payload: { kind: 'timer_fired', scheduleId: 'due', timerKind: 'schedule', prompt: 'Retained event', scheduledFor: stamp },
+      });
+      const scheduler = new SingleProcessScheduler(ops, briefing, () => undefined, alwaysOn);
+      await scheduler.tick('2026-04-01T14:00:01.000Z');
+      expect(upgraded.db.prepare('SELECT dedupe_key FROM event_inbox').all()).toEqual([{ dedupe_key: key }]);
+    } finally {
+      upgraded.close();
+    }
   });
 
   it('supports nested SAVEPOINT partial rollback without losing outer transaction', () => {

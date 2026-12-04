@@ -1,8 +1,19 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApiServer } from '../server/src/api/server.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
+import { loadConfig } from '../server/src/config.js';
+import { TelegramBotChannel } from '../server/src/channels/telegram/bot.js';
 import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { InboxMessageRuns } from '../server/src/scheduler/inbox-message-runs.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
@@ -23,6 +34,7 @@ function createFixture() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -118,6 +130,80 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
     }
   });
 
+  it('keeps cancelled outbox entries suppressed after an in-flight failure and skips cancelled siblings', async () => {
+    const { tx, alwaysOn } = createFixture();
+    const enqueue = (dedupeKey: string, priority: 'urgent' | 'normal') => alwaysOn.enqueueOutbox({
+      targetChannel: 'telegram', priority, kind: 'system_alert', taskId: null, runId: null, timelineEventId: null,
+      dedupeKey, summaryText: dedupeKey, payload: { markdown: dedupeKey, actions: [] },
+    });
+    const first = enqueue('in-flight', 'urgent');
+    const second = enqueue('queued', 'normal');
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<never>();
+    const deliver = vi.fn(async () => {
+      started.resolve();
+      return result.promise;
+    });
+    const runtime = new AlwaysOnRuntime(alwaysOn, { onInboxBatch: async () => undefined, onOutboxDeliver: deliver });
+    try {
+      const dispatch = runtime.dispatchOutboxOnce();
+      await started.promise;
+      expect(alwaysOn.cancelOutboxMessage(first.id)).toBe(true);
+      expect(alwaysOn.cancelOutboxMessage(second.id)).toBe(true);
+      result.reject(new Error('transport failed'));
+      expect(await dispatch).toBe(0);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(tx.db.prepare('SELECT status, attempt_count FROM outbox_messages ORDER BY id').all())
+        .toEqual(Array(2).fill({ status: 'suppressed', attempt_count: 0 }));
+      expect(await runtime.dispatchOutboxOnce()).toBe(0);
+    } finally {
+      tx.close();
+    }
+  });
+
+  it('backs off on real Telegram response errors and persists a receipt only after confirmed delivery', async () => {
+    const { dir, tx, alwaysOn, ops } = createFixture();
+    for (const key of ['PEGAS_TELEGRAM_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+      vi.stubEnv(key, '');
+    }
+    const responses = [
+      { status: 429, body: { ok: false, description: 'server-supplied private text' } },
+      { status: 200, body: { ok: false, description: 'server-supplied private text' } },
+      { status: 200, body: { ok: true, result: { message_id: 42 } } },
+    ];
+    const server = createServer((req, res) => {
+      req.resume();
+      const next = responses.shift()!;
+      res.writeHead(next.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(next.body));
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const telegram = new TelegramBotChannel('test-channel', 1, ops, dir, null, { apiBaseUrl: `http://127.0.0.1:${port}` });
+    const item = alwaysOn.enqueueOutbox({
+      targetChannel: 'telegram', priority: 'normal', kind: 'system_alert', taskId: null, runId: null, timelineEventId: null,
+      summaryText: 'Fixture delivery', payload: { markdown: 'Fixture delivery', actions: [] },
+    });
+    const runtime = new AlwaysOnRuntime(alwaysOn, {
+      onInboxBatch: async () => undefined,
+      onOutboxDeliver: async (message) => ({ externalId: String(await telegram.sendText(message.summaryText)) }),
+    });
+    const read = () => tx.db.prepare('SELECT status, attempt_count, last_error, external_message_id FROM outbox_messages WHERE id = ?').get(item.id);
+    try {
+      for (const attempt of [1, 2]) {
+        expect(await runtime.dispatchOutboxOnce()).toBe(0);
+        expect(read()).toMatchObject({ status: 'pending', attempt_count: attempt, external_message_id: null });
+        expect(read()?.last_error).toBe(`Telegram rejected the message (HTTP ${attempt === 1 ? 429 : 200}).`);
+        tx.db.prepare('UPDATE outbox_messages SET deliver_after = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', item.id);
+      }
+      expect(await runtime.dispatchOutboxOnce()).toBe(1);
+      expect(read()).toMatchObject({ status: 'sent', attempt_count: 2, external_message_id: '42' });
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+      tx.close();
+    }
+  });
+
   it('acks and fails inbox events individually in drainInboxOnce without rolling back succeeded siblings', async () => {
     const { tx, alwaysOn } = createFixture();
     try {
@@ -185,7 +271,78 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
     }
   });
 
-  it('uses idx_schedules_due for listDueSchedules and idx_events_pending_followup for listPendingFollowUpRows', () => {
+  it('restores a durable inbox Run and acknowledges the old claim without creating another Run', async () => {
+    const { dir, tx, alwaysOn, tasks, ops } = createFixture();
+    const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'restart-fixture' });
+    const settings = new SettingsService(ops);
+    settings.update({ defaultExecutor: 'mock' });
+    alwaysOn.enqueueInbox({
+      sourceChannel: 'web', eventType: 'user_message', batchKey: 'restart-fixture', dedupeKey: 'restart-fixture',
+      payload: { kind: 'user_message', text: 'Durable input', mode: 'task', attachments: [] },
+    });
+    const launch = vi.fn(async () => { throw new Error('interrupted before launch'); });
+    const dispatcher = new InboxMessageRuns(ops, tasks, { startRun: launch }, new SseHub(), () => 'mock');
+    const [claimed] = alwaysOn.claimInboxBatch('previous-instance', 0);
+    try {
+      await expect(dispatcher.dispatch(claimed!)).rejects.toThrow('interrupted before launch');
+      const [queued] = tasks.listZombieRuns();
+      expect(queued?.status).toBe('queued');
+      expect(tasks.getTask(queued!.taskId!)?.activeRunId).toBe(queued!.id);
+
+      const env = {
+        ...process.env, PEGAS_HOME: config.homeDir, PEGAS_API_TOKEN: config.apiToken, PEGAS_HOST: '127.0.0.1', PEGAS_PORT: '0',
+        PEGAS_TELEGRAM_BOT_TOKEN: '', PEGAS_TELEGRAM_ALLOWED_USER_ID: '',
+      };
+      const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const exited = once(child, 'exit');
+      let logs = '';
+      child.stderr.on('data', (chunk) => { logs += String(chunk); });
+      child.stdout.on('data', (chunk) => { logs += String(chunk); });
+      try {
+        await vi.waitFor(() => {
+          expect(child.exitCode, logs).toBeNull();
+          expect(tasks.getRun(queued!.id)).toMatchObject({ status: 'succeeded' });
+          expect(tasks.getTask(queued!.taskId!)).toMatchObject({ status: 'completed' });
+          expect(tx.db.prepare('SELECT status FROM event_inbox WHERE id = ?').get(claimed!.id)).toMatchObject({ status: 'done' });
+        }, { timeout: 3500 });
+        expect(tasks.listRunsByTask(queued!.taskId!)).toHaveLength(1);
+        expect(tasks.listTaskEventsPage(queued!.taskId!, 10).events.filter((ev) => ev.kind === 'user_message')).toHaveLength(1);
+      } finally {
+        child.kill('SIGTERM');
+        expect(await exited).toEqual([0, null]);
+      }
+    } finally {
+      tx.close();
+    }
+  }, 7000);
+
+  it('records synchronously routed chat directly as a processed inbox receipt', async () => {
+    const { dir, tx, alwaysOn, tasks, ops } = createFixture();
+    const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'routing-fixture' });
+    const { server } = createApiServer({
+      config, tx, alwaysOn, tasks, ops, projects: new ProjectRepository(tx),
+      executors: new ExecutorRegistry(), sse: new SseHub(),
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer routing-fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'A local chat message', mode: 'chat', dedupeKey: 'routed-receipt' }),
+      });
+      expect(response.ok).toBe(true);
+      expect(await response.json()).toMatchObject({ route: 'chat' });
+      expect(tx.db.prepare('SELECT status, processed_at FROM event_inbox WHERE dedupe_key = ?').get('routed-receipt'))
+        .toMatchObject({ status: 'done', processed_at: expect.any(String) });
+      expect(alwaysOn.claimInboxBatch('scheduler')).toEqual([]);
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+      tx.close();
+    }
+  });
+
+  it('uses idx_schedules_due_instant for listDueSchedules and idx_events_pending_followup for listPendingFollowUpRows', () => {
     const { tx, ops, tasks } = createFixture();
     try {
       expect(tx.currentSchemaVersion()).toBe(12);
@@ -203,22 +360,15 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
       expect(ops.listDueSchedules('2026-04-01T13:59:59.000Z')).toHaveLength(0);
       expect(ops.listDueSchedules('2026-04-01T14:00:00.000Z').map((s) => s.id)).toEqual(['sched-offset']);
 
-      // EXPLAIN QUERY PLAN for listDueSchedules
+      const prepare = vi.spyOn(tx.db, 'prepare');
+      ops.listDueSchedules('2026-04-01T14:00:00.000Z');
+      const scheduleSql = prepare.mock.calls[0]![0];
+      prepare.mockRestore();
       const schedulePlan = tx.db
-        .prepare(`
-          EXPLAIN QUERY PLAN
-          SELECT * FROM schedules
-          WHERE enabled = 1 AND dispatch_mode != 'off' AND next_run_at <= ?
-          UNION ALL
-          SELECT * FROM schedules
-          WHERE enabled = 1 AND dispatch_mode != 'off'
-            AND next_run_at > '2099-12-31T23:59:59.999Z'
-            AND next_run_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-          ORDER BY next_run_at ASC LIMIT 20
-        `)
+        .prepare(`EXPLAIN QUERY PLAN ${scheduleSql}`)
         .all('2026-04-01T14:00:00.000Z') as Array<{ detail: string }>;
       const schedulePlanText = schedulePlan.map((r) => r.detail).join('\n');
-      expect(schedulePlanText).toContain('USING INDEX idx_schedules_due (enabled=? AND next_run_at<?)');
+      expect(schedulePlanText).toContain('USING INDEX idx_schedules_due_instant (enabled=? AND <expr><?)');
       expect(schedulePlanText).not.toContain('SCAN schedules');
 
       // Seed task + run + timeline_events and verify listPendingFollowUpRows & its query plan
