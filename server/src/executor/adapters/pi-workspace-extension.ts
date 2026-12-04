@@ -1,17 +1,18 @@
 import type { WorkspaceToolName } from '../../bridge/workspace-tools.js';
 
 const pathParameter = { type: 'string', description: 'Path relative to the assigned workspace. Use / between components.' };
+const rootParameter = { type: 'string', description: 'Optional alias of a registered secondary directory. Edits there require approval.' };
 const definitions = {
   list_dir: {
     label: 'List workspace directory',
     description: 'List ordinary files and directories in the assigned workspace. Use . for its root.',
-    properties: { path: pathParameter },
+    properties: { path: pathParameter, root: rootParameter },
     required: ['path'],
   },
   read_file: {
     label: 'Read workspace file',
     description: 'Read a UTF-8 workspace file. If nextLine is present, use it to continue reading. The version identifies the file for an edit.',
-    properties: { path: pathParameter, startLine: { type: 'integer', minimum: 1 } },
+    properties: { path: pathParameter, root: rootParameter, startLine: { type: 'integer', minimum: 1 } },
     required: ['path'],
   },
   edit_file: {
@@ -19,6 +20,7 @@ const definitions = {
     description: 'Replace one exact, uniquely occurring piece of text in a file you have read. Use the version from read_file. Only existing ordinary workspace files are editable.',
     properties: {
       path: pathParameter,
+      root: rootParameter,
       version: { type: 'string', description: 'The 64-character version from read_file.' },
       oldText: { type: 'string' },
       newText: { type: 'string' },
@@ -71,7 +73,9 @@ function invokeWorkspaceTool(tool, callId, args, signal) {
       res.on('end', () => {
         try {
           const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          if (res.statusCode !== 200 || result.ok !== true) {
+          if (res.statusCode === 200 && result.parked === true) {
+            resolve({ parked: true, content: [{ type: 'text', text: result.message }], details: {} });
+          } else if (res.statusCode !== 200 || result.ok !== true) {
             reject(new Error(typeof result.message === 'string' ? result.message : 'Pegas rejected the workspace request.'));
           } else {
             resolve({ content: [{ type: 'text', text: JSON.stringify(result.data) }], details: {} });
@@ -93,7 +97,14 @@ export default function (pi) {
       name, label, description,
       parameters: { type: 'object', properties, required, additionalProperties: false },
       executionMode: 'sequential',
-      execute: (callId, args, signal) => invokeWorkspaceTool(name, callId, args, signal),
+      async execute(callId, args, signal, _update, ctx) {
+        const { parked, ...result } = await invokeWorkspaceTool(name, callId, args, signal);
+        if (parked) {
+          ctx.abort();
+          ctx.shutdown();
+        }
+        return result;
+      },
     });
   }
   pi.on('user_bash', () => ({

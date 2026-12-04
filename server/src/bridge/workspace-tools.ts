@@ -1,14 +1,14 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, opendirSync,
-  readSync, realpathSync, renameSync, unlinkSync, writeFileSync,
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, opendirSync,
+  readSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
-import { protectedName, protectedWorkspacePath } from '../domain/protected-workspace-path.js';
+import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -18,16 +18,18 @@ const MAX_LIST_ENTRIES = 100;
 const MAX_SCAN_ENTRIES = 1_000;
 const protector = new PrivacyMasker();
 const pathSchema = z.string().min(1).max(1024);
+const rootAlias = z.string().min(1).max(100).optional();
 const callId = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
+const editArgs = z.object({
+  path: pathSchema, root: rootAlias, version: z.string().regex(/^[0-9a-f]{64}$/),
+  oldText: z.string().min(1).max(MAX_EDIT_CHARS), newText: z.string().max(MAX_EDIT_CHARS),
+}).strict();
 const toolSchema = z.discriminatedUnion('tool', [
-  z.object({ callId, tool: z.literal('list_dir'), args: z.object({ path: pathSchema }).strict() }).strict(),
+  z.object({ callId, tool: z.literal('list_dir'), args: z.object({ path: pathSchema, root: rootAlias }).strict() }).strict(),
   z.object({ callId, tool: z.literal('read_file'), args: z.object({
-    path: pathSchema, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
+    path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
   }).strict() }).strict(),
-  z.object({ callId, tool: z.literal('edit_file'), args: z.object({
-    path: pathSchema, version: z.string().regex(/^[0-9a-f]{64}$/),
-    oldText: z.string().min(1).max(MAX_EDIT_CHARS), newText: z.string().max(MAX_EDIT_CHARS),
-  }).strict() }).strict(),
+  z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
 ]);
 type ToolInput = z.infer<typeof toolSchema>;
 export type WorkspaceToolName = ToolInput['tool'];
@@ -41,10 +43,22 @@ export interface WorkspaceToolReceipt {
 
 export interface WorkspaceToolScope {
   authorize: () => { root: string; canEdit: boolean };
+  authorizeExternal?: (alias: string) => string;
+  parkEdit?: (operation: WorkspaceEdit) => void;
+  abortPark?: () => void;
   reserve: () => void;
 }
 
-type ToolResult = { ok: true; data: object } | { ok: false; error: string; message: string };
+type EditArgs = z.infer<typeof editArgs>;
+
+export interface WorkspaceEdit {
+  args: EditArgs;
+  target: string;
+  fileIdentity: string;
+  directoryIdentity: string;
+}
+
+type ToolResult = { ok: true; data: object } | { ok: false; error: string; message: string; parked?: true };
 
 function digest(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
@@ -55,10 +69,10 @@ function deniedPath(): HttpError {
   return new HttpError(403, 'workspace_path_denied', 'Choose an ordinary path inside this workspace.');
 }
 
-function workspacePath(root: string, relative: string, directory = false): string {
+function workspacePath(root: string, relative: string, directory = false, external = false): string {
   if (relative === '.' && directory) return root;
   const segments = relative.split('/');
-  if (protectedWorkspacePath(segments) || segments.some((segment) => !segment || segment === '.' || segment === '..'
+  if (protectedWorkspacePath(external ? [...root.split(sep), ...segments] : segments) || segments.some((segment) => !segment || segment === '.' || segment === '..'
     || /[\x00-\x1f\x7f:\\]/.test(segment) || /[. ]$/.test(segment))) throw deniedPath();
   let current = root;
   segments.forEach((segment, index) => {
@@ -73,6 +87,17 @@ function workspacePath(root: string, relative: string, directory = false): strin
   return current;
 }
 
+function readFileBytes(fd: number, limit: number): Buffer {
+  const bytes = Buffer.alloc(limit);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+    if (count === 0) break;
+    offset += count;
+  }
+  return bytes.subarray(0, offset);
+}
+
 function readText(path: string) {
   const before = lstatSync(path, { bigint: true });
   if (!before.isFile() || before.nlink !== 1n) throw deniedPath();
@@ -82,16 +107,9 @@ function readText(path: string) {
     if (opened.dev !== before.dev || opened.ino !== before.ino || !opened.isFile() || opened.nlink !== 1n
       || realpathSync(path) !== path) throw deniedPath();
     if (opened.size > BigInt(MAX_FILE_BYTES)) throw new HttpError(413, 'workspace_file_too_large', 'This file is too large for the workspace tool.');
-    const bytes = Buffer.alloc(Number(opened.size) + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (count === 0) break;
-      offset += count;
-    }
-    const contents = bytes.subarray(0, offset);
+    const contents = readFileBytes(fd, Number(opened.size) + 1);
     const after = fstatSync(fd, { bigint: true });
-    if (after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs || BigInt(offset) !== opened.size) {
+    if (after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs || BigInt(contents.length) !== opened.size) {
       throw new HttpError(409, 'workspace_version_changed', 'The file changed during the read. Try again.');
     }
     if (contents.includes(0) || !isUtf8(contents)) throw new HttpError(415, 'workspace_file_type', 'The workspace tool accepts UTF-8 text only.');
@@ -101,8 +119,8 @@ function readText(path: string) {
   }
 }
 
-function listDirectory(root: string, relative: string): object {
-  const path = workspacePath(root, relative, true);
+function listDirectory(root: string, relative: string, external: boolean): object {
+  const path = workspacePath(root, relative, true, external);
   const identity = lstatSync(path, { bigint: true });
   const dir = opendirSync(path);
   const entries: Array<{ name: string; type: 'directory' | 'file' }> = [];
@@ -112,13 +130,14 @@ function listDirectory(root: string, relative: string): object {
       const entry = dir.readSync();
       if (!entry) break;
       if (i === MAX_SCAN_ENTRIES || entries.length === MAX_LIST_ENTRIES) { truncated = true; break; }
-      if (protectedName(entry.name) || (entry.name.toLowerCase() === 'gcloud' && relative.split('/').at(-1)?.toLowerCase() === '.config') || (!entry.isDirectory() && !entry.isFile())) continue;
+      const parent = external ? path.split(sep) : relative.split('/');
+      if (protectedWorkspacePath([...parent, entry.name]) || (!entry.isDirectory() && !entry.isFile())) continue;
       entries.push({ name: protector.mask(entry.name), type: entry.isDirectory() ? 'directory' : 'file' });
     }
   } finally {
     dir.closeSync();
   }
-  const after = lstatSync(workspacePath(root, relative, true), { bigint: true });
+  const after = lstatSync(workspacePath(root, relative, true, external), { bigint: true });
   if (after.dev !== identity.dev || after.ino !== identity.ino) throw deniedPath();
   return { entries, truncated };
 }
@@ -144,8 +163,16 @@ function previewText(text: string, requestedStart: number) {
   return { text: preview, nextLine: requestedStart - 1 + selected.length < lines.length ? requestedStart + selected.length : null };
 }
 
-function editFile(root: string, args: Extract<ToolInput, { tool: 'edit_file' }>['args'], authorize: WorkspaceToolScope['authorize']) {
-  const path = workspacePath(root, args.path);
+function workspaceTarget(scope: WorkspaceToolScope, alias?: string) {
+  const permission = scope.authorize();
+  if (alias === undefined) return permission;
+  const root = scope.authorizeExternal?.(alias);
+  if (!root) throw deniedPath();
+  return { root, canEdit: permission.canEdit };
+}
+
+function checkEdit(root: string, args: EditArgs) {
+  const path = workspacePath(root, args.path, false, args.root !== undefined);
   if (args.path.split('/').at(-1)?.toLowerCase() === 'manual.md') throw deniedPath();
   const file = readText(path);
   if (file.version !== args.version) throw new HttpError(409, 'workspace_version_changed', 'Read the file again before editing.');
@@ -157,10 +184,60 @@ function editFile(root: string, args: Extract<ToolInput, { tool: 'edit_file' }>[
   const updated = file.text.slice(0, index) + args.newText + file.text.slice(index + args.oldText.length);
   if (updated.includes('\0')) throw new HttpError(415, 'workspace_file_type', 'The workspace tool accepts UTF-8 text only.');
   if (Buffer.byteLength(updated) > MAX_FILE_BYTES) throw new HttpError(413, 'workspace_file_too_large', 'The edit would exceed the workspace file limit.');
-  if (updated === file.text) return { version: file.version, changed: false };
-
   const parent = dirname(path);
   const parentIdentity = lstatSync(parent, { bigint: true });
+  return { path, file, updated, parent, parentIdentity, operation: {
+    args, target: path, fileIdentity: `${file.stat.dev}:${file.stat.ino}`, directoryIdentity: `${parentIdentity.dev}:${parentIdentity.ino}`,
+  } satisfies WorkspaceEdit };
+}
+
+function writeApprovedExternalFile(root: string, plan: ReturnType<typeof checkEdit>, authorize: WorkspaceToolScope['authorize']) {
+  const { path, parent, parentIdentity, file, updated } = plan;
+  const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const permission = authorize();
+    const current = fstatSync(fd, { bigint: true });
+    const remainsBound = () => {
+      const destination = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      const directory = lstatSync(parent, { bigint: true, throwIfNoEntry: false });
+      return destination?.isFile() && destination.dev === current.dev && destination.ino === current.ino
+        && directory?.isDirectory() && directory.dev === parentIdentity.dev && directory.ino === parentIdentity.ino;
+    };
+    if (!permission.canEdit || permission.root !== root || !current.isFile() || current.nlink !== 1n
+      || current.dev !== file.stat.dev || current.ino !== file.stat.ino || realpathSync(path) !== path
+      || current.size !== file.stat.size || current.mtimeNs !== file.stat.mtimeNs || current.ctimeNs !== file.stat.ctimeNs || !remainsBound()) {
+      throw new HttpError(409, 'workspace_version_changed', 'The approved file changed before editing.');
+    }
+    // Use the validated inode even if another process moves a pathname after these checks.
+    const bytes = Buffer.from(updated);
+    for (let position = 0; position < bytes.length;) {
+      const count = writeSync(fd, bytes, position, bytes.length - position, position);
+      if (count === 0) throw new Error('File write did not advance.');
+      position += count;
+    }
+    ftruncateSync(fd, bytes.length);
+    fsyncSync(fd);
+    const written = fstatSync(fd, { bigint: true });
+    const observed = readFileBytes(fd, bytes.length + 1);
+    const confirmed = fstatSync(fd, { bigint: true });
+    if (!observed.equals(bytes) || written.mtimeNs !== confirmed.mtimeNs || written.ctimeNs !== confirmed.ctimeNs
+      || confirmed.nlink !== 1n || realpathSync(path) !== path || !remainsBound()) {
+      throw new Error('The approved file changed while confirming the write.');
+    }
+    return { version: digest(observed), changed: true };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function editFile(root: string, args: EditArgs, authorize: WorkspaceToolScope['authorize'], expected?: WorkspaceEdit) {
+  const plan = checkEdit(root, args);
+  const { path, file, updated, parent, parentIdentity, operation } = plan;
+  if (expected && (expected.target !== path || expected.fileIdentity !== operation.fileIdentity
+    || expected.directoryIdentity !== operation.directoryIdentity)) throw deniedPath();
+  if (updated === file.text) return { version: file.version, changed: false };
+  if (expected && args.root !== undefined) return writeApprovedExternalFile(root, plan, authorize);
+
   const temporary = join(parent, `.pegas-edit-${randomUUID()}`);
   const fd = openSync(temporary, 'wx', 0o600);
   const tempIdentity = fstatSync(fd, { bigint: true });
@@ -179,7 +256,7 @@ function editFile(root: string, args: Extract<ToolInput, { tool: 'edit_file' }>[
     if (!permission.canEdit || permission.root !== root) throw deniedPath();
     const currentParent = lstatSync(parent, { bigint: true });
     const currentTemp = lstatSync(temporary, { bigint: true });
-    const current = readText(workspacePath(root, args.path));
+    const current = readText(workspacePath(root, args.path, false, args.root !== undefined));
     if (currentParent.dev !== parentIdentity.dev || currentParent.ino !== parentIdentity.ino
       || currentTemp.dev !== tempIdentity.dev || currentTemp.ino !== tempIdentity.ino || currentTemp.nlink !== 1n
       || currentTemp.size !== prepared.size || currentTemp.mtimeNs !== prepared.mtimeNs || currentTemp.ctimeNs !== prepared.ctimeNs
@@ -193,9 +270,18 @@ function editFile(root: string, args: Extract<ToolInput, { tool: 'edit_file' }>[
   }
 }
 
+export function applyApprovedWorkspaceEdit(scope: WorkspaceToolScope, operation: WorkspaceEdit) {
+  const authorize = () => workspaceTarget(scope, operation.args.root);
+  const { root, canEdit } = authorize();
+  if (!canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+  scope.reserve();
+  return editFile(root, operation.args, authorize, operation);
+}
+
 export class WorkspaceToolSession {
   readonly #calls = new Map<string, { digest: string; result: ToolResult; receipt: WorkspaceToolReceipt }>();
   readonly #readVersions = new Map<string, string>();
+  #parkFailed = false;
 
   constructor(private readonly scope: WorkspaceToolScope) {}
 
@@ -204,10 +290,12 @@ export class WorkspaceToolSession {
   }
 
   run(body: unknown): ToolResult {
+    if (this.#parkFailed) throw new HttpError(409, 'workspace_run_stopping', 'This Run is stopping after an approval error.');
     const parsed = toolSchema.safeParse(body);
     if (!parsed.success) throw new HttpError(400, 'workspace_tool_input', 'The workspace tool request is invalid.');
     const input = parsed.data;
-    const { root, canEdit } = this.scope.authorize();
+    const authorize = () => workspaceTarget(this.scope, input.args.root);
+    const { root, canEdit } = authorize();
     const requestDigest = digest(JSON.stringify(input));
     const previous = this.#calls.get(input.callId);
     if (previous) {
@@ -218,31 +306,50 @@ export class WorkspaceToolSession {
     this.scope.reserve();
 
     let result: ToolResult;
+    const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
     const path = protector.mask(input.args.path).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
       if (input.tool === 'list_dir') {
-        result = { ok: true, data: listDirectory(root, input.args.path) };
+        result = { ok: true, data: listDirectory(root, input.args.path, input.args.root !== undefined) };
         outputPreview = `Listed ${path}.`;
       } else if (input.tool === 'read_file') {
-        const file = readText(workspacePath(root, input.args.path));
-        this.#readVersions.set(input.args.path, file.version);
+        const file = readText(workspacePath(root, input.args.path, false, input.args.root !== undefined));
+        this.#readVersions.set(versionKey, file.version);
         result = { ok: true, data: { ...previewText(file.text, input.args.startLine ?? 1), version: file.version } };
         outputPreview = `Read ${path}.`;
       } else {
         if (!canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
-        if (this.#readVersions.get(input.args.path) !== input.args.version) {
+        if (this.#readVersions.get(versionKey) !== input.args.version) {
           throw new HttpError(409, 'workspace_version_required', 'Read this file in the current Run before editing.');
         }
-        const data = editFile(root, input.args, this.scope.authorize);
-        result = { ok: true, data };
-        outputPreview = data.changed ? `Edited ${path}.` : `No change to ${path}.`;
+        if (input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
+          if (!this.scope.parkEdit) throw deniedPath();
+          const { operation } = checkEdit(root, input.args);
+          try {
+            this.scope.parkEdit(operation);
+          } catch (error) {
+            if (!(error instanceof HttpError)) {
+              this.#parkFailed = true;
+              this.scope.abortPark?.();
+            }
+            throw error;
+          }
+          outputPreview = 'This edit is waiting for approval.';
+          result = { ok: false, error: 'workspace_edit_parked', message: outputPreview, parked: true };
+        } else {
+          const data = editFile(root, input.args, authorize);
+          result = { ok: true, data };
+          outputPreview = data.changed ? `Edited ${path}.` : `No change to ${path}.`;
+        }
       }
     } catch (error) {
       result = {
         ok: false,
         error: error instanceof HttpError ? error.code : 'workspace_io_error',
-        message: error instanceof HttpError ? error.message : 'The workspace operation could not be completed.',
+        message: this.#parkFailed ? 'Approval could not be saved. This Run is stopping.'
+          : error instanceof HttpError ? error.message : 'The workspace operation could not be completed.',
+        ...(this.#parkFailed ? { parked: true } : {}),
       };
       outputPreview = result.message;
     }

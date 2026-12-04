@@ -4,6 +4,7 @@ import type { Task } from '@pegas/contracts';
 import type { PendingApprovalItem } from '../../api/client.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
+import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 
 export interface LiveActionTrayProps {
   approvals: PendingApprovalItem[];
@@ -161,7 +162,8 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
           </div>
         </div>
 
-        {expanded && (
+        {expanded && isWorkspaceEditApproval(current.id) && <WorkspaceEditDecisionCard key={current.id} approval={current} title={title} onRefresh={onRefresh} />}
+        {expanded && !isWorkspaceEditApproval(current.id) && (
           <div className="mt-2.5 pt-2.5 border-t space-y-2" style={{ borderColor: 'var(--warn-border)' }}>
             <div className="t-sm font-medium whitespace-pre-wrap break-words" style={{ color: 'var(--ink)' }}>
               {current.decisionContext?.decision || current.summary}

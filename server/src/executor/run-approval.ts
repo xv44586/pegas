@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import { recordApprovalLock } from '../domain/approval-lock.js';
+import { HttpError } from '../domain/errors.js';
 import { writeProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
@@ -19,9 +20,9 @@ export function recordWorkerApproval(
   runId: string,
   ev: Extract<ExecutorEvent, { type: 'approval_needed' }>,
   completedSteps: string[],
+  operation?: { persist: () => void; afterCommit: () => void },
 ): void {
   const nowIso = new Date().toISOString();
-  deps.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
   const isCircuitTripped = Boolean(
     ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断'),
   );
@@ -29,7 +30,12 @@ export function recordWorkerApproval(
   const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
   const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
 
-  const lock = deps.ops.inTransaction(() => {
+  const { lock, executorSessionRef } = deps.ops.inTransaction(() => {
+    const taskNow = deps.tasks.getTask(task.id);
+    const run = deps.tasks.getRun(runId);
+    if (taskNow?.status !== 'running' || taskNow.activeRunId !== runId || run?.taskId !== task.id || run.status !== 'running') {
+      throw new HttpError(409, 'approval_run_changed', '当前执行轮次已变化，审批申请已失效。');
+    }
     deps.ops.createApproval({
       id: ev.approvalId,
       taskId: task.id,
@@ -54,11 +60,12 @@ export function recordWorkerApproval(
         approvalId: ev.approvalId,
         actionKind: ev.actionKind,
         circuitTripped: Boolean(ev.circuitTripped),
-        payloadSha256: createdLock.sha256,
+        payloadSha256: createdLock.sha256, executorSessionRef: run.executorSessionRef, completedSteps: completedSteps.slice(-12),
       },
     });
     deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
-    deps.tasks.updateTaskStatus(task.id, 'waiting_approval');
+    deps.tasks.updateTaskStatusIfActiveRun(task.id, 'waiting_approval', runId);
+    operation?.persist();
     if (cgEvId) {
       deps.tasks.insertTimelineEvent({
         id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
@@ -71,15 +78,21 @@ export function recordWorkerApproval(
       timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText,
       payload: { title: task.title, markdown: notifyText, actions: [] },
     });
-    return createdLock;
+    return { lock: createdLock, executorSessionRef: run.executorSessionRef };
   });
 
-  writeProgressCheckpoint(deps.artifactsDir, {
-    taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
-    completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
-    blockedReason: ev.summary, pendingApprovalId: ev.approvalId, approvalDigest: lock.sha256,
-    executorSessionRef: null, updatedAt: nowIso,
-  });
+  operation?.afterCommit();
+  deps.watchdog?.recordRunActivity(task.id, { runId, phase: `等待人工审批: ${ev.summary.slice(0, 80)}` });
+  try {
+    writeProgressCheckpoint(deps.artifactsDir, {
+      taskId: task.id, runId, executorId: task.executorId, status: 'parked_for_approval',
+      completedSteps, remainingSteps: [ev.summary], keyDecisions: [],
+      blockedReason: ev.summary, pendingApprovalId: ev.approvalId, approvalDigest: lock.sha256,
+      executorSessionRef, updatedAt: nowIso,
+    });
+  } catch {
+    console.warn(`[pegas] Approval checkpoint could not be projected for ${runId}.`);
+  }
   if (cgEvId) {
     deps.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
   }
@@ -87,4 +100,17 @@ export function recordWorkerApproval(
   deps.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });
   if (!deps.alwaysOn) deps.onNotify?.('approval', notifyText);
   // True Park-and-Resume: immediately cancel handle and break to release Worker slot
+}
+
+export function approvalResumeProgress(tasks: TaskRepository, taskId: string, previousRunId?: string): string | null {
+  if (!previousRunId) return null;
+  const entry = tasks.listAuditByTask(taskId, 100).find((row) => row.runId === previousRunId && row.entryType === 'approval_requested');
+  if (!entry) return null;
+  try {
+    const parsed = JSON.parse(entry.detailJson) as { completedSteps?: unknown } | null;
+    const steps = Array.isArray(parsed?.completedSteps) ? parsed.completedSteps.filter((step) => typeof step === 'string').slice(-12) : [];
+    return [`上次审批请求：${entry.summary}`, ...steps.map((step) => `已完成：${step}`)].join('\n');
+  } catch {
+    return `上次审批请求：${entry.summary}`;
+  }
 }

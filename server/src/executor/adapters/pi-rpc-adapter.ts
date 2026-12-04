@@ -220,6 +220,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
                 request.context.sections?.taskAndHistory ?? buildCliTaskPrompt(request.context),
                 tools.length > 0 ? 'Use the registered workspace tools for local file operations.'
                   : 'This Pi candidate has no execution tools. Answer from the context provided.',
+                request.workspaceAliases?.length ? `Registered secondary directory aliases: ${JSON.stringify(request.workspaceAliases)}. Use root with the exact alias. Edits there and edits of SKILL.md require approval.` : null,
               ].filter(Boolean).join('\n\n');
               send('prompt', 'prompt', masker.mask(prompt));
             } else if (reply.id === 'prompt') {

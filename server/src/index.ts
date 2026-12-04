@@ -27,6 +27,7 @@ import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
 import { createPiAdapter } from './executor/adapters/pi-adapter.js';
 import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
+import { recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
 import { PortAllocator } from './executor/port-allocator.js';
 import { projectCheckRecovery, recoverInterruptedProjectChecks } from './executor/project-checks.js';
 import { ExecutorRegistry } from './executor/registry.js';
@@ -128,6 +129,7 @@ async function startService(
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
 
+  if (config.piRpcBinary) recoverWorkspaceEditRuns(tx, ops, tasks);
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {

@@ -30,6 +30,8 @@ AO-05 用真实 Pi 1.7.0、生产 HTTP 和 SQLite，在临时项目完成目录�
 
 EX-08 用真实 Pi 1.7.0、生产 HTTP、SQLite、隔离容器及浏览器验证已配置项目检查的成功、失败、取消、失联和重启回收。进入失败事项后可打开同轮的检查输出和 Diff。证据见 [EX-08 任务单](tasks/ex-08-v3-isolated-project-checks.md#候选验证)。首批真实项目的桌面首屏计时仍按 AC-5.2 执行。
 
+AO-09 用真实 Pi 1.7.0、生产 HTTP、SQLite 与临时 Git 项目验证注册次目录的编辑审批。批准竞争只有一次入队，旧进程退出后释放槽位。删去原 Session 和进度文件后，附理由拒绝按 SQLite 摘要续跑。Worker 澄清、审批中改方向和真实跨端仍按相应条目验收。证据见 [AO-09 任务单](tasks/ao-09-v3-worker-approval.md#候选证据)。
+
 ## 模块 0：物理减法与干净建库
 
 - [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。

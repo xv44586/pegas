@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ShieldAlert, ShieldCheck, Shield } from 'lucide-react';
 import type { DecisionContext } from '@pegas/contracts';
 import { VisualEvidence, type VisualEvidenceItem } from './VisualEvidence.js';
@@ -20,6 +20,7 @@ export interface DecisionCardProps {
   fallbackImpact?: string;
   rawCommand?: string;
   notePlaceholder?: string;
+  noteLabel?: string;
   fields?: React.ReactNode;
   visual?: VisualEvidenceItem;
   actions: DecisionAction[];
@@ -36,12 +37,14 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   fallbackImpact,
   rawCommand,
   notePlaceholder,
+  noteLabel,
   fields,
   visual,
   actions,
   onOpenArchive,
 }) => {
   const [showRaw, setShowRaw] = useState(false);
+  const noteId = useId();
   const [note, setNote] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
@@ -153,19 +156,22 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         </div>
       )}
 
-      {notePlaceholder && (
-        <input
-          type="text"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          aria-label={notePlaceholder}
-          placeholder={notePlaceholder}
-          className="w-full px-3 py-2 rounded-[12px] t-sm studio-well outline-none"
-          style={{ color: 'var(--ink)' }}
-        />
-      )}
-
       {fields}
+      {(noteLabel || notePlaceholder) && (
+        <div className="space-y-1">
+          {noteLabel && <label htmlFor={noteId} className="block t-sm">{noteLabel}</label>}
+          <input
+            id={noteId}
+            type="text"
+            value={note}
+            onChange={(e) => { setNote(e.target.value); setActionError(''); }}
+            aria-label={noteLabel ? undefined : notePlaceholder}
+            placeholder={notePlaceholder}
+            className="w-full px-3 py-2 rounded-[12px] t-sm studio-well outline-none"
+            style={{ color: 'var(--ink)' }}
+          />
+        </div>
+      )}
       <div role="alert" className={actionError ? 't-sm' : 'sr-only'} style={{ color: 'var(--danger)' }}>{actionError}</div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

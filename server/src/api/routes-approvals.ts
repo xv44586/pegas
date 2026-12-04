@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
+import { bindWorkspaceEditTicket, isWorkspaceEditApproval } from '../executor/workspace-approval.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import type { ServerDeps } from './server.js';
 
@@ -52,6 +53,12 @@ export async function handleApprovalRoutes(
     if (decision !== 'approved' && decision !== 'rejected') {
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
     }
+    const workspaceEdit = isWorkspaceEditApproval(approvalId);
+    const note = typeof body.note === 'string' ? body.note.trim() : '';
+    const shouldResume = decision === 'approved' || (workspaceEdit && Boolean(note));
+    if (workspaceEdit && shouldResume && (!deps.config.piRpcBinary || !deps.runManager)) {
+      throw new HttpError(503, 'worker_unavailable', 'V3 审批续跑服务暂不可用。');
+    }
 
     let resolvedTask = null as ReturnType<typeof deps.tasks.getTask>;
     let resumedRunId: string | null = null;
@@ -68,8 +75,12 @@ export async function handleApprovalRoutes(
         throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
       }
 
-      const pendingBefore = deps.ops!.listPendingApprovals().find((a) => a.id === approvalId);
+      const pendingBefore = deps.ops!.getApproval(approvalId);
       if (!pendingBefore) return null;
+      if (pendingBefore.status !== 'pending') {
+        if (workspaceEdit) throw new HttpError(409, 'approval_already_resolved', '这项审批已经处理。');
+        return null;
+      }
       const task = deps.tasks.getTask(pendingBefore.taskId);
       const parentRun = deps.tasks.getCurrentParkedRun(task, pendingBefore.runId, 'waiting_approval');
       if (!task || !parentRun) {
@@ -78,8 +89,12 @@ export async function handleApprovalRoutes(
 
       let verifiedDigest: string | null = null;
       if (decision === 'approved') {
+        const expectedDigest = body.expectedPayloadDigest ?? body.expectedPayloadSha256;
+        if (workspaceEdit && (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedDigest))) {
+          throw new HttpError(409, 'approval_digest_required', '请打开审批卡核对本次文件修改后再批准。');
+        }
         const lockCheck = verifyApprovalLock(deps.ops!, pendingBefore, {
-          expectedDigest: body.expectedPayloadDigest ?? body.expectedPayloadSha256 ?? null,
+          expectedDigest: typeof expectedDigest === 'string' ? expectedDigest : null,
         });
         if (lockCheck.reason === 'missing_approval_lock') {
           throw new HttpError(409, 'approval_lock_missing', '这项审批缺少可验证的原始摘要，请拒绝并重新发起事项。');
@@ -91,17 +106,18 @@ export async function handleApprovalRoutes(
       }
 
       // Atomically persist the queued resume_child Run before resolving approval so consumed_by_run_id links cleanly
-      if (decision === 'approved' && deps.runManager) {
+      if (shouldResume && deps.runManager) {
         resumedRunId = `run-${randomUUID().slice(0, 8)}`;
         prevBranchName = parentRun.branchName;
         prevWorktreePath = parentRun.worktreePath;
         prevSessionRef = parentRun.executorSessionRef;
-        grantedDirs = parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
+        grantedDirs = workspaceEdit ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
         const turnId = parentRun.turnId ?? parentRun.id;
         const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
         const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-        persistedResumeNote =
-          pendingBefore.actionKind === 'human_intervention'
+        persistedResumeNote = workspaceEdit
+          ? decision === 'approved' ? '文件修改已获批准，由 Pegas 按绑定的操作执行。' : `前一轮的文件修改被拒绝。用户理由：${note}\n按该理由继续事项，原修改仍需审批。`
+          : pendingBefore.actionKind === 'human_intervention'
             ? `人工介入已回复${body.note ? `：${body.note}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
             : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${body.note ? `，备注：${body.note}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
         deps.ops!.setKv(`resume.payload.${resumedRunId}`, {
@@ -138,6 +154,7 @@ export async function handleApprovalRoutes(
           finishedAt: null,
           createdAt: new Date().toISOString(),
         });
+        if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(deps.ops!, task, pendingBefore, resumedRunId);
         resolvedTask = deps.tasks.getTask(task.id);
         broadcastStatus = 'queued';
       }
@@ -161,7 +178,7 @@ export async function handleApprovalRoutes(
       if (decision === 'approved' && !broadcastStatus) {
         deps.tasks.updateTaskStatus(appr.taskId, 'running');
         broadcastStatus = 'running';
-      } else if (decision === 'rejected') {
+      } else if (decision === 'rejected' && !resumedRunId) {
         deps.tasks.finishRun(parentRun.id, 'cancelled', null, body.note ?? 'Rejected by user.');
         deps.tasks.updateTaskStatus(appr.taskId, 'cancelled');
         broadcastStatus = 'cancelled';
@@ -172,7 +189,7 @@ export async function handleApprovalRoutes(
 
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
 
-    if (decision === 'approved' && resumedRunId && resolvedTask && deps.runManager) {
+    if (resumedRunId && resolvedTask && deps.runManager) {
       deps.sse.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'queued' });
       const resumeNote = persistedResumeNote ?? resolved.summary;
       void deps.runManager.startRun(resolvedTask, resumedRunId, resumeNote, undefined, 'human', {

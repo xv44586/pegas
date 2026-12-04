@@ -30,6 +30,24 @@ export interface ApprovalRecord {
   decisionContext?: DecisionContext;
 }
 
+function mapApproval(row: Record<string, unknown>): ApprovalRecord {
+  const payloadPreview = String(row.payload_preview);
+  let decisionContext: DecisionContext | undefined;
+  try {
+    decisionContext = (JSON.parse(payloadPreview) as { decisionContext?: DecisionContext } | null)?.decisionContext;
+  } catch {
+    // Plain-text payload preview without structured decisionContext.
+  }
+  return {
+    id: String(row.id), taskId: String(row.task_id), runId: String(row.run_id), actionKind: row.action_kind as ApprovalActionKind,
+    summary: String(row.summary), payloadPreview, status: row.status as ApprovalRecord['status'],
+    resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+    consumedByRunId: row.consumed_by_run_id ? String(row.consumed_by_run_id) : null,
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null, createdAt: String(row.created_at),
+    ...(decisionContext ? { decisionContext } : {}),
+  };
+}
+
 export interface UsageInsert {
   source: 'router' | 'chat' | 'executor' | 'briefing' | 'memory' | 'asr';
   projectId: string | null;
@@ -113,27 +131,20 @@ export class OpsRepository {
       .run(rec.id, rec.taskId, rec.runId, rec.actionKind, rec.summary, rec.payloadPreview, rec.status, rec.createdAt);
   }
 
+  getApproval(id: string): ApprovalRecord | null {
+    const row = this.tx.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id);
+    return row ? mapApproval(row) : null;
+  }
+
   resolveApproval(id: string, status: 'approved' | 'rejected', note: string | null, consumedByRunId: string | null = null): ApprovalRecord | null {
     const now = new Date().toISOString();
     return this.tx.run(() => {
-      const existing = this.tx.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-      if (!existing || existing.status !== 'pending') return null;
+      const existing = this.getApproval(id);
+      if (existing?.status !== 'pending') return null;
       this.tx.db
         .prepare('UPDATE approvals SET status = ?, resolution_note = ?, resolved_at = ?, consumed_by_run_id = ? WHERE id = ?')
         .run(status, note, now, consumedByRunId, id);
-      return {
-        id: String(existing.id),
-        taskId: String(existing.task_id),
-        runId: String(existing.run_id),
-        actionKind: String(existing.action_kind) as ApprovalActionKind,
-        summary: String(existing.summary),
-        payloadPreview: String(existing.payload_preview),
-        status,
-        resolutionNote: note,
-        consumedByRunId,
-        resolvedAt: now,
-        createdAt: String(existing.created_at),
-      };
+      return { ...existing, status, resolutionNote: note, consumedByRunId, resolvedAt: now };
     });
   }
 
@@ -141,32 +152,7 @@ export class OpsRepository {
     const rows = this.tx.db
       .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC")
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => {
-      const payloadPreview = String(r.payload_preview);
-      let decisionContext: DecisionContext | undefined;
-      try {
-        const parsed = JSON.parse(payloadPreview) as { decisionContext?: DecisionContext };
-        if (parsed && typeof parsed === 'object' && parsed.decisionContext) {
-          decisionContext = parsed.decisionContext;
-        }
-      } catch {
-        // Plain-text payload preview without structured decisionContext
-      }
-      return {
-        id: String(r.id),
-        taskId: String(r.task_id),
-        runId: String(r.run_id),
-        actionKind: String(r.action_kind) as ApprovalActionKind,
-        summary: String(r.summary),
-        payloadPreview,
-        status: String(r.status) as ApprovalRecord['status'],
-        resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
-        consumedByRunId: r.consumed_by_run_id ? String(r.consumed_by_run_id) : null,
-        resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
-        createdAt: String(r.created_at),
-        ...(decisionContext ? { decisionContext } : {}),
-      };
-    });
+    return rows.map(mapApproval);
   }
 
   recordUsage(u: UsageInsert): void {

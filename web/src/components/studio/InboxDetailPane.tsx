@@ -5,6 +5,7 @@ import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
 import { DecisionCard } from './DecisionCard.js';
+import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
 import {
@@ -57,7 +58,10 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
     return (
       <div className="max-w-[680px] space-y-4">
         {backButton}
-        {activeItem.approval.actionKind === 'budget_override' && activeItem.approval.id.startsWith('budget:') ? (
+        {isWorkspaceEditApproval(activeItem.approval.id) ? (
+          <WorkspaceEditDecisionCard key={activeItem.id} approval={activeItem.approval} title={activeItem.title} onRefresh={onRefresh}
+            onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!) : undefined} />
+        ) : activeItem.approval.actionKind === 'budget_override' && activeItem.approval.id.startsWith('budget:') ? (
           <BudgetDecisionCard
             key={activeItem.id}
             approval={activeItem.approval}

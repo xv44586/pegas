@@ -46,6 +46,7 @@ export interface ExecutionRequest {
   allowedConnectionIds: string[];
   managedToolsPath: string;
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
+  workspaceAliases?: string[];
   steeringEvidence?: boolean;
   budgetLimits: { maxUsd: number; maxToolSteps: number };
 }

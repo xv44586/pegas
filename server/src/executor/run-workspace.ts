@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task } from '@pegas/contracts';
+import type { SseHub } from '../api/sse-hub.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
+import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import type { ApprovalPolicy } from '../domain/settings-service.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
@@ -12,9 +15,10 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { readLocalGit } from './controlled-git.js';
-import { expandHome, type RunOptions } from './run-manager-helpers.js';
+import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
+import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 interface Workspace {
@@ -22,6 +26,7 @@ interface Workspace {
   branchName: string | null;
   baseHead?: string;
   authorizeToolWorkspace?: () => string;
+  authorizeExternal?: (alias: string) => string;
 }
 
 interface WorkspaceSource {
@@ -210,7 +215,63 @@ export async function prepareRunWorkspace(params: {
     }
     throw changed();
   } : undefined;
-  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject, authorizeToolWorkspace };
+  const authorizeExternal = task.projectId ? (alias: string) => {
+    const project = projects.getById(task.projectId!);
+    return projectExternalRoot(project, alias, homeDir);
+  } : undefined;
+  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject, authorizeToolWorkspace, authorizeExternal };
+}
+
+function processGroupGone(pgid: number | null): boolean {
+  if (!pgid || pgid < 2 || pgid === process.pid) return false;
+  try {
+    process.kill(process.platform === 'win32' ? pgid : -pgid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+export async function waitForParkedWorker(
+  { tasks, ops, sse }: { tasks: TaskRepository; ops: OpsRepository; sse: SseHub },
+  taskId: string, runId: string, previousRunId: string | undefined, stopping: () => boolean,
+): Promise<boolean> {
+  if (!previousRunId) return true;
+  const previous = tasks.getRun(previousRunId);
+  if (previous?.taskId !== taskId || previous.status !== 'waiting_approval' || !previous.pgid) return true;
+  const key = `run.workspace.${previousRunId}`;
+  const binding = ops.getKv<WorkspaceBinding>(key);
+  if (!binding || binding.stopped) return true;
+  if (!processGroupGone(previous.pgid)) recordRunProgressNote(ops, sse, taskId, runId, '已收到审批决定，正在等待上一轮执行器退出。');
+  while (!stopping()) {
+    const queued = tasks.getTask(taskId);
+    if (queued?.status !== 'queued' || queued.activeRunId !== runId) return false;
+    if (ops.getKv<WorkspaceBinding>(key)?.stopped) return true;
+    if (processGroupGone(previous.pgid)) {
+      noteWorkspaceStopped(ops, previousRunId);
+      return true;
+    }
+    await delay(200, undefined, { ref: false });
+  }
+  return false;
+}
+
+function projectExternalRoot(project: Project | null, alias: string, homeDir: string): string {
+  const denied = () => new HttpError(403, 'workspace_path_denied', 'Choose a registered secondary directory in this project.');
+  const matches = project?.workspacePaths.filter((path) => path.alias === alias) ?? [];
+  if (matches.length !== 1 || matches[0]!.isPrimary || !isAbsolute(expandHome(matches[0]!.path))) throw denied();
+  const raw = expandHome(matches[0]!.path);
+  const root = realpathSync(raw);
+  const data = realpathSync(homeDir);
+  const contains = (parent: string, path: string) => {
+    const child = process.platform === 'linux' ? relative(parent, path) : relative(parent.toLowerCase(), path.toLowerCase());
+    return child === '' || (!child.startsWith(`..${sep}`) && child !== '..' && !isAbsolute(child));
+  };
+  const system = ['/etc', '/private/etc', '/System', '/usr', '/proc', '/sys', '/dev', '/private/var/db'];
+  if (root === dirname(root) || contains(data, root) || contains(root, data)
+    || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
+    || system.some((path) => contains(path, root) || contains(root, path)) || !statSync(root).isDirectory()) throw denied();
+  return root;
 }
 
 function recordWorkspace(tasks: TaskRepository, ops: OpsRepository, runId: string, binding: WorkspaceBinding): void {
@@ -235,6 +296,9 @@ export function createWorkspaceToolScope(params: {
   budget: WorkerStepBudget;
   limits: BudgetLimits;
   ops: OpsRepository;
+  authorizeExternal?: WorkspaceToolScope['authorizeExternal'];
+  parkEdit?: WorkspaceToolScope['parkEdit'];
+  abortPark?: WorkspaceToolScope['abortPark'];
 }): WorkspaceToolScope {
   const { authorizeToolWorkspace, initialPolicy, readPolicy, checkRunning, budget, limits, ops } = params;
   return {
@@ -242,6 +306,9 @@ export function createWorkspaceToolScope(params: {
       if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
       return { root: authorizeToolWorkspace(), canEdit: initialPolicy !== 'read_only' && readPolicy() !== 'read_only' };
     },
+    authorizeExternal: params.authorizeExternal,
+    parkEdit: params.parkEdit,
+    abortPark: params.abortPark,
     reserve() {
       const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
       const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
@@ -255,11 +322,15 @@ export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
   task: Task; runId: string; budget: WorkerStepBudget; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
   publishProgress: (text: string) => void;
+  approvals: { ledger: Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
   const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning } = params;
   const approvalPolicy = readPolicy();
   const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
+    authorizeExternal: workspace.authorizeExternal,
+    parkEdit: (operation) => parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop),
+    abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
     limits: { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd },
   }) : undefined;
   const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
@@ -273,5 +344,6 @@ export async function prepareWorkspaceControls(params: {
     publishProgress: params.publishProgress,
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
-  return { approvalPolicy, workspaceTools, decorate };
+  const editOutcome = applyWorkspaceEditTicket(ops, params.approvals.ledger.tasks, task, runId, workspaceTools);
+  return { approvalPolicy, workspaceTools, decorate, editOutcome };
 }

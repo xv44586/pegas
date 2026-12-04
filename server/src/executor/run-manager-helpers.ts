@@ -20,6 +20,14 @@ import type { SettingsService } from '../domain/settings-service.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
+import type { ExecutorRegistry } from './registry.js';
+
+export async function selectRunExecutor(registry: ExecutorRegistry, id: string, requireHealthy: boolean) {
+  const adapter = registry.get(id);
+  const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
+  if (requireHealthy && !health.ok) throw new Error(health.detail ?? 'V3 Pi RPC is unavailable.');
+  return !health.ok && registry.listIds().includes('builtin') ? registry.get('builtin') : adapter;
+}
 
 export function expandHome(raw: string): string {
   const t = raw.trim();

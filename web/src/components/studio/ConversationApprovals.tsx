@@ -4,6 +4,7 @@ import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { DecisionCard } from './DecisionCard.js';
+import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 
 export interface ConversationApprovalsProps {
   approvals: PendingApprovalItem[];
@@ -27,6 +28,8 @@ export const ConversationApprovals: React.FC<ConversationApprovalsProps> = ({
       {approvals.map((a) => {
         const linked = tasks.find((t) => t.id === a.taskId);
         const title = linked ? cleanTaskTitle(linked.title) : a.actionKind;
+        if (isWorkspaceEditApproval(a.id)) return <WorkspaceEditDecisionCard key={a.id} approval={a} title={title}
+          onRefresh={onRefresh} onOpenArchive={linked ? () => onFocusTask(linked) : undefined} />;
         if (a.actionKind === 'budget_override' && a.id.startsWith('budget:')) {
           return (
             <BudgetDecisionCard
