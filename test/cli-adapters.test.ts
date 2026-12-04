@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
@@ -13,7 +14,10 @@ import { buildCliTaskPrompt, buildEnrichedPath, CliSubprocessAdapter } from '../
 import { createClaudeCodeAdapter, parseClaudeCodeJsonLine } from '../server/src/executor/adapters/claude-code-adapter.js';
 import { createCodexAdapter, parseCodexJsonLine } from '../server/src/executor/adapters/codex-adapter.js';
 import { buildDshLlmPatchYaml, createDshAdapter, detectDshSandboxBlock, parseDshJsonLine, postProcessDshEvent } from '../server/src/executor/adapters/dsh-adapter.js';
-import { buildPiModelsJson, createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
+import { createPiAdapter, parsePiJsonLine } from '../server/src/executor/adapters/pi-adapter.js';
+import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
+import { piTaskDirectory } from '../server/src/executor/adapters/pi-rpc-session.js';
+import { buildPiModelsJson } from '../server/src/executor/adapters/pi-model.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import {
   detectBlockedOutcome,
@@ -71,6 +75,181 @@ const baseReq = {
   managedToolsPath: '/tmp/tools',
   budgetLimits: { maxUsd: 5, maxToolSteps: 40 },
 };
+
+function createPiFixture(directory: string, outcome: 'complete' | 'truncated' | 'exit-early') {
+  const binary = join(directory, 'pi-fixture');
+  const trace = join(directory, 'rpc-commands.jsonl');
+  writeFileSync(binary, `#!/usr/bin/env node
+const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { join } = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('1.7.0');
+  process.exit(0);
+}
+const trace = ${JSON.stringify(trace)};
+appendFileSync(trace, JSON.stringify({ args, hasProviderKey: Boolean(process.env.OPENAI_API_KEY) }) + '\\n');
+const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1] : null;
+const sessionId = resumed ? JSON.parse(readFileSync(resumed, 'utf8').split('\\n')[0]).id : randomUUID();
+const sessionFile = resumed || join(args[args.indexOf('--session-dir') + 1], 'fixture_' + sessionId + '.jsonl');
+const emit = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+let pending = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  pending += chunk;
+  let end;
+  while ((end = pending.indexOf('\\n')) >= 0) {
+    const { id, type, message } = JSON.parse(pending.slice(0, end));
+    pending = pending.slice(end + 1);
+    appendFileSync(trace, JSON.stringify({ type }) + '\\n');
+    if (type === 'get_state') {
+      emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
+      continue;
+    }
+    if (type !== 'prompt') continue;
+    emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
+    if (${JSON.stringify(outcome)} === 'truncated') {
+      process.stdout.end('{"type":', () => process.exit(0));
+      return;
+    }
+    if (!resumed) writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: sessionId }) + '\\n');
+    appendFileSync(sessionFile, JSON.stringify({ type: 'message', message: { role: 'user', content: message } }) + '\\n');
+    const part1 = 'sk-abcdefghij';
+    const part2 = 'klmnopqrstuvwxyz';
+    for (const delta of [part1, part2]) {
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } });
+    }
+    emit({ type: 'message_end', message: {
+      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Answer ' + part1 + part2 }],
+      usage: { input: 20, output: 7, cacheRead: 10, cacheWrite: 2, cost: { total: 0, totalFromProvider: false } },
+    } });
+    emit({ type: 'agent_end' });
+    if (${JSON.stringify(outcome)} === 'exit-early') {
+      process.stdout.end(() => process.exit(0));
+      return;
+    }
+    emit({ type: 'agent_settled', aborted: false });
+  }
+});
+`, { mode: 0o700 });
+  return { binary, trace };
+}
+
+describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () => {
+  it('starts only on event consumption, redacts output and preserves unknown prices', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-contract-'));
+    try {
+      const { binary, trace } = createPiFixture(root, 'complete');
+      const adapter = createPiRpcAdapter(binary);
+      expect(await adapter.healthCheck()).toEqual({ ok: true });
+      const providerKey = randomUUID();
+      const handle = await adapter.startRun({
+        ...baseReq, workingDirectory: root, executorStateDir: root, llmBinding: { ...baseReq.llmBinding, apiKey: providerKey },
+      });
+      await vi.waitFor(() => expect(readFileSync(trace, 'utf8').trim().split('\n')).toHaveLength(1));
+      const events = await Array.fromAsync(handle.events());
+      expect(events).toEqual([
+        { type: 'session_bound', sessionRef: expect.any(String) },
+        expect.objectContaining({ type: 'usage', inputTokens: 32, outputTokens: 7, cacheReadTokens: 10, estimatedCostUsd: undefined }),
+        { type: 'completed', summary: 'Answer [REDACTED_API_KEY]' },
+      ]);
+      const messages = readFileSync(trace, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      expect(messages[0]).toMatchObject({ args: expect.arrayContaining(['--no-tools', '--no-mcp']), hasProviderKey: true });
+      expect(messages).toHaveLength(3);
+      expect(messages.slice(1)).toEqual([{ type: 'get_state' }, { type: 'prompt' }]);
+      expect(JSON.stringify(messages)).not.toContain(providerKey);
+      expect(() => process.kill(handle.pgid, 0)).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resumes only an intact session owned by the same task', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-resume-'));
+    try {
+      const { binary } = createPiFixture(root, 'complete');
+      const adapter = createPiRpcAdapter(binary);
+      const run = async (taskId: string, resumeSessionRef: string | null) => {
+        const handle = await adapter.startRun({ ...baseReq, taskId, resumeSessionRef, workingDirectory: root, executorStateDir: root });
+        const events = await Array.fromAsync(handle.events());
+        expect(events.at(-1)).toMatchObject({ type: 'completed' });
+        const session = events.find((event) => event.type === 'session_bound');
+        if (!session) throw new Error('Fixture did not bind a session');
+        return session.sessionRef;
+      };
+      const original = await run('task-same', null);
+      expect(await run('task-same', original)).toBe(original);
+      expect(await run('task-other', original)).not.toBe(original);
+      const sessionDir = join(piTaskDirectory(root, 'task-same'), 'sessions');
+      const file = readdirSync(sessionDir).find((name) => name.endsWith(`_${original}.jsonl`));
+      if (!file) throw new Error('Fixture session file is missing');
+      const filePath = join(sessionDir, file);
+      const header = readFileSync(filePath, 'utf8').split('\n')[0];
+      appendFileSync(filePath, '{"type":');
+      expect(await run('task-same', original)).not.toBe(original);
+      writeFileSync(filePath, `${header}\n{"type":"message","message":null}\n`);
+      expect(await run('task-same', original)).not.toBe(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers a candidate run through HTTP and stores usage in SQLite', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-api-'));
+    const { binary } = createPiFixture(root, 'complete');
+    const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: binary });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const ops = new OpsRepository(tx);
+    const projects = new ProjectRepository(tx);
+    const registry = new ExecutorRegistry();
+    registry.register(createPiRpcAdapter(binary));
+    const settings = new SettingsService(ops, {
+      PEGAS_LLM_MODEL: 'fixture', PEGAS_LLM_BASE_URL: 'http://127.0.0.1:1/v1', PEGAS_LLM_API_KEY: randomUUID(),
+    }, 'pi');
+    const sse = new SseHub();
+    const runManager = new RunManager(config, projects, tasks, ops, registry, sse, undefined, undefined, undefined, undefined, settings);
+    const { server } = createApiServer({ config, tx, tasks, ops, projects, executors: registry, sse, settings, runManager });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'task', text: 'Return a benign fixture response.' }),
+      });
+      expect(response.status).toBe(201);
+      const { task } = await response.json() as { task: { id: string } };
+      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('completed'));
+      const runs = tasks.listRunsByTask(task.id);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: 'succeeded', executorSessionRef: expect.any(String) });
+      expect(tasks.listTimelineEvents().filter((event) => event.taskId === task.id && event.kind === 'delivery_card')).toHaveLength(1);
+      expect(tx.db.prepare('SELECT input_tokens, output_tokens, estimated_cost_usd FROM usage_records WHERE run_id = ?').all(runs[0]!.id))
+        .toEqual([{ input_tokens: 32, output_tokens: 7, estimated_cost_usd: null }]);
+      expect(runManager.activeCount()).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tx.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['truncated', 'exit-early'] as const)('does not publish a completed run after %s', async (outcome) => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-incomplete-'));
+    try {
+      const { binary } = createPiFixture(root, outcome);
+      const adapter = createPiRpcAdapter(binary);
+      const handle = await adapter.startRun({ ...baseReq, workingDirectory: root, executorStateDir: root });
+      const events = await Array.fromAsync(handle.events());
+      expect(events.at(-1)).toMatchObject({ type: 'failed' });
+      expect(events).not.toContainEqual(expect.objectContaining({ type: 'completed' }));
+      expect(() => process.kill(handle.pgid, 0)).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('CLI adapters (standard protocol routing + ~/.pegas/executors isolation)', () => {
   it('enriches PATH with ~/.local/bin and current Node bin dir', () => {

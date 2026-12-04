@@ -22,6 +22,8 @@ export interface ExecutorLlmBinding {
   providerName: string;
   baseUrl: string;
   apiKey: string;
+  authMode?: 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none';
+  customHeaders?: Record<string, string>;
   model: string;
 }
 

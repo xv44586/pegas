@@ -22,6 +22,8 @@
 
 Phase 1 仍需在 Pegas 中通过 AC-2.1、AC-2.3 和 AC-2.4，覆盖实际事项、SQLite、权限限制、槽位与账本。
 
+Phase 1 候选证据已覆盖临时数据目录下的真实 HTTP 创建事项、Pi 1.7.0、模型回执、SQLite 会话和单条交付。已复验完整、缺失、截断和坏消息会话，以及活跃请求中止和失败进程。未知模型成本在 SQLite 保持 `NULL`。本条证据覆盖 EX-02 交付路径，受控审批、插话应用和项目 Diff 仍需单独通过验收。
+
 ## 模块 0：物理减法与干净建库
 
 - [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。

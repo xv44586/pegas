@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DecisionContext, Project, Run, RunTriggerKind, Task } from '@pegas/contracts';
@@ -125,30 +125,37 @@ export async function resolveRunWorkDir(params: {
   worktrees?: WorktreeManager;
   runId: string;
   resumeRun?: Run;
+  candidateWorktreeRoot?: string;
 }): Promise<{ workDir: string; branchName: string | null }> {
-  const { task, project, homeDir, worktrees, runId, resumeRun } = params;
+  const { task, project, homeDir, worktrees, runId, resumeRun, candidateWorktreeRoot } = params;
   if (resumeRun) {
     if (resumeRun.taskId !== task.id || !resumeRun.worktreePath || !existsSync(resumeRun.worktreePath)) {
       throw new Error('上轮工作目录已不可用，无法安全续跑。');
     }
     return { workDir: resumeRun.worktreePath, branchName: resumeRun.branchName };
   }
-  const rawWorkDir =
-    task.workspaceMode.kind === 'directory'
-      ? task.workspaceMode.targetPath
-      : (project?.workspacePaths.find((w) => w.isPrimary)?.path ?? homeDir);
-  let workDir = expandHome(rawWorkDir);
-  if (!existsSync(workDir)) workDir = homeDir;
-
   if (worktrees && task.workspaceMode.kind === 'git_worktree') {
     const wt = await worktrees.create({
       repoPath: expandHome(task.workspaceMode.repoPath),
       taskId: task.id,
       runId,
       baseBranch: task.workspaceMode.baseBranch,
-      bootstrapCmd: project?.worktreeBootstrapCmd ?? null,
+      bootstrapCmd: candidateWorktreeRoot ? null : project?.worktreeBootstrapCmd ?? null,
     });
     return { workDir: wt.worktreePath, branchName: wt.branchName };
+  }
+  const rawWorkDir = task.workspaceMode.kind === 'directory'
+    ? task.workspaceMode.targetPath
+    : project?.workspacePaths.find((w) => w.isPrimary)?.path;
+  if (candidateWorktreeRoot && !rawWorkDir) {
+    const workDir = join(candidateWorktreeRoot, 'standalone', createHash('sha256').update(task.id).digest('hex'));
+    mkdirSync(workDir, { recursive: true, mode: 0o700 });
+    return { workDir, branchName: null };
+  }
+  const workDir = expandHome(rawWorkDir ?? homeDir);
+  if (!existsSync(workDir)) {
+    if (candidateWorktreeRoot) throw new Error('任务工作目录不可用，请重新选择。');
+    return { workDir: homeDir, branchName: null };
   }
   return { workDir, branchName: null };
 }
@@ -166,6 +173,8 @@ export function resolveExecutorLlmBinding(settings?: SettingsService): ExecutorL
     providerName: active.name,
     baseUrl: active.baseUrl,
     apiKey: active.apiKey,
+    authMode: active.authMode,
+    customHeaders: active.customHeaders,
     model: stored.chatModel || active.defaultModel,
   };
 }

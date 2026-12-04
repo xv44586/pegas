@@ -1,6 +1,8 @@
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { readRpcLines, resolveProbeBaseUrl, summarizeProbeUsage } from '../scripts/probe-pi-rpc.js';
+import { summarizeProbeUsage } from '../scripts/probe-pi-rpc.js';
+import { resolvePiOpenAiChatBaseUrl } from '../server/src/executor/adapters/pi-model.js';
+import { readRpcLines } from '../server/src/executor/adapters/pi-rpc-lines.js';
 
 async function collectLines(chunks: Buffer[]): Promise<string[]> {
   const lines: string[] = [];
@@ -37,8 +39,8 @@ describe('Pi model probe', () => {
 
   it('uses the same gateway root for Pi and the Pegas model client', () => {
     for (const input of ['http://127.0.0.1:4312', 'http://127.0.0.1:4312/v1', 'http://127.0.0.1:4312/v1/chat/completions']) {
-      expect(resolveProbeBaseUrl(input, 'fixture')).toBe('http://127.0.0.1:4312/v1');
+      expect(resolvePiOpenAiChatBaseUrl(input, 'fixture')).toBe('http://127.0.0.1:4312/v1');
     }
-    expect(resolveProbeBaseUrl('http://127.0.0.1:4312/custom/chat/completions', 'fixture')).toBe('http://127.0.0.1:4312/custom');
+    expect(resolvePiOpenAiChatBaseUrl('http://127.0.0.1:4312/custom/chat/completions', 'fixture')).toBe('http://127.0.0.1:4312/custom');
   });
 });

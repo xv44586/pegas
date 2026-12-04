@@ -156,6 +156,9 @@ export class RunManager {
         this.#cleanupRunState(task.id, runId);
         return;
       }
+      if (!health.ok && this.config.piRpcBinary) {
+        throw new Error(health.detail ?? 'V3 Pi RPC is unavailable.');
+      }
       if (!health.ok && this.executors.listIds().includes('builtin')) {
         execId = 'builtin';
         adapter = this.executors.get('builtin');
@@ -165,7 +168,10 @@ export class RunManager {
       const project = task.projectId ? this.projects.getById(task.projectId) : null;
       const resumeRun = this.tasks.listRunsByTask(task.id).find((run) => run.id === runOpts?.resumeFromRunId);
       if (runOpts?.resumeFromRunId && !resumeRun) throw new Error('上轮运行记录已不可用，无法安全续跑。');
-      const { workDir, branchName } = await resolveRunWorkDir({ task, project, homeDir: this.config.homeDir, worktrees: this.worktrees, runId, resumeRun });
+      const { workDir, branchName } = await resolveRunWorkDir({
+        task, project, homeDir: this.config.homeDir, worktrees: this.worktrees, runId, resumeRun,
+        candidateWorktreeRoot: this.config.piRpcBinary ? this.config.worktreesDir : undefined,
+      });
       if (branchName) this.tasks.setRunWorkspace(runId, workDir, branchName);
       if (this.#cancelledRuns.has(runId) || this.tasks.getTask(task.id)?.activeRunId !== runId) {
         this.#cleanupRunState(task.id, runId);
@@ -361,7 +367,7 @@ export class RunManager {
           const current = this.tasks.getTask(task.id);
           if (current?.activeRunId !== runId || current.status !== 'running') continue;
         }
-        if (rawEv.type === 'completed') ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
+        if (rawEv.type === 'completed' && !this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
         if (ev.type === 'session_bound') {
           this.tasks.updateRunSessionRef(runId, ev.sessionRef);
         } else if (ev.type === 'text_delta') {
@@ -437,7 +443,8 @@ export class RunManager {
           this.ops.recordUsage({
             source: 'executor', projectId: task.projectId, taskId: task.id, runId, executorId: task.executorId,
             provider: ev.provider, model: ev.model, inputTokens: ev.inputTokens, outputTokens: ev.outputTokens,
-            cacheReadTokens: ev.cacheReadTokens, cacheWriteTokens: ev.cacheWriteTokens, estimatedCostUsd: ev.estimatedCostUsd ?? 0,
+            cacheReadTokens: ev.cacheReadTokens, cacheWriteTokens: ev.cacheWriteTokens,
+            estimatedCostUsd: ev.estimatedCostUsd ?? (this.config.piRpcBinary ? null : 0),
           });
         } else if (ev.type === 'completed') {
           const { markdown, projects } = parseProjectDelivery(ev.summary);

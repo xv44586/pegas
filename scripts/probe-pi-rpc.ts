@@ -3,10 +3,10 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { assertSafeProviderUrl, resolveProviderEndpoint, UniversalLlmClient } from '../server/src/domain/llm-client.js';
-import { buildPiModelsJson } from '../server/src/executor/adapters/pi-adapter.js';
+import { UniversalLlmClient } from '../server/src/domain/llm-client.js';
+import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from '../server/src/executor/adapters/pi-model.js';
+import { readRpcLines } from '../server/src/executor/adapters/pi-rpc-lines.js';
 import { resolveStandardProviderSpec } from '../server/src/executor/llm-binding.js';
 import type { ExecutorLlmBinding } from '../server/src/executor/adapter.js';
 
@@ -23,27 +23,6 @@ export function summarizeProbeUsage(usage: PiUsage) {
   assert(inputTokens > 0, 'The configured model did not report input usage');
   assert(output > 0, 'The configured model did not report output usage');
   return { inputTokens, uncachedInputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output };
-}
-
-export function resolveProbeBaseUrl(baseUrl: string, model: string): string {
-  const url = assertSafeProviderUrl(baseUrl);
-  assert(!url.search && !url.hash, 'Use a probe base URL without a query or fragment');
-  return resolveProviderEndpoint('openai-chat', url.href, model).replace(/\/chat\/completions$/i, '');
-}
-
-export async function* readRpcLines(stdout: Readable): AsyncGenerator<string> {
-  let pending = '';
-  stdout.setEncoding('utf8');
-  for await (const chunk of stdout) {
-    pending += chunk;
-    let end = pending.indexOf('\n');
-    while (end >= 0) {
-      yield pending.slice(0, end);
-      pending = pending.slice(end + 1);
-      end = pending.indexOf('\n');
-    }
-  }
-  assert.equal(pending, '', 'Pi ended with an incomplete RPC record');
 }
 
 async function probeLiveModel(binding: ExecutorLlmBinding): Promise<void> {
@@ -125,7 +104,7 @@ async function runLiveProbeFromEnv(): Promise<void> {
   assert(configuredUrl && model && apiKey, 'Set the probe base URL, model, and API key in the environment');
   const protocol = 'openai-chat';
   const provider = 'Pegas RPC probe';
-  const baseUrl = resolveProbeBaseUrl(configuredUrl, model);
+  const baseUrl = resolvePiOpenAiChatBaseUrl(configuredUrl, model);
   const client = new UniversalLlmClient({ protocol, provider, baseUrl: configuredUrl, model, apiKey });
   await probeLiveModel({ protocol, providerName: provider, baseUrl, model, apiKey });
   const result = await client.completeText([{ role: 'user', content: 'This is a connection check. Reply with exactly: PEGAS_GATEWAY_OK' }]);

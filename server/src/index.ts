@@ -23,6 +23,7 @@ import { createCodexAdapter } from './executor/adapters/codex-adapter.js';
 import { createDshAdapter } from './executor/adapters/dsh-adapter.js';
 import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
 import { createPiAdapter } from './executor/adapters/pi-adapter.js';
+import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
 import { PortAllocator } from './executor/port-allocator.js';
 import { ExecutorRegistry } from './executor/registry.js';
@@ -110,7 +111,7 @@ async function startService(
     console.log(`[pegas-v2] archived ${startupSweep.archivedCount} expired memories on startup.`);
   }
   const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
-  const settings = new SettingsService(ops);
+  const settings = new SettingsService(ops, process.env, config.piRpcBinary ? 'pi' : undefined);
   const briefing = new BriefingService(projects, tasks, memories, ops, feedbackRepo);
   const searchAndUsage = new SearchAndUsageService(tx);
   const sse = new SseHub();
@@ -158,14 +159,18 @@ async function startService(
   }
 
   const executors = new ExecutorRegistry();
-  executors.register(
-    new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),
-  );
-  executors.register(new MockExecutorAdapter());
-  executors.register(createDshAdapter());
-  executors.register(createPiAdapter());
-  executors.register(createClaudeCodeAdapter());
-  executors.register(createCodexAdapter());
+  if (config.piRpcBinary) {
+    executors.register(createPiRpcAdapter(config.piRpcBinary));
+  } else {
+    executors.register(
+      new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),
+    );
+    executors.register(new MockExecutorAdapter());
+    executors.register(createDshAdapter());
+    executors.register(createPiAdapter());
+    executors.register(createClaudeCodeAdapter());
+    executors.register(createCodexAdapter());
+  }
 
   let tgBot: TelegramBotChannel | null = null;
   const reloadTelegramBot = () => {

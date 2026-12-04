@@ -1,29 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ExecutorEvent, ExecutorLlmBinding } from '../adapter.js';
+import type { ExecutorEvent } from '../adapter.js';
 import { applyIsolatedLlmEnv, buildCliTaskPrompt, CliSubprocessAdapter } from './cli-subprocess-adapter.js';
 import { resolveStandardProviderSpec } from '../llm-binding.js';
-
-export function buildPiModelsJson(binding: ExecutorLlmBinding): Record<string, unknown> {
-  const spec = resolveStandardProviderSpec(binding);
-  const modelId = binding.model.trim();
-  return {
-    providers: {
-      [spec.providerKey]: {
-        name: binding.providerName.trim() || spec.providerKey,
-        baseUrl: spec.baseURL,
-        api: spec.wireApi,
-        apiKey: `$${spec.apiKeyEnv}`,
-        models: [
-          {
-            id: modelId,
-            name: modelId,
-          },
-        ],
-      },
-    },
-  };
-}
+import { buildPiModelsJson } from './pi-model.js';
 
 function extractPiText(val: unknown): string {
   if (typeof val === 'string') return val;

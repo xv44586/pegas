@@ -31,7 +31,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EX-01` | `~/.pegas/executors/<id>/` 按项目私有态隔离 | `Hardened` | `dsh`（`DSH_HOME`）与 `pi`（`--agent-dir` / `--session-dir`）与宿主全局目录完全隔离，且按项目进一步隔离到 `~/.pegas/executors/<id>/project-<projectId>`（无归属任务落入 `standalone`） | `test/cli-adapters.test.ts`、`test/architecture-guard.test.ts` | 设置页显示各执行器/项目私有目录路径与一键清理缓存 |
-| `EX-02` | 标准协议模型透传（直连 & Magpie 网关同构）与 CLI 流式解析 | `Usable` | `server/src/executor/llm-binding.ts` 提供 Pi 和 dsh 共用的标准模型绑定。现有 V2 适配器提供 JSONL 事件解析与隔离环境变量注入。Phase 0 验证了 Pi 1.7.0 RPC 及首批网关模型。 | `test/cli-adapters.test.ts`、`test/llm-multi-protocol.test.ts`、[V3 协议证据](v3-acceptance-checklist.md#阶段门禁) | Phase 1 将 RPC 接入 RunManager 和审批续跑 |
+| `EX-02` | 标准模型透传与 CLI/RPC 执行 | `Usable` | `server/src/executor/llm-binding.ts` 提供共享协议绑定。V3 候选经 `pi-rpc-adapter.ts` 接入实际 RunManager 与 SQLite 交付，支持已验证的 OpenAI Chat Bearer 模型，工具入口待接入。 | `test/cli-adapters.test.ts`、`test/pi-rpc-probe.test.ts`、[V3 协议证据](v3-acceptance-checklist.md#阶段门禁) | 受控工具、审批续跑、插话应用与桌面候选分发 |
 | `EX-03` | `builtin` 原生轻量兜底执行器 | `Usable` | `server/src/executor/adapters/builtin-agent-adapter.ts` 多轮工具循环 + `sanitizeDeliverySummary()` | `test/builtin-agent-and-router.test.ts`、`test/lesson-guard.test.ts` | 保持低存在感，仅作为外部 CLI 缺失/失败兜底 |
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Usable` | 「模型与设置」页与对话页 `ComposerBar.tsx` 快捷菜单均已支持切换执行器并持久化 | `test/settings-and-messages.test.ts`、`pnpm --filter @pegas/web build` | 展示更多执行器版本与诊断提示 |

@@ -42,7 +42,7 @@ export interface UsageInsert {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
 }
 
 export interface CapabilityOrConnection {

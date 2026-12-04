@@ -19,6 +19,7 @@ export interface PegasConfig {
   host: string;
   port: number;
   apiToken: string;
+  piRpcBinary?: string;
   maxConcurrentWorkers: number;
   maxRunUsd: number;
   maxRunToolSteps: number;
@@ -53,6 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     host: env.PEGAS_HOST ?? '127.0.0.1',
     port: Number(env.PEGAS_PORT ?? '4310'),
     apiToken,
+    piRpcBinary: env.PEGAS_V3_PI_RPC === '1' ? env.PEGAS_V3_PI_BIN?.trim() || 'pi' : undefined,
     maxConcurrentWorkers: Number(env.PEGAS_MAX_WORKERS ?? '3'),
     maxRunUsd: Number(env.PEGAS_MAX_RUN_USD ?? '1.5'),
     maxRunToolSteps,

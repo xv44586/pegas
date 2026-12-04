@@ -104,12 +104,13 @@ export class SettingsService {
   constructor(
     private readonly ops: OpsRepository,
     private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly defaultExecutorOverride?: StoredRuntimeSettings['defaultExecutor'],
   ) {}
 
   getStored(): StoredRuntimeSettings {
     const v2 = this.ops.getKv<StoredRuntimeSettings>(KV_KEY);
     if (v2 && Array.isArray(v2.providers) && v2.providers.length > 0) {
-      return v2;
+      return this.defaultExecutorOverride ? { ...v2, defaultExecutor: this.defaultExecutorOverride } : v2;
     }
     const legacy = this.ops.getKv<Record<string, string>>(LEGACY_KV_KEY) ?? {};
     const defaultProv: StoredProviderProfile = {
@@ -129,7 +130,7 @@ export class SettingsService {
       activeRouterProviderId: defaultProv.id,
       routerModel: legacy.routerModel ?? defaultProv.defaultModel,
       fallbackProviderId: null,
-      defaultExecutor: legacy.defaultExecutor ?? 'builtin',
+      defaultExecutor: this.defaultExecutorOverride ?? legacy.defaultExecutor ?? 'builtin',
       approvalPolicy: 'ask',
     };
   }
