@@ -81,9 +81,10 @@ export class RunManager {
     }
   }
 
-  #cleanupRunState(taskId: string, runId: string): void {
+  #cleanupRunState(taskId: string, runId: string, releaseSlot = true): void {
     if (this.#activeRunIds.get(taskId) === runId) this.#activeRunIds.delete(taskId);
     this.#cancelledRuns.delete(runId);
+    if (releaseSlot) this.#slots.release(taskId, runId);
   }
 
   async startRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
@@ -113,7 +114,6 @@ export class RunManager {
         this.#slots.enqueue(task.id, runId, priority, () => {
           if (this.#cancelledRuns.has(runId)) {
             this.#cleanupRunState(task.id, runId);
-            this.#slots.release(task.id, runId);
             return;
           }
           if (!runOpts?.durableQueue) {
@@ -145,7 +145,6 @@ export class RunManager {
         });
         if (!claimed) {
           this.#cleanupRunState(task.id, runId);
-          this.#slots.release(task.id, runId);
           return;
         }
         this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
@@ -155,7 +154,6 @@ export class RunManager {
       const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
       if (this.#cancelledRuns.has(runId)) {
         this.#cleanupRunState(task.id, runId);
-        this.#slots.release(task.id, runId);
         return;
       }
       if (!health.ok && this.executors.listIds().includes('builtin')) {
@@ -168,6 +166,11 @@ export class RunManager {
       const resumeRun = this.tasks.listRunsByTask(task.id).find((run) => run.id === runOpts?.resumeFromRunId);
       if (runOpts?.resumeFromRunId && !resumeRun) throw new Error('上轮运行记录已不可用，无法安全续跑。');
       const { workDir, branchName } = await resolveRunWorkDir({ task, project, homeDir: this.config.homeDir, worktrees: this.worktrees, runId, resumeRun });
+      if (branchName) this.tasks.setRunWorkspace(runId, workDir, branchName);
+      if (this.#cancelledRuns.has(runId) || this.tasks.getTask(task.id)?.activeRunId !== runId) {
+        this.#cleanupRunState(task.id, runId);
+        return;
+      }
       const gitBaseline = captureGitBaseline(workDir);
       const projectRoots = projectArtifactRoots(workDir, runOpts?.grantedDirs);
       allocated = this.ports ? this.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
@@ -211,7 +214,6 @@ export class RunManager {
         if (issuedCap) this.bridge?.revokeCapability(runId);
         allocated.release();
         this.#cleanupRunState(task.id, runId);
-        this.#slots.release(task.id, runId);
         return;
       }
 
@@ -239,9 +241,8 @@ export class RunManager {
       if (sleepAcquired) this.sleepGuard?.release();
       if (issuedCap) this.bridge?.revokeCapability(runId);
       allocated?.release();
-      this.#recordFailure(task, runId, execId, msg);
+      if (!this.#cancelledRuns.has(runId)) this.#recordFailure(task, runId, execId, msg);
       this.#cleanupRunState(task.id, runId);
-      this.#slots.release(task.id, runId);
       console.error(`[pegas-v2] startRun failed (${task.id}/${runId}):`, msg);
     }
   }
@@ -484,7 +485,7 @@ export class RunManager {
     } finally {
       const wasCancelled = this.#cancelledRuns.has(runId);
       if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
-      this.#cleanupRunState(task.id, runId);
+      this.#cleanupRunState(task.id, runId, false);
       this.watchdog?.recordRunEnded(task.id, runId);
       this.bridge?.revokeCapability(runId);
       this.sleepGuard?.release();

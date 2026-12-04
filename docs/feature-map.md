@@ -15,7 +15,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配 | `test/router-stage0.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
+| `RT-01` | Stage 0 确定性路由（`/tasks`、`/stop`、`/team`、`@项目`、`#任务`） | `Usable` | `server/src/domain/router.ts` 已落地并支持隐式项目匹配。Web 控制面逐段编码项目、事项及审批 ID，服务端解码后定位原有记录并将无效编码作为 400 返回。 | `test/rt-01-route-params.test.ts` | 输入框增加 `@项目` / `#任务` 实时下拉补全 |
 | `RT-02` | Stage 1 Pure Router（多轮历史 + 近期任务续跑 + 指代上下文透传 + 置信度门控） | `Usable` | `router-service.ts`、`routes-messages.ts` 与 `routes-messages-helpers.ts` 支持指代性跟进并挂载 `upstreamTaskIds` 和上下文，`dsh`/`pi` 注入 `upstreamDeliveries`。`settings-service.ts` 在保存渠道选择时绑定该渠道的默认路由模型，支持 API 显式覆盖。`llm-client.ts` 支持 JSON 模式 400 降级重试 | `test/router-followup-and-trace.test.ts`（隔离终端模型环境并验证离线续跑）、`test/settings-and-messages.test.ts`、`test/llm-multi-protocol.test.ts`、`test/cli-adapters.test.ts`、`test/lesson-guard.test.ts` | 持续优化跨项目隐式指代消歧 |
 | `RT-03` | Router Prompt 透明透视（完整 System/User Prompt、原始响应、解析异常与覆写诊断） | `Usable` | 落库完整 `metadata.routerTrace`（含 `finalAction`/`overriddenBy`/`parseError`/`model`/`latencyMs`），对话页 `RouterTracePanel` 展开可查看并一键复制完整日志 | `test/router-followup-and-trace.test.ts`、`test/api-server-and-sse.test.ts` | — |
 | `RT-04` | Chat 误判一键转 Task | `Usable` | 助手回复底部支持「误判？转为任务执行 →」 | `test/settings-and-messages.test.ts` | 补充转换后的状态关联标记，避免原气泡重复操作 |
@@ -57,7 +57,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `GW-01` | 四协议统一客户端（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | `Usable` | 支持 Magpie 一键预设、草稿直测连通性、实时拉取 `/models` | `test/llm-multi-protocol.test.ts` | — |
-| `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程 | `test/worker-budget-continuation.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
+| `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。滚动费用查询复用 SQLite 预编译语句，按每次的精确截止时间读取账本。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
 | `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式 | `test/architecture-guard.test.ts`、`test/audit-regressions.test.ts` | 设置页增加脱敏开关与规则查看 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | Phase 3 TODO（见 `docs/engineering-todo.md` `ENG-07`）：补齐外部 MCP Client 传输层、per-server OAuth 刷新锁与连接失败静默降级 |
 
@@ -90,8 +90,8 @@
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
-| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出 | `pnpm smoke` | — |
-| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke` | `.github/workflows/ci.yml` | 推送至远程启用分支保护门禁 |
+| `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出。本次覆盖编译产物冒烟验证。 | `pnpm smoke --dist` | — |
+| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke`。本次覆盖构建门禁与 Web 分包。 | `pnpm build` | 推送至远程启用分支保护门禁 |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁 | `test/ratchets.test.ts`、`test/architecture-guard.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
 
 ---
@@ -100,11 +100,11 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run | `test/durable-scheduler.test.ts`、`test/v23-always-on-and-security.test.ts`、`test/executor-and-bridge.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
+| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run。异步消息的事项及待运行记录同事务保存并可重启恢复，Telegram 按确认回执与安全错误信息处理退避或死信，迁移 012 索引化计划到期查询并保留原发生键。 | `test/ao-01-always-on-delivery.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
-| `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 污点追踪 + 持久化写防投毒 + 熔断） | `Usable` | `packages/contracts/src/security.ts` + `server/src/domain/taint-tracker.ts` + `server/src/domain/auto-guard.ts` + `builtin-guard-helper.ts` + `BuiltinAgentAdapter` 已落地确定性 `RunTaintTracker`（`outsideOnlyTargets`）、L1 污点升级、3 套隔离 Rubric 分类器构造与持久化状态写防投毒，并在 `server/src/index.ts` 默认接入基于 `router` 轻量模型槽位的 L2 分类器（异常/不可解析时严格 fail-closed） | `test/taint-and-auto-guard.test.ts`、`test/v23-always-on-and-security.test.ts` | 后续补充外部 CLI Hook 外围拦截代理 |
+| `AO-05` | 四层 `AutoGuardPipeline`（L0-L3 + 污点追踪 + 持久化写防投毒 + 熔断） | `Usable` | `packages/contracts/src/security.ts` + `server/src/domain/taint-tracker.ts` + `server/src/domain/auto-guard.ts` + `builtin-guard-helper.ts` + `BuiltinAgentAdapter` 已落地确定性 `RunTaintTracker`（`outsideOnlyTargets`）、L1 污点升级、3 套隔离 Rubric 分类器构造与持久化状态写防投毒，并在 `server/src/index.ts` 默认接入基于 `router` 轻量模型槽位的 L2 分类器（异常/不可解析时严格 fail-closed）。写操作先经过完整、有界的参数检查。超限操作拒绝并提示拆分，外部观测截断后要求人工确认。 | `test/ao-05-guard-input-bounds.test.ts` | 后续补充外部 CLI Hook 外围拦截代理 |
 | `AO-06` | Streamable HTTP MCP Hub & Team Bus（`/mcp/hub/:runId`、`/mcp/team/:runId`） | `Usable` | JSON-RPC 全链路、动态派发、`PEGAS_MCP_HUB_URL` 与 Local Bridge 能力文件签发/回收已落地 | `test/v23-always-on-and-security.test.ts` | — |
 | `AO-07` | Task Watchdog 运行态定期巡检、Router 汇报门控与实时生命体征 | `Usable` | 后端 `TaskWatchdog`（零 LLM 60s 探针 + `silent`/`ambient_update`/`escalate_stalled` 门控 + `POST /v1/tasks/:id/probe` + `GET /v1/ops/liveness` + SSE `run_liveness`）已与前端实时状态入口（顶部 `DynamicCapsule`、对话流 `RunPlanCard`/卡死恢复 `DecisionCard`、历史 `WatchdogNoticeCard`、`TaskArchiveModal` 实时探针与「立即巡检」按钮）以及 Desktop/浏览器系统通知（`notifications.ts` 接入 `usePegasSse`）端到端打通 | `test/task-watchdog.test.ts`、`test/ui-tool-and-artifact-contracts.test.ts`、`test/client-notifications-and-watchdog-card.test.ts` | 后续补充多执行器原生子进程树探针细化 |
 | `AO-08` | Run 级 `👍 / 👎` 人工评测反馈、零 LLM Turn Checks 与单行脱敏用量回执 | `Usable` | SQLite Migration `007_run_feedback.sql`、`FeedbackRepository`、`/v1/runs/:id/feedback`、`/v1/ops/feedback`、`BriefingService` 复盘摘要已与前端内联 `RunFeedbackBar` 及「简报」页 Harness 复盘面板打通；新增 `turn-checks.ts` 在所有执行器交付时运行零 LLM 确定性自检（未处理工具错误、步数近限、过短/空交付）并生成单行脱敏用量回执（含真实 `cacheHitRatio`）挂载至交付卡页脚与 `run_audit_entries`。对话交付与事项档案按 Run 隔离反馈和在途保存，回读按更新时间匹配。 | `test/run-feedback.test.ts`、`test/run-feedback-state.test.ts`、`pnpm --filter @pegas/web build` | 后续新增一键将近期 `👎` 与异常自检样本交给 Pegas 自动生成 Harness 优化建议 |
@@ -119,7 +119,7 @@
 | `DSK-01` | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | `Usable` | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | `test/desk-mechanism.test.ts`、`test/storage-and-migrations.test.ts` | 补充多目录统计概览 |
 | `DSK-02` | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | `Usable` | `desk-watcher.ts` 仅扫根目录与一级子目录，无变化 0 Token 短路 | `test/desk-mechanism.test.ts` | 支持前端查看差量文件清单 |
 | `DSK-03` | 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | `Usable` | 只读 `DESK.md`、产物写 `_out/`、重算指纹、支持 `deny_on_prompt` / `ask_human` 审批与「转入对话」升格 | `test/desk-mechanism.test.ts` | 接入 Telegram 内联「转入对话」按钮 |
-| `DSK-04` | 单进程 Electron 桌面端（`desktop/`） | `Usable` | 单实例锁、登录 Shell `PATH` 继承、托盘与快捷键唤起、60s 闲置轻量化模式、远程模式 | `desktop/` 类型检查与构建验证 | macOS DMG 签名公证与自动更新 |
+| `DSK-04` | 单进程 Electron 桌面端（`desktop/`） | `Usable` | 单实例锁、登录 Shell `PATH` 继承、托盘与快捷键唤起、60s 闲置轻量化模式、远程模式。打包 Web 通过可跨启动复用的本地 HTTP 端口加载，preload 仅向主窗口下发连接配置，后端携带独立的运行包与迁移。 | `test/dsk-04-desktop-hardening.test.ts` | 签名、公证及 Windows 安装验证 |
 
 ---
 
@@ -128,6 +128,6 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `EVO-01` | `off` / `observe` / `auto` 三档试跑模式（Schedules & Desks） | `Usable` | `005_v25_scheduling_and_evolution.sql`、`dispatch_mode`、`observe_audit_logs` 与 `GET /v1/ops/observe-logs` 已落地 | `test/v25-scheduling-and-evolution.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Webhook 入站规则试跑视图 |
-| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts` | `test/v25-scheduling-and-evolution.test.ts`、`test/api-server-and-sse.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
-| `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots` | `test/v25-scheduling-and-evolution.test.ts` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
+| `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts`。Bridge 按当前 Run 与项目授权限制读写，Worker 退回跨项目和全局操作时交回主对话确认。 | `test/evo-02-bridge-isolation.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
+| `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots`。端口成对申请可回滚，异步工作区初始化响应取消，失败时仅回滚干净的全新工作区。 | `test/evo-03-worker-resources.test.ts` | 在顶栏实时汇报弹窗展示实时槽位占用条 |
 | `EVO-04` | 内置 Profile `base` 版本追踪与 `Default updated` 升级提示 | `Usable` | `RoleProfileLoader` 持久化 `.profile-bases.json` + 行级 diff + `ProfileVersionPanel.tsx` | `test/v25-scheduling-and-evolution.test.ts` | 支持系统 Prompt 模板共用同一套版本 diff 面板 |

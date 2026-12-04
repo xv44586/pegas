@@ -32,7 +32,7 @@ function getPillMeta(task: Task, approvalTaskIds: Set<string>, liveness?: TaskLi
   if (task.status === 'running' || task.status === 'queued') {
     return { short: task.status === 'queued' ? '排队中' : '执行中', dot: 'var(--brand)', text: 'var(--brand)', bg: 'var(--brand-soft)', border: 'var(--brand-border)', pulse: true };
   }
-  return { short: '待继续', dot: 'var(--ok)', text: 'var(--ok)', bg: 'var(--ok-soft)', border: 'var(--border)', pulse: false };
+  return { short: '待补充', dot: 'var(--ok)', text: 'var(--ok)', bg: 'var(--ok-soft)', border: 'var(--border)', pulse: false };
 }
 
 export const ActiveTaskDock: React.FC<ActiveTaskDockProps> = ({
@@ -51,7 +51,7 @@ export const ActiveTaskDock: React.FC<ActiveTaskDockProps> = ({
       if (t.status === 'cancelled') return false;
       const needsApproval = approvalTaskIds.has(t.id) || t.status === 'waiting_approval' || t.status === 'waiting_continue';
       if (archivedTaskIds.has(t.id) && !needsApproval) return false;
-      if (t.status === 'completed' && t.mergedAt && !needsApproval) return false;
+      if (t.status === 'completed' && !needsApproval) return false;
       return true;
     })
     .sort((a, b) => {
@@ -69,7 +69,7 @@ export const ActiveTaskDock: React.FC<ActiveTaskDockProps> = ({
       {visibleTasks.map((task) => {
         const meta = getPillMeta(task, approvalTaskIds, livenessByTask[task.id]);
         const isHighlighted = selectedTaskId === task.id || targetTaskId === task.id;
-        const actionLabel = task.status === 'running' ? '插话' : '继续';
+        const actionLabel = task.status === 'running' ? '插话' : task.status === 'clarifying' ? '补充' : '继续';
         return (
           <div
             key={task.id}
