@@ -16,11 +16,11 @@ export function mergeTimelineEvents(existing: TimelineEvent[], incoming: Timelin
   );
 }
 
-export function applyTaskPatch(tasks: Task[], task: Task): Task[] {
+export function applyTaskArchivePatch(tasks: Task[], task: Task): Task[] {
   const idx = tasks.findIndex((t) => t.id === task.id);
   if (idx < 0) return [task, ...tasks];
   const next = tasks.slice();
-  next[idx] = task;
+  next[idx] = { ...next[idx]!, uiArchivedAt: task.uiArchivedAt };
   return next;
 }
 
@@ -135,10 +135,7 @@ export function useWorkspaceData() {
   }, []);
 
   const patchTask = useCallback((task: Task) => {
-    if (TERMINAL_TASK_STATUSES.has(task.status)) {
-      liveTaskStore.evictTask(task.id);
-    }
-    setTasks((prev) => applyTaskPatch(prev, task));
+    setTasks((prev) => applyTaskArchivePatch(prev, task));
   }, []);
 
   const refreshTimelineOnly = useCallback(() => {
