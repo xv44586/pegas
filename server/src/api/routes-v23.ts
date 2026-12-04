@@ -8,6 +8,7 @@ import {
 } from '@pegas/contracts';
 import type { DeskRunner } from '../domain/desk-runner.js';
 import type { DeskWatcher } from '../domain/desk-watcher.js';
+import { HttpError } from '../domain/errors.js';
 import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { SettingsService } from '../domain/settings-service.js';
@@ -250,12 +251,25 @@ export async function tryHandleV23Routes(
       return true;
     }
     let cancelled = false;
-    if (kind === 'approval' && deps.ops) {
-      const resolved = deps.ops.resolveApproval(id, 'rejected', 'Cancelled from /waiting queue');
-      if (resolved) {
+    if (kind === 'approval' && deps.ops && deps.tasks) {
+      const { ops, tasks } = deps;
+      const rejected = ops.inTransaction(() => {
+        const approval = ops.listPendingApprovals().find((item) => item.id === id);
+        if (!approval) return null;
+        const task = tasks.getTask(approval.taskId);
+        if (approval.actionKind === 'budget_override' || !tasks.getCurrentParkedRun(task, approval.runId, 'waiting_approval')) {
+          throw new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
+        }
+        const resolved = ops.resolveApproval(id, 'rejected', 'Cancelled from /waiting queue');
+        if (!resolved) return null;
+        tasks.finishRun(resolved.runId, 'cancelled', null, resolved.resolutionNote);
+        tasks.updateTaskStatus(resolved.taskId, 'cancelled');
+        deps.deskRepo?.resolveApprovalSnapshot(resolved.runId, 'rejected', resolved.resolutionNote);
+        return resolved;
+      });
+      if (rejected) {
         cancelled = true;
-        deps.tasks?.updateTaskStatus(resolved.taskId, 'cancelled');
-        deps.sse?.broadcast({ type: 'task_updated', taskId: resolved.taskId, status: 'cancelled' });
+        deps.sse?.broadcast({ type: 'task_updated', taskId: rejected.taskId, status: 'cancelled' });
       }
     } else if (kind === 'continuation' && deps.tasks) {
       deps.ops?.expireBudgetContinuation(id);

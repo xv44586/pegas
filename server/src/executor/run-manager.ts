@@ -39,6 +39,7 @@ export class RunManager {
   readonly #cancelledRuns = new Set<string>();
   readonly #taskGates = new Map<string, Promise<void>>();
   readonly #slots: WorkerSlotScheduler;
+  #stopping = false;
 
   constructor(
     private readonly config: PegasConfig,
@@ -87,7 +88,11 @@ export class RunManager {
 
   async startRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
     const acquired = await this.#withTaskGate(task.id, async () => {
-      if (runOpts?.durableQueue && (this.#activeRunIds.get(task.id) === runId || this.#slots.getActiveRunId(task.id) === runId)) return false;
+      if (this.#stopping) return false;
+      if (runOpts?.durableQueue) {
+        const current = this.tasks.getTask(task.id);
+        if (current?.status !== 'queued' || current.activeRunId !== runId || this.#slots.getActiveRunId(task.id) === runId) return false;
+      }
       if (this.#activeHandles.has(task.id) || this.#slots.isActive(task.id)) {
         const prevRunId = this.#activeRunIds.get(task.id) ?? this.#slots.getActiveRunId(task.id) ?? undefined;
         if (prevRunId) this.#cancelledRuns.add(prevRunId);
@@ -98,6 +103,7 @@ export class RunManager {
         }
         if (prevRunId) this.#slots.release(task.id, prevRunId);
       }
+      if (this.#stopping) return false;
       if (!runOpts?.durableQueue) {
         this.tasks.writeAheadQueuedRun(task, runId, { parentRunId: runOpts?.parentRunId, triggerKind: runOpts?.triggerKind, triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null });
       }
@@ -121,7 +127,7 @@ export class RunManager {
       if (!runOpts?.durableQueue) { this.#activeRunIds.set(task.id, runId); this.tasks.updateTaskStatus(task.id, 'running', runId); }
       return true;
     });
-    if (acquired) await this.#executeRun(task, runId, instruction, attachments, runOpts);
+    if (acquired && !this.#stopping) await this.#executeRun(task, runId, instruction, attachments, runOpts);
   }
 
   async #executeRun(task: Task, runId: string, instruction?: string, attachments?: AssembledContext['attachments'], runOpts?: RunOptions): Promise<void> {
@@ -132,7 +138,12 @@ export class RunManager {
     let execId = task.executorId;
     try {
       if (runOpts?.durableQueue) {
-        if (!this.tasks.claimQueuedRun(task.id, runId)) {
+        const claimed = this.ops.inTransaction(() => {
+          if (!this.tasks.claimQueuedRun(task.id, runId)) return false;
+          if (runOpts.triggerKind === 'resume_child') this.ops.deleteKv(`resume.payload.${runId}`);
+          return true;
+        });
+        if (!claimed) {
           this.#cleanupRunState(task.id, runId);
           this.#slots.release(task.id, runId);
           return;
@@ -275,33 +286,35 @@ export class RunManager {
   }
   async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean }): Promise<void> {
     await this.#withTaskGate(taskId, async () => {
-      const task = this.tasks.getTask(taskId), wasQueued = this.#slots.cancelQueued(taskId);
+      const task = this.tasks.getTask(taskId);
       if (!task || ['completed', 'failed', 'cancelled'].includes(task.status)) return;
-      const activeRunId = opts?.expectedRunId !== undefined
-        ? opts.expectedRunId
-        : (this.#activeRunIds.get(taskId) ?? ((wasQueued || ['queued', 'running', 'waiting_approval', 'waiting_continue'].includes(task.status)) ? task.activeRunId : null));
-      if (activeRunId) {
-        if (this.#activeRunIds.get(taskId) === activeRunId || this.#slots.getActiveRunId(taskId) === activeRunId) {
-          this.#cancelledRuns.add(activeRunId);
+      const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
+      const liveRunId = this.#activeRunIds.get(taskId) ?? this.#slots.getActiveRunId(taskId);
+      const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
+      this.#slots.cancelQueued(taskId);
+      if (liveRunId && canCancelHandle) this.#cancelledRuns.add(liveRunId);
+      this.ops.inTransaction(() => {
+        if (activeRunId) {
+          this.tasks.finishRun(activeRunId, finalRunStatus, null, finalRunStatus === 'superseded' ? 'Superseded by a newer run.' : 'Cancelled by user.');
+          this.ops.expireRunApprovals(taskId, activeRunId);
+          this.ops.deleteKv(`resume.payload.${activeRunId}`);
         }
-        this.tasks.finishRun(activeRunId, finalRunStatus, null, finalRunStatus === 'superseded' ? 'Superseded by a newer run.' : 'Cancelled by user.');
-      }
+        if (!opts?.skipTaskStatusUpdate) this.tasks.updateTaskStatus(taskId, 'cancelled');
+      });
+      if (!opts?.skipTaskStatusUpdate) this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
       const handle = this.#activeHandles.get(taskId);
-      const canCancelHandle = opts?.expectedRunId === undefined || (activeRunId !== null && this.#activeRunIds.get(taskId) === activeRunId);
       if (handle && canCancelHandle) {
-        await handle.cancel().catch(() => undefined); // Best-effort handle cancellation
+        await handle.cancel().catch(() => undefined);
         if (this.#activeHandles.get(taskId) === handle) this.#activeHandles.delete(taskId);
       }
-      if (activeRunId) this.#slots.release(taskId, activeRunId);
+      if (liveRunId && canCancelHandle) this.#slots.release(taskId, liveRunId);
       this.watchdog?.recordRunEnded(taskId, activeRunId ?? undefined);
-      if (!opts?.skipTaskStatusUpdate) {
-        this.tasks.updateTaskStatus(taskId, 'cancelled');
-        this.sse.broadcast({ type: 'task_updated', taskId, status: 'cancelled' });
-      }
     });
   }
 
   async cancelAllActive(timeoutMs = 3000): Promise<void> {
+    this.#stopping = true;
+    this.#slots.stop();
     const entries = [...this.#activeHandles.entries()];
     for (const [taskId, runId] of this.#activeRunIds.entries()) {
       this.#cancelledRuns.add(runId); this.#slots.cancelQueued(taskId); this.#slots.release(taskId, runId);

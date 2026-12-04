@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
@@ -26,7 +26,7 @@ afterEach(() => {
 
 });
 
-function setupLiveServer() {
+function setupLiveServer({ holdContinuations = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pegas-v27-e2e-'));
   tempDirs.push(dir);
   const cfg = loadConfig({ ...process.env, PEGAS_HOME: dir, PEGAS_API_TOKEN: 'e2e-token' });
@@ -39,13 +39,19 @@ function setupLiveServer() {
   const executors = new ExecutorRegistry();
   executors.register(new BuiltinAgentAdapter());
   const runManager = new RunManager(cfg, projects, tasks, ops, executors, sse);
+  if (holdContinuations) {
+    const startRun = runManager.startRun.bind(runManager);
+    vi.spyOn(runManager, 'startRun').mockImplementation((...args) => (
+      args[5]?.triggerKind === 'resume_child' ? Promise.resolve() : startRun(...args)
+    ));
+  }
   const { server } = createApiServer({ config: cfg, tx, projects, tasks, ops, executors, sse, runManager });
   return { tx, tasks, ops, sse, server };
 }
 
 describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
   it('enforces payloadDigest TOCTOU, persists atomic queued resume_child payload, guards /steer, paginates /events, and keeps archive orthogonal', async () => {
-    const { tx, tasks, ops, server } = setupLiveServer();
+    const { tx, tasks, ops, server } = setupLiveServer({ holdContinuations: true });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as { port: number }).port;
     const base = `http://127.0.0.1:${port}`;
@@ -111,6 +117,31 @@ describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
       const { approvals } = (await listAppr.json()) as { approvals: Array<{ id: string; payloadDigest?: string }> };
       expect(approvals).toHaveLength(1);
       expect(approvals[0]!.payloadDigest).toBeTruthy();
+
+      // A migration request from an older tab must respect a server-side restore.
+      for (const body of [{ archived: false }, { archived: true, legacyMigration: true }]) {
+        const response = await fetch(`${base}/v1/tasks/task-e2e/archive`, {
+          method: 'POST', headers, body: JSON.stringify(body),
+        });
+        expect(await response.json()).toMatchObject({ task: { uiArchivedAt: null } });
+      }
+      tasks.updateTaskStatus('task-e2e', 'waiting_approval', 'different-run');
+      for (const decision of ['approved', 'rejected']) {
+        const response = await fetch(`${base}/v1/approvals/appr-e2e/resolve`, {
+          method: 'POST', headers, body: JSON.stringify({ decision, expectedPayloadDigest: approvals[0]!.payloadDigest }),
+        });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: 'approval_run_changed' });
+        expect(tasks.getTask('task-e2e')?.activeRunId).toBe('different-run');
+      }
+      const cancelled = await fetch(`${base}/v1/ops/waiting/cancel`, {
+        method: 'POST', headers, body: JSON.stringify({ kind: 'approval', id: 'appr-e2e' }),
+      });
+      expect(cancelled.status).toBe(409);
+      expect(tasks.getTask('task-e2e')?.activeRunId).toBe('different-run');
+      const currentApprovals = await fetch(`${base}/v1/approvals`, { headers });
+      expect(await currentApprovals.json()).toMatchObject({ approvals: [] });
+      tasks.updateTaskStatus('task-e2e', 'waiting_approval', 'run-init');
 
       // 2. Stale /steer rejected while waiting_approval
       const staleSteer = await fetch(`${base}/v1/tasks/task-e2e/steer`, {
@@ -186,7 +217,7 @@ describe('V2.7 Real SQLite + HTTP Server E2E Verification', () => {
   });
 
   it('P1-2 & P1-1 & P2-1 adversarial: concurrent reopen CAS allows strictly 1 winner, budget continuation persists maxToolSteps=1, and drainQueuedFollowUps forwards attachments', async () => {
-    const { tx, tasks, ops, sse, server } = setupLiveServer();
+    const { tx, tasks, ops, sse, server } = setupLiveServer({ holdContinuations: true });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as { port: number }).port;
     const base = `http://127.0.0.1:${port}`;
