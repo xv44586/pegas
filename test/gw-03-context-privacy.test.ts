@@ -3,11 +3,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Task } from '@pegas/contracts';
 import { assertTaskTransitionAllowed, handleExtendedRoutes } from '../server/src/api/routes-tasks.js';
 import { createApiServer, type ServerDeps } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { ContextAssembler } from '../server/src/domain/context-assembler.js';
 import type { HttpError } from '../server/src/domain/errors.js';
@@ -18,6 +19,7 @@ import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -122,6 +124,58 @@ it('masks newly covered credential formats at live outbound boundaries', () => {
     expect(prompt).not.toContain(fixture);
     expect(prompt).toContain('/tmp/managed-fixture.txt');
   } finally {
+    tx.close();
+  }
+});
+
+it('masks live follow-up instructions and approval notes before they reach workers', async () => {
+  const { dir, tx, tasks, memories, deps } = createRouteEnv();
+  const fixture = 'AIza' + 'Z'.repeat(35);
+  const finish = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const instructions: string[] = [];
+  const approvalNotes: Array<string | undefined> = [];
+  const executors = new ExecutorRegistry();
+  executors.register({
+    id: 'mock',
+    async healthCheck() { return { ok: true }; },
+    async startRun() {
+      return {
+        pgid: null,
+        async *events() {
+          ready.resolve();
+          await finish.promise;
+          yield { type: 'completed', summary: 'Finished' };
+        },
+        async steer(instruction) { instructions.push(instruction); },
+        async resolveApproval(_id, _decision, note) { approvalNotes.push(note); },
+        async cancel() { finish.resolve(); },
+      };
+    },
+  });
+  const bridge = new LocalBridgeServer(join(dir, 'bridge.sock'), dir, memories, tasks);
+  const manager = new RunManager(
+    deps.config, deps.projects, tasks, deps.ops, executors, deps.sse,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, bridge,
+  );
+  insertTaskWithStatus(tasks, 'live-boundary', 'queued');
+  const run = manager.startRun(tasks.getTask('live-boundary')!, 'run-1');
+  try {
+    await Promise.race([ready.promise, run.then(() => { throw new Error('Run finished before the worker started.'); })]);
+    expect(await manager.steer('live-boundary', `Follow up using ${fixture}`)).toBe(true);
+    expect(await manager.resolveApproval('live-boundary', 'approval-fixture', 'approved', `Approval note ${fixture}`)).toBe(true);
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]).toContain('Follow up using');
+    expect(instructions[0]).not.toContain(fixture);
+    expect(bridge.pollSteers('live-boundary')).toEqual(instructions);
+    expect(approvalNotes).toHaveLength(1);
+    expect(approvalNotes[0]).toContain('Approval note');
+    expect(approvalNotes[0]).not.toContain(fixture);
+  } finally {
+    finish.resolve();
+    await run;
+    await vi.waitFor(() => expect(manager.activeCount()).toBe(0));
+    await bridge.close();
     tx.close();
   }
 });
