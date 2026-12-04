@@ -1,15 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { Task } from '@pegas/contracts';
+import { TaskSchema } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { WorkerStopUnconfirmedError } from '../server/src/domain/errors.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SleepGuard } from '../server/src/executor/caffeinate.js';
+import { PortAllocator } from '../server/src/executor/port-allocator.js';
+import { processGroupExists } from '../server/src/executor/process-group.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunFlights } from '../server/src/executor/run-flights.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -17,6 +24,82 @@ import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+
+it.skipIf(process.platform === 'win32')('keeps the only slot when the Worker starts but startup commit and exit confirmation fail', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'pegas-pi-start-failure-'));
+  const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1', PEGAS_MAX_WORKERS: '1' });
+  const tx = new TransactionManager(config.dbPath);
+  const ops = new OpsRepository(tx);
+  const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const executors = new ExecutorRegistry();
+  const ports = new PortAllocator(3100, 3101);
+  const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir);
+  const sleep = new SleepGuard();
+  const acquireSleep = vi.spyOn(sleep, 'acquire').mockImplementation(() => {});
+  const releaseSleep = vi.spyOn(sleep, 'release').mockImplementation(() => {});
+  const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  const exited = once(worker, 'exit');
+  const teardown = Promise.withResolvers<void>();
+  const stop = vi.fn(async () => {
+    if (processGroupExists(worker.pid!)) throw new WorkerStopUnconfirmedError();
+  });
+  const started = vi.fn();
+  executors.register({
+    id: 'pi',
+    async healthCheck() { return { ok: true }; },
+    async startRun({ runId }) {
+      started(runId);
+      return { pgid: runId === 'run-a' ? worker.pid! : null, requiresStopConfirmation: true,
+        cancel: runId === 'run-a' ? stop : async () => { teardown.resolve(); },
+        async steer() {}, async resolveApproval() {}, async *events() { await teardown.promise; } };
+    },
+  });
+  const runManager = new RunManager(config, new ProjectRepository(tx), tasks, ops, executors, new SseHub(),
+    undefined, ports, undefined, sleep, undefined, undefined, undefined, undefined, bridge);
+  try {
+    await once(worker, 'spawn');
+    await mkdir(config.tmpDir, { recursive: true });
+    tx.db.exec(`CREATE TRIGGER fail_start BEFORE INSERT ON run_audit_entries
+      WHEN NEW.run_id = 'run-a' AND NEW.entry_type = 'run_start'
+      BEGIN SELECT RAISE(ABORT, 'fixture start audit failure'); END;`);
+    const now = new Date().toISOString();
+    const createTask = (id: string) => {
+      const task = TaskSchema.parse({ id, title: id, intent: id, clarifiedGoal: id, workspaceMode: { kind: 'none' }, activeRunId: `run-${id}`, executorId: 'pi',
+        status: 'queued', projectId: null, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now });
+      tasks.insertTask(task);
+      return task;
+    };
+    const a = createTask('a');
+    const b = createTask('b');
+    await runManager.startRun(a, 'run-a', undefined, undefined, 'background');
+    expect(stop).toHaveBeenCalledOnce();
+    expect(processGroupExists(worker.pid!)).toBe(true);
+    await runManager.startRun(b, 'run-b', undefined, undefined, 'background');
+    expect(tasks.getRun('run-a')).toMatchObject({ status: 'running', pgid: worker.pid });
+    expect(tasks.getRun('run-b')?.status).toBe('queued');
+    expect(started.mock.calls).toEqual([['run-a']]);
+    expect(acquireSleep).toHaveBeenCalledOnce();
+    expect(releaseSleep).not.toHaveBeenCalled();
+    expect(() => ports.allocatePair()).toThrow('exhausted available ports');
+    await expect(stat(join(config.tmpDir, 'cap-run-a.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(runManager.getSlotStatus()).toMatchObject({ activeRegular: 1, queuedBackground: 1 });
+    worker.kill('SIGTERM');
+    await exited;
+    await runManager.cancel(a.id);
+    await vi.waitFor(() => expect(tasks.getRun('run-b')?.status).toBe('running'));
+    expect(tasks.getRun('run-a')?.status).toBe('cancelled');
+    expect(started.mock.calls).toEqual([['run-a'], ['run-b']]);
+    expect(releaseSleep).toHaveBeenCalledOnce();
+  } finally {
+    worker.kill('SIGTERM');
+    await exited;
+    await runManager.cancelAllActive();
+    await bridge.close();
+    teardown.resolve();
+    tx.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 it('releases a stopped Run when confirmation arrives before the consumer reports its earlier failure', async () => {
   const flights = new RunFlights();

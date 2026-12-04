@@ -77,9 +77,7 @@ export class RunManager {
     return this.#flights.freeze(this.#cancelledRuns);
   }
   stopEmergencyRuns() { return this.#flights.settle((handle, runId) => this.#stopWorkspaceWorker(handle, runId, true)); }
-
   releaseEmergencyRuns() { this.#flights.release((taskId, runId) => this.#cleanupRunState(taskId, runId, true, true)); }
-
   resumeAfterEmergencyStop() { this.#slots.resume(); }
   #cleanupRunState(taskId: string, runId: string, releaseSlot = true, confirmed = false): void {
     if (this.#activeRunIds.get(taskId) === runId) this.#activeRunIds.delete(taskId);
@@ -150,9 +148,7 @@ export class RunManager {
   async #executeRun(task: Task, flight: RunFlight, instruction?: string, attachments?: UploadedAttachment[], runOpts?: RunOptions): Promise<void> {
     const { runId } = flight;
     let allocated: { api: number; web: number; release: () => void } | null = null;
-    let issuedCap = false;
     let sleepAcquired = false;
-    let startedHandle: ExecutorHandle | null = null;
     let execId = task.executorId;
     try {
       if (runOpts?.durableQueue) {
@@ -189,7 +185,7 @@ export class RunManager {
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.config.maxRunToolSteps);
       const stopParkedRun = (failure?: string) => {
         if (failure && this.config.piRpcBinary) this.bridge?.revokeCapability(runId);
-        const handle = startedHandle;
+        const handle = flight.handle;
         if (handle) void this.#flights.withTaskGate(task.id, async () => {
           await this.#stopWorkspaceWorker(handle, runId);
           if (failure) this.#recordFailure(task, runId, execId, failure);
@@ -217,7 +213,6 @@ export class RunManager {
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id,
         { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, externalMcp, askClarification }) ?? this.config.tmpDir;
-      issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
       const worker = await adapter.startRun({
@@ -237,25 +232,25 @@ export class RunManager {
         managedToolsPath: this.config.toolsDir,
         budgetLimits: { maxUsd: this.config.maxRunUsd, maxToolSteps: budget.limit },
       });
-      const handle = decorate?.(worker) ?? worker;
-      flight.handle = startedHandle = handle;
+      flight.handle = worker;
+      const handle = flight.handle = decorate?.(worker) ?? worker;
       if (this.#cancelledRuns.has(runId)) {
         if (this.#flights.holds(runId)) await this.#flights.stopFlight(flight, (owned, id) => this.#stopWorkspaceWorker(owned, id, true));
         else await this.#stopWorkspaceWorker(handle, runId).catch(() => undefined);
-        if (issuedCap) this.bridge?.revokeCapability(runId);
+        this.bridge?.revokeCapability(runId);
         allocated.release();
         this.#cleanupRunState(task.id, runId);
         return;
       }
       this.#activeHandles.set(task.id, handle);
-      this.sleepGuard?.acquire();
-      sleepAcquired = true;
       this.tasks.insertRun({
         id: runId, taskId: task.id, executorId: execId, executionMode: task.executionMode ?? 'standard', status: 'running',
         parentRunId: runOpts?.parentRunId ?? null, triggerKind: runOpts?.triggerKind ?? 'initial', triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null,
         pgid: handle.pgid, leaseExpiresAt: null, branchName, worktreePath: workDir, worktreeCleanedAt: null,
         executorSessionRef: null, contextSnapshotPath: assembled.snapshotPath, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
       });
+      this.sleepGuard?.acquire();
+      sleepAcquired = true;
       if (runOpts?.consumedFollowUpEventIds?.length) {
         this.tasks.markFollowUpsConsumed(runOpts.consumedFollowUpEventIds, runId, 'consumed_by_next_run');
       }
@@ -265,18 +260,24 @@ export class RunManager {
       flight.consuming = this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (startedHandle && this.#flights.holds(runId) && flight.stopping) throw err;
-      if (startedHandle) await startedHandle.cancel().catch(() => undefined); // Cleanup partially started handle on error
-      if (this.#activeHandles.get(task.id) === startedHandle) this.#activeHandles.delete(task.id);
-      if (sleepAcquired) this.sleepGuard?.release();
-      if (issuedCap) this.bridge?.revokeCapability(runId);
-      allocated?.release();
-      this.#recordFailure(task, runId, execId, msg);
-      this.#cleanupRunState(task.id, runId);
-      console.error(`[pegas-v2] startRun failed (${task.id}/${runId}):`, msg);
+      const handle = flight.handle;
+      if (handle && this.#flights.holds(runId) && flight.stopping) throw err;
+      const unconfirmed = handle ? await this.#stopWorkspaceWorker(handle, runId)
+        .then(() => false, () => Boolean(handle.requiresStopConfirmation)) : false;
+      await this.#flights.finishConsumption(runId, unconfirmed, this.bridge, () => {
+        if (this.#activeHandles.get(task.id) === handle) this.#activeHandles.delete(task.id);
+        if (sleepAcquired) this.sleepGuard?.release();
+        this.bridge?.revokeCapability(runId);
+        allocated?.release();
+        try { this.#recordFailure(task, runId, execId, msg); }
+        finally { this.#cleanupRunState(task.id, runId); }
+      });
+      if (unconfirmed && !flight.stopConfirmed) {
+        try { recordRunProgressNote(this.ops, this.sse, task.id, runId, new WorkerStopUnconfirmedError().message); }
+        catch { console.warn(`Could not record the pending Worker stop for ${runId}.`); }
+      }
     }
   }
-
   #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
     if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId,
       cuaNeedsReview(this.ops, task.id, runId) ? cuaReviewMessage : error);
@@ -299,7 +300,6 @@ export class RunManager {
     return supersedeAndRerunTask(this.#followUpDeps(), taskId, instruction, followUpEventIds, expectedActiveRunId, attachments);
   }
   drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }
-
   async resolveApproval(taskId: string, approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<boolean> {
     return forwardLiveApproval(this.#activeHandles.get(taskId), approvalId, decision, note);
   }
