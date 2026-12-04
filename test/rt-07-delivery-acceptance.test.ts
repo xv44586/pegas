@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { Task } from '@pegas/contracts';
+import { ProjectSchema, type Task } from '../packages/contracts/src/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
@@ -11,6 +12,8 @@ import { publishWorkerDelivery } from '../server/src/domain/conversation-deliver
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { noteWorkspaceStopped, prepareRunWorkspace } from '../server/src/executor/run-workspace.js';
+import { WorktreeManager } from '../server/src/executor/worktree-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -18,8 +21,16 @@ import { TaskRepository } from '../server/src/storage/repositories/task-repo.js'
 
 const taskId = 'task-acceptance-fixture';
 
+function git(directory: string, ...args: string[]) {
+  return execFileSync('git', ['-C', directory, '-c', 'user.name=Pegas Test', '-c', 'user.email=pegas@example.invalid', ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
 async function withServer(run: (fixture: {
   tasks: TaskRepository;
+  ops: OpsRepository;
+  projects: ProjectRepository;
+  home: string;
   deliver: (runId: string, alreadyStarted?: boolean) => void;
   post: (path: string, body: unknown) => Promise<Response>;
   detail: () => Promise<unknown>;
@@ -47,7 +58,7 @@ async function withServer(run: (fixture: {
   const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
   try {
     await run({
-      tasks,
+      tasks, ops, projects, home,
       deliver(runId, alreadyStarted) {
         if (!alreadyStarted) {
           tasks.writeAheadQueuedRun(task, runId);
@@ -66,6 +77,98 @@ async function withServer(run: (fixture: {
 }
 
 describe('RT-07 candidate delivery acceptance', () => {
+  it('keeps a Git-merged development task open for rework until the user accepts its delivery', async () => {
+    await withServer(async ({ home, tasks, projects, ops, post, deliver, detail }) => {
+      const repo = join(home, 'project');
+      mkdirSync(repo);
+      git(repo, 'init', '-b', 'trunk');
+      git(repo, 'commit', '--allow-empty', '-m', 'Initial project');
+      const worktreesDir = join(home, 'owned-worktrees');
+      mkdirSync(worktreesDir);
+      const worktrees = new WorktreeManager(worktreesDir);
+      const original = tasks.getTask(taskId)!;
+      const project = ProjectSchema.parse({ id: 'project-development', name: 'Delivery fixture', defaultExecutor: 'pi',
+        workspacePaths: [{ alias: 'main', path: repo, isPrimary: true }], createdAt: original.createdAt, updatedAt: original.updatedAt });
+      projects.upsert(project);
+      tasks.updateTaskWorkspace(taskId, { projectId: project.id, workspaceMode: { kind: 'git_worktree', repoPath: repo, baseBranch: 'trunk' } });
+
+      const openWorkspace = async (id: string, runId: string) => {
+        const run = tasks.getRun(runId)!;
+        expect(tasks.claimQueuedRun(id, runId)).toBe(true);
+        return (await prepareRunWorkspace({
+          task: tasks.getTask(id)!, runId, projects, tasks, ops, homeDir: home, candidateRoot: worktreesDir, worktrees,
+          runOpts: { triggerKind: run.triggerKind, parentRunId: run.parentRunId },
+        }))!;
+      };
+      const newInstruction = async (runId: string, text: string) => {
+        const response = await post('/v1/messages', { text, taskId, expectedRunId: runId });
+        return { status: response.status, payload: await response.json() };
+      };
+      const initialRun = 'run-first-development-delivery';
+      tasks.writeAheadQueuedRun(tasks.getTask(taskId)!, initialRun);
+      const originalWorkspace = await openWorkspace(taskId, initialRun);
+      writeFileSync(join(originalWorkspace.workDir, 'delivery.txt'), 'Delivered code\n');
+      git(originalWorkspace.workDir, 'add', 'delivery.txt');
+      git(originalWorkspace.workDir, 'commit', '-m', 'Deliver code');
+      deliver(initialRun, true);
+      noteWorkspaceStopped(ops, initialRun);
+      expect(tasks.getTask(taskId)?.mergedAt).toBeNull();
+      const writtenAcceptance = await newInstruction(initialRun, '这次交付我验收通过。');
+      expect(writtenAcceptance).toMatchObject({
+        status: 200, payload: { continued: false, reply: expect.stringContaining('点击「验收」'), task: { id: taskId, mergedAt: null } },
+      });
+      expect(tasks.listRunsByTask(taskId)).toHaveLength(1);
+
+      git(repo, 'merge', '--ff-only', originalWorkspace.branchName!);
+      expect(git(repo, 'rev-parse', 'HEAD')).toBe(git(originalWorkspace.workDir, 'rev-parse', 'HEAD'));
+      expect(await detail()).toMatchObject({ acceptanceRunId: initialRun, task: { mergedAt: null } });
+      const rework = await newInstruction(initialRun, 'Add a boundary regression');
+      expect(rework).toMatchObject({ status: 200, payload: { continued: true, task: { id: taskId, mergedAt: null } } });
+      const secondRun = rework.payload.task.activeRunId;
+      expect(tasks.getRun(secondRun)).toMatchObject({ parentRunId: initialRun, triggerKind: 'rework_child' });
+      expect((await openWorkspace(taskId, secondRun)).workDir).toBe(originalWorkspace.workDir);
+      deliver(secondRun, true);
+      noteWorkspaceStopped(ops, secondRun);
+
+      git(repo, 'worktree', 'remove', originalWorkspace.workDir);
+      const afterRemoval = await newInstruction(secondRun, 'Add a separate integration check');
+      expect(afterRemoval).toMatchObject({ status: 200, payload: { task: { id: taskId } } });
+      const thirdRun = afterRemoval.payload.task.activeRunId;
+      const rebuilt = await openWorkspace(taskId, thirdRun);
+      expect(rebuilt.workDir).not.toBe(originalWorkspace.workDir);
+      expect(git(rebuilt.workDir, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'HEAD'));
+      deliver(thirdRun, true);
+      noteWorkspaceStopped(ops, thirdRun);
+      expect((await post(`/v1/tasks/${taskId}/merge`, { expectedRunId: thirdRun })).status).toBe(200);
+      const acceptance = tasks.getTask(taskId)?.mergedAt;
+      expect(acceptance).toBeTruthy();
+      const derived = await newInstruction(thirdRun, 'Add a report download');
+      expect(derived).toMatchObject({ status: 201, payload: { task: { projectId: project.id, upstreamTaskIds: [taskId], mergedAt: null } } });
+      expect(derived.payload.task.id).not.toBe(taskId);
+      expect(tasks.getTask(taskId)).toMatchObject({ status: 'completed', mergedAt: acceptance, activeRunId: thirdRun });
+    });
+  });
+
+  it.each(['completed', 'failed', 'cancelled'] as const)('reopens an unaccepted %s personal task in place', async (status) => {
+    await withServer(async ({ tasks, post, deliver }) => {
+      const task = tasks.getTask(taskId)!;
+      const runId = 'run-personal';
+      tasks.writeAheadQueuedRun(task, runId);
+      expect(tasks.claimQueuedRun(taskId, runId)).toBe(true);
+      if (status === 'completed') deliver(runId, true);
+      else {
+        tasks.finishRun(runId, status, null, null);
+        tasks.updateTaskStatus(taskId, status, runId);
+      }
+      const response = await post('/v1/messages', { text: 'Update my packing checklist', taskId, expectedRunId: runId });
+      expect(response.status).toBe(200);
+      const receipt = await response.json();
+      expect(receipt).toMatchObject({ continued: true, task: { id: taskId, projectId: null, mergedAt: null, status: 'queued' } });
+      expect(tasks.getRun(receipt.task.activeRunId)).toMatchObject({ parentRunId: runId, triggerKind: 'rework_child' });
+      expect(tasks.getRun(runId)?.status).toBe(status === 'completed' ? 'succeeded' : status);
+    });
+  });
+
   it('accepts only the current successful delivery and keeps replay tied to that Run', async () => {
     await withServer(async ({ tasks, post, deliver, detail }) => {
       const path = `/v1/tasks/${taskId}`;
@@ -83,7 +186,9 @@ describe('RT-07 candidate delivery acceptance', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect((await post(path + '/merge', { expectedRunId: 'run-current' })).status).toBe(200);
       expect(tasks.getTask(taskId)?.mergedAt).toBe(timestamp);
-      expect((await post(path + '/reopen', { expectedRunId: 'run-current' })).status).toBe(409);
+      const reopened = await post(path + '/reopen', { expectedRunId: 'run-current' });
+      expect(reopened.status).toBe(409);
+      expect(await reopened.json()).toMatchObject({ error: 'task_already_accepted' });
       const followUp = await post('/v1/messages', { mode: 'task', text: `#${taskId} make another change` });
       expect(followUp.status).toBe(201);
       const { task } = await followUp.json();

@@ -282,12 +282,46 @@ describe('V3 route selection through the production messages endpoint', () => {
     '给我看看最新交付，然后补一条失败回归。',
     '先补上接口回归然后看一下这件事进度',
     '帮我把文件写完再告诉我这件事目前卡在哪里',
+    '给我看一下最新交付并补一条接口测试',
+    '完成',
   ])('preserves a mixed request for work and a result (%s)', async (text) => {
     await withRouterFixture(async ({ tasks, send, model }) => {
       const target = putTask(tasks, 'task-live', 'running', '检查索引', 'run-current');
       model({ action: 'continue_task', taskId: target.id, instruction: text, confidence: 0.95 });
       const result = await (await send({ text })).json();
       expect(result).toMatchObject({ task: { id: target.id }, continued: true, followUpMode: 'append' });
+    });
+  });
+
+  it.each([
+    ['running', false, '能给我看一下目前的进度吗？', '执行中'],
+    ['running', false, '当前进度怎么样了？', '执行中'],
+    ['completed', true, '给我看看最新交付。', '校验结果'],
+    ['completed', true, '能给我看一下最新的交付结果吗？', '校验结果'],
+    ['completed', true, '能否把上一轮交付结果发给我？', '校验结果'],
+  ] as const)('reads an explicit %s target without executing (%s, %s)', async (status, accepted, text, replyText) => {
+    await withRouterFixture(async ({ tasks, send, prompts, tx }) => {
+      const target = putTask(tasks, 'task-explicit-readback', 'queued', '校验导出流程', 'run-readback');
+      tasks.writeAheadQueuedRun(target, 'run-readback');
+      expect(tasks.claimQueuedRun(target.id, 'run-readback')).toBe(true);
+      if (status === 'completed') {
+        expect(tasks.completeActiveRun(target.id, 'run-readback', '校验结果', new Date().toISOString())).toBe(true);
+      }
+      if (accepted) tx.db.prepare('UPDATE tasks SET merged_at = ? WHERE id = ?').run(new Date().toISOString(), target.id);
+      const request = { text, taskId: target.id, expectedRunId: 'run-stale', clientMessageId: 'readback-request' };
+      const response = await send(request);
+      expect(response.status).toBe(200);
+      const receipt = await response.json();
+      expect(receipt).toMatchObject({
+        task: { id: target.id }, continued: false, reply: expect.stringContaining(replyText),
+        routerTrace: { stage: 0, finalAction: 'task_readback' },
+      });
+      expect(await (await send(request)).json()).toEqual(receipt);
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tasks.getTask(target.id)).toMatchObject({ status, activeRunId: target.activeRunId });
+      expect(tasks.listRunsByTask(target.id)).toHaveLength(1);
+      expect(tasks.listPendingFollowUps(target.id, true)).toEqual([]);
+      expect(prompts).toHaveLength(0);
     });
   });
 
@@ -421,7 +455,8 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
       recordWorkerApproval({ tasks, ops, sse: new SseHub(), artifactsDir: config.artifactsDir }, task, runId,
         { type: 'approval_needed', approvalId: 'appr-pending', actionKind: 'system_change', summary: '变更配送规则', payloadPreview: '{}' }, []);
-      for (const text of ['继续执行。', '请按原方案继续', 'Please proceed as planned.', '接着执行。', '请继续做。', '按计划继续。']) {
+      for (const text of ['继续执行。', '请按原方案继续', 'Please proceed as planned.', '接着执行。', '请继续做。', '按计划继续。',
+        '好的，继续执行。', '可以继续了。', '请按之前的方案继续。', '继续这个任务。', '同意。']) {
         const response = await send({ text, taskId: task.id, expectedRunId: runId });
         expect(response.status).toBe(409);
         expect(await response.json()).toMatchObject({ error: 'route_target_paused' });
@@ -488,7 +523,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(receipt).toMatchObject({ route: 'chat', task: null, clarificationId: expect.stringMatching(/^ev-/) });
       expect(tasks.getTimelineEventById(receipt.originEventId)?.content).toBe(text);
       expect(tasks.getTimelineEventById(receipt.clarificationId)?.metadata.routingClarification).toEqual({
-        originEventId: receipt.originEventId, status: 'pending', intent: 'steer', account: 'web',
+        originEventId: receipt.originEventId, status: 'pending', intent: 'steer', account: 'web', readbackScope: 'current',
       });
       const repeated = await send({ text, clientMessageId: 'readback-message', mode: 'task' });
       expect(await repeated.json()).toEqual(receipt);
@@ -730,6 +765,80 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.listPendingFollowUps('task-api')).toHaveLength(0);
       model({ action: 'continue_task', taskId: 'task-invented', instruction: '继续', confidence: 0.99 });
       expect(await (await send({ text: '继续' })).json()).toMatchObject({ task: null, routerTrace: { finalAction: 'needs_confirmation' } });
+    });
+  });
+
+  it('clarifies a reference to existing same-name tasks even when the model tries to create one', async () => {
+    await withRouterFixture(async ({ tasks, send, model, tx }) => {
+      const title = '配送核对';
+      const first = putTask(tasks, 'task-first-name', 'running', title, 'run-first');
+      const second = putTask(tasks, 'task-second-name', 'running', title, 'run-second');
+      const proposed = { action: 'create_task', projectId: null, title, goal: '补配送边界回归', confidence: 0.98 };
+      const update = tx.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?');
+      for (const [latest, earlier] of [[first, second], [second, first]] as const) {
+        update.run('2026-01-02T00:00:00.000Z', latest.id);
+        update.run('2026-01-01T00:00:00.000Z', earlier.id);
+        model(proposed);
+        const text = '配送核对这件事继续补配送边界回归。';
+        const response = await send({ text, clientMessageId: latest.id });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ task: null, clarificationId: expect.any(String),
+          routerTrace: { stage: 1, overriddenBy: 'task_target_ambiguous' } });
+        expect(tasks.listTasks()).toHaveLength(2);
+        expect(tasks.listPendingFollowUps(latest.id)).toEqual([]);
+      }
+      model(proposed);
+      const create = await send({ text: '新建一个和配送核对这件事同名的事项。' });
+      expect(create.status).toBe(201);
+      expect(tasks.listTasks()).toHaveLength(3);
+    });
+  });
+
+  it('carries read-only intent through a conflicting model or explicit target and its clarification', async () => {
+    await withRouterFixture(async ({ tasks, send, model, prompts }) => {
+      const named = putTask(tasks, 'task-named-readback', 'running', '库存报表导出', 'run-named');
+      const other = putTask(tasks, 'task-other-readback', 'running', '配送核对', 'run-other');
+      const text = '库存报表导出现在做到哪了？';
+      model({ action: 'continue_task', taskId: other.id, instruction: text, confidence: 0.98 });
+      for (const [stage, binding] of [[1, {}], [0, { taskId: other.id, expectedRunId: other.activeRunId }]] as const) {
+        const response = await send({ text, ...binding, clientMessageId: `conflicting-readback-${stage}` });
+        expect(response.status).toBe(200);
+        const receipt = await response.json();
+        expect(receipt).toMatchObject({ task: null, clarificationId: expect.any(String),
+          routerTrace: { stage, finalAction: 'needs_confirmation', overriddenBy: 'readback_target_conflict' } });
+        expect(tasks.getTimelineEventById(receipt.clarificationId)?.metadata.routingClarification).toMatchObject({ readbackScope: 'current' });
+        const path = `/v1/messages/clarifications/${receipt.clarificationId}/resolve`;
+        const create = await send({ clientMessageId: `new-readback-${stage}`, choice: { action: 'create_task' } }, path);
+        expect(create.status).toBe(409);
+        expect(await create.json()).toMatchObject({ error: 'readback_target_required' });
+        const chosen = stage === 1 ? named : other;
+        const choice = { clientMessageId: `chosen-readback-${stage}`,
+          choice: { action: 'continue_task', taskId: chosen.id, expectedRunId: chosen.activeRunId } };
+        const result = await (await send(choice, path)).json();
+        expect(result).toMatchObject({ task: { id: chosen.id }, continued: false, reply: expect.stringContaining('执行中'),
+          routerTrace: { finalAction: 'task_readback' } });
+        expect(await (await send(choice, path)).json()).toEqual(result);
+      }
+      expect(prompts).toHaveLength(1);
+      expect(tasks.listTasks()).toHaveLength(2);
+      expect(tasks.listPendingFollowUps(named.id)).toEqual([]);
+      expect(tasks.listPendingFollowUps(other.id)).toEqual([]);
+    });
+  });
+
+  it('prompts Telegram to select an existing task for a read-only clarification', async () => {
+    await withRouterFixture(async ({ tasks, telegram, telegramReplies, model }) => {
+      const target = putTask(tasks, 'task-telegram-readback', 'running', '配送核对', 'run-current');
+      model({ action: 'create_task', projectId: null, title: '无效计划', goal: '查看进展', confidence: 0.98 });
+      await telegram({ id: 1, text: '能给我看一下目前的进度吗？' });
+      expect(telegramReplies[0]).toContain('查询 #事项ID');
+      expect(telegramReplies[0]).not.toContain('新建');
+      await telegram({ id: 2, text: '新建', replyTo: 101 });
+      expect(telegramReplies[1]).toContain('查询 #事项ID');
+      await telegram({ id: 3, text: `查询 #${target.id}`, replyTo: 101 });
+      expect(telegramReplies[2]).toContain('「配送核对」执行中。');
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tasks.listPendingFollowUps(target.id)).toEqual([]);
     });
   });
 

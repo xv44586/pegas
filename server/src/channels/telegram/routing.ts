@@ -14,11 +14,17 @@ import { scopedTelegramMessage, telegramApiRequest, type TelegramApprovalButtons
 
 export { scopedTelegramMessage } from './approval-buttons.js';
 
-function parseChoice(text: string) {
-  if (/^(?:新建(?:事项)?|new)$/iu.test(text)) return { action: 'create_task' as const };
-  const target = /^(?:继续|continue)\s+#?(task-[a-z0-9-]+)$/iu.exec(text);
+function parseChoice(text: string, readOnly: boolean) {
+  if (!readOnly && /^(?:新建(?:事项)?|new)$/iu.test(text)) return { action: 'create_task' as const };
+  const choice = readOnly ? text.replace(/^查询(?=\s)/u, '继续') : text;
+  const target = /^(?:继续|continue)\s+#?(task-[a-z0-9-]+)$/iu.exec(choice);
   return target?.[1] ? { action: 'continue_task' as const, taskId: target[1] } : null;
 }
+
+const isReadbackClarification = (metadata?: Record<string, unknown>) =>
+  Boolean((metadata?.routingClarification as { readbackScope?: string } | undefined)?.readbackScope);
+const clarificationHint = (readOnly: boolean) => readOnly ? '请回复原消息并输入「查询 #事项ID」。'
+  : '请回复原消息并输入「新建」或「继续 #事项ID」。';
 
 export async function routeTelegramUpdate(
   deps: { config: PegasConfig; tasks: TaskRepository; alwaysOn: AlwaysOnRepository; ops: OpsRepository; ingressToken: string;
@@ -52,9 +58,9 @@ export async function routeTelegramUpdate(
   if (sendKey && ops.getKv<number>(sendKey)) return;
   const source = { sourceChannel: 'telegram', telegramChatId: String(message.chat.id), externalMessageId: incomingId };
   const sendResult = async (result: Awaited<ReturnType<typeof readTelegramRoutingResult>>, urgent = false, suffix = '') => {
-    const previousReply = result.replyEventId && tasks.getTimelineEventById(result.replyEventId);
+    const previousReply = result.replyEventId ? tasks.getTimelineEventById(result.replyEventId) : null;
     if (candidate && previousReply && previousReply.externalMessageId) return;
-    const clarify = result.clarificationId ? '\n请回复这条消息，输入「新建」或「继续 #事项ID」。'
+    const clarify = result.clarificationId ? '\n' + clarificationHint(isReadbackClarification(previousReply?.metadata))
       : result.approvalRedirectId ? '\n如需放弃原申请，请回复「确认改方向」。' : '';
     const status = result.steerApplied ? '本轮已应用插话'
       : result.steerAccepted ? '本轮已接收插话' : result.queued ? '指令已排队' : null;
@@ -104,13 +110,14 @@ export async function routeTelegramUpdate(
   const approval = review ?? (candidate ? findReply(id => alwaysOn.findApprovalNotification(id))?.value : undefined);
   const workerPrompt = candidate ? findReply(id => alwaysOn.findWorkerClarificationNotification(id)) : undefined;
   const workerPromptId = workerPrompt?.value;
-  const choice = promptId ? parseChoice(text) : null;
+  const readOnlyPrompt = isReadbackClarification(replyEvent?.metadata);
+  const choice = promptId ? parseChoice(text, readOnlyPrompt) : null;
   const acknowledge = async (reply: string) => {
     const sent = await bot.sendText(reply);
     if (sendKey) ops.setKv(sendKey, sent);
   };
   if (promptId && (photo || !choice)) {
-    return acknowledge('请回复「新建」，或回复「继续 #事项ID」。');
+    return acknowledge(clarificationHint(readOnlyPrompt));
   }
   const redirects = candidate && !photo && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
   const approves = candidate && !photo && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);

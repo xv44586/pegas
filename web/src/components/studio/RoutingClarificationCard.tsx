@@ -8,6 +8,7 @@ export interface RoutingClarificationState {
   status: 'pending' | 'consumed';
   taskId?: string;
   disposition?: string;
+  readbackScope?: string;
 }
 
 export function RoutingClarificationCard({ event, state, tasks, projectName, onOpenTask, onRefresh }: {
@@ -24,6 +25,7 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
   const [error, setError] = useState('');
   const resolvedTask = result?.task ?? tasks.find((task) => task.id === state.taskId);
   const resolved = state.status === 'consumed' || Boolean(result);
+  const readOnly = Boolean(state.readbackScope);
 
   const submit = async (form: React.FormEvent<HTMLFormElement>) => {
     form.preventDefault();
@@ -55,9 +57,11 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
         </div>
       ) : event.sourceChannel === 'telegram' ? (
         <p className="t-sm" style={{ color: 'var(--ink-3)' }}>请在 Telegram 回复原消息。</p>
+      ) : readOnly && !tasks.length ? (
+        <p role="status" className="t-sm">暂无可查询的事项。</p>
       ) : (
         <form method="post" action={`/v1/messages/clarifications/${encodeURIComponent(event.id)}/resolve`} aria-labelledby={labelId} onSubmit={submit} className="space-y-2">
-          <label htmlFor={selectId} className="block t-sm">原消息的归属</label>
+          <label htmlFor={selectId} className="block t-sm">{readOnly ? '要查询的事项' : '原消息的归属'}</label>
           <div className="flex flex-wrap items-center gap-2">
             <select id={selectId} name="selection" required value={choice.value} disabled={sending}
               aria-describedby={error ? feedbackId : undefined} onChange={(e) => {
@@ -65,16 +69,16 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
                 setChoice({ value, runId: tasks.find((task) => task.id === value)?.activeRunId });
                 setError('');
               }} className="btn-sec t-sm max-w-full px-3 py-2">
-              <option value="">请选择</option>
-              <option value="new">新建事项</option>
-              {tasks.length > 0 && <optgroup label="继续已有事项">{tasks.map((task) => {
+              <option value="" disabled>请选择</option>
+              {!readOnly && <option value="new">新建事项</option>}
+              {tasks.length > 0 && <optgroup label="已有事项">{tasks.map((task) => {
                 const project = projectName(task.projectId);
                 const sameLabel = tasks.some((other) => other.id !== task.id && other.title === task.title && projectName(other.projectId) === project);
                 const label = [task.title, project, !project || sameLabel ? task.id : null].filter(Boolean).join(' · ');
                 return <option key={task.id} value={task.id}>{label}</option>;
               })}</optgroup>}
             </select>
-            <button type="submit" disabled={sending} className="btn-ink t-sm px-3.5 py-2">{sending ? '提交中…' : '确认归属'}</button>
+            <button type="submit" disabled={sending} className="btn-ink t-sm px-3.5 py-2">{sending ? '提交中…' : readOnly ? '查询事项' : '确认归属'}</button>
           </div>
           {error && <p id={feedbackId} role="status" className="t-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
         </form>

@@ -2,12 +2,20 @@ import type { Project, Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { RouterTrace, V3Classifier } from '../domain/router-service.js';
 import type { Stage0Result } from '../domain/router.js';
-import { taskReadbackScope } from '../domain/task-transition.js';
+import { taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
 import type { loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import type { ServerDeps } from './server.js';
 
 type Snapshot = ReturnType<typeof loadMessageRoutingSnapshot>;
 const clarification = '这条消息要继续哪个事项，还是新建一项？';
+const clarifyRouting = (trace: RouterTrace, readbackScope?: TaskReadbackScope | null) => ({
+  kind: 'clarify' as const, clarification: readbackScope ? '请选择要查询的已有事项。' : clarification,
+  trace: { ...trace, finalAction: 'needs_confirmation' }, readbackScope: readbackScope ?? undefined,
+});
+
+export function isTaskTargetConflict(error: unknown): error is HttpError {
+  return error instanceof HttpError && (error.code === 'task_target_ambiguous' || error.code === 'task_target_conflict');
+}
 function isGenericFollowUp(text: string, project: Project | undefined): boolean {
   const lower = text.toLowerCase();
   const label = project && [project.id, project.name.trim()].sort((a, b) => b.length - a.length)
@@ -45,23 +53,31 @@ export async function selectV3MessageRoute(params: {
 }) {
   const { text, attachmentNames, classify, loadSnapshot, stage0, deps } = params;
   const fallback: RouterTrace = { stage: 1, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null, finalAction: 'needs_confirmation' };
-  if (!classify) return { kind: 'clarify' as const, clarification, trace: fallback };
+  let readbackScope: TaskReadbackScope | null = null;
   try {
     const snapshot = loadSnapshot();
+    readbackScope = attachmentNames.length ? null : taskReadbackScope(text, snapshot.candidateTasks.map((task) => task.title));
+    if (!classify) return clarifyRouting(fallback, readbackScope);
     const route = stage0(snapshot);
     if (route.handled) throw new HttpError(409, 'route_target_changed', '事项的归属在发送时发生了变化。请确认目标后重新发送。');
     const { matchedProjectId: projectHint = null, explicitProjectId: explicitProject } = route;
     const { decision, trace } = await classify(useSnapshot(snapshot, text, projectHint, attachmentNames));
-    const readOnly = !attachmentNames.length && taskReadbackScope(text, snapshot.candidateTasks.map((task) => task.title));
+    const namedTask = snapshot.candidateTasks.filter((task) =>
+      (!projectHint || task.projectId === projectHint) && ['这件事', '那件事', '这个任务', '那个任务'].some((reference) =>
+        text.includes(task.title + reference))).sort((a, b) => b.title.length - a.title.length)[0];
+    const explicitlyNew = /^(?:请|帮我|麻烦你?)?\s*(?:新建|创建|另建|另开|再建)/u.test(text);
+    if (!explicitlyNew && namedTask && deps.tasks.hasOtherTaskWithTitle(namedTask, projectHint)) {
+      return clarifyRouting({ ...trace, overriddenBy: 'task_target_ambiguous' }, readbackScope);
+    }
     const mentionedProject = snapshot.activeProjects.find(({ id }) => id === explicitProject);
     if (decision && isGenericFollowUp(text, mentionedProject)
       && snapshot.candidateTasks.filter((task) => !projectHint || task.projectId === projectHint).length > 1
       && (decision.action !== 'continue_task' || decision.taskId !== explicitlyAddressedTask(snapshot))) {
-      return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation', overriddenBy: 'unresolved_followup' } };
+      return clarifyRouting({ ...trace, overriddenBy: 'unresolved_followup' }, readbackScope);
     }
-    if (!decision || (params.hasImage && decision.action === 'chat') || (readOnly && decision.action !== 'continue_task')
+    if (!decision || (params.hasImage && decision.action === 'chat') || (readbackScope && decision.action !== 'continue_task')
       || (decision.action === 'create_task' && explicitProject && decision.projectId !== explicitProject)) {
-      return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation' } };
+      return clarifyRouting(trace, readbackScope);
     }
     if (decision.action === 'chat') return { kind: 'chat' as const, trace };
     if (decision.action === 'continue_task') {
@@ -69,17 +85,21 @@ export async function selectV3MessageRoute(params: {
       const target = routed && deps.tasks.getTask(routed.id);
       if (!target || target.projectId !== routed.projectId) throw new HttpError(409, 'route_target_changed', '事项的归属已变更。请确认新的投递目标。');
       if ((projectHint && target.projectId !== projectHint) || deps.tasks.hasOtherTaskWithTitle(target, projectHint)) {
-        return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation' } };
+        return clarifyRouting(trace, readbackScope);
       }
-      assertCurrentTarget(target, routed.activeRunId);
-      return { kind: 'continue' as const, trace, target };
+      if (readbackScope && !taskReadbackScope(text, [target.title])) {
+        return clarifyRouting({ ...trace, overriddenBy: 'readback_target_conflict' }, readbackScope);
+      }
+      if (!readbackScope) assertCurrentTarget(target, routed.activeRunId);
+      return { kind: 'continue' as const, trace, target, readbackScope: readbackScope ?? undefined };
     }
     const activeProject = !decision.projectId || deps.projects.listActive().some((project) => project.id === decision.projectId);
     if (!activeProject) throw new HttpError(409, 'route_target_changed', '项目已变更。请重新选择事项归属。');
     return { kind: 'create' as const, decision, trace, candidateTaskIds: new Set(snapshot.candidateTasks.map((task) => task.id)) };
   } catch (error) {
+    if (isTaskTargetConflict(error)) return clarifyRouting({ ...fallback, stage: 0, overriddenBy: error.code }, readbackScope);
     if (error instanceof HttpError) throw error;
-    return { kind: 'clarify' as const, clarification, trace: { ...fallback, parseError: 'Router request did not complete.' } };
+    return clarifyRouting({ ...fallback, parseError: 'Router request did not complete.' }, readbackScope);
   }
 }
 
@@ -96,6 +116,7 @@ export function readTaskResult(
   const latestProgress = deps.tasks.listAuditByTask(task.id, 20).find((row) => row.runId === task.activeRunId && row.entryType === 'progress_note');
   const label = task.mergedAt ? '已验收' : taskStatus[task.status];
   const headline = `「${task.title}」${label}。`;
+  if (scope === 'acceptance') return task.mergedAt ? headline : `${headline}请在事项详情核对当前交付后点击「验收」。`;
   if (scope !== 'current') {
     const succeeded = deps.tasks.listRunsByTask(task.id).filter((item) => item.status === 'succeeded' && item.summary);
     const delivery = scope === 'previous_delivery'

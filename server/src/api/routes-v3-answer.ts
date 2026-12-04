@@ -4,7 +4,7 @@ import { DeliveryIntentSchema, RoutingClarificationChoiceSchema } from '@pegas/c
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import type { RouterTrace } from '../domain/router-service.js';
-import { taskReadbackScope } from '../domain/task-transition.js';
+import { taskReadbackScope, taskReadbackScopes } from '../domain/task-transition.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { readRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt, type Receipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
@@ -19,7 +19,7 @@ const answerSchema = z.object({
   choice: RoutingClarificationChoiceSchema,
 }).strict();
 const promptState = z.object({ originEventId: z.string().min(1), status: z.enum(['pending', 'consumed']),
-  intent: DeliveryIntentSchema.default('steer'), account: z.string().optional() });
+  intent: DeliveryIntentSchema.default('steer'), account: z.string().optional(), readbackScope: z.enum(taskReadbackScopes).optional() });
 
 export async function handleRoutingAnswer(req: IncomingMessage, res: ServerResponse, deps: ServerDeps, id: string, input: unknown): Promise<void> {
   if (!deps.config.piRpcBinary || !deps.ops) throw new HttpError(404, 'not_found', '找不到路由澄清入口。');
@@ -49,12 +49,14 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
   const { origin, state } = lookupPending();
   const rawText = typeof origin.metadata.originalText === 'string' ? origin.metadata.originalText : origin.content;
   const attachments = resolveUploadedAttachments(deps.config.inboxFilesDir, (origin.metadata.attachments ?? []) as UploadedAttachment[], deps.ops);
+  const readbackScope = !attachments.length
+    ? state.readbackScope ?? taskReadbackScope(rawText, deps.tasks.listTasks(20).map((task) => task.title))
+    : null;
   const decide = (): V3TaskSelection => {
     if (answer.choice.action === 'continue_task') {
       return { kind: 'continue', taskId: answer.choice.taskId, expectedRunId: answer.choice.expectedRunId };
     }
-    const titles = deps.tasks.listTasks(20).map((task) => task.title);
-    if (!attachments.length && taskReadbackScope(rawText, titles)) {
+    if (readbackScope) {
       throw new HttpError(409, 'readback_target_required', '进度或结果查询需要选择一个已有事项。');
     }
     const projectId = answer.choice.projectId !== undefined ? answer.choice.projectId
@@ -67,7 +69,7 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     stage: 0, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null, finalAction: answer.choice.action,
   };
   const receipt = await dispatchV3Message(deps, {
-    source, account, text: origin.content, rawText, attachments, intent: state.intent, trace, request,
+    source, account, text: origin.content, rawText, attachments, intent: state.intent, trace, request, readbackScope: readbackScope ?? undefined,
   }, () => {
     const pending = lookupPending();
     const telegramPhotoAccount = source === 'telegram' && attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image')

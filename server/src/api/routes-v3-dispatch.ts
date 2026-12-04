@@ -3,7 +3,7 @@ import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { bindTelegramPhotoTask, telegramPhotoTaskAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
-import { changesApprovalDirection, resolveContinueTransition, taskReadbackScope } from '../domain/task-transition.js';
+import { changesApprovalDirection, resolveContinueTransition, taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
 import { recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
 import { stageApprovalRedirect } from './routes-approval-redirect.js';
 import { dispatchRoutedSteer } from './routes-message-followups.js';
@@ -21,6 +21,7 @@ export interface V3DispatchMessage {
   account: string;
   externalMessageId?: string | null;
   clientMessageId?: string;
+  readbackScope?: TaskReadbackScope;
   text: string;
   rawText: string;
   attachments: UploadedAttachment[];
@@ -125,8 +126,7 @@ function stageContinue(
     }
     requireCurrentTelegramPhoto(deps, telegram?.allowedUserId, source);
   }
-  assertCurrentTarget(target, choice.expectedRunId);
-  const readback = !message.attachments.length && taskReadbackScope(message.rawText, [target.title]);
+  const readback = !message.attachments.length && (message.readbackScope ?? taskReadbackScope(message.rawText, [target.title]));
   if (readback) {
     message.trace.finalAction = 'task_readback';
     const originEventId = recordOrigin(deps, message, target.id, null, { routedTo: 'task_readback' }, bound);
@@ -139,6 +139,7 @@ function stageContinue(
     });
     return { statusCode: 200, body: { route: 'task', task: target, reply, continued: false, originEventId, replyEventId, routerTrace: message.trace } };
   }
+  assertCurrentTarget(target, choice.expectedRunId);
   const hasAttachments = message.attachments.length > 0;
   const transition = resolveContinueTransition(target, message.intent, {
     hasAttachments, hasLiveHandle: Boolean(deps.runManager?.hasActiveHandle(target.id)),

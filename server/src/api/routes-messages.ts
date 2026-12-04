@@ -5,7 +5,7 @@ import { DeliveryIntentSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { parseStage0Command, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
-import { taskReadbackScope } from '../domain/task-transition.js';
+import { taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
 import type { PureRouterService, RouterTrace, V3Classifier } from '../domain/router-service.js';
 import {
   ACTIONABLE_RE,
@@ -25,7 +25,7 @@ import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, generateChatReply, recordAssistantReply, type ChatReply } from './routes-message-replies.js';
 import { readChatFlight, sendV3ChatReply } from './routes-v3-chat.js';
-import { selectV3MessageRoute } from './routes-v3-message.js';
+import { isTaskTargetConflict, selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
 import { stopFromMessage, telegramStopRequest } from './routes-v3-stop.js';
@@ -125,16 +125,35 @@ export async function handlePostMessage(
     return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };
   const command = candidate && !hasImage ? parseStage0Command(rawText) : undefined;
-  const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
+  const knownReadback = candidate && !attachments.length
+    ? taskReadbackScope(rawText, candidateTasks.map((task) => task.title)) ?? undefined : undefined;
+  const clarify = (reply: string, routerTrace: RouterTrace, readbackScope = knownReadback, explicitProjectId?: string | null) => {
+    const receipt = openRoutingClarification(deps, {
+      taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
+      steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '',
+        explicitProjectId, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
+    }, reply, routerTrace, clarificationRequest, { intent: intent.data, account, readbackScope });
+    sendRoutingReceipt(res, receipt);
+  };
+  let stage0: Stage0Result;
+  try {
+    stage0 = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
+  } catch (error) {
+    if (!candidate || !isTaskTargetConflict(error)) throw error;
+    return clarify('消息指向多个事项。请选择这条消息的归属。', {
+      stage: 0, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null,
+      finalAction: 'needs_confirmation', overriddenBy: error.code,
+    });
+  }
 
-  const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {
+  const dispatch = async (selection: V3TaskSelection, trace: RouterTrace, readbackScope?: TaskReadbackScope) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
       source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
-      request: clarificationRequest, clientMessageId,
+      request: clarificationRequest, clientMessageId, readbackScope,
     }, () => ({ selection, telegramPhotoAccount: requireCurrentPhoto() })));
   };
-  const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => candidate
-    ? dispatch({ kind: 'continue', taskId: target.id, expectedRunId: body.expectedRunId !== undefined ? body.expectedRunId : target.activeRunId }, trace)
+  const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace, readbackScope?: TaskReadbackScope) => candidate
+    ? dispatch({ kind: 'continue', taskId: target.id, expectedRunId: body.expectedRunId !== undefined ? body.expectedRunId : target.activeRunId }, trace, readbackScope)
     : executeMessageContinuation({ deps, res, sourceChannel, externalMessageId: body.externalMessageId, now,
       text, rawText, attachments, activeProjects, recordIncoming }, target, subAction, instruction, trace);
 
@@ -144,19 +163,24 @@ export async function handlePostMessage(
     if (!target) throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请从事项列表重新选择。');
     const decision = candidate
       ? { action: s0Dec.action, taskId: s0Dec.taskId, instruction: s0Dec.instruction, confidence: s0Dec.confidence } : s0Dec;
-    await executeContinue(target, s0Dec.subAction, s0Dec.instruction, {
+    const trace: RouterTrace = {
       stage: 0,
       systemPrompt: 'Stage 0 deterministic #task router',
       userPrompt: text,
       rawResponse: JSON.stringify(decision),
       decision,
       finalAction: 'continue_task',
-    });
+    };
+    if (knownReadback && !taskReadbackScope(rawText, [target.title])) {
+      return clarify('请选择要查询的已有事项。', {
+        ...trace, finalAction: 'needs_confirmation', overriddenBy: 'readback_target_conflict',
+      });
+    }
+    await executeContinue(target, s0Dec.subAction, s0Dec.instruction, trace, knownReadback);
     return;
   }
 
-  const isReadback = candidate && !attachments.length && taskReadbackScope(rawText, candidateTasks.map((task) => task.title));
-  let shouldCreateTask = (body.mode === 'task' && !isReadback) || stage0.decision?.action === 'create_task';
+  let shouldCreateTask = (body.mode === 'task' && !knownReadback) || stage0.decision?.action === 'create_task';
   let routedProjectId: string | null = stage0.matchedProjectId ?? null;
   let routedTitle = stage0.decision?.action === 'create_task' ? stage0.decision.title : text.slice(0, 60);
   let routedGoal = stage0.decision?.action === 'create_task' ? (stage0.decision.clarifiedGoal ?? text) : text;
@@ -274,15 +298,8 @@ export async function handlePostMessage(
       if (settled) return sendRoutingReceipt(res, await settled);
       requireCurrentPhoto();
       routerTrace = result.trace;
-      if (result.kind === 'clarify') {
-        const receipt = openRoutingClarification(deps, {
-          taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
-          steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '',
-            explicitProjectId: stage0.explicitProjectId, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
-        }, result.clarification, routerTrace, clarificationRequest, { intent: intent.data, account });
-        return sendRoutingReceipt(res, receipt);
-      }
-      if (result.kind === 'continue') return executeContinue(result.target, 'steer_running', text, routerTrace);
+      if (result.kind === 'clarify') return clarify(result.clarification, routerTrace, result.readbackScope, stage0.explicitProjectId);
+      if (result.kind === 'continue') return executeContinue(result.target, 'steer_running', text, routerTrace, result.readbackScope);
       if (result.kind === 'create') {
         const { projectId, title, goal } = result.decision;
         const upstreamTaskIds = [...new Set(result.decision.upstreamTaskIds)].filter((id) => result.candidateTaskIds.has(id));

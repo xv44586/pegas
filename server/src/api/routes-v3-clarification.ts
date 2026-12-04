@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HttpError } from '../domain/errors.js';
 import { telegramAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
+import type { TaskReadbackScope } from '../domain/task-transition.js';
 import type { ServerDeps } from './server.js';
 
 type Origin = Omit<TimelineEvent, 'id' | 'kind'>;
@@ -132,7 +133,7 @@ export function refreshRoutingReceipt(deps: ClarificationDeps, request: RequestK
 
 export function openRoutingClarification(
   deps: ClarificationDeps, origin: Origin, reply: string, routerTrace: RouterTrace, request?: RequestKey,
-  context?: { intent: DeliveryIntent; account: string },
+  context?: { intent: DeliveryIntent; account: string; readbackScope?: TaskReadbackScope },
 ): Receipt {
   const opened = commitRoutingReceipt(deps, request, () => {
     const originEventId = `ev-${randomUUID()}`;
