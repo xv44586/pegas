@@ -5,7 +5,9 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { LlmClient } from './llm-client.js';
 import type { ChatCompletionMessage } from './llm-client.js';
 import { runStage0Router, type InboundMessage, type Stage0Result } from './router.js';
-import { classifyV3Message } from './router-v3.js';
+import { classifyV3Message, type RoutingResult } from './router-v3.js';
+
+export type V3Classifier = (input: Parameters<typeof classifyV3Message>[0]) => Promise<RoutingResult>;
 
 export const STATIC_ROUTER_PROMPT = [
   'You are Pegas Pure Router. NEVER write business answers or ask business clarification questions.',
@@ -146,8 +148,8 @@ export class PureRouterService {
     return job;
   }
 
-  enqueueV3(load: () => Parameters<typeof classifyV3Message>[0]) {
-    return this.#enqueue(() => classifyV3Message(load(), this.llm, this.ops));
+  enqueueV3<T>(route: (classify: V3Classifier) => Promise<T>): Promise<T> {
+    return this.#enqueue(() => route((input) => classifyV3Message(input, this.llm, this.ops)));
   }
 
   // FIFO serial queue per user prevents duplicate tasks on rapid back-to-back messages.

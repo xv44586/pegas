@@ -1,6 +1,6 @@
-import type { Task } from '@pegas/contracts';
+import type { Project, Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
-import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
+import type { RouterTrace, V3Classifier } from '../domain/router-service.js';
 import type { Stage0Result } from '../domain/router.js';
 import { taskReadbackScope } from '../domain/task-transition.js';
 import type { loadMessageRoutingSnapshot } from './routes-message-followups.js';
@@ -8,6 +8,23 @@ import type { ServerDeps } from './server.js';
 
 type Snapshot = ReturnType<typeof loadMessageRoutingSnapshot>;
 const clarification = '这条消息要继续哪个事项，还是新建一项？';
+function isGenericFollowUp(text: string, project: Project | undefined): boolean {
+  const lower = text.toLowerCase();
+  const label = project && [project.id, project.name.trim()].sort((a, b) => b.length - a.length)
+    .map((alias) => '@' + alias.toLowerCase()).find((alias) => lower.includes(alias));
+  const instruction = (label ? lower.replaceAll(label, '') : lower).replace(/[，、。！？；,!?;\s]/gu, '');
+  return /^(?:(?:这轮|这次|先|暂时)?(?:不用|不要|别)(?:修改|改|动)(?:现有|原有)?(?:接口|实现|代码|需求))?(?:先|只|再|顺手|继续)?(?:补(?:上|充)?|加(?:上)?)(?:一些|一条|一个)?(?:单元|回归|集成|失败)?(?:测试(?:用例)?|用例)$/u.test(instruction)
+    || /^(?:把)?(?:刚才|之前)?[这那](?:件事|项|个任务)(?:再)?(?:(?:继续|接着)(?:处理|做)?|处理)(?:一下|下)?$/u.test(instruction);
+}
+
+function explicitlyAddressedTask(snapshot: Snapshot): string | null {
+  const previous = snapshot.priorEvents.findLast(({ kind }) => kind === 'user_message');
+  const trace = previous?.metadata.routerTrace as RouterTrace | undefined;
+  if (previous?.metadata.routedTo === 'routing_answer'
+    || (trace?.stage === 0 && previous?.metadata.routedTo === 'continue_task')) return previous?.taskId ?? null;
+  return null;
+}
+
 const useSnapshot = (snapshot: Snapshot, text: string, projectHint: string | null | undefined, names: string[]) => ({
   text, projects: snapshot.activeProjects, candidateTasks: snapshot.candidateTasks, taskSummaries: snapshot.taskSummaries,
   recentMessages: snapshot.recentMsgs.map((message) => message.split('\n[附件]')[0]!),
@@ -22,28 +39,26 @@ export function assertCurrentTarget(target: Task, expectedRunId: string | null |
 
 export async function selectV3MessageRoute(params: {
   text: string; attachmentNames: string[]; hasImage?: boolean;
-  getRouter: () => PureRouterService | null;
+  classify?: V3Classifier;
   loadSnapshot: () => Snapshot; stage0: (snapshot: Snapshot) => Stage0Result;
   deps: Pick<ServerDeps, 'tasks' | 'projects'>;
 }) {
-  const { text, attachmentNames, getRouter, loadSnapshot, stage0, deps } = params;
-  const router = getRouter();
+  const { text, attachmentNames, classify, loadSnapshot, stage0, deps } = params;
   const fallback: RouterTrace = { stage: 1, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null, finalAction: 'needs_confirmation' };
-  if (!router) return { kind: 'clarify' as const, clarification, trace: fallback };
-  let snapshot = loadSnapshot();
-  let projectHint: string | null = null;
-  let explicitProject: string | null = null;
+  if (!classify) return { kind: 'clarify' as const, clarification, trace: fallback };
   try {
-    const result = await router.enqueueV3(() => {
-      snapshot = loadSnapshot();
-      const route = stage0(snapshot);
-      if (route.handled) throw new HttpError(409, 'route_target_changed', '事项的归属在发送时发生了变化。请确认目标后重新发送。');
-      projectHint = route.matchedProjectId ?? null;
-      explicitProject = route.explicitProjectId ?? null;
-      return useSnapshot(snapshot, text, projectHint, attachmentNames);
-    });
-    const { decision, trace } = result;
+    const snapshot = loadSnapshot();
+    const route = stage0(snapshot);
+    if (route.handled) throw new HttpError(409, 'route_target_changed', '事项的归属在发送时发生了变化。请确认目标后重新发送。');
+    const { matchedProjectId: projectHint = null, explicitProjectId: explicitProject } = route;
+    const { decision, trace } = await classify(useSnapshot(snapshot, text, projectHint, attachmentNames));
     const readOnly = !attachmentNames.length && taskReadbackScope(text, snapshot.candidateTasks.map((task) => task.title));
+    const mentionedProject = snapshot.activeProjects.find(({ id }) => id === explicitProject);
+    if (decision && isGenericFollowUp(text, mentionedProject)
+      && snapshot.candidateTasks.filter((task) => !projectHint || task.projectId === projectHint).length > 1
+      && (decision.action !== 'continue_task' || decision.taskId !== explicitlyAddressedTask(snapshot))) {
+      return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation', overriddenBy: 'unresolved_followup' } };
+    }
     if (!decision || (params.hasImage && decision.action === 'chat') || (readOnly && decision.action !== 'continue_task')
       || (decision.action === 'create_task' && explicitProject && decision.projectId !== explicitProject)) {
       return { kind: 'clarify' as const, clarification, trace: { ...trace, finalAction: 'needs_confirmation' } };

@@ -6,7 +6,7 @@ import { HttpError } from '../domain/errors.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { parseStage0Command, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
 import { taskReadbackScope } from '../domain/task-transition.js';
-import type { PureRouterService, RouterTrace } from '../domain/router-service.js';
+import type { PureRouterService, RouterTrace, V3Classifier } from '../domain/router-service.js';
 import {
   ACTIONABLE_RE,
   enrichReferentialGoal,
@@ -262,28 +262,33 @@ export async function handlePostMessage(
   }
 
   if (candidate && !shouldCreateTask && body.mode !== 'chat') {
-    const result = await selectV3MessageRoute({
-      text: rawText, attachmentNames: attachments.map((attachment) => attachment.originalName), hasImage, getRouter: getRouterService,
-      loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
-    });
-    requireCurrentPhoto();
-    routerTrace = result.trace;
-    if (result.kind === 'clarify') {
-      const receipt = openRoutingClarification(deps, {
-        taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
-        steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '', explicitProjectId: stage0.explicitProjectId }, createdAt: now,
-      }, result.clarification, routerTrace, clarificationRequest, { intent: intent.data, account });
-      sendRoutingReceipt(res, receipt);
-      return;
-    }
-    if (result.kind === 'continue') { await executeContinue(result.target, 'steer_running', text, routerTrace); return; }
-    if (result.kind === 'create') {
-      shouldCreateTask = true;
-      routedProjectId = result.decision.projectId;
-      routedTitle = result.decision.title;
-      routedGoal = result.decision.goal;
-      routedUpstreamTaskIds = [...new Set(result.decision.upstreamTaskIds)].filter((id) => result.candidateTaskIds.has(id));
-    }
+    const commitRoute = async (classify?: V3Classifier) => {
+      const replay = readRoutingReceipt(deps, clarificationRequest);
+      if (replay) return sendRoutingReceipt(res, replay);
+      const result = await selectV3MessageRoute({
+        text: rawText, attachmentNames: attachments.map(({ originalName }) => originalName), hasImage, classify,
+        loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
+      });
+      requireCurrentPhoto();
+      routerTrace = result.trace;
+      if (result.kind === 'clarify') {
+        const receipt = openRoutingClarification(deps, {
+          taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
+          steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '', explicitProjectId: stage0.explicitProjectId }, createdAt: now,
+        }, result.clarification, routerTrace, clarificationRequest, { intent: intent.data, account });
+        return sendRoutingReceipt(res, receipt);
+      }
+      if (result.kind === 'continue') return executeContinue(result.target, 'steer_running', text, routerTrace);
+      if (result.kind === 'create') {
+        const { projectId, title, goal } = result.decision;
+        const upstreamTaskIds = [...new Set(result.decision.upstreamTaskIds)].filter((id) => result.candidateTaskIds.has(id));
+        return dispatch({ kind: 'create', projectId, title, goal, upstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
+      }
+      const { activeProjects: projects, priorEvents: history } = loadRoutingSnapshot();
+      replyInChat(await composeChatReply(deps, projects, history, text));
+    };
+    const router = getRouterService();
+    return router ? router.enqueueV3(commitRoute) : commitRoute();
   }
 
   if (!candidate && !shouldCreateTask && body.mode !== 'chat') {

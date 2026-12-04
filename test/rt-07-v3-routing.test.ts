@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { Task } from '../packages/contracts/src/index.js';
+import { ProjectSchema, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { refreshRoutingReceipt, routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
 import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
@@ -13,6 +13,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import type { PegasConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { PureRouterService } from '../server/src/domain/router-service.js';
 import { resolveContinueTransition } from '../server/src/domain/task-transition.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -28,11 +29,14 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+type ModelResult = object | ((prompt: string) => object | Promise<object>);
+
 async function withRouterFixture(run: (fixture: {
   send: (body: Record<string, unknown>, path?: string, trusted?: boolean) => Promise<Response>;
-  model: (response: object) => void;
+  model: (response: ModelResult) => void;
   prompts: string[];
   tasks: TaskRepository;
+  projects: ProjectRepository;
   config: PegasConfig;
   tx: TransactionManager;
   ops: OpsRepository;
@@ -43,13 +47,15 @@ async function withRouterFixture(run: (fixture: {
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
   const tx = new TransactionManager(config.dbPath);
   const prompts: string[] = [];
-  const results: object[] = [];
+  const results: ModelResult[] = [];
   const gateway = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk.toString();
     const json = JSON.parse(body) as { messages: Array<{ content: string }> };
-    prompts.push(json.messages.map((message) => message.content).join('\n'));
-    const result = results.shift();
+    const prompt = json.messages.map((message) => message.content).join('\n');
+    prompts.push(prompt);
+    const next = results.shift();
+    const result = typeof next === 'function' ? await next(prompt) : next;
     const content = result ? JSON.stringify(result) : '测试聊天返回';
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ choices: [{ message: { content } }] }));
@@ -57,11 +63,12 @@ async function withRouterFixture(run: (fixture: {
   const baseLlm = await listen(gateway);
   const ops = new OpsRepository(tx);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const projects = new ProjectRepository(tx);
   const alwaysOn = new AlwaysOnRepository(tx);
   const ingressToken = randomUUID();
   const settings = new SettingsService(ops, { PEGAS_LLM_BASE_URL: baseLlm + '/v1' });
   const { server } = createApiServer({ config, tx, tasks, ops, settings, alwaysOn, telegramIngressToken: ingressToken,
-    projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub() });
+    projects, executors: new ExecutorRegistry(), sse: new SseHub() });
   const api = await listen(server);
   config.port = (server.address() as AddressInfo).port;
   const telegramReplies: string[] = [];
@@ -74,7 +81,7 @@ async function withRouterFixture(run: (fixture: {
           ...(trusted ? { 'x-pegas-telegram-ingress': ingressToken } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
       }),
-      model: (response) => { results.push(response); }, prompts, tasks, config, tx, ops, telegramReplies,
+      model: (response) => { results.push(response); }, prompts, tasks, projects, config, tx, ops, telegramReplies,
       telegram: (message) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken }, {
         async sendText(text) { telegramReplies.push(text); return 100 + telegramReplies.length; },
       }, { update_id: message.id, message: {
@@ -90,9 +97,9 @@ async function withRouterFixture(run: (fixture: {
   }
 }
 
-function putTask(tasks: TaskRepository, id: string, status: Task['status'], title: string, activeRunId: string | null = null): Task {
+function putTask(tasks: TaskRepository, id: string, status: Task['status'], title: string, activeRunId: string | null = null, projectId: string | null = null): Task {
   const now = new Date().toISOString();
-  const task: Task = { id, title, status, activeRunId, projectId: null, intent: title, clarifiedGoal: null,
+  const task: Task = { id, title, status, activeRunId, projectId, intent: title, clarifiedGoal: null,
     workerProfile: 'general', executionMode: 'standard', executorId: 'mock', workspaceMode: { kind: 'none' },
     mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now };
   tasks.insertTask(task);
@@ -100,6 +107,110 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 }
 
 describe('V3 route selection through the production messages endpoint', () => {
+  it.each([
+    ['库存报表导出', '导出报表那件事现在进展如何？', 'running'],
+    ['配送地址校验', '配送地址校验目前卡在哪里？', 'running'],
+    ['发票归档规则', '昨天发票归档的交付可以给我看看吗？', 'completed'],
+    ['搬家物品清单', '已验收的搬家物品清单的最新结果是什么？', 'completed'],
+  ] as const)('reads natural questions about %s without starting work', async (title, text, status) => {
+    await withRouterFixture(async ({ tasks, send, model }) => {
+      const target = putTask(tasks, 'task-query', status, title, 'run-current');
+      model({ action: 'continue_task', taskId: target.id, instruction: text, confidence: 0.95 });
+      const response = await send({ text });
+      const result = await response.json();
+      expect(result).toMatchObject({ task: { id: target.id }, continued: false, routerTrace: { stage: 1, finalAction: 'task_readback' } });
+      expect(tasks.getTask(target.id)?.activeRunId).toBe('run-current');
+      expect(tasks.listRunsByTask(target.id)).toHaveLength(0);
+    });
+  });
+
+  it.each([
+    '给我看看最新交付，然后补一条失败回归。',
+    '先补上接口回归然后看一下这件事进度',
+    '帮我把文件写完再告诉我这件事目前卡在哪里',
+  ])('preserves a mixed request for work and a result (%s)', async (text) => {
+    await withRouterFixture(async ({ tasks, send, model }) => {
+      const target = putTask(tasks, 'task-live', 'running', '检查索引', 'run-current');
+      model({ action: 'continue_task', taskId: target.id, instruction: text, confidence: 0.95 });
+      const result = await (await send({ text })).json();
+      expect(result).toMatchObject({ task: { id: target.id }, continued: true, followUpMode: 'append' });
+    });
+  });
+
+  it('classifies a consecutive follow-up against the first committed route', async () => {
+    await withRouterFixture(async ({ send, model, prompts, tasks }) => {
+      const firstModel = Promise.withResolvers<object>();
+      const firstDecision = { action: 'create_task', projectId: null, title: '报表 CSV', goal: '下载 CSV 报表',
+        upstreamTaskIds: [], confidence: 0.95 };
+      const queued = vi.spyOn(PureRouterService.prototype, 'enqueueV3');
+      model(async () => firstModel.promise);
+      model((prompt: string) => {
+        const context = JSON.parse(prompt.split('\n').at(-1)!);
+        const firstTask = context.tasks.find(({ title }: { title: string }) => title === '报表 CSV');
+        return { action: 'continue_task', taskId: firstTask?.id ?? 'task-missing', instruction: '补导出空文件测试',
+          confidence: firstTask ? 0.95 : 0.5 };
+      });
+      try {
+        const first = send({ text: '做一个能下载的 CSV 报表。' });
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        const second = send({ text: '刚才那项顺手补个导出空文件测试。' });
+        await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(2));
+        firstModel.resolve(firstDecision);
+        const [created, followUp] = await Promise.all([first, second].map(async (result) => (await result).json()));
+        expect(followUp).toMatchObject({ task: { id: created.task.id }, continued: true, followUpMode: 'append' });
+        expect(tasks.listTasks(20)).toHaveLength(1);
+        expect(tasks.listRunsByTask(created.task.id)).toHaveLength(1);
+      } finally {
+        firstModel.resolve(firstDecision);
+        queued.mockRestore();
+      }
+    });
+  });
+
+  it.each([false, true])('requires a binding for generic high-confidence follow-ups (already addressed: %s)', async (addressed) => {
+    await withRouterFixture(async ({ send, model, tasks }) => {
+      const first = putTask(tasks, 'task-stock', 'running', '库存校验', 'run-stock');
+      putTask(tasks, 'task-shipping', 'running', '配送校验', 'run-shipping');
+      if (addressed) {
+        const anchored = await send({ taskId: first.id, text: '库存这项接着做' });
+        expect(anchored.status).toBe(200);
+      }
+      const text = '先别改接口，只补测试。';
+      model({ action: 'continue_task', taskId: first.id, instruction: text, confidence: 0.97 });
+      const result = await (await send({ text, clientMessageId: 'generic-followup' })).json();
+      if (addressed) {
+        expect(result).toMatchObject({ task: { id: first.id }, followUpMode: 'append' });
+      } else {
+        expect(result).toMatchObject({ route: 'chat', task: null, clarificationId: expect.any(String),
+          routerTrace: { decision: { confidence: 0.97 }, finalAction: 'needs_confirmation', overriddenBy: 'unresolved_followup' } });
+      }
+    });
+  });
+
+  it.each(['model-association', 'project-only'])('confirms generic follow-ups after %s with two candidates', async (context) => {
+    await withRouterFixture(async ({ send, model, tasks, projects }) => {
+      const at = new Date().toISOString();
+      const project = ProjectSchema.parse({
+        id: 'project-stock', name: '库存台账', defaultExecutor: 'mock', createdAt: at, updatedAt: at,
+      });
+      projects.upsert(project);
+      const first = putTask(tasks, 'task-stock', 'running', '盘点校验', 'run-stock', project.id);
+      putTask(tasks, 'task-ship', 'running', '配送校验', 'run-ship', project.id);
+      const decision = { action: 'continue_task', taskId: first.id, instruction: '继续处理', confidence: 0.97 };
+      if (context === 'model-association') {
+        model(decision);
+        const previous = await (await send({ text: '顺手把盘点输入的空值补齐' })).json();
+        expect(previous.routerTrace.stage).toBe(1);
+        expect(previous.task.id).toBe(first.id);
+      }
+      model(decision);
+      const text = context === 'project-only' ? '@库存台账 先别改接口，补测试。' : '先别改接口，补测试。';
+      const result = await (await send({ text })).json();
+      expect(result).toMatchObject({ route: 'chat', task: null, clarificationId: expect.any(String),
+        routerTrace: { decision: { confidence: 0.97 }, overriddenBy: 'unresolved_followup' } });
+    });
+  });
+
   it('keeps explicit readback and commands out of the model and leaves execution unchanged', async () => {
     await withRouterFixture(async ({ tasks, send, prompts }) => {
       const target = putTask(tasks, 'task-live', 'running', '检查索引', 'run-current');
