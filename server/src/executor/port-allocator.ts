@@ -8,11 +8,20 @@ export class PortAllocator {
 
   allocatePair(): { api: number; web: number; release: () => void } {
     const api = this.#claimOne();
-    const web = this.#claimOne();
+    let web: number;
+    try {
+      web = this.#claimOne();
+    } catch (err) {
+      this.#inUse.delete(api);
+      throw err;
+    }
+    let released = false;
     return {
       api,
       web,
       release: () => {
+        if (released) return;
+        released = true;
         this.#inUse.delete(api);
         this.#inUse.delete(web);
       },
