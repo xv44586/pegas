@@ -375,6 +375,13 @@ export class AlwaysOnRepository {
     });
   }
 
+  suppressRunApprovalNotifications(runId: string): void {
+    this.tx.db.prepare(`
+      UPDATE outbox_messages SET status = 'suppressed', suppress_reason = 'task_cancelled'
+      WHERE run_id = ? AND kind = 'approval_request' AND status IN ('pending', 'deferred_dnd', 'failed')
+    `).run(runId);
+  }
+
   listPastMessageDigests(limit = 10, taskId?: string | null): PastMessageDigest[] {
     const rows = taskId
       ? (this.tx.db

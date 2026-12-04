@@ -3,7 +3,7 @@ import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, I
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
-import { useApprovalAction } from './useApprovalAction.js';
+import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 
 export interface DynamicCapsuleProps {
   tasks: Task[];
@@ -185,7 +185,8 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                         {(a.decisionContext?.rawDetail || a.payloadPreview).trim()}
                       </pre>
                     )}
-                    {a.decisionContext?.impact && (
+                    {a.approvalLockMissing && <div className="t-sm">{UNVERIFIED_APPROVAL_NOTICE}</div>}
+                    {!a.approvalLockMissing && a.decisionContext?.impact && (
                       <div className="t-sm" style={{ color: 'var(--ink-3)' }}>影响：{a.decisionContext.impact}</div>
                     )}
                     <div className="flex items-center gap-2 pt-0.5">
@@ -194,14 +195,16 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                           处理待继续
                         </button>
                       ) : <>
-                      <button
-                        type="button"
-                        disabled={submittingId === a.id}
-                        onClick={() => void resolveApprovalAction(a.id, 'approved', { payloadDigest: a.payloadDigest })}
-                        className="px-3.5 py-1 btn-ink t-sm font-medium"
-                      >
-                        {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
-                      </button>
+                      {!a.approvalLockMissing && (
+                        <button
+                          type="button"
+                          disabled={submittingId === a.id}
+                          onClick={() => void resolveApprovalAction(a.id, 'approved', { payloadDigest: a.payloadDigest })}
+                          className="px-3.5 py-1 btn-ink t-sm font-medium"
+                        >
+                          {a.actionKind === 'human_intervention' ? '继续执行' : '批准执行'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={submittingId === a.id}

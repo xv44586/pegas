@@ -1,8 +1,9 @@
 import React from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
-import { pegasApi } from '../../api/client.js';
+import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
+import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
 import { DecisionCard } from './DecisionCard.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
@@ -74,6 +75,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
             fallbackBackground={activeItem.approval.summary}
             fallbackDecision={activeItem.approval.summary}
             fallbackImpact="批准后将从断点自动续跑；拒绝将拦截或中止当前任务。"
+            fields={activeItem.approval.approvalLockMissing ? <p className="t-sm">{UNVERIFIED_APPROVAL_NOTICE}</p> : undefined}
             rawCommand={activeItem.approval.payloadPreview}
             notePlaceholder={
               activeItem.approval.actionKind === 'human_intervention'
@@ -81,16 +83,20 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                 : undefined
             }
             actions={[
-              {
+              ...(activeItem.approval.approvalLockMissing ? [] : [{
                 id: 'approve',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '继续执行' : '批准执行',
-                variant: 'primary',
-                onClick: async (note) => {
+                variant: 'primary' as const,
+                onClick: async (note?: string) => {
                   try {
                     await pegasApi.resolveApproval(activeItem.approval.id, 'approved', note, activeItem.approval.payloadDigest);
                     onRefresh();
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : '';
+                    if (err instanceof ApiError && err.code === 'approval_lock_missing') {
+                      onRefresh();
+                      throw new Error(UNVERIFIED_APPROVAL_NOTICE);
+                    }
                     if (/approval_payload_drift/i.test(msg)) {
                       onRefresh();
                       throw new Error('审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。');
@@ -99,7 +105,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
                     throw err;
                   }
                 },
-              },
+              }]),
               {
                 id: 'reject',
                 label: activeItem.approval.actionKind === 'human_intervention' ? '中止任务' : '拒绝',
