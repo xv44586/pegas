@@ -301,6 +301,8 @@ Setup Doctor 由本机 macOS Electron 主进程执行。它检查独立 CuaDrive
 
 V3 外部 MCP 由同一服务端经当前 Run 的 Local Bridge 执行。本地登记目录的 profile 显式授予服务和只读工具名，目录查询只读配置。按 Run 建立 stdio 或 Streamable HTTP 连接，取消和退出时回收受管进程。stdio 使用临时 HOME 和工作路径启动由用户配置的程序，系统调用和文件访问隔离另由执行环境保证。外部结果进入模型前，服务端将来源写入事项的持久污点，当前及后续轮次的文件编辑进入既有审批事务。
 
+macOS 内置 `pegas-cua` 另有显式应用授权。服务端用 AppKit 查询已打开应用的精确 bundle ID 和 PID，并启动经过签名和版本核验的专用 CuaDriver daemon。驱动通过独立 manifest 再核验窗口归属。单 Run 绑定一个应用，系统计算器的后台按键需要单独开启且受当前 Run 权限约束。驱动和代理使用独立进程组，全局急停在关闭新派发后核对两组退出；未确认前保留独占租约。部署配置和验收边界见 [GW-07](tasks/gw-07-v3-cua-driver.md)。
+
 V3 匿名网页通过同一工具目录调用。Pegas 控制 Chromium 进程和授权 HTTPS 出站，每次导航只获取对应的文档响应，按需启用的独立浏览器提供可访问性快照。登录资料与原生桌面资源的运行边界见 [V3 外部能力](v3-slim-architecture.md#53-playwright-mcp网页浏览首选)。
 
 V3 本地桌面用独立的 Local Bridge 凭据安装、打开和关闭登录浏览器。SQLite 的资料租约在手动窗口与已授权的当前 Run 之间互斥，并以实际 Chromium 进程组确认退出。真实登录资料只保存在 Pegas 专属浏览器目录。认证读取逐跳校验同源完整 URL，按 Cookie 作用范围出站，并在输出页面快照时移除已发送 Cookie 的回显。

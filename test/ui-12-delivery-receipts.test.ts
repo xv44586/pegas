@@ -89,8 +89,10 @@ describe('V3 conversation delivery receipts', () => {
       executorId: 'pi', status: 'failed', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
       activeRunId: 'run-current', createdAt: '', updatedAt: '',
     };
-    const render = (candidate: Task, retryRunId: string | null) => renderToStaticMarkup(createElement(TaskFocusStatusBanner, {
-      task: candidate, turnCount: 2, headline: '项目检查失败', archived: false, isRunning: false, retryRunId,
+    const render = (candidate: Task, retryRunId: string | null, cuaReview?: TaskDetailPayload['cuaReview']) =>
+      renderToStaticMarkup(createElement(TaskFocusStatusBanner, {
+      task: candidate, turnCount: 2, headline: '项目检查失败', archived: false, isRunning: false,
+      recovery: { retryRunId, cuaReview },
       onRevise: () => undefined,
       taskApproval: null, onRefresh: () => undefined,
     }));
@@ -98,6 +100,11 @@ describe('V3 conversation delivery receipts', () => {
     expect(render(task, 'run-earlier')).not.toContain('重试本轮');
     expect(render(task, null)).toContain('补充指令后重试');
     expect(render({ ...task, status: 'waiting_approval' }, 'run-current')).not.toContain('重试本轮');
+    const pending = render(task, 'run-current', { runId: 'run-current', reviewed: false });
+    expect(pending).toContain('操作待核对');
+    expect(pending).toContain('结束核对');
+    expect(pending).not.toContain('重试本轮');
+    expect(render(task, 'run-current', { runId: 'run-current', reviewed: true })).toContain('重试本轮');
   });
 
   it('only exposes the project check and Diff attributed to the currently focused Run', () => {

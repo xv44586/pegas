@@ -15,6 +15,8 @@ import { EmergencyStop, readEmergencyStop } from '../server/src/domain/emergency
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { WorkerSlotScheduler } from '../server/src/executor/slot-scheduler.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { cuaActionKey } from '../server/src/mcp/cua-receipt.js';
+import { cuaLeaseKey } from '../server/src/mcp/cua-service.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
@@ -105,6 +107,45 @@ describe('AO-10 emergency stop', () => {
     } finally { db.close(); }
   });
 
+  it('records a user review only for the stopped matching CUA Run and never starts a retry', async () => {
+    const { deps, db, a, b } = await fixture();
+    const stop = new EmergencyStop(deps);
+    const { server } = createApiServer({ ...deps, tx: db, projects: new ProjectRepository(db), executors: new ExecutorRegistry(), emergencyStop: stop });
+    const runId = a.activeRunId!;
+    deps.ops.setKv(cuaActionKey(a.id), { runId, pid: 42, windowId: 7 });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Test API did not bind.');
+      const taskUrl = `http://127.0.0.1:${address.port}/v1/tasks/${a.id}`;
+      const headers = { authorization: `Bearer ${deps.config.apiToken}`, 'content-type': 'application/json' };
+      const confirm = (target: string, auth = headers) => fetch(taskUrl + '/cua-reviewed', {
+        method: 'POST', headers: auth, body: JSON.stringify({ runId: target }),
+      });
+      expect((await confirm(runId, { ...headers, authorization: '' })).status).toBe(401);
+      expect((await confirm(runId)).status).toBe(409);
+      stop.stop();
+      await stop.whenIdle();
+      expect(await (await fetch(taskUrl, { headers })).json()).toMatchObject({ cuaReview: { runId, reviewed: false } });
+      expect((await confirm(b.activeRunId!)).status).toBe(404);
+      deps.ops.setKv(cuaLeaseKey, { token: 'held', runId, serverPid: process.pid, proxy: 'starting' });
+      expect((await confirm(runId)).status).toBe(409);
+      expect(deps.ops.getKv(cuaActionKey(a.id))).toBeTruthy();
+      deps.ops.deleteKv(cuaLeaseKey);
+      expect((await confirm(runId)).status).toBe(200);
+      expect((await confirm(runId)).status).toBe(200);
+      expect(await (await fetch(taskUrl, { headers })).json()).toMatchObject({ cuaReview: { runId, reviewed: true } });
+      expect(deps.tasks.listAuditByTask(a.id, 10).filter(entry => entry.entryType === 'cua_review')).toHaveLength(1);
+      expect(deps.tasks.getRun(runId)?.status).toBe('failed');
+      expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+      expect(stop.status().phase).toBe('stopped');
+    } finally {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      db.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('can recheck a recorded, vanished process group after an interrupted stop', async () => {
     const { deps, db, a } = await fixture();
     const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
@@ -112,6 +153,7 @@ describe('AO-10 emergency stop', () => {
     deps.runs.pauseForEmergencyStop.mockReturnValue([{ taskId: a.id, runId: a.activeRunId!, pgid: child.pid }]);
     deps.runs.stopEmergencyRuns.mockRejectedValue(new Error('fixture acknowledgement lost'));
     try {
+      deps.ops.setKv(cuaActionKey(a.id), { runId: a.activeRunId, pid: 42, windowId: 7 });
       const first = new EmergencyStop(deps);
       first.stop();
       await first.whenIdle();
@@ -119,6 +161,7 @@ describe('AO-10 emergency stop', () => {
       expect(second.status().phase).toBe('stop_failed');
       await second.recheckFromDesktop();
       expect(second.status().phase).toBe('stopped');
+      expect(deps.tasks.getRun(a.activeRunId!)?.errorMessage).toContain('计算器操作结果待核对');
       expect(second.resumeFromDesktop().phase).toBe('running');
       expect(deps.restoreQueue).toHaveBeenCalledOnce();
     } finally { db.close(); }

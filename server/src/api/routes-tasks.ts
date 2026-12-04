@@ -14,6 +14,8 @@ import { handleApprovalRoutes } from './routes-approvals.js';
 import { dispatchRoutedSteer, handleRoutedFollowUpRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { routedFollowUpKey } from '../scheduler/routed-message-runs.js';
+import { readCuaAction } from '../mcp/cua-receipt.js';
+import { handleCuaReview } from './routes-cua-review.js';
 import type { ServerDeps } from './server.js';
 
 export { assertTaskTransitionAllowed } from '../domain/task-transition.js';
@@ -56,6 +58,7 @@ export async function handleExtendedRoutes(
     const runs = deps.tasks.listRunsByTask(task.id);
     const retryRunId = deps.config.piRpcBinary && task.status === 'failed' && task.activeRunId
       && deps.ops?.getKv(routedFollowUpKey(task.activeRunId)) ? task.activeRunId : null;
+    const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
     let contextSnapshot: unknown = null;
     const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
     if (latestSnapPath && existsSync(latestSnapPath)) {
@@ -77,6 +80,7 @@ export async function handleExtendedRoutes(
         task,
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
         retryRunId,
+        cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
         approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
         runs,
         events: eventPage.events,
@@ -176,6 +180,8 @@ export async function handleExtendedRoutes(
     }
     throw new HttpError(400, 'validation_error', 'action must be cancel, supersede_now, or switch_to_append.');
   }
+
+  if (await handleCuaReview(req, res, path, deps, readJson)) return true;
 
   // POST /v1/tasks/:id/:action (steer | cancel | reopen | merge)
   const taskAction = /^\/v1\/tasks\/([^/]+)\/(steer|cancel|reopen|merge)$/.exec(path);

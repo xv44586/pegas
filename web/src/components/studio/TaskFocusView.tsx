@@ -284,7 +284,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             headline={statusHeadline}
             archived={archived}
             isRunning={isRunning}
-            retryRunId={activeDetail?.retryRunId}
+            recovery={activeDetail ?? undefined}
             onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
             taskApproval={taskApproval}
             onRefresh={() => { void refreshDetail(); onRefresh(); }}

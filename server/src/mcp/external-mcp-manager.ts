@@ -1,4 +1,3 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -10,6 +9,9 @@ import { PlaywrightTransport } from './playwright-transport.js';
 import { BrowserProfileBusy, type PlaywrightProfile } from './playwright-profile.js';
 import { readSignedInPage } from './playwright-signed-in-read.js';
 import { processGroupExists } from '../executor/process-group.js';
+import type { CuaService } from './cua-service.js';
+import { ExternalMcpClient } from './mcp-client.js';
+export { ExternalMcpClient } from './mcp-client.js';
 
 const responseLimit = 1024 * 1024;
 
@@ -39,26 +41,16 @@ interface ExternalConnection {
   stopFailed?: boolean;
   abort: AbortController;
   transport: Transport;
-  client: Client;
+  client: ExternalMcpClient;
   ready: Promise<void>;
   pending: number;
   idle?: NodeJS.Timeout;
   retiring?: Promise<void>;
 }
 
-type McpCallResult = { ok: true; content: string } | { ok: false; state: 'unavailable' | 'failed' | 'unknown'
-  | 'browser_install_required' | 'browser_profile_busy' | 'browser_profile_unreadable' };
-
-export class ExternalMcpClient extends Client {
-  override async close() {
-    try {
-      await super.close();
-    } catch {
-      // The SDK also closes after a failed handshake without awaiting the result.
-      // ExternalMcpManager awaits the transport directly and retains an unconfirmed connection.
-    }
-  }
-}
+type McpCallResult = { ok: true; content: string; risk?: 'local_ui' } | { ok: false; state: 'unavailable' | 'failed' | 'unknown'
+  | 'browser_install_required' | 'browser_profile_busy' | 'browser_profile_unreadable' | 'cua_unavailable' | 'cua_busy'
+  | 'cua_app_bound' | 'cua_review' | 'cua_stale' };
 
 export class ExternalMcpManager {
   readonly #connections = new Map<string, ExternalConnection>();
@@ -66,7 +58,8 @@ export class ExternalMcpManager {
   #closed = false;
   #paused = false;
 
-  constructor(private readonly browser?: PlaywrightRuntime, private readonly browserProfile?: PlaywrightProfile) {}
+  constructor(private readonly browser?: PlaywrightRuntime, private readonly browserProfile?: PlaywrightProfile,
+    private readonly cua?: CuaService) {}
 
   pauseForEmergencyStop() { this.#paused = true; }
 
@@ -77,12 +70,13 @@ export class ExternalMcpManager {
       transport instanceof PlaywrightTransport ? transport.processGroups()
         : transport instanceof ManagedMcpStdio ? [transport.pgid] : []);
     if (this.browser?.installing) groups.push(undefined);
-    return [...groups, ...(this.browserProfile?.processGroups() ?? [])];
+    return [...groups, ...(this.browserProfile?.processGroups() ?? []), ...(this.cua?.processGroups() ?? [])];
   }
 
   async confirmStoppedForRecovery() {
     if (this.processGroups().some(pid => !pid || processGroupExists(pid))) throw new Error('There may still be a live external process.');
     await this.browserProfile?.confirmStoppedForRecovery();
+    await this.cua?.stopForEmergency();
     for (const [key, connection] of this.#connections) {
       if (!connection.retiring) throw new Error('An external connection is still open.');
       this.#connections.delete(key);
@@ -93,6 +87,7 @@ export class ExternalMcpManager {
     const stopped = await Promise.allSettled([
       ...[...this.#connections].map(([key, connection]) => this.#retire(key, connection)),
       this.browserProfile?.stopForEmergency(), this.browser?.cancelInstallation(),
+      this.cua?.stopForEmergency(),
     ]);
     if (stopped.some(result => result.status === 'rejected')) throw new Error('Could not confirm that every external tool stopped.');
   }
@@ -143,8 +138,12 @@ export class ExternalMcpManager {
   }
 
   async call(runId: string, server: ExternalMcpServer, tool: string, args: Record<string, unknown>,
-    signal: AbortSignal, assertCurrent: () => void): Promise<McpCallResult> {
+    signal: AbortSignal, assertCurrent: () => void, mayControlCua = () => false, taskId?: string): Promise<McpCallResult> {
     if (this.#paused) return { ok: false, state: 'unavailable' };
+    if (server.transport.kind === 'cua') {
+      if (this.#closed || !this.cua || !taskId) return { ok: false, state: 'cua_unavailable' };
+      return this.cua.call(runId, server.transport.config, tool, args, signal, assertCurrent, mayControlCua, taskId);
+    }
     const browserCall = server.transport.kind === 'playwright';
     if (server.transport.kind === 'playwright' || server.transport.kind === 'playwright_profile') {
       const url = typeof args.url === 'string' && playwrightPageUrl(args.url);
@@ -234,7 +233,7 @@ export class ExternalMcpManager {
   }
 
   hasRun(runId: string) {
-    return this.browserProfile?.ownsRun(runId) || [...this.#connections.values()].some((connection) => connection.runId === runId);
+    return this.cua?.ownsRun(runId) || this.browserProfile?.ownsRun(runId) || [...this.#connections.values()].some((connection) => connection.runId === runId);
   }
 
   closeRun(runId: string) {
@@ -244,6 +243,8 @@ export class ExternalMcpManager {
       const stop = this.browserProfile.closeRun(runId);
       if (stop) pending.push(stop);
     }
+    const cua = this.cua?.closeRun(runId);
+    if (cua) pending.push(cua);
     return Promise.allSettled(pending);
   }
 
@@ -254,6 +255,7 @@ export class ExternalMcpManager {
     if (profile) pending.push(profile);
     const installer = this.browser?.cancelInstallation();
     if (installer) pending.push(installer);
+    if (this.cua) pending.push(this.cua.stopForEmergency());
     return Promise.allSettled(pending);
   }
 }

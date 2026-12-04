@@ -400,7 +400,8 @@ export async function prepareWorkspaceControls(params: {
   } : undefined;
   const taintKey = taskExternalTaintKey(task.id);
   const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
-    runId, profile: task.workerProfile,
+    runId, taskId: task.id, profile: task.workerProfile,
+    mayControlCua: () => approvalPolicy !== 'read_only' && readPolicy() !== 'read_only',
     assertRunning: () => {
       if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
     },

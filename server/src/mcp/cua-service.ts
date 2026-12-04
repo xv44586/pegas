@@ -1,0 +1,258 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { processGroupExists } from '../executor/process-group.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import { CuaDaemon, cuaPidExists, runningCuaPids } from './cua-daemon.js';
+import { calculatorDisplay, cuaRequest, safeCuaRows, windowList, windowSnapshot, type CuaConfig, type CuaRequest } from './cua-policy.js';
+import { cuaActionKey, pendingCuaAction } from './cua-receipt.js';
+import { ExternalMcpClient } from './mcp-client.js';
+import type { ManagedMcpStdio } from './managed-stdio.js';
+
+export const cuaLeaseKey = 'cua.desktop.lease';
+const idleMs = 600_000;
+type LeaseRecord = { token: string; runId: string; serverPid: number; group?: number; proxy: 'none' | 'starting' | number };
+type Snapshot = { pid: number; windowId: number; buttons: Set<string>; revision?: number };
+type Driver = Pick<CuaDaemon, 'start' | 'stop' | 'pid' | 'pgid'>;
+interface Lease extends LeaseRecord {
+  bundleId: string;
+  directory: string;
+  driver: Driver;
+  abort: AbortController;
+  client: ExternalMcpClient;
+  ready?: Promise<void>;
+  transport?: ManagedMcpStdio;
+  snapshot?: Snapshot;
+  idle?: NodeJS.Timeout;
+  pending: boolean;
+  stopping?: Promise<void>;
+}
+
+const permissions = z.object({ accessibility: z.literal(true),
+  source: z.object({ attribution: z.literal('driver-daemon'), bundle_id: z.literal('com.trycua.driver'),
+    responsible_pid: z.number().int().min(2) }) });
+const staleTarget = z.object({ status: z.literal('refused'),
+  refusal: z.object({ code: z.enum(['stale_element_token', 'stale_revision']) }) });
+const acknowledgedPress = z.object({ path: z.literal('ax'), effect: z.enum(['confirmed', 'unverifiable']) });
+
+type CuaResult =
+  | { ok: true; content: string; risk?: 'local_ui' }
+  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_app_bound' | 'cua_review' | 'cua_stale' };
+class CuaBusy extends Error {}
+class CuaStale extends Error {}
+
+const usablePid = (pid: number | undefined): pid is number => Number.isSafeInteger(pid) && typeof pid === 'number' && pid > 1;
+function stopped(previous: LeaseRecord | null) {
+  return !previous || (usablePid(previous.group) && usablePid(previous.serverPid)
+    && !cuaPidExists(previous.serverPid) && !processGroupExists(previous.group)
+    && (previous.proxy === 'none' || (typeof previous.proxy === 'number' && usablePid(previous.proxy) && !processGroupExists(previous.proxy))));
+}
+
+export function cuaRunStillOwned(ops: OpsRepository, runId: string) {
+  const own = ops.getKv<LeaseRecord>(cuaLeaseKey);
+  return own?.runId === runId && !stopped(own);
+}
+
+export class CuaService {
+  #lease?: Lease;
+
+  constructor(private readonly ops: OpsRepository, private readonly supported = process.platform === 'darwin',
+    private readonly createDriver: (directory: string) => Driver = directory => new CuaDaemon(directory),
+    private readonly runningPids = runningCuaPids) {}
+
+  ownsRun(runId: string) { return this.#lease?.runId === runId; }
+
+  processGroups() {
+    if (this.#lease) return [this.#lease.driver.pgid, ...(this.#lease.proxy === 'none' ? [] : [this.#lease.transport?.pgid])];
+    const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
+    return stopped(previous) ? [] : [previous?.group, ...(previous?.proxy === 'none' ? []
+      : [typeof previous?.proxy === 'number' ? previous.proxy : undefined])];
+  }
+
+  #begin(runId: string, bundleId: string, allowButtons: boolean, signal: AbortSignal, live: () => void) {
+    signal.throwIfAborted();
+    live();
+    const token = randomUUID();
+    const directory = mkdtempSync('/tmp/pegas-cua-');
+    let driver;
+    try {
+      driver = this.createDriver(directory);
+      this.ops.inTransaction(() => {
+        if (!stopped(this.ops.getKv<LeaseRecord>(cuaLeaseKey))) throw new CuaBusy('CuaDriver is already owned.');
+        this.ops.setKv(cuaLeaseKey, { token, runId, serverPid: process.pid, proxy: 'none' });
+      });
+    } catch (error) {
+      rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
+    const lease: Lease = {
+      token, serverPid: process.pid, runId, bundleId, directory, driver, proxy: 'none',
+      abort: new AbortController(), pending: false, client: new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' }),
+    };
+    this.#lease = lease;
+    lease.ready = this.#open(lease, allowButtons, signal, live);
+    return lease;
+  }
+
+  #recordProcesses(lease: Lease, group: number | undefined, proxy: LeaseRecord['proxy']) {
+    this.ops.inTransaction(() => {
+      if (this.ops.getKv<LeaseRecord>(cuaLeaseKey)?.token !== lease.token) throw new Error('CuaDriver lease changed.');
+      this.ops.setKv(cuaLeaseKey, { token: lease.token, runId: lease.runId, serverPid: process.pid, group, proxy });
+    });
+    lease.proxy = proxy;
+  }
+
+  async #open(lease: Lease, allowButtons: boolean, signal: AbortSignal, live: () => void) {
+    const startup = AbortSignal.any([signal, lease.abort.signal, AbortSignal.timeout(4_500)]);
+    const transport = await lease.driver.start(lease.bundleId, allowButtons, startup, group => this.#recordProcesses(lease, group, 'none'));
+    lease.transport = transport;
+    startup.throwIfAborted();
+    live();
+    this.#recordProcesses(lease, lease.driver.pgid, 'starting');
+    await lease.client.connect(transport, { signal: startup, timeout: 1_200 });
+    if (!usablePid(transport.pgid)) throw new Error('CuaDriver MCP proxy process could not be verified.');
+    this.#recordProcesses(lease, lease.driver.pgid, transport.pgid);
+    const access = permissions.parse(await this.#request(lease, 'check_permissions', { prompt: false }, startup));
+    if (access.source.responsible_pid !== lease.driver.pid) throw new Error('CuaDriver permissions belong to a different process.');
+  }
+
+  async call(runId: string, config: CuaConfig, tool: string, args: unknown, signal: AbortSignal,
+    live: () => void, mayPress: () => boolean, taskId: string): Promise<CuaResult> {
+    const input = cuaRequest(config, tool, args, mayPress);
+    if (!input) return { ok: false, state: 'failed' };
+    if (!this.supported) return { ok: false, state: 'cua_unavailable' };
+    if (input.kind === 'press' && pendingCuaAction(this.ops, taskId)) return { ok: false, state: 'cua_review' };
+    const current = this.#lease;
+    if (current?.runId === runId && current.bundleId !== input.bundleId) return { ok: false, state: 'cua_app_bound' };
+    if (current && (current.runId !== runId || current.pending || current.abort.signal.aborted)) {
+      return { ok: false, state: 'cua_busy' };
+    }
+    let lease: Lease;
+    try {
+      lease = current ?? this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', signal, live);
+    } catch (error) {
+      return { ok: false, state: error instanceof CuaBusy ? 'cua_busy' : 'cua_unavailable' };
+    }
+    lease.pending = true;
+    clearTimeout(lease.idle);
+    let sentAction = false;
+    try {
+      await lease.ready;
+      const active = AbortSignal.any([signal, lease.abort.signal]);
+      const authorize = () => {
+        active.throwIfAborted();
+        live();
+      };
+      authorize();
+      if (input.kind === 'observe') return await this.#observe(lease, input, config.calculatorButtons && mayPress(), active, authorize, taskId);
+      if (!mayPress()) return { ok: false, state: 'failed' };
+      const last = lease.snapshot;
+      lease.snapshot = undefined;
+      if (!last?.buttons.has(input.button) || last.windowId !== input.windowId || last.revision === undefined) return { ok: false, state: 'failed' };
+      const pid = await this.#appPid(lease, active, authorize);
+      if (last.pid !== pid) return { ok: false, state: 'failed' };
+      authorize();
+      if (!mayPress()) return { ok: false, state: 'failed' };
+      const action = { runId, pid, windowId: last.windowId };
+      this.ops.setKv(cuaActionKey(taskId), action);
+      sentAction = true;
+      acknowledgedPress.parse(await this.#request(lease, 'click', { target: { kind: 'window', pid, window_id: last.windowId },
+        element_token: input.button, ui_tree_revision: last.revision, delivery_mode: 'background', action: 'press',
+        button: 'left', post_action_wait: 'none' }, active));
+      authorize();
+      this.ops.setKv(cuaActionKey(taskId), { ...action, state: 'acknowledged' });
+      return { ok: true, content: 'Calculator button sent. Observe the window to verify the result.', risk: 'local_ui' };
+    } catch (error) {
+      if (sentAction && error instanceof CuaStale) {
+        this.ops.deleteKv(cuaActionKey(taskId));
+        return { ok: false, state: 'cua_stale' };
+      }
+      void this.#retire(lease).catch(() => console.warn('Could not confirm CuaDriver stopped.'));
+      return { ok: false, state: sentAction ? 'unknown' : 'cua_unavailable' };
+    } finally {
+      lease.pending = false;
+      if (!lease.stopping) lease.idle = setTimeout(() => {
+        void this.#retire(lease).catch(() => console.warn('Could not confirm CuaDriver stopped.'));
+      }, idleMs).unref();
+    }
+  }
+
+  async #request(lease: Lease, name: string, args: Record<string, unknown>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const response = CallToolResultSchema.parse(await lease.client.callTool({ name, arguments: args }, CallToolResultSchema, { signal, timeout: 8_000 }));
+    if (name === 'click' && staleTarget.safeParse(response.structuredContent).success) throw new CuaStale('Calculator window changed.');
+    if (response.isError) throw new Error('The authorized CuaDriver tool refused the request.');
+    return response.structuredContent;
+  }
+
+  async #appPid(lease: Lease, signal: AbortSignal, live: () => void) {
+    live();
+    const pids = await this.runningPids(lease.bundleId, signal);
+    if (pids.length > 1) return 'ambiguous';
+    return pids[0];
+  }
+
+  async #observe(lease: Lease, input: Extract<CuaRequest, { kind: 'observe' }>, allowButtons: boolean, signal: AbortSignal,
+    live: () => void, taskId: string): Promise<CuaResult> {
+    lease.snapshot = undefined;
+    const pid = await this.#appPid(lease, signal, live);
+    if (pid === 'ambiguous') return { ok: true, content: 'Multiple running instances matched the authorized application. Close the extra instances before continuing.' };
+    if (!pid) return { ok: true, content: 'Open the authorized application on the local desktop, then observe it again.' };
+    live();
+    const { windows } = windowList.parse(await this.#request(lease, 'list_windows', { pid }, signal));
+    const authorized = windows.filter(window => window.pid === pid && window.layer === 0);
+    const target = input.windowId !== undefined ? authorized.find(window => window.window_id === input.windowId)
+      : authorized.length === 1 ? authorized[0] : undefined;
+    if (!target) return { ok: true, content: JSON.stringify(authorized.map(window => ({ windowId: window.window_id, title: window.title?.slice(0, 150) }))) };
+    live();
+    const snapshot = windowSnapshot.parse(await this.#request(lease, 'get_window_state', { pid, window_id: target.window_id,
+      include_screenshot: false, tree_format: 'elements', max_elements: 100 }, signal));
+    if (snapshot.pid !== pid || snapshot.window_id !== target.window_id) return { ok: false, state: 'failed' };
+    const calculator = lease.bundleId === 'com.apple.calculator';
+    const rows = safeCuaRows(snapshot.elements ?? [], allowButtons && calculator);
+    const display = calculator ? calculatorDisplay(snapshot.observations ?? []).slice(0, 4) : undefined;
+    live();
+    const pending = pendingCuaAction(this.ops, taskId);
+    if (display?.length && pending?.state === 'acknowledged' && pending.runId === lease.runId
+        && pending.pid === pid && pending.windowId === target.window_id) {
+      this.ops.deleteKv(cuaActionKey(taskId));
+    }
+    lease.snapshot = { pid, windowId: target.window_id, buttons: new Set(rows.flatMap(row => row.button ? [row.button] : [])), revision: snapshot.ui_tree_revision };
+    return { ok: true, content: JSON.stringify({ windowId: target.window_id, display, elements: rows }) };
+  }
+
+  closeRun(runId: string) {
+    if (this.#lease?.runId === runId) return this.#retire(this.#lease);
+  }
+
+  async stopForEmergency() {
+    if (this.#lease) await this.#retire(this.#lease);
+    if (!stopped(this.ops.getKv<LeaseRecord>(cuaLeaseKey))) throw new Error('CuaDriver has an unconfirmed owner.');
+  }
+
+  #retire(lease: Lease) {
+    clearTimeout(lease.idle);
+    lease.abort.abort();
+    lease.stopping ??= this.#stop(lease).catch(error => {
+      lease.stopping = undefined;
+      throw error;
+    });
+    return lease.stopping;
+  }
+
+  async #stop(lease: Lease) {
+    await lease.ready?.catch(() => {
+      // The initiating call reports startup failure. Any daemon it spawned still needs to stop.
+    });
+    const outcomes = await Promise.allSettled([lease.driver.stop(), lease.transport?.close()]);
+    if (outcomes.some(outcome => outcome.status === 'rejected')) throw new Error('CuaDriver has not been confirmed stopped.');
+    await rm(lease.directory, { recursive: true, force: true });
+    this.ops.inTransaction(() => {
+      if (this.ops.getKv<LeaseRecord>(cuaLeaseKey)?.token !== lease.token) throw new Error('CuaDriver lease changed.');
+      this.ops.deleteKv(cuaLeaseKey);
+    });
+    if (this.#lease === lease) this.#lease = undefined;
+  }
+}

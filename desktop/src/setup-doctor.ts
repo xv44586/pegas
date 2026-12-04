@@ -15,7 +15,8 @@ type RunCommand = (binary: string, args: string[], timeout: number, signal: Abor
 const runCommand: RunCommand = async (binary, args, timeout, signal) => {
   const { stdout } = await exec(binary, args, {
     encoding: 'utf8', timeout, signal, maxBuffer: 64 * 1024,
-    env: { HOME: homedir(), PATH: '/usr/bin:/bin', CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_TELEMETRY_ENABLED: '0' },
+    env: { HOME: homedir(), PATH: '/usr/bin:/bin', CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_TELEMETRY_ENABLED: '0',
+      CUA_DRIVER_RS_UPDATE_CHECK: '0' },
   });
   return stdout;
 };
@@ -57,8 +58,9 @@ export function createSetupDoctor(appPath = installedApp, run = runCommand) {
     } catch {
       return { status: { state: 'unreachable' } };
     }
-    const version = /^cua-driver (0\.(\d+)\.\d+)\s*$/.exec(versionOutput);
-    if (!version?.[1] || Number(version[2]) < 67) return { status: { state: 'incompatible' } };
+    // Keep this pin aligned with the server's approved CuaDriver protocol.
+    const version = '0.67.0';
+    if (versionOutput.trim() !== `cua-driver ${version}`) return { status: { state: 'incompatible' } };
 
     try {
       const status = asRecord(JSON.parse(await command(executable, ['permissions', 'status', '--json'])));
@@ -69,12 +71,12 @@ export function createSetupDoctor(appPath = installedApp, run = runCommand) {
         const accessibility = status.accessibility;
         const screenRecording = status.screen_recording;
         return { executable, status: { state: accessibility && screenRecording ? 'granted' : 'missing_permissions',
-          version: version[1], accessibility, screenRecording } };
+          version, accessibility, screenRecording } };
       }
     } catch {
       // A changed, unreachable or unrecognized daemon does not establish a grant.
     }
-    return { executable, status: { state: 'unknown', version: version[1] } };
+    return { executable, status: { state: 'unknown', version } };
   }
 
   function read(): Promise<Inspection> {

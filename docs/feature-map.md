@@ -64,6 +64,7 @@
 | `GW-03` | 规则驱动的出站脱敏 | Hardened | `PrivacyMasker` 与 `SessionPrivacyRedactor` 处理已知敏感模式。覆盖 Worker 上下文和快照、CLI 提示、实时插话与审批备注、模型调用及 Telegram 出站摘要。 | `test/gw-03-context-privacy.test.ts` | 验证真实通道行为并扩展规则可见性 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Partial` | V3 Worker 已通过当前 Run 的 Local Bridge 查询本地注册目录并使用显式授权的只读工具。外部连接按需建立，结果先写入事项污点。V2 MCP Hub 保留既有链路，V3 不使用它的 HTTP 入口。 | `test/gw-04-v3-external-mcp.test.ts`、`test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 外部写操作审批、Playwright 与持久化浏览器资源、OAuth 和实际运行端急停 |
 | `GW-06` | V3 Playwright 网页读取 | `Partial` | 已登记 profile 可经 Local Bridge 读取公开页面，或在桌面手动登录后读取已授权页面。登录窗口和后台读取共用 SQLite 租约，确认 Chromium 进程组退出才交接。 | `test/gw-06-v3-playwright-browser.test.ts`、`test/gw-06-v3-browser-profile.test.ts`；[运行证据](tasks/gw-06-v3-playwright-browser.md) | 真实站点与钥匙串、桌面分发和系统兼容、动态页面、实际全局急停 |
+| `GW-07` | V3 macOS 原生窗口观察与计算器操作 | `Partial` | `CuaService` 使用独占租约、签名驱动专用 daemon 和精确应用授权。观察已打开的应用窗口。显式开启后，指定 Run 可按系统计算器的已观察按钮。 | `test/gw-07-v3-cua-driver.test.ts`、[候选证据](tasks/gw-07-v3-cua-driver.md#候选证据) | 真实 TCC 授权、后台按钮回读、系统快捷键急停、输入区和托盘的占用与停止状态 |
 
 ---
 

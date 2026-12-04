@@ -64,6 +64,9 @@ describe('DSK-04 Setup Doctor', () => {
     expect(run.mock.calls.map(call => [call[0], call[1]])).toEqual([
       ['/usr/bin/codesign', expect.any(Array)], [binary, ['--version']],
     ]);
+    run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 0.67.1');
+    expect(await createSetupDoctor(app, run).status()).toEqual({ state: 'incompatible' });
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('reads two permissions only from the pinned app identity, including a status-only helper', async () => {

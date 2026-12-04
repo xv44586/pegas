@@ -10,6 +10,7 @@ import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/s
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 
 const maxBytes = 1024 * 1024;
+export const cuaOfflineEnv = { CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_TELEMETRY_ENABLED: '0', CUA_DRIVER_RS_UPDATE_CHECK: '0' };
 
 export class ManagedMcpStdio implements Transport {
   onclose?: () => void;
@@ -17,13 +18,14 @@ export class ManagedMcpStdio implements Transport {
   onmessage?: (message: JSONRPCMessage) => void;
   #child?: ChildProcessByStdio<Writable, Readable, null>;
   #closing?: Promise<void>;
+  #closed = false;
   #isolatedHome?: string;
   readonly #buffer = new ReadBuffer({ maxBufferSize: maxBytes });
 
   constructor(
     private readonly executable: string,
     private readonly args: string[],
-    private readonly builtin?: { playwrightEndpoint: string },
+    private readonly builtin?: { playwrightEndpoint: string } | { cua: true },
   ) {}
 
   get pid(): number | undefined { return this.#child?.pid; }
@@ -31,9 +33,9 @@ export class ManagedMcpStdio implements Transport {
   get pgid(): number | undefined { return process.platform === 'win32' ? undefined : this.pid; }
 
   async start(): Promise<void> {
-    if (this.#child || this.#closing) throw new Error('MCP transport cannot start twice.');
+    if (this.#child || this.#closed) throw new Error('MCP transport cannot start twice.');
     const home = await mkdtemp(join(tmpdir(), 'pegas-mcp-'));
-    if (this.#closing) {
+    if (this.#closed) {
       await rm(home, { recursive: true, force: true });
       throw new Error('MCP transport was closed before launch.');
     }
@@ -43,7 +45,7 @@ export class ManagedMcpStdio implements Transport {
       : { HOME: home, PATH: '/usr/bin:/bin' };
     const child = spawn(this.executable, this.args, {
       cwd: home,
-      env: { ...env, ...(this.builtin && {
+      env: { ...env, ...(this.builtin && 'cua' in this.builtin ? cuaOfflineEnv : this.builtin && {
         PEGAS_PLAYWRIGHT_ENDPOINT: this.builtin.playwrightEndpoint,
         ELECTRON_RUN_AS_NODE: process.versions.electron ? '1' : undefined,
       }) },
@@ -55,7 +57,7 @@ export class ManagedMcpStdio implements Transport {
     child.on('error', () => this.#fail());
     child.on('exit', () => { void this.close().catch(() => this.onerror?.(new Error('MCP processes did not stop.'))); });
     child.stdout.on('data', (chunk: Buffer) => {
-      if (this.#closing) return;
+      if (this.#closed) return;
       try {
         this.#buffer.append(chunk);
         for (let message = this.#buffer.readMessage(); message; message = this.#buffer.readMessage()) this.onmessage?.(message);
@@ -68,7 +70,7 @@ export class ManagedMcpStdio implements Transport {
 
   async send(message: JSONRPCMessage): Promise<void> {
     const stream = this.#child?.stdin;
-    if (!stream?.writable || this.#closing) throw new Error('MCP transport is closed.');
+    if (!stream?.writable || this.#closed) throw new Error('MCP transport is closed.');
     const line = serializeMessage(message);
     if (Buffer.byteLength(line) > maxBytes) throw new Error('MCP request exceeds the frame limit.');
     await new Promise<void>((resolve, reject) => stream.write(line, (err) => err ? reject(err) : resolve()));
@@ -80,7 +82,11 @@ export class ManagedMcpStdio implements Transport {
   }
 
   close(): Promise<void> {
-    this.#closing ??= this.#stop();
+    this.#closed = true;
+    this.#closing ??= this.#stop().catch(error => {
+      this.#closing = undefined;
+      throw error;
+    });
     return this.#closing;
   }
 

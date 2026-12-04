@@ -9,6 +9,7 @@ import type { RunManager } from '../executor/run-manager.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { HttpError } from './errors.js';
+import { cuaNeedsReview, cuaReviewMessage } from '../mcp/cua-receipt.js';
 
 const stateKey = 'ops.emergency_stop';
 const interrupted = '全局急停已中断此轮。已完成的外部动作需先核对，再决定是否逐件重试。';
@@ -134,7 +135,8 @@ export class EmergencyStop {
     const interruptedTasks: string[] = [];
     this.deps.ops.inTransaction(() => {
       for (const { runId, taskId } of state.affected) {
-        if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, interrupted)) interruptedTasks.push(taskId);
+        const reason = cuaNeedsReview(this.deps.ops, taskId, runId) ? `全局急停已中断此轮。${cuaReviewMessage}` : interrupted;
+        if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, reason)) interruptedTasks.push(taskId);
       }
       this.#persist({ ...state, phase: 'stopped' });
     });

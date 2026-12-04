@@ -1,8 +1,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { parse } from 'yaml';
 import { McpServerConfigSchema, type McpServerConfig } from '@pegas/contracts';
 import { playwrightPageUrl } from './playwright-page-policy.js';
+import { normalizeCuaConfig, type CuaConfig } from './cua-policy.js';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const toolName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -11,7 +12,7 @@ const registryLimit = 256 * 1024;
 export interface ExternalMcpServer {
   id: string;
   transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL }
-    | { kind: 'playwright' | 'playwright_profile'; pages: string[] };
+    | { kind: 'playwright' | 'playwright_profile'; pages: string[] } | { kind: 'cua'; config: CuaConfig };
   config: McpServerConfig;
 }
 
@@ -33,12 +34,13 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
 
   for (const [id, raw] of Object.entries(record(root.mcpServers) ?? {}).slice(0, 32)) {
     const parsed = McpServerConfigSchema.safeParse(raw);
-    if (!identifier.test(id) || id.includes('__') || !parsed.success) continue;
+    if (!identifier.test(id) || id.includes('__') || id === 'pegas-cua' || !parsed.success) continue;
     const config = parsed.data;
     if (config.builtin || config.idleTimeoutSec < 1 || config.idleTimeoutSec > 3600
         || config.readTools.length + config.writeTools.length > 128
         || ![...config.readTools, ...config.writeTools].every(name => toolName.test(name))) continue;
-    if (config.transport === 'stdio' && config.command && isAbsolute(config.command) && config.args.length <= 64) {
+    if (config.transport === 'stdio' && config.command && isAbsolute(config.command) && config.args.length <= 64
+        && !/^cua-driver(?:\.exe)?$/i.test(basename(config.command))) {
       servers.set(id, { id, config, transport: { kind: 'stdio', command: config.command, args: config.args } });
     }
     if (config.transport === 'streamable_http' && config.url) {
@@ -52,6 +54,15 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
         // A malformed server entry does not disable the other servers.
       }
     }
+  }
+  const cua = normalizeCuaConfig(root.cua);
+  if (cua) {
+    const id = 'pegas-cua';
+    servers.set(id, { id, transport: { kind: 'cua', config: cua }, config: McpServerConfigSchema.parse({
+      builtin: true, transport: 'stdio', taintsRun: true, exclusiveResource: 'cua',
+      readTools: ['observe_window'], writeTools: cua.calculatorButtons ? ['press_calculator_button'] : [],
+      description: 'Inspect an authorized macOS application using CuaDriver. Prefer dedicated tools or the browser for web tasks.',
+    }) });
   }
   const browserConfig = record(root.playwright);
   for (const [key, id, kind, description] of [

@@ -255,6 +255,7 @@ export const McpServerConfigSchema = z.object({
 ### 5.4 `trycua/cua`（桌面操控兜底）
 - 仅接入新版 **`cua-driver mcp`**（`stdio` 挂载，`taintsRun: true`，`exclusiveResource: 'cua'`；避开已废弃的 `cuabot`/`cua-agent`/`cua-computer-server`），在 macOS 上支持后台操控原生应用且不抢光标；预留高危任务切入 `Lume` VM 的扩展位。
 - **三层能力降级铁律**：本地脚本 / 专用 CLI / 业务 MCP → Playwright MCP（DOM/Accessibility Tree） → `cua-driver mcp`（无 API 桌面软件或强反爬页面兜底）。
+- GW-07 候选锁定签名版 CuaDriver 0.67.0。由本机配置授权 `pegas-cua` 和精确 bundle ID。一次 Run 只观察一个已打开的应用，并可在显式授权下按系统计算器的指定按钮。每次按键使用同一窗口的最新元素与树版本，随后重新观察确认结果。当前作用域为窗口文本与计算器临时状态，关闭全屏观测。工具调用或急停未确认时保持租约并阻止交接。真实权限、鼠标焦点及全局热键等按 [验收清单](v3-acceptance-checklist.md) 验证。
 
 ### 5.5 Skill 生命周期元能力
 - 将 `~/.pegas/skills/` 挂入 `pi` 技能目录，新增/修改 `SKILL.md` 下一轮自动热生效；

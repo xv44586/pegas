@@ -3,6 +3,8 @@ import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { ExternalMcpManager } from './external-mcp-manager.js';
 import type { ExternalMcpRegistry } from './external-mcp-registry.js';
+import { cuaDescriptions } from './cua-policy.js';
+import { cuaReviewMessage } from './cua-receipt.js';
 
 export const taskExternalTaintKey = (taskId: string) => `task.external_taint.${taskId}`;
 export type ExternalMcpTaint = { serverId: string; tool: string };
@@ -22,8 +24,10 @@ const masker = new PrivacyMasker();
 
 export interface ExternalMcpRunScope {
   runId: string;
+  taskId?: string;
   profile: string;
   reserve: () => void;
+  mayControlCua?: () => boolean;
   assertRunning: () => void;
   markTainted: (source: ExternalMcpTaint) => void;
 }
@@ -47,9 +51,12 @@ export class ExternalMcpRun {
     this.#names = new Map([...allowed].flatMap((serverId) => {
       const server = registry.servers.get(serverId);
       if (!server || server.config.writeRequiresApproval
-          || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile')) return [];
-      return server.config.readTools.filter(tool => !server.config.writeTools.includes(tool)).map(tool => [
-        `${serverId}__${tool}`, { serverId, tool, description: masker.mask(server.config.description.slice(0, 240)) },
+          || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile' && server.transport.kind !== 'cua')) return [];
+      const authorized = server.config.readTools.filter(tool => !server.config.writeTools.includes(tool));
+      if (server.transport.kind === 'cua' && scope.mayControlCua?.()) authorized.push(...server.config.writeTools);
+      return authorized.map(tool => [
+        `${serverId}__${tool}`, { serverId, tool, description: masker.mask(
+          (server.transport.kind === 'cua' ? cuaDescriptions[tool] ?? server.config.description : server.config.description).slice(0, 240)) },
       ] as const);
     }));
   }
@@ -96,21 +103,28 @@ export class ExternalMcpRun {
       const match = this.#names.get(requested.name);
       const server = match && this.registry.servers.get(match.serverId);
       if (!match || !server) return failure('External tool is not authorized for this Run.');
-      const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments, AbortSignal.any([this.#abort.signal, connection]), live);
+      const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments,
+        AbortSignal.any([this.#abort.signal, connection]), live, this.scope.mayControlCua, this.scope.taskId);
       live();
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
         if (output.state === 'browser_profile_busy') return failure('The Pegas browser profile is busy. Finish the desktop login or wait for its current Run to stop.');
         if (output.state === 'browser_profile_unreadable') return failure('Could not read the signed-in page. Check your login in the Pegas desktop browser.');
+        if (output.state === 'cua_busy') return failure('The local desktop is reserved by another Run or its previous session has not been confirmed stopped.');
+        if (output.state === 'cua_app_bound') return failure('This Run owns one authorized desktop application. Use a separate task to switch applications.');
+        if (output.state === 'cua_unavailable') return failure('CuaDriver is unavailable. Check the installed driver and its permissions in local desktop settings.');
+        if (output.state === 'cua_review') return failure(cuaReviewMessage);
+        if (output.state === 'cua_stale') return failure('The Calculator window changed before the button could be pressed. Observe it again.');
         return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');
       }
       this.scope.markTainted({ serverId: match.serverId, tool: match.tool });
-      return { ok: true, data: { text: masker.mask(output.content), taintsRun: true, risk: 'read' } };
+      return { ok: true, data: { text: masker.mask(output.content), taintsRun: true, risk: output.risk ?? 'read' } };
     }).then(outcome => {
       live();
       const entry = this.#calls.get(callId);
+      const localUi = parsed.data.tool === 'call_tool' && parsed.data.args.name === 'pegas-cua__press_calculator_button';
       if (entry) entry.receipt = { toolName: tool, argsPreview: '', ok: outcome.ok,
-        outputPreview: outcome.ok ? '已执行只读外部工具。' : '未获得外部工具结果。' };
+        outputPreview: outcome.ok ? (localUi ? '已向本机计算器发送操作。' : '已执行只读外部工具。') : '未获得外部工具结果。' };
       return outcome;
     });
     this.#calls.set(callId, { fingerprint, result });

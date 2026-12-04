@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, ShieldAlert, Square, X } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
-import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
+import { ApiError, pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
@@ -74,7 +74,7 @@ export interface TaskFocusStatusBannerProps {
   headline: string;
   archived: boolean;
   isRunning: boolean;
-  retryRunId?: string | null;
+  recovery?: Pick<TaskDetailPayload, 'retryRunId' | 'cuaReview'>;
   onRevise?: () => void;
   taskApproval: PendingApprovalItem | null;
   onRefresh: () => void;
@@ -87,17 +87,19 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   headline,
   archived,
   isRunning,
-  retryRunId,
+  recovery,
   onRevise,
   taskApproval,
   onRefresh,
 }) => {
   const { submittingId, notice: approvalFeedback, setNotice: setApprovalFeedback, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const resolving = Boolean(taskApproval && submittingId === taskApproval.id);
-  const [runAction, setRunAction] = useState<'cancel' | 'retry' | null>(null);
+  const [runAction, setRunAction] = useState<'cancel' | 'retry' | 'review' | null>(null);
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
   const [accepting, setAccepting] = useState(false);
   const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
+  const { retryRunId, cuaReview } = recovery ?? {};
   const statusMeta = STATUS_META[task.status];
   const canAccept = !isRunning && !task.mergedAt && task.status === 'completed'
     && Boolean(acceptanceRunId && acceptanceRunId === task.activeRunId);
@@ -113,7 +115,9 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const isBudgetApproval = Boolean(
     taskApproval && taskApproval.actionKind === 'budget_override' && taskApproval.id.startsWith('budget:'),
   );
-  const showRecovery = task.status === 'failed' && Boolean(onRevise);
+  const pendingCuaReview = cuaReview && !cuaReview.reviewed;
+  const canReviewCua = pendingCuaReview && !isRunning && task.status !== 'queued';
+  const showRecovery = task.status === 'failed' && !pendingCuaReview && Boolean(onRevise);
   const canRetry = showRecovery && Boolean(retryRunId) && task.activeRunId === retryRunId;
 
   const handleCancel = async () => {
@@ -138,6 +142,23 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
       await pegasApi.reopenTask(task.id, undefined, undefined, task.activeRunId, { requireRoutedReplay: true });
     } catch (err) {
       setRunFeedback(err instanceof Error ? err.message : '重试失败，请刷新后重试。');
+    } finally {
+      setRunAction(null);
+      onRefresh();
+    }
+  };
+
+  const handleCuaReview = async (button: HTMLButtonElement) => {
+    if (runAction || !cuaReview || !canReviewCua) return;
+    setRunAction('review');
+    setRunFeedback(null);
+    try {
+      await pegasApi.confirmCuaReview(task.id, cuaReview.runId);
+      if (document.activeElement === button) statusRef.current?.focus();
+    } catch (err) {
+      const cause = err instanceof ApiError ? err.cause : null;
+      setRunFeedback(cause && typeof cause === 'object' && 'message' in cause && typeof cause.message === 'string'
+        ? cause.message : '未能记录核对，请刷新后重试。');
     } finally {
       setRunAction(null);
       onRefresh();
@@ -177,10 +198,10 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               className="inline-flex items-center px-2 py-0.5 rounded-full t-xs font-semibold"
               style={{ background: statusMeta.bg, color: statusMeta.color }}
             >
-              {statusLabel}
+              {pendingCuaReview && !isRunning ? '操作待核对' : statusLabel}
             </span>
             <span className="t-xs" style={{ color: 'var(--ink-3)' }}>
-              {ownerLabel} · 共 {turnCount} 轮
+              {canReviewCua ? '等你检查计算器' : ownerLabel} · 共 {turnCount} 轮
             </span>
             {archived && (
               <span className="t-xs px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
@@ -188,7 +209,10 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               </span>
             )}
           </div>
-          <p className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>{headline}</p>
+          <p ref={statusRef} tabIndex={-1} className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>
+            {pendingCuaReview && !isRunning ? '请检查计算器中的结果。若窗口已关闭，可确认结束该次核对。'
+              : cuaReview?.reviewed && cuaReview.runId === task.activeRunId ? '已记录计算器操作核对。你可以决定是否重试。' : headline}
+          </p>
           {runFeedback && <p role="status" className="t-xs" style={{ color: 'var(--danger)' }}>{runFeedback}</p>}
           <div role="status" className="t-xs" style={{ color: 'var(--ink-2)' }}>{acceptanceFeedback}</div>
         </div>
@@ -202,6 +226,12 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
           <button type="button" disabled={Boolean(runAction)} onClick={() => void handleRetry()}
             className="inline-flex min-h-8 items-center px-3 rounded-lg btn-brand t-xs shrink-0">
             {runAction === 'retry' ? '重试中…' : '重试本轮'}
+          </button>
+        )}
+        {canReviewCua && (
+          <button type="button" aria-disabled={Boolean(runAction)} onClick={event => void handleCuaReview(event.currentTarget)}
+            className="inline-flex min-h-8 items-center px-3 rounded-lg btn-sec t-xs shrink-0">
+            {runAction === 'review' ? '确认中…' : '结束核对'}
           </button>
         )}
         {showRecovery && !canRetry && (

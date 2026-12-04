@@ -38,6 +38,7 @@ import { noteWorkspaceStopped, prepareRunWorkspace, prepareWorkspaceControls, wa
 import { claimDurableRun } from '../scheduler/approval-resume.js';
 import { queuedStartKey, rememberQueuedStart } from '../scheduler/queued-start.js';
 import { RunFlights, type RunFlight } from './run-flights.js';
+import { cuaNeedsReview, cuaReviewMessage } from '../mcp/cua-receipt.js';
 
 export class RunManager {
   readonly #activeHandles = new Map<string, ExecutorHandle>();
@@ -275,7 +276,8 @@ export class RunManager {
   }
 
   #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
-    if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId, error);
+    if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.tasks, this.ops, this.sse, task, runId, executorId,
+      cuaNeedsReview(this.ops, task.id, runId) ? cuaReviewMessage : error);
   }
 
   async steer(taskId: string, instruction: string, expectedRunId?: string | null, eventId?: string): Promise<boolean> {
@@ -362,7 +364,10 @@ export class RunManager {
           if (current?.activeRunId !== runId || current.status !== 'running') continue;
         }
         if (this.config.piRpcBinary && (rawEv.type === 'completed' || rawEv.type === 'failed')) noteWorkspaceStopped(this.ops, runId);
-        if (rawEv.type === 'completed' && !this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
+        if (rawEv.type === 'completed') {
+          if (cuaNeedsReview(this.ops, task.id, runId)) ev = { type: 'failed', error: cuaReviewMessage };
+          else if (!this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
+        }
         if (ev.type === 'steer_deferred') {
           finishSteering(this.#followUpDeps(), { taskId: task.id, runId }, ev.eventIds);
         } else if (ev.type === 'session_bound') {

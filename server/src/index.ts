@@ -39,6 +39,8 @@ import { loadExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ExternalMcpManager } from './mcp/external-mcp-manager.js';
 import { PlaywrightRuntime } from './mcp/playwright-runtime.js';
 import { BrowserProfileBusy, PlaywrightProfile } from './mcp/playwright-profile.js';
+import { CuaService } from './mcp/cua-service.js';
+import { cuaNeedsReview, cuaReviewMessage } from './mcp/cua-receipt.js';
 import { HttpError } from './domain/errors.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
@@ -142,7 +144,7 @@ async function startService(
     const registry = loadExternalMcpRegistry(config.homeDir);
     const runtime = new PlaywrightRuntime(config.homeDir);
     const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
-    if (registry.servers.size || browserSetupKey) bridge.setExternalMcp(new ExternalMcpManager(runtime, profile), registry);
+    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, new CuaService(ops)), registry);
     if (browserSetupKey && profile.supported) {
       let opening: AbortController | undefined;
       bridge.setBrowserSetup(browserSetupKey, async action => {
@@ -198,7 +200,9 @@ async function startService(
         // Already exited
       }
     }
-    tasks.markRunFailed(zombie.id, savedEmergency ? '急停中断。请先核对外部动作，再确认是否重试。' : 'Interrupted by server restart or sleep; ready to retry.');
+    const reason = savedEmergency ? '急停中断。请先核对外部动作，再确认是否重试。' : 'Interrupted by server restart or sleep; ready to retry.';
+    const needsReview = zombie.taskId && cuaNeedsReview(ops, zombie.taskId, zombie.id);
+    tasks.markRunFailed(zombie.id, needsReview ? cuaReviewMessage : reason);
   }
 
   for (const orphan of tasks.listOrphanActiveTasks()) {
