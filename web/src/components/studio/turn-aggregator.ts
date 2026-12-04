@@ -291,7 +291,7 @@ export function buildTaskTurns(
 
   return runGroups.map((group, idx) => {
     const firstRun = group[0]!;
-    const primaryRun = group[group.length - 1]!;
+    const primaryRun = group.find((run) => run.id === task.activeRunId) ?? group[group.length - 1]!;
     const matchedMsg = primaryMsgByTurn[idx];
     const userText = firstRun.triggerInstruction?.trim()
       || matchedMsg?.content
