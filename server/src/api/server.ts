@@ -207,7 +207,13 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       const editMsgMatch = /^\/v1\/messages\/([^/]+)\/edit$/.exec(url.pathname);
       if (req.method === 'POST' && editMsgMatch?.[1]) {
-        await handleEditMessage(req, res, deps, readJson, decodeURIComponent(editMsgMatch[1]));
+        let eventId: string;
+        try {
+          eventId = decodeURIComponent(editMsgMatch[1]);
+        } catch {
+          throw new HttpError(400, 'invalid_route_param', 'Invalid URL encoding for messageId.');
+        }
+        await handleEditMessage(req, res, deps, readJson, eventId);
         return;
       }
 

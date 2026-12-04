@@ -461,9 +461,10 @@ export async function handleExtendedRoutes(
   // DELETE /v1/projects/:id (archive)
   const projDel = /^\/v1\/projects\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && projDel?.[1]) {
-    deps.projects.archive(projDel[1]);
+    const projId = decodeRouteParam(projDel[1], 'projectId');
+    deps.projects.archive(projId);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, archivedId: projDel[1] }));
+    res.end(JSON.stringify({ ok: true, archivedId: projId }));
     return true;
   }
 
