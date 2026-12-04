@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
+import { requirePackagedPi } from './packaged-pi-runtime.js';
 import { startRendererServer } from './renderer-server.js';
 import {
   appendDesktopLog,
@@ -145,6 +146,7 @@ interface ElectronIpcMain {
 interface ElectronModule {
   app: ElectronApp;
   BrowserWindow: new (options: ElectronBrowserWindowOptions) => ElectronBrowserWindow;
+  dialog: { showErrorBox: (title: string, content: string) => void };
   globalShortcut: {
     register: (accelerator: string, callback: () => void) => boolean;
     unregisterAll: () => void;
@@ -186,6 +188,7 @@ const electron = require('electron') as ElectronModule;
 const {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -267,10 +270,22 @@ function bootstrap(): void {
       appendDesktopLog('ERROR', `Server bundle missing at ${serverEntry}`, HOME_DIR);
       return;
     }
-    serverChild = spawn(process.execPath, [serverEntry], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
+    delete env.PEGAS_V3_PI_ENTRY;
+    if (app.isPackaged && process.platform === 'darwin' && env.PEGAS_V3_PI_RPC === '1') {
+      try {
+        if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
+        env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath);
+      } catch (err) {
+        dialog.showErrorBox('Pegas 无法启动', err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+      delete env.PEGAS_V3_PI_BIN;
+      delete env.NODE_OPTIONS;
+      delete env.NODE_PATH;
+    }
+    serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));
     serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
     serverChild.stderr?.on('data', (d: Buffer) => appendDesktopLog('ERROR', d.toString('utf-8').trim(), HOME_DIR));
   }

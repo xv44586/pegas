@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,6 +18,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requirePackagedPi } from '../desktop/src/packaged-pi-runtime.js';
 import { startRendererServer } from '../desktop/src/renderer-server.js';
 import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort } from '../desktop/src/shell-helpers.js';
 import noExplicitAnyRule from '../scripts/checks/ratchets/no-explicit-any.mjs';
@@ -137,6 +139,28 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     expect(isAllowedNavigationUrl('https://example.invalid', trustedOrigins)).toBe(false);
     expect(isAllowedNavigationUrl(undefined, trustedOrigins)).toBe(false);
     expect(resolveDesktopEndpoint({ PEGAS_HOST: '192.0.2.12', PEGAS_PORT: '5010' }).apiBaseUrl).toBe('http://127.0.0.1:5010');
+  });
+
+  it('requires an installed Pi with the exact version and a supported desktop Node', () => {
+    const resources = createTempDir('pegas-desktop-pi-');
+    expect(() => requirePackagedPi(resources, '22.16.0')).toThrow('Node 24.9');
+    expect(() => requirePackagedPi(resources, '24.8.0')).toThrow('Node 24.9');
+    expect(() => requirePackagedPi(resources)).toThrow('缺少 Pi');
+
+    const cli = path.join(resources, 'runtime', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+    mkdirSync(path.dirname(cli), { recursive: true });
+    writeFileSync(cli, "console.log('1.8.0');");
+    expect(() => requirePackagedPi(resources)).toThrow('应为 1.7.0');
+    writeFileSync(cli, "throw new Error('broken runtime');");
+    expect(() => requirePackagedPi(resources)).toThrow('无法启动');
+    writeFileSync(cli, "console.log(process.argv[2] === '--version' && process.env.ELECTRON_RUN_AS_NODE === '1' ? '1.7.0' : 'wrong launch');");
+    expect(requirePackagedPi(resources)).toBe(realpathSync(cli));
+
+    const outside = path.join(createTempDir('pegas-pi-outside-'), 'cli.cjs');
+    writeFileSync(outside, "console.log('1.7.0');");
+    rmSync(cli);
+    symlinkSync(outside, cli);
+    expect(() => requirePackagedPi(resources)).toThrow('超出安装资源目录');
   });
 
   it('serves the packaged app and assets on a loopback origin and isolates neighboring files', async () => {

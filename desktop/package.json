@@ -14,7 +14,7 @@
     "build:resources": "pnpm --filter @pegas/contracts build && pnpm --filter @pegas/web build && pnpm build && node scripts/stage-server.mjs"
   },
   "devDependencies": {
-    "electron": "^35.0.0",
+    "electron": "45.6.1",
     "electron-builder": "^25.1.8",
     "typescript": "^5.8.0",
     "esbuild": "0.25.12"
@@ -27,7 +27,8 @@
     },
     "files": [
       "dist/**/*",
-      "!dist/server-runtime/**/*"
+      "!dist/server-runtime/**/*",
+      "!dist/pi-runtime/**/*"
     ],
     "extraResources": [
       {
@@ -47,6 +48,12 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
+      "extraResources": [
+        {
+          "from": "dist/pi-runtime",
+          "to": "runtime/pi"
+        }
+      ],
       "target": [
         "dmg"
       ]

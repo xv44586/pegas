@@ -222,6 +222,8 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
 - [ ] **AC-5.4 锁版本内置与 Setup Doctor 真实 TCC 权限检测**：在无全局 `pi` 的干净环境启动桌面端，内置 `pi`、`pegas-extension.ts` 与 Playwright 均可正常拉起；未装/未授 `cua-driver` 权限时聊天与网页能力正常可用（优雅降级）；开启 CUA 开关时 Setup Doctor 调用 `cua-driver permissions status` 准确反映 `CuaDriver.app` 真实权限状态（不因 `Pegas.app` 自身权限产生假阳性），点击一键引导授权后自动变绿生效。
 
+  * macOS arm64 解包候选用 Electron 45.6.1 内置的 Node 和 Pi 1.7.0 跑通无全局 `pi` 的开发事项。操作真实项目副本，只修改本轮 worktree，单条交付含本地 Diff 和 SQLite 用量。见 [内置运行时任务单](tasks/dsk-04-v3-bundled-pi-runtime.md)。Playwright、Setup Doctor 及真实 TCC 仍待验收。
+
   * 验证日期：
 
   * 验证证据：

@@ -165,6 +165,23 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
     }
   });
 
+  it('uses the same bundled CLI for version checks and RPC without PATH lookup', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-bundled-rpc-'));
+    try {
+      const fixture = createPiFixture(root, 'complete');
+      const cli = join(root, 'CLI entry.cjs');
+      const script = readFileSync(fixture.binary, 'utf8').split('\n').slice(1).join('\n');
+      writeFileSync(cli, "if (process.env.ELECTRON_RUN_AS_NODE !== '1') process.exit(9);\n" + script);
+      const adapter = createPiRpcAdapter(process.execPath, cli);
+      expect(await adapter.healthCheck()).toEqual({ ok: true });
+      const handle = await adapter.startRun({ ...baseReq, workingDirectory: root, executorStateDir: root });
+      const events = await Array.fromAsync(handle.events());
+      expect(events.at(-1)).toMatchObject({ type: 'completed' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('resumes only an intact session owned by the same task', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-resume-'));
     try {

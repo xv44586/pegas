@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { getBridgeAddress } from './bridge/transport.js';
 
 export interface PegasConfig {
@@ -20,6 +20,7 @@ export interface PegasConfig {
   port: number;
   apiToken: string;
   piRpcBinary?: string;
+  piRpcEntry?: string;
   projectCheckEngine?: { socket: string; binary: string };
   maxConcurrentWorkers: number;
   maxRunUsd: number;
@@ -41,6 +42,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
   mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const checkSocket = env.PEGAS_V3_CHECKS_SOCKET?.trim();
   const checkBinary = env.PEGAS_V3_CHECKS_DOCKER_BIN?.trim();
+  const piRpcEnabled = env.PEGAS_V3_PI_RPC === '1';
+  const piRpcEntry = piRpcEnabled ? env.PEGAS_V3_PI_ENTRY?.trim() : undefined;
+  if (piRpcEntry && (!isAbsolute(piRpcEntry) || !process.versions.electron || env.ELECTRON_RUN_AS_NODE !== '1')) {
+    throw new Error('Bundled Pi requires an absolute CLI entry and the desktop Node runtime.');
+  }
   const cfg: PegasConfig = {
     homeDir,
     dbPath: join(homeDir, 'pegas.sqlite'),
@@ -57,7 +63,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     host: env.PEGAS_HOST ?? '127.0.0.1',
     port: Number(env.PEGAS_PORT ?? '4310'),
     apiToken,
-    piRpcBinary: env.PEGAS_V3_PI_RPC === '1' ? env.PEGAS_V3_PI_BIN?.trim() || 'pi' : undefined,
+    piRpcBinary: piRpcEnabled ? (piRpcEntry ? process.execPath : env.PEGAS_V3_PI_BIN?.trim() || 'pi') : undefined,
+    piRpcEntry,
     projectCheckEngine: checkSocket && checkBinary ? { socket: checkSocket, binary: checkBinary } : undefined,
     maxConcurrentWorkers: Number(env.PEGAS_MAX_WORKERS ?? '3'),
     maxRunUsd: Number(env.PEGAS_MAX_RUN_USD ?? '1.5'),

@@ -18,7 +18,9 @@ import { buildPiWorkspaceExtension, piWorkspaceTools } from './pi-workspace-exte
 const execFileAsync = promisify(execFile);
 const PI_RPC_VERSION = '1.7.0';
 const RESPONSE_TIMEOUT_MS = 120_000;
-const processEnv = () => ({ PATH: buildEnrichedPath() });
+function processEnv(bundledEntry: string | undefined): NodeJS.ProcessEnv {
+  return { PATH: buildEnrichedPath(), ...(bundledEntry ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+}
 
 const replySchema = z.object({
   id: z.string(),
@@ -38,23 +40,24 @@ const assistantSchema = z.object({
   }).optional(),
 });
 
-export function createPiRpcAdapter(binary = 'pi'): ExecutorAdapter {
+export function createPiRpcAdapter(binary = 'pi', bundledEntry?: string): ExecutorAdapter {
+  const prefix = bundledEntry ? [bundledEntry] : [];
   return {
     id: 'pi',
     async healthCheck() {
       try {
-        const { stdout } = await execFileAsync(binary, ['--version'], { env: processEnv(), timeout: 5000 });
+        const { stdout } = await execFileAsync(binary, [...prefix, '--version'], { env: processEnv(bundledEntry), timeout: 5000 });
         if (stdout.trim() === PI_RPC_VERSION) return { ok: true };
         return { ok: false, detail: `V3 Pi RPC requires Pi ${PI_RPC_VERSION}.` };
       } catch {
         return { ok: false, detail: 'V3 Pi RPC executable is unavailable.' };
       }
     },
-    startRun: startPiRpcRun.bind(null, binary),
+    startRun: startPiRpcRun.bind(null, binary, bundledEntry),
   };
 }
 
-async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise<ExecutorHandle> {
+async function startPiRpcRun(binary: string, bundledEntry: string | undefined, request: ExecutionRequest): Promise<ExecutorHandle> {
   const { executorStateDir, llmBinding, taskId } = request;
   if (!executorStateDir || !taskId || llmBinding?.protocol !== 'openai-chat' || !llmBinding.model.trim()) {
     throw new Error('V3 Pi RPC requires a task workspace and an OpenAI Chat model binding.');
@@ -86,6 +89,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
     throw new Error('Pi RPC could not prepare its model configuration.');
   }
   const child = spawn(binary, [
+    ...(bundledEntry ? [bundledEntry] : []),
     '--mode', 'rpc', '--provider', spec.providerKey, '--model', binding.model,
     '--agent-dir', agentDir, '--session-dir', sessionDir,
     '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates',
@@ -96,7 +100,7 @@ async function startPiRpcRun(binary: string, request: ExecutionRequest): Promise
     cwd: request.workingDirectory,
     detached: process.platform !== 'win32',
     env: {
-      ...processEnv(), HOME: agentDir, USERPROFILE: agentDir, [spec.apiKeyEnv]: binding.apiKey || 'local-gateway',
+      ...processEnv(bundledEntry), HOME: agentDir, USERPROFILE: agentDir, [spec.apiKeyEnv]: binding.apiKey || 'local-gateway',
       ...(tools.length > 0 || request.steeringEvidence ? { PEGAS_RUN_CAP_FILE: request.capabilityFilePath } : {}),
     },
     stdio: ['pipe', 'pipe', 'ignore'],

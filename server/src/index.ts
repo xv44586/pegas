@@ -171,7 +171,7 @@ async function startService(
 
   const executors = new ExecutorRegistry();
   if (config.piRpcBinary) {
-    executors.register(createPiRpcAdapter(config.piRpcBinary));
+    executors.register(createPiRpcAdapter(config.piRpcBinary, config.piRpcEntry));
   } else {
     executors.register(
       new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),

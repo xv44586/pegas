@@ -328,7 +328,7 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
 
 ### 7.3 Electron 桌面端增强与产品化打包（`desktop/src/main.ts`）
 - **锁版本内置运行时与分发策略**：
-  - 将验证通过的 `@earendil-works/pi-coding-agent` 精确版本及 `pegas-extension.ts` 一起随桌面端打包进 `resources/runtime/`（由 `stage-server.mjs` 统一落位），启动时显式校验 Node 运行时版本（满足 Pi `>= 22.19` 与 Server `>= 24.9` 要求，不依赖用户本机全局安装 `pi`）；
+  - macOS 安装端由 `stage-server.mjs` 暂存 Pi 1.7.0、依赖与许可证到 `resources/runtime/pi/`。启动前验证包内 CLI、Pi 版本和 Node 最低版本。Electron 45.6.1 已内置 Node 24，本地服务和 Pi 共享该可执行文件。Pegas 的每轮扩展随服务端代码分发，在执行时从现有适配器生成。隔离候选通过 `PEGAS_V3_PI_RPC=1` 启用，默认引擎切换按 Phase 2 门禁执行。
   - Playwright 浏览器按需托管至 `~/.pegas/runtime/playwright/`，首次使用时自动拉取或复用；
   - `cua-driver` 采用独立安装检测与一键引导（不强绑进初始 DMG 体积），Setup Doctor 负责校验二进制存在与版本。
 - **能力体检与一键授权引导（Setup Doctor，修复 TCC 授权主体）**：
