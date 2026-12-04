@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { PRIVATE_KEY_BLOCK, PrivacyMasker } from '../domain/privacy-masker.js';
 
 interface RedactRule {
   label: string;
@@ -7,7 +7,7 @@ interface RedactRule {
 }
 
 const DEFAULT_RULES: RedactRule[] = [
-  { label: 'PRIVATE_KEY', pattern: /-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----/g },
+  { label: 'PRIVATE_KEY', pattern: PRIVATE_KEY_BLOCK },
   { label: 'JWT', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
   { label: 'AWS_KEY', pattern: /\bAKIA[0-9A-Z]{16}\b/g },
   { label: 'GH_TOKEN', pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },

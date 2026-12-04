@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { ContextAssembler } from '../server/src/domain/context-assembler.js';
 import type { HttpError } from '../server/src/domain/errors.js';
 import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
 import { buildCliTaskPrompt } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
 import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
@@ -104,6 +105,92 @@ function insertTaskWithStatus(tasks: TaskRepository, id: string, status: Task['s
     updatedAt: now,
   });
 }
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+it.each(['send', 'auto', 'edit'] as const)('redacts full historical messages before the chat history limit (%s)', async (entry) => {
+  const { tx, tasks, deps } = createRouteEnv();
+  const historicalKey = 'HISTORY_PEM_BODY_' + 'C'.repeat(670);
+  const openKey = 'UNFINISHED_PEM_BODY_' + 'D'.repeat(40);
+  const urlSecret = 'HISTORY_URL_BODY_' + 'Y'.repeat(600);
+  const prompts: string[] = [];
+  const routerPrompts: string[] = [];
+  const upstreamDiagnostic = 'opaque upstream diagnostic ' + 'T'.repeat(32);
+  let providerStatus = 200;
+  const gateway = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks).toString()) as { messages: Array<{ content: string }> };
+    if (request.messages[0]?.content.startsWith('Classify the newest message')) {
+      routerPrompts.push(request.messages[1]!.content);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: 'chat', confidence: 0.99 }) } }] }));
+    }
+    prompts.push(request.messages.map((message) => message.content).join('\n'));
+    res.writeHead(providerStatus, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(providerStatus === 200
+      ? { choices: [{ message: { content: '正常答复' } }], usage: { prompt_tokens: 10, completion_tokens: 3 } }
+      : { error: upstreamDiagnostic }));
+  });
+  const model = await listen(gateway);
+  const settings = new SettingsService(deps.ops, { PEGAS_LLM_BASE_URL: model });
+  const { server } = createApiServer({ ...deps, config: { ...deps.config, piRpcBinary: process.execPath }, settings });
+  try {
+    const api = await listen(server);
+    const seed = (id: string, content: string, day: number) => tasks.insertTimelineEvent({
+      id, content, taskId: null, runId: null, sourceChannel: 'web', externalMessageId: null, kind: 'user_message',
+      steerConsumedByRunId: null, metadata: {}, createdAt: `2020-01-0${day}T00:00:00.000Z`,
+    });
+    seed('history-closed', ['历史上下文', '-----BEGIN' + ' TEST PRIVATE KEY-----', historicalKey,
+      '-----END' + ' TEST PRIVATE KEY-----', '凭据后的可用上下文'].join('\n'), 1);
+    seed('history-open', ['未闭合私钥前的上下文', '-----BEGIN' + ' PRIVATE KEY-----', openKey].join('\n'), 2);
+    seed('history-url', '链接前的上下文 https://sample-user:' + urlSecret + '@example.invalid/notes', 3);
+    seed('original', '编辑前的原消息', 4);
+    const send = async (text: string) => {
+      const path = entry === 'edit' ? '/v1/messages/original/edit' : '/v1/messages';
+      const response = await fetch(api + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + deps.config.apiToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, mode: entry === 'auto' ? 'auto' : 'chat' }), signal: AbortSignal.timeout(5_000),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    const success = await send('现在这一条');
+    expect(success).toMatchObject({ reply: '正常答复' });
+    expect(tasks.getTimelineEventById(success.replyEventId)?.content).toBe('正常答复');
+    const prompt = prompts[0]!;
+    expect.soft(prompt.includes('HISTORY_PEM_BODY_')).toBe(false);
+    expect.soft(prompt.includes(openKey)).toBe(false);
+    expect.soft(prompt.includes('HISTORY_URL_BODY_')).toBe(false);
+    expect.soft(prompt.includes('凭据后的可用上下文')).toBe(true);
+    expect(prompt).toContain('未闭合私钥前的上下文');
+    expect(prompt).toContain('现在这一条');
+    expect(prompt.includes('编辑前的原消息')).toBe(entry !== 'edit');
+    if (entry === 'auto') {
+      expect(routerPrompts).toHaveLength(1);
+      expect.soft(routerPrompts[0]!.includes('HISTORY_URL_BODY_')).toBe(false);
+      expect.soft(routerPrompts[0]!.includes('HISTORY_PEM_BODY_')).toBe(false);
+      expect.soft(routerPrompts[0]!.includes(openKey)).toBe(false);
+      expect(routerPrompts[0]).toContain('链接前的上下文');
+    }
+    expect(tasks.getTimelineEventById('history-closed')?.content.includes(historicalKey)).toBe(true);
+
+    providerStatus = 503;
+    const failure = await send('第二次请求');
+    expect.soft(failure.reply.includes(upstreamDiagnostic)).toBe(false);
+    expect.soft(failure.reply.includes('模型暂时未能回复')).toBe(true);
+    expect(tasks.getTimelineEventById(failure.replyEventId)?.content).toBe(failure.reply);
+    expect(tx.db.prepare("SELECT COUNT(*) AS count FROM usage_records WHERE source = 'chat'").get()).toEqual({ count: 1 });
+  } finally {
+    await Promise.all([new Promise<void>((resolve) => server.close(() => resolve())),
+      new Promise<void>((resolve) => gateway.close(() => resolve()))]);
+    tx.close();
+  }
+});
 
 it('masks newly covered credential formats at live outbound boundaries', () => {
   const fixture = 'AIza' + 'Z'.repeat(35);

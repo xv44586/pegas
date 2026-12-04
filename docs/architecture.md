@@ -151,7 +151,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 * **四协议统一接入（`openai-chat` / `openai-responses` / `anthropic` / `gemini`）**：支持一键接入本机 [Magpie](https://github.com/yetone/magpie) 网关（`127.0.0.1:3425`）、自动 URL 归一化、实时拉取 `/models`、草稿直测连通性、`models.dev` 元数据快照、**5 分钟前缀缓存粘性**与按错误类型分级冷却；**严禁凭本地估算把 502/超时改写成 `context_length_exceeded`**。  
 * **Context Inspector 五段拆解**：`context-snapshot.json` 展示 `systemPrompt / manualAndPinned / toolsAndMcp / taskAndHistory / toolResults` 五段占用、`fillRatio`、`cacheHitRatio`，严格标注 `counted` vs `estimated`，且解耦模型真实窗口与 `compactAtTokens`。  
 * **生产级 Token 与成本账本**：`usage_records` 增量拆分 `uncached_input / output / reasoning / cache_read / cache_write_5m / cache_write_1h`，记录 `asked_model / served_model`、`ttft_ms / duration_ms`、`is_estimated`；支持长上下文阶梯定价，**无单价记 `NULL` 并标注"含 N 次未定价调用"，绝不伪装成 `$0.00`**。  
-* **出站脱敏（`PrivacyMasker` 与 `SessionPrivacyRedactor`）**。Worker 组装和降级上下文、冻结快照、实际 CLI 初始提示、实时插话、审批备注、模型调用与 Telegram 出站各自在边界应用脱敏。交付沿用本地权威记录，面向通知的摘要和正文按通道处理。占位符保留在调用所需的上下文，出站文本不会依赖自动还原。相关实现与限制见 [Feature Map 的 GW-03](feature-map.md)。
+* **出站脱敏（`PrivacyMasker` 与 `SessionPrivacyRedactor`）**。Worker 组装和降级上下文、冻结快照、实际 CLI 初始提示、实时插话、审批备注、模型调用与 Telegram 出站各自在边界应用脱敏。主对话的 Router 摘要和模型历史先脱敏再按长度裁剪。发送与编辑后的重答共用聊天入口，模型失败以 Pegas 自有提示写入回执。交付沿用本地权威记录，面向通知的摘要和正文按通道处理。占位符保留在调用所需的上下文，出站文本不会依赖自动还原。相关实现与限制见 [Feature Map 的 GW-03](feature-map.md)。
 
 * **工具步数预算与费用熔断**。Worker 默认每轮可发起 200 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
 

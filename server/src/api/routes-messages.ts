@@ -274,7 +274,7 @@ export async function handlePostMessage(
         return dispatch({ kind: 'create', projectId, title, goal, upstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
       }
       const { activeProjects: projects, priorEvents: history } = loadRoutingSnapshot();
-      replyInChat(await composeChatReply(deps, projects, history, text));
+      replyInChat(await composeChatReply(deps, history, text, projects));
     };
     const router = getRouterService();
     return router ? router.enqueueV3(commitRoute) : commitRoute();
@@ -472,11 +472,11 @@ export async function handlePostMessage(
   }
 
   if (candidate) {
-    replyInChat(hasImage ? '图片已保留。要读取图片，请将它发给当前事项或新建事项。' : await composeChatReply(deps, activeProjects, priorEvents, text));
+    replyInChat(hasImage ? '图片已保留。要读取图片，请将它发给当前事项或新建事项。' : await composeChatReply(deps, priorEvents, text, activeProjects));
     return;
   }
   const originEventId = recordRootMessage();
-  const replyText = await composeChatReply(deps, activeProjects, priorEvents, text);
+  const replyText = await composeChatReply(deps, priorEvents, text, activeProjects);
   const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText, null, { replyToEventId: originEventId });
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ route: 'chat', reply: replyText, task: null, originEventId, replyEventId: replyEvId, routerTrace }));

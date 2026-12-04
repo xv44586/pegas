@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
-import { recordAssistantReply } from './routes-message-replies.js';
+import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
 import { assertTaskTransitionAllowed } from '../domain/task-transition.js';
 import type { ServerDeps } from './server.js';
 
@@ -51,31 +51,8 @@ export async function handleEditMessage(
     });
     deps.sse.broadcast({ type: 'timeline_updated', eventId: newEventId, taskId: null });
 
-    const activeChat = deps.settings?.getActiveProvider('chat');
-    let replyText = '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。';
-    if (deps.settings && activeChat && (activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1') || activeChat.profile.baseUrl.includes('localhost'))) {
-      try {
-        const prior = deps.tasks.listTimelineEvents(14)
-          .filter((e) => !e.taskId && e.id !== newEventId && !e.metadata?.supersededByEventId && (e.kind === 'user_message' || e.kind === 'assistant_reply'))
-          .slice(-8)
-          .map((e) => ({ role: (e.kind === 'user_message' ? 'user' : 'assistant') as 'user' | 'assistant', content: e.content.slice(0, 600) }));
-        const completion = await deps.settings.completeChatWithFallback([
-          { role: 'system', content: 'You are Pegas, a concise personal AI assistant. Reply in the user language.' },
-          ...prior,
-          { role: 'user', content: text },
-        ]);
-        replyText = completion.content || '(empty response)';
-        deps.ops?.recordUsage({
-          source: 'chat', projectId: null, taskId: null, runId: null, executorId: null,
-          provider: completion.provider, model: completion.model,
-          inputTokens: completion.inputTokens, outputTokens: completion.outputTokens,
-          cacheReadTokens: completion.cacheReadTokens, cacheWriteTokens: 0,
-          estimatedCostUsd: completion.estimatedCostUsd,
-        });
-      } catch (err) {
-        replyText = `模型调用失败：${err instanceof Error ? err.message : String(err)}`;
-      }
-    }
+    const prior = deps.tasks.listTimelineEvents(14).filter((event) => event.id !== newEventId);
+    const replyText = await composeChatReply(deps, prior, text);
 
     const replyEventId = recordAssistantReply(deps, original.sourceChannel, null, text, replyText, null, {
       replyToEventId: newEventId, editGroupId, editVersion: nextVersion,
