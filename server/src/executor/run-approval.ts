@@ -63,8 +63,10 @@ export function recordWorkerApproval(
         payloadSha256: createdLock.sha256, executorSessionRef: run.executorSessionRef, completedSteps: completedSteps.slice(-12),
       },
     });
-    deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null);
-    deps.tasks.updateTaskStatusIfActiveRun(task.id, 'waiting_approval', runId);
+    if (!deps.tasks.finishRun(runId, 'waiting_approval', ev.summary, null)
+        || !deps.tasks.updateTaskStatusIfActiveRun(task.id, 'waiting_approval', runId)) {
+      throw new Error('Could not persist the Worker approval state.');
+    }
     operation?.persist();
     if (cgEvId) {
       deps.tasks.insertTimelineEvent({
@@ -99,7 +101,6 @@ export function recordWorkerApproval(
   deps.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
   deps.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });
   if (!deps.alwaysOn) deps.onNotify?.('approval', notifyText);
-  // True Park-and-Resume: immediately cancel handle and break to release Worker slot
 }
 
 export function parkedRunProgress(tasks: TaskRepository, taskId: string, previousRunId?: string): string | null {

@@ -1,5 +1,5 @@
 import { acceptCurrentDelivery, assertTaskUnaccepted, successfulDeliveryRunId } from './task-delivery-acceptance.js';
-import { mapRun, mapTask, mapTimelineEventRow, queryOtherTaskWithTitle, queryTaskReference, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents } from './task-timeline-queries.js';
+import { mapRun, mapTask, mapTimelineEventRow, queryOtherTaskWithTitle, queryTaskReference, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents, queryWorkerExitCandidates } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
@@ -478,7 +478,7 @@ export class TaskRepository {
     const rows = this.tx.db.prepare("SELECT * FROM runs WHERE status IN ('running', 'queued')").all() as Array<Record<string, unknown>>;
     return rows.map(mapRun);
   }
-
+  listWorkerExitCandidates(): Run[] { return queryWorkerExitCandidates(this.tx); }
   markRunFailed(runId: string, errorMessage: string, attempt?: Pick<Run, 'taskId' | 'executorId' | 'executionMode'> & { expectedActiveRunId: string | null }): boolean {
     const now = new Date().toISOString();
     return this.tx.run(() => {

@@ -280,7 +280,7 @@ export async function waitForParkedWorker(
   if (previous?.taskId !== taskId || previous.status !== 'waiting_approval' || !previous.pgid) return true;
   const key = `run.workspace.${previousRunId}`;
   const binding = ops.getKv<WorkspaceBinding>(key);
-  if (!binding || binding.stopped) return true;
+  if (binding?.stopped) return true;
   if (!processGroupGone(previous.pgid)) recordRunProgressNote(ops, sse, taskId, runId, '已收到审批决定，正在等待上一轮执行器退出。');
   while (!stopping()) {
     const queued = tasks.getTask(taskId);

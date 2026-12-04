@@ -4,6 +4,26 @@ import type { TransactionManager } from '../db.js';
 
 const cmpCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+export function queryWorkerExitCandidates(tx: TransactionManager): Run[] {
+  const rows = tx.db.prepare(`
+    SELECT r.* FROM runs r
+    LEFT JOIN tasks t ON t.id = r.task_id
+    LEFT JOIN runs current ON current.id = t.active_run_id AND current.task_id = t.id
+    LEFT JOIN kv_state workspace ON workspace.key = 'run.workspace.' || r.id
+    WHERE r.task_id IS NOT NULL AND r.pgid > 1
+      AND json_extract(workspace.value_json, '$.stopped') IS NOT 1
+      AND (
+        r.status = 'running'
+        OR (r.status = 'waiting_approval' AND (
+          current.id = r.id
+          OR (current.parent_run_id = r.id AND current.trigger_kind = 'resume_child' AND current.status IN ('queued', 'running'))
+        ))
+        OR (r.status IN ('waiting_approval', 'cancelled', 'superseded') AND json_extract(workspace.value_json, '$.stopped') = 0)
+      )
+  `).all() as Array<Record<string, unknown>>;
+  return rows.map(mapRun);
+}
+
 export function queryTaskReference(tx: TransactionManager, reference: string): Task[] {
   const exact = tx.db.prepare('SELECT * FROM tasks WHERE id = ?').get(reference);
   if (exact) return [mapTask(exact)];

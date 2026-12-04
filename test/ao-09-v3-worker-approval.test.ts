@@ -141,14 +141,21 @@ describe('V3 Worker edit approval', () => {
     });
   });
 
-  it('rolls back a failed park and blocks subsequent tool dispatch on the original session', async () => {
-    await withApproval(async ({ tx, tasks, ops, session, edit, stop, abortPark, target }) => {
-      tx.db.exec("CREATE TRIGGER fail_approval BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;");
+  it.each([
+    "BEFORE INSERT ON approvals BEGIN SELECT RAISE(ABORT, 'fixture failure'); END",
+    "BEFORE UPDATE OF status ON runs WHEN NEW.status = 'waiting_approval' BEGIN SELECT RAISE(IGNORE); END",
+    "BEFORE UPDATE OF status ON tasks WHEN NEW.status = 'waiting_approval' BEGIN SELECT RAISE(IGNORE); END",
+  ])('rolls back a failed park and blocks subsequent tool dispatch (%s)', async trigger => {
+    await withApproval(async ({ tx, task, tasks, ops, session, edit, stop, abortPark, target }) => {
+      tx.db.exec('CREATE TRIGGER fail_approval ' + trigger);
       expect(edit()).toMatchObject({ parked: true, ok: false });
       expect(abortPark).toHaveBeenCalledTimes(1);
       expect(stop).not.toHaveBeenCalled();
       expect(ops.listPendingApprovals()).toEqual([]);
+      expect(new AlwaysOnRepository(tx).listPendingOutbox()).toEqual([]);
+      expect(tasks.listAuditByTask(task.id, 10)).toEqual([]);
       expect(tasks.getRun(parkedRunId)?.status).toBe('running');
+      expect(tasks.getTask(task.id)?.status).toBe('running');
       expect(() => session.run({ callId: 'late-call', tool: 'list_dir', args: { path: '.' } })).toThrow('stopping');
       expect(readFileSync(target, 'utf8')).toBe(oldContent);
     });
@@ -220,7 +227,7 @@ describe('V3 Worker edit approval', () => {
     });
   });
 
-  it('keeps the authorized Run queued while an old parked Worker is still live', async () => {
+  it.skipIf(process.platform === 'win32').each([true, false])('keeps the authorized Run queued while an old parked Worker is still live (workspace record: %s)', async hasWorkspace => {
     await withApproval(async ({ api, task, tasks, tx, ops, edit, target }) => {
       const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
       const closed = once(worker, 'close');
@@ -228,7 +235,7 @@ describe('V3 Worker edit approval', () => {
       let stopping = false;
       try {
         tx.db.prepare('UPDATE runs SET pgid = ? WHERE id = ?').run(worker.pid!, parkedRunId);
-        ops.setKv(`run.workspace.${parkedRunId}`, { stopped: false });
+        if (hasWorkspace) ops.setKv(`run.workspace.${parkedRunId}`, { stopped: false });
         expect(edit()).toMatchObject({ parked: true });
         const { path, digest } = await approvalCard(api);
         const { resumedRunId } = await (await api(path, { decision: 'approved', expectedPayloadDigest: digest })).json();
@@ -241,7 +248,7 @@ describe('V3 Worker edit approval', () => {
         worker.kill('SIGTERM');
         await closed;
         expect(await waiting).toBe(true);
-        expect(ops.getKv(`run.workspace.${parkedRunId}`)).toMatchObject({ stopped: true });
+        expect(ops.getKv(`run.workspace.${parkedRunId}`)).toEqual(hasWorkspace ? { stopped: true } : null);
         expect(tasks.getRun(resumedRunId)?.status).toBe('queued');
       } finally {
         stopping = true;

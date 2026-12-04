@@ -13,10 +13,12 @@ import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js'
 import { loadConfig } from '../server/src/config.js';
 import { EmergencyStop, readEmergencyStop, restoreEmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { recordWorkerApproval } from '../server/src/executor/run-approval.js';
 import { WorkerSlotScheduler } from '../server/src/executor/slot-scheduler.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { cuaActionKey } from '../server/src/mcp/cua-receipt.js';
 import { cuaLeaseKey } from '../server/src/mcp/cua-service.js';
+import { queueParkedResume } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
@@ -92,6 +94,84 @@ describe('AO-10 emergency stop', () => {
     } finally {
       previous.kill('SIGTERM');
       await ended;
+      db.close();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32').each(['pending', 'decided', 'cancelled'] as const)(
+    'holds startup dispatch for an old parked Worker (%s)', async decision => {
+      const { db, a, b, deps } = await fixture();
+      const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+      const ended = once(worker, 'exit');
+      const oldRunId = a.activeRunId!;
+      const workspaceKey = `run.workspace.${oldRunId}`;
+      let activeRunId = oldRunId;
+      let activeStatus = 'waiting_approval';
+      try {
+        await once(worker, 'spawn');
+        deps.tasks.insertRun({ ...deps.tasks.getRun(oldRunId)!, pgid: worker.pid! });
+        if (decision !== 'pending') deps.ops.setKv(workspaceKey, { stopped: false });
+        recordWorkerApproval({ ...deps, artifactsDir: deps.config.artifactsDir }, a, oldRunId,
+          { type: 'approval_needed', approvalId: 'parked-card', actionKind: 'edit_file', summary: 'Check edit', payloadPreview: '{}' }, []);
+        if (decision === 'decided') {
+          activeRunId = deps.ops.inTransaction(() => queueParkedResume(deps, a, deps.tasks.getRun(oldRunId)!,
+            { kind: 'approval', resumeNote: 'Keep going' }).run.id);
+          activeStatus = 'queued';
+        } else if (decision === 'cancelled') {
+          deps.tasks.finishRun(oldRunId, 'cancelled', null, null);
+          deps.tasks.updateTaskStatus(a.id, 'cancelled');
+          activeStatus = 'cancelled';
+        }
+        const restart = new TransactionManager(deps.config.dbPath);
+        try {
+          const recovered = { ...deps, ops: new OpsRepository(restart), tasks: new TaskRepository(restart, new PrivacyMasker()) };
+          const kill = vi.spyOn(process, 'kill');
+          try {
+            expect(restoreEmergencyStop(recovered.ops, recovered.tasks)).toMatchObject({
+              phase: 'stop_failed', affected: [{ taskId: a.id, runId: oldRunId, pgid: worker.pid }],
+              groupProof: { groups: [worker.pid], complete: true },
+            });
+            expect(kill.mock.calls).toEqual([[-worker.pid!, 0]]);
+          } finally { kill.mockRestore(); }
+          const stop = new EmergencyStop(recovered);
+          expect(recovered.bridge.toolsPaused).toBe(true);
+          expect(() => stop.resumeFromDesktop()).toThrow('未完成核验');
+          await expect(stop.recheckFromDesktop()).rejects.toThrow('未完成核验');
+          expect(recovered.restoreQueue).not.toHaveBeenCalled();
+          expect(recovered.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+          worker.kill('SIGTERM');
+          await ended;
+          await stop.recheckFromDesktop();
+          expect(recovered.restoreQueue).not.toHaveBeenCalled();
+          expect(stop.resumeFromDesktop().phase).toBe('running');
+          expect(recovered.tasks.getRun(activeRunId)?.status).toBe(activeStatus);
+          expect(recovered.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+          expect(recovered.ops.getKv(workspaceKey)).toEqual(decision === 'pending' ? null : { stopped: true });
+          expect(recovered.restoreQueue).toHaveBeenCalledOnce();
+        } finally { restart.close(); }
+      } finally {
+        worker.kill('SIGTERM');
+        await ended;
+        db.close();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('skips a parked Worker with durable exit confirmation', async () => {
+    const { db, a, deps } = await fixture();
+    const runId = a.activeRunId!;
+    const pgid = process.pid + 1;
+    deps.tasks.insertRun({ ...deps.tasks.getRun(runId)!, pgid });
+    deps.tasks.finishRun(runId, 'waiting_approval', null, null);
+    deps.tasks.updateTaskStatus(a.id, 'waiting_approval');
+    deps.ops.setKv(`run.workspace.${runId}`, { stopped: true });
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      expect(deps.tasks.getRun(runId)).toMatchObject({ status: 'waiting_approval', pgid });
+      expect(restoreEmergencyStop(deps.ops, deps.tasks)).toBeNull();
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
       db.close();
     }
   });

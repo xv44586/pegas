@@ -6,6 +6,7 @@ import { confirmProjectChecksStopped } from '../executor/project-checks.js';
 import { processGroupExists } from '../executor/process-group.js';
 import type { InterruptedRun } from '../executor/run-flights.js';
 import type { RunManager } from '../executor/run-manager.js';
+import { noteWorkspaceStopped } from '../executor/run-workspace.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { HttpError } from './errors.js';
@@ -34,9 +35,12 @@ export function readEmergencyStop(ops: OpsRepository) {
 export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository): StopState | null {
   const saved = readEmergencyStop(ops);
   if (saved || process.platform === 'win32') return saved;
-  const affected = tasks.listZombieRuns().flatMap(({ id, status, pgid, taskId }) =>
-    status === 'running' && taskId && pgid && pgid > 1 && pgid !== process.pid && processGroupExists(pgid)
-      ? [{ runId: id, taskId, pgid }] : []);
+  const affected = tasks.listWorkerExitCandidates().flatMap(({ id, pgid, taskId }) => {
+    if (!taskId || !pgid || pgid === process.pid) return [];
+    if (processGroupExists(pgid)) return [{ runId: id, taskId, pgid }];
+    noteWorkspaceStopped(ops, id);
+    return [];
+  });
   if (affected.length === 0) return null;
   // A database PID can identify a group to check, but does not authorize signalling it after restart.
   const state: StopState = { id: randomUUID(), phase: 'stop_failed', affected,
@@ -66,7 +70,7 @@ export class EmergencyStop {
     const message = phase === 'running' ? '队列正在运行。'
       : phase === 'stopping' ? '已暂停派发，正在确认执行端退出。'
       : phase === 'stopped' ? '已确认执行端停止。待运行队列仍暂停，需在桌面恢复。'
-      : this.#restartUnverified ? '上次急停未完成核验。队列保持暂停，请核对旧执行端。'
+      : this.#restartUnverified ? '旧执行端未完成核验。队列保持暂停，请在桌面核对。'
       : '尚未确认所有执行端退出。队列保持暂停。';
     return { phase, message, affectedRuns: this.#state?.affected.length ?? 0 };
   }
@@ -149,6 +153,7 @@ export class EmergencyStop {
     const interruptedTasks: string[] = [];
     this.deps.ops.inTransaction(() => {
       for (const { runId, taskId } of state.affected) {
+        noteWorkspaceStopped(this.deps.ops, runId);
         const reason = cuaNeedsReview(this.deps.ops, taskId, runId) ? `全局急停已中断此轮。${cuaReviewMessage}` : interrupted;
         if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, reason)) interruptedTasks.push(taskId);
       }
