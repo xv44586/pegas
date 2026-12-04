@@ -347,8 +347,8 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
   - 现阶段先打磨 macOS 闭环，暂不投入 Windows 安装包、签名与公证。
 
 ### 7.4 Telegram 移动端审批与消息闭环
-- **Inline Keyboard 审批按钮**：`approval_request` 推送时附带 `✅ 批准`（`callback_data: "apr:ok:<id>"`）与 `❌ 中止`（`callback_data: "apr:no:<id>"`），严格控制在 Telegram 64 字节上限内；
-- **回调处理与跨端幂等**。审批按钮仅发送给配置的所有者私聊。校验私聊、`callback_query.from.id`、按钮绑定以及当前挂起 Run。Telegram 与桌面复用同一审批事务，回调通过 `answerCallbackQuery` 返回权威结果，并在已处理时清除旧按钮。
+- **Inline Keyboard 审批按钮**。文件与 Skill 的审批通知显示「查看修改 / 中止」。用户打开完整且符合隐私策略的预览后，可选择「批准 / 中止」。回调数据是固定动作，审批身份保存在已送达消息的持久绑定中。审批通知和预览均关闭链接预览。[Telegram Bot API](https://core.telegram.org/bots/api#inlinekeyboardbutton)
+- **回调处理与跨端幂等**。只接受配置所有者对自己私聊中绑定消息的操作。核对当前挂起 Run 和审批摘要后，Telegram 与桌面复用同一个事务。通过 `answerCallbackQuery` 返回权威结果，并根据 SQLite 状态清除两处旧按钮。更换连接设置时，等待上一个实例提交已确认的投递记录并退出，再启用新实例。
 - 手机随手丢链接/文本/图片走同一套 3 选 1 Router 后台执行并回传摘要。
 
 ## 8. 分阶段实施计划与验收标准

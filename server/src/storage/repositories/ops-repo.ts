@@ -112,6 +112,12 @@ export class OpsRepository {
     return row ? (JSON.parse(row.value_json) as T) : null;
   }
 
+  pageKvPrefix<T>(prefix: string, after: string, limit: number): Array<{ key: string; value: T }> {
+    const rows = this.tx.db.prepare('SELECT key, value_json FROM kv_state WHERE key >= ? AND key < ? AND key > ? ORDER BY key LIMIT ?')
+      .all(prefix, prefix + '\uffff', after, limit) as Array<{ key: string; value_json: string }>;
+    return rows.map(row => ({ key: row.key, value: JSON.parse(row.value_json) as T }));
+  }
+
   setKv(key: string, value: unknown): void {
     this.tx.db
       .prepare('INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at')

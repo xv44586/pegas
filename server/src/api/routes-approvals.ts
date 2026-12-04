@@ -7,6 +7,7 @@ import { dispatchQueuedResume, queueParkedResume } from '../scheduler/approval-r
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import { routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
+import { telegramAccount } from '../channels/telegram/account.js';
 
 function decodeApprovalId(raw: string): string {
   try {
@@ -51,6 +52,7 @@ export async function handleApprovalRoutes(
       expectedPayloadSha256?: string;
       expectedPayloadDigest?: string;
       sourceChannel?: unknown;
+      telegramApprovalAccount?: unknown;
     };
     const decision = body.decision;
     const source = config.piRpcBinary ? routingSource(req, deps, body.sourceChannel) : 'web';
@@ -67,6 +69,16 @@ export async function handleApprovalRoutes(
 
     const runTx = deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn();
     const resolved = runTx(() => {
+      if (source === 'telegram' && body.telegramApprovalAccount !== undefined) {
+        const telegram = deps.settings?.getTelegramStored();
+        if (!telegram?.enabled || !telegram.notifyApproval
+            || telegramAccount(telegram.botToken, Number(telegram.allowedUserId)) !== body.telegramApprovalAccount) {
+          throw new HttpError(403, 'telegram_approval_account_changed', 'Telegram 审批帐户已变更，请打开当前审批。');
+        }
+        if (decision === 'approved' && deps.emergencyStop?.paused) {
+          throw new HttpError(409, 'execution_paused', '执行队列已暂停，请在桌面恢复后再批准。');
+        }
+      }
       if (approvalId.startsWith('budget:') && ops.getPendingApprovalKind(approvalId) === 'budget_override') {
         throw new HttpError(409, 'budget_decision_required', '请使用待继续卡片选择如何处理预算。');
       }

@@ -41,6 +41,7 @@ async function curlJsonRequest(
   body: unknown,
   proxyUrl: string | null,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const sec = Math.max(3, Math.ceil(timeoutMs / 1000));
   const args = ['-sS', '-4', '--max-time', String(sec), '-w', '\n%{http_code}', '-X', method];
@@ -49,7 +50,7 @@ async function curlJsonRequest(
     args.push('-H', 'content-type: application/json', '--data-raw', JSON.stringify(body));
   }
   args.push(url);
-  const { stdout } = await execFileAsync('curl', args, { timeout: timeoutMs + 2000, maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = await execFileAsync('curl', args, { timeout: timeoutMs + 2000, maxBuffer: 4 * 1024 * 1024, signal });
   const lastNl = stdout.lastIndexOf('\n');
   const rawBody = lastNl >= 0 ? stdout.slice(0, lastNl) : stdout;
   const status = lastNl >= 0 ? Number(stdout.slice(lastNl + 1).trim()) || 200 : 200;
@@ -64,7 +65,7 @@ async function curlJsonRequest(
 
 export async function telegramJsonRequest(
   url: string,
-  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number } = {},
+  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const method = opts.method ?? 'GET';
   const timeoutMs = opts.timeoutMs ?? 12_000;
@@ -73,25 +74,27 @@ export async function telegramJsonRequest(
   // Node native fetch ignores HTTP_PROXY/SOCKS5 proxies; use curl when proxy is configured
   if (proxy) {
     try {
-      return await curlJsonRequest(url, method, opts.body, proxy, timeoutMs);
+      return await curlJsonRequest(url, method, opts.body, proxy, timeoutMs, opts.signal);
     } catch (err) {
       throw new Error(formatFetchError(err, proxy));
     }
   }
 
   try {
+    const timeout = AbortSignal.timeout(timeoutMs);
     const res = await fetch(url, {
       method,
       headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       body: method === 'POST' && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     return { ok: res.ok, status: res.status, data };
   } catch (fetchErr) {
+    opts.signal?.throwIfAborted();
     // Retry once via IPv4 curl (handles macOS IPv6 happy-eyeballs & system proxy environments)
     try {
-      return await curlJsonRequest(url, method, opts.body, null, timeoutMs);
+      return await curlJsonRequest(url, method, opts.body, null, timeoutMs, opts.signal);
     } catch {
       throw new Error(formatFetchError(fetchErr, null));
     }

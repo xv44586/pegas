@@ -92,7 +92,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Usable` | 后端 `TelegramBotChannel` 与设置页 `TelegramSettingsCard.tsx`（含 Token、代理、测试发送与热启停）均已打通 | `test/m2-telegram-and-ops.test.ts`、`pnpm --filter @pegas/web build` | 补充真实 Bot 长连接稳定性观测 |
+| `OPS-01` | Telegram Bot 双向通道与 V3 所有者审批 | `Usable` | `TelegramBotChannel` 负责轮询、通知与交付。V3 文件及 Skill 审批可通过所有者私聊按钮核对、批准或中止。服务端复用审批摘要和一次性续跑，旧按钮按持久绑定清除。 | `test/m2-telegram-and-ops.test.ts`、`test/ops-01-v3-telegram-approval.test.ts`、[隔离 Bot 联测](tasks/ops-01-v3-telegram-approval.md#候选证据) | 真实所有者手机验收 AC-5.5，Telegram 图片导入和长连接观测 |
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `OPS-03` | 候选升级、SQLite 备份和回滚 | Usable | `scripts/pegas-upgrade.mjs` 构建候选并装入冻结生产依赖。旧进程排空退出并确认独占数据目录后备份，按发布 ID 与进程身份验证候选，激活前失败按条件回滚。见[运行手册](upgrade-and-rollback.md)。 | `test/ops-03-upgrade-recovery.test.ts`、`test/ops-03-drain.test.ts` | 补齐一体化独立 Supervisor 和持续健康观察（ENG-04） |
 | `OPS-04` | 开发流程与文档治理 | Usable | `AGENTS.md` 约束独立 worktree 和验收，`docs/tasks/` 收录交付任务单。[文档导航](index.md)连接运行架构、实现状态、交互设计与版本交付。 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 随实际交付更新工作流与文档 |

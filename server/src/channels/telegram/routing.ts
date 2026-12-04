@@ -5,8 +5,9 @@ import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
 import { formatTelegramApproval, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
 import { readTelegramRoutingResult, type TelegramBotChannel, type TelegramUpdate } from './bot.js';
+import { scopedTelegramMessage, telegramApiRequest, type TelegramApprovalButtons } from './approval-buttons.js';
 
-export const scopedTelegramMessage = (chatId: string | number, messageId: number) => `tg:${chatId}:${messageId}`;
+export { scopedTelegramMessage } from './approval-buttons.js';
 
 function parseChoice(text: string) {
   if (/^(?:新建(?:事项)?|new)$/iu.test(text)) return { action: 'create_task' as const };
@@ -16,18 +17,20 @@ function parseChoice(text: string) {
 
 export async function routeTelegramUpdate(
   deps: { config: PegasConfig; tasks: TaskRepository; alwaysOn: AlwaysOnRepository; ops: OpsRepository; ingressToken: string;
-    emergencyStop?: EmergencyStop; telegramOwnerId?: number },
+    emergencyStop?: EmergencyStop; telegramOwnerId?: number; approvalButtons?: TelegramApprovalButtons },
   bot: Pick<TelegramBotChannel, 'sendText'>, update: TelegramUpdate,
 ): Promise<void> {
-  const { config, tasks, alwaysOn, ops, ingressToken } = deps;
+  const { config, tasks, alwaysOn, ops, approvalButtons } = deps;
+  if (update.callback_query && config.piRpcBinary) return approvalButtons?.handle(update.callback_query);
   const message = update.message;
   const text = message?.text?.trim() ?? message?.caption?.trim();
   if (!text || !message) return;
   const candidate = Boolean(config.piRpcBinary);
-  if (candidate && (message.chat.type !== 'private' || message.from?.id !== message.chat.id)) return;
+  if (candidate && (message.chat.type !== 'private' || message.from?.id !== message.chat.id
+      || (deps.telegramOwnerId !== undefined && message.chat.id !== deps.telegramOwnerId))) return;
   if (candidate && text === '/stop' && deps.emergencyStop) {
     if (message.chat.id !== deps.telegramOwnerId) return;
-    const identity = scopedTelegramMessage(message.chat.id, message.message_id);
+    const identity = scopedTelegramMessage(message.chat.id, message.message_id, approvalButtons?.account);
     const state = deps.emergencyStop.stop(JSON.stringify([`telegram:${message.chat.id}`, identity]));
     await bot.sendText(state.message, { urgent: true });
     return;
@@ -37,16 +40,31 @@ export async function routeTelegramUpdate(
     return;
   }
   const target = message.reply_to_message?.message_id;
-  const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id) : String(id);
-  const replyRef = target === undefined ? undefined : tasks.findTimelineEventByExternalMessage('telegram', external(target));
+  const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id, approvalButtons?.account) : String(id);
+  const replies = target === undefined ? [] : [external(target)];
+  if (target !== undefined && approvalButtons?.letsOwnerReplyToLegacy) replies.push(scopedTelegramMessage(message.chat.id, target));
+  const findReply = <T>(find: (id: string) => T | null | undefined) => {
+    for (const id of replies) {
+      const value = find(id);
+      if (value) return { id, value };
+    }
+  };
+  const replyRef = findReply(id => tasks.findTimelineEventByExternalMessage('telegram', id))?.value;
   const replyEvent = replyRef ? tasks.getTimelineEventById(replyRef.id) : null;
   const promptId = candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.routingClarification ? replyEvent.id : null;
   const redirectId = candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.approvalRedirect ? replyEvent.id : null;
-  const review = candidate && target !== undefined ? ops.getKv<TelegramApprovalReview>(telegramApprovalReviewKey(external(target))) : null;
-  const approval = review ?? (candidate && target !== undefined ? alwaysOn.findApprovalNotification(external(target)) : null);
-  const workerPromptId = candidate && target !== undefined ? alwaysOn.findWorkerClarificationNotification(external(target)) : null;
+  const reviewRef = candidate ? findReply(id => ops.getKv<TelegramApprovalReview>(telegramApprovalReviewKey(id))) : undefined;
+  const review = reviewRef?.value;
+  const approval = review ?? (candidate ? findReply(id => alwaysOn.findApprovalNotification(id))?.value : undefined);
+  const workerPrompt = candidate ? findReply(id => alwaysOn.findWorkerClarificationNotification(id)) : undefined;
+  const workerPromptId = workerPrompt?.value;
   const choice = promptId ? parseChoice(text) : null;
-  const sendKey = candidate ? `telegram.routing.sent.${external(message.message_id)}` : null;
+  const legacyMessage = scopedTelegramMessage(message.chat.id, message.message_id);
+  const legacyKey = `telegram.routing.sent.${legacyMessage}`;
+  const knownLegacy = approvalButtons?.letsOwnerReplyToLegacy
+    && (ops.getKv(legacyKey) || tasks.findTimelineEventByExternalMessage('telegram', legacyMessage));
+  const incomingId = knownLegacy ? legacyMessage : external(message.message_id);
+  const sendKey = candidate ? `telegram.routing.sent.${incomingId}` : null;
   if (sendKey && ops.getKv<number>(sendKey)) return;
   const acknowledge = async (reply: string) => {
     const sent = await bot.sendText(reply);
@@ -70,7 +88,13 @@ export async function routeTelegramUpdate(
       return acknowledge('这项审批已经处理。请查看事项当前状态。');
     }
     const preview = formatTelegramApproval(ops, approval.approvalId);
-    const sent = await bot.sendText(preview.text);
+    if (preview.review && approvalButtons) {
+      const sent = await approvalButtons.sendReview(preview.text, preview.review);
+      if (!sent) return acknowledge('请在桌面查看当前审批。');
+      if (sendKey) ops.setKv(sendKey, sent);
+      return;
+    }
+    const sent = await bot.sendText(preview.text, { disableLinkPreview: true });
     ops.inTransaction(() => {
       if (preview.review) ops.setKv(telegramApprovalReviewKey(external(sent)), preview.review);
       if (sendKey) ops.setKv(sendKey, sent);
@@ -80,29 +104,24 @@ export async function routeTelegramUpdate(
   if ((redirects || (candidate && !workerPromptId && text === '确认')) && !redirectId) return acknowledge('请回复改方向确认卡，输入「确认改方向」。');
   if (redirectId && !redirects) return acknowledge('要改方向，请回复这条确认卡，输入「确认改方向」。');
   if (approves && !approval) return acknowledge('请回复原审批消息，或在桌面打开当前审批。');
-  const digest = review?.digest;
+  const digest = target !== undefined && reviewRef?.id === external(target) ? review?.digest : undefined;
   if (approves && (!approval?.approvalId || !digest)) {
     const task = approval && tasks.getTask(approval.taskId);
     return acknowledge(task?.activeRunId !== approval?.runId || task?.status !== 'waiting_approval'
       ? '这项审批已经处理。请查看事项当前状态。' : '请先回复「查看修改」，核对后再批准。');
   }
-  const replyToTaskId = approval?.taskId ?? replyRef?.taskId ?? (target === undefined ? null : alwaysOn.findTaskIdByExternalMessage(external(target)));
-  const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+  const replyToTaskId = approval?.taskId ?? replyRef?.taskId ?? findReply(id => alwaysOn.findTaskIdByExternalMessage(id))?.value ?? null;
   const path = workerPromptId ? `/v1/messages/worker-clarifications/${encodeURIComponent(workerPromptId)}/resolve`
     : approves && approval?.approvalId ? `/v1/approvals/${encodeURIComponent(approval.approvalId)}/resolve`
     : redirectId ? `/v1/messages/approval-redirects/${encodeURIComponent(redirectId)}/resolve`
       : promptId ? `/v1/messages/clarifications/${encodeURIComponent(promptId)}/resolve` : '/v1/messages';
-  const source = { sourceChannel: 'telegram', telegramChatId: String(message.chat.id), externalMessageId: external(message.message_id) };
-  const response = await fetch(`http://${localHost}:${config.port}${path}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json', 'x-pegas-telegram-ingress': ingressToken },
-    body: JSON.stringify(workerPromptId ? { sourceChannel: 'telegram', telegramChatId: source.telegramChatId,
-      clientMessageId: source.externalMessageId, replyToExternalMessageId: external(target!), text }
-      : approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest }
+  const source = { sourceChannel: 'telegram', telegramChatId: String(message.chat.id), externalMessageId: incomingId };
+  const response = await telegramApiRequest(deps, path, workerPromptId ? { sourceChannel: 'telegram', telegramChatId: source.telegramChatId,
+      clientMessageId: source.externalMessageId, replyToExternalMessageId: workerPrompt?.id, text }
+      : approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest, telegramApprovalAccount: approvalButtons?.account }
       : redirectId ? { sourceChannel: 'telegram', telegramChatId: String(message.chat.id) }
-        : promptId ? { ...source, clientMessageId: external(message.message_id), choice }
-          : { ...source, text, mode: 'auto', dedupeKey: `tg:${update.update_id}`, replyToTaskId, expectedRunId: approval?.runId }),
-  });
+        : promptId ? { ...source, clientMessageId: incomingId, choice }
+          : { ...source, text, mode: 'auto', dedupeKey: `tg:${update.update_id}`, replyToTaskId, expectedRunId: approval?.runId });
   if (approves && response.ok) {
     await response.json();
     return acknowledge('已批准这次修改，Pegas 将继续处理。');

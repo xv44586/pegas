@@ -1,9 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { OutboxDeliveryError } from '../../domain/errors.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
+import { telegramAccount } from './account.js';
 
 export interface TelegramQuietHours {
   startHour: number; // e.g. 23
@@ -31,13 +33,18 @@ export interface TelegramUpdate {
     photo?: Array<{ file_id: string }>;
     document?: { file_id: string; file_name?: string; mime_type?: string };
   };
-  callback_query?: {
-    id: string;
-    data?: string;
-    message?: { chat: { id: number }; message_id: number };
-  };
+  callback_query?: TelegramCallback;
 }
 
+export interface TelegramCallback {
+  id: string;
+  from?: { id: number };
+  data?: string;
+  message?: { chat: { id: number; type?: string }; message_id: number; date?: number };
+}
+
+export type TelegramKeyboard = Array<Array<{ text: string; callback_data: string }>>;
+export const telegramLegacyAccountKey = 'telegram.legacy_account';
 interface TelegramRoutingResult {
   route: 'chat' | 'task';
   reply?: string | null;
@@ -69,7 +76,10 @@ export class TelegramBotChannel {
   readonly #apiOrigin: string;
   readonly #apiBase: string;
   readonly #proxyUrl: string;
-  #running = false;
+  readonly #approvalCallbacks: boolean;
+  readonly account: string;
+  #pollAbort?: AbortController;
+  #pollLoop?: Promise<void>;
   #processingUpdates = false;
 
   constructor(
@@ -78,14 +88,16 @@ export class TelegramBotChannel {
     private readonly ops: OpsRepository,
     private readonly inboxFilesDir: string,
     private readonly quietHours: TelegramQuietHours | null = { startHour: 23, endHour: 8 },
-    netOpts?: { proxyUrl?: string; apiBaseUrl?: string },
+    netOpts?: { proxyUrl?: string; apiBaseUrl?: string; approvalCallbacks?: boolean },
   ) {
     this.#apiOrigin = resolveTelegramApiOrigin(netOpts?.apiBaseUrl);
     this.#apiBase = `${this.#apiOrigin}/bot${botToken}`;
     this.#proxyUrl = (netOpts?.proxyUrl ?? '').trim();
+    this.#approvalCallbacks = Boolean(netOpts?.approvalCallbacks);
+    this.account = telegramAccount(botToken, allowedChatId);
   }
 
-  async sendText(text: string, opts?: { urgent?: boolean; inlineButtons?: Array<Array<{ text: string; callback_data: string }>> }): Promise<number> {
+  async sendText(text: string, opts?: { urgent?: boolean; inlineButtons?: TelegramKeyboard; disableLinkPreview?: boolean }): Promise<number> {
     const silent = !opts?.urgent && isInQuietHours(new Date().getHours(), this.quietHours);
     const { ok, status, data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
       method: 'POST',
@@ -94,6 +106,7 @@ export class TelegramBotChannel {
         chat_id: this.allowedChatId,
         text: new PrivacyMasker().mask(text),
         disable_notification: silent,
+        link_preview_options: opts?.disableLinkPreview ? { is_disabled: true } : undefined,
         reply_markup: opts?.inlineButtons ? { inline_keyboard: opts.inlineButtons } : undefined,
       },
     }).catch(() => {
@@ -104,6 +117,26 @@ export class TelegramBotChannel {
       throw new OutboxDeliveryError(`Telegram rejected the message (HTTP ${status}).`);
     }
     return messageId;
+  }
+
+  async answerCallback(id: string, text: string): Promise<void> {
+    await telegramJsonRequest(`${this.#apiBase}/answerCallbackQuery`, {
+      method: 'POST', proxyUrl: this.#proxyUrl, timeoutMs: 2_500,
+      body: { callback_query_id: id, text, cache_time: 0 },
+    }).catch(() => undefined); // An expired toast cannot affect the committed decision.
+  }
+
+  async setKeyboard(messageId: number, buttons: TelegramKeyboard): Promise<boolean> {
+    const response = await telegramJsonRequest(`${this.#apiBase}/editMessageReplyMarkup`, {
+      method: 'POST', proxyUrl: this.#proxyUrl, timeoutMs: 3_000,
+      body: { chat_id: this.allowedChatId, message_id: messageId, reply_markup: { inline_keyboard: buttons } },
+    }).catch(() => undefined); // Keep the durable projection pending so the next cycle retries it.
+    if (response?.ok && response.data.ok === true) return true;
+    if (response?.status === 400 && typeof response.data.description === 'string') {
+      return /message is not modified/i.test(response.data.description)
+        || (!buttons.length && /message to edit not found/i.test(response.data.description));
+    }
+    return false;
   }
 
   // Rich delivery: sends screenshots & single-file HTML/MD reports directly into chat (no localhost dead links)
@@ -134,22 +167,30 @@ export class TelegramBotChannel {
 
   get isProcessingUpdates(): boolean { return this.#processingUpdates; }
 
-  async pollOnce(onUpdate: (update: TelegramUpdate) => Promise<void>, shouldContinue = () => true): Promise<number> {
-    const lastId = this.ops.getKv<number>('telegram_last_update_id') ?? 0;
-    const { ok, data } = await telegramJsonRequest(`${this.#apiBase}/getUpdates?offset=${lastId + 1}&timeout=20`, {
+  async pollOnce(onUpdate: (update: TelegramUpdate) => Promise<void>, shouldContinue = () => true, signal?: AbortSignal): Promise<number> {
+    const cursor = this.#approvalCallbacks ? `telegram_last_update_id.${this.account}` : 'telegram_last_update_id';
+    const legacyCursor = this.#approvalCallbacks && this.ops.getKv(telegramLegacyAccountKey) === this.account
+      ? this.ops.getKv<number>('telegram_last_update_id') : null;
+    let lastId = this.ops.getKv<number>(cursor) ?? legacyCursor ?? 0;
+    const query = new URLSearchParams({ offset: String(lastId + 1), timeout: '20',
+      allowed_updates: JSON.stringify(this.#approvalCallbacks ? ['message', 'callback_query'] : ['message']) });
+    const { ok, data } = await telegramJsonRequest(`${this.#apiBase}/getUpdates?${query}`, {
       proxyUrl: this.#proxyUrl,
       timeoutMs: 28_000,
+      signal,
     });
-    if (!ok || !shouldContinue()) return 0;
+    if (!shouldContinue()) return 0;
+    if (!ok || data.ok !== true || !Array.isArray(data.result)) throw new Error('Telegram rejected the update poll.');
     const updates = (data.result as TelegramUpdate[] | undefined) ?? [];
     let processed = 0;
     this.#processingUpdates = true;
     try {
       for (const u of updates) {
         if (!shouldContinue()) break;
-        const chatId = u.message?.chat.id ?? u.callback_query?.message?.chat.id;
-        if (chatId === this.allowedChatId) await onUpdate(u);
-        this.ops.setKv('telegram_last_update_id', u.update_id);
+        if (!Number.isSafeInteger(u.update_id) || u.update_id <= lastId) continue;
+        if (u.message?.chat.id === this.allowedChatId || (this.#approvalCallbacks && u.callback_query)) await onUpdate(u);
+        lastId = u.update_id;
+        if ((this.ops.getKv<number>(cursor) ?? 0) < lastId) this.ops.setKv(cursor, lastId);
         processed += 1;
       }
       return processed;
@@ -159,20 +200,25 @@ export class TelegramBotChannel {
   }
 
   startPolling(onUpdate: (update: TelegramUpdate) => Promise<void>): void {
-    this.#running = true;
+    if (this.#pollLoop) return;
+    this.#pollAbort = new AbortController();
+    const signal = this.#pollAbort.signal;
     const loop = async () => {
-      while (this.#running) {
+      while (!signal.aborted) {
         try {
-          await this.pollOnce(onUpdate, () => this.#running);
+          await this.pollOnce(onUpdate, () => !signal.aborted, signal);
         } catch {
-          await new Promise((r) => setTimeout(r, 3000));
+          try { await delay(3_000, undefined, { signal }); }
+          catch { return; }
         }
       }
     };
-    void loop();
+    this.#pollLoop = loop().finally(() => { this.#pollLoop = undefined; });
   }
 
   stop(): void {
-    this.#running = false;
+    this.#pollAbort?.abort();
   }
+
+  whenStopped() { return this.#pollLoop; }
 }

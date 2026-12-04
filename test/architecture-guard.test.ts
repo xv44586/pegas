@@ -54,12 +54,14 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
 
   it('initializes Telegram before starting background dispatchers and never overwrites origin externalMessageId', () => {
     const source = readFileSync('server/src/index.ts', 'utf-8');
-    const reloadIdx = source.indexOf('reloadTelegramBot();');
+    const reloadIdx = source.indexOf('reloadTelegramBot(true);');
+    const readyIdx = source.indexOf('await pendingTelegram;', reloadIdx);
     const runtimeIdx = source.indexOf('alwaysOnRuntime.start();');
     const schedulerIdx = source.indexOf('scheduler.start();');
     expect(reloadIdx).toBeGreaterThanOrEqual(0);
-    expect(runtimeIdx).toBeGreaterThan(reloadIdx);
-    expect(schedulerIdx).toBeGreaterThan(reloadIdx);
+    expect(readyIdx).toBeGreaterThan(reloadIdx);
+    expect(runtimeIdx).toBeGreaterThan(readyIdx);
+    expect(schedulerIdx).toBeGreaterThan(readyIdx);
     expect(source.includes('updateTimelineExternalMessage(result.originEventId')).toBe(false);
   });
 

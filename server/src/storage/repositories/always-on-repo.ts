@@ -431,8 +431,8 @@ export class AlwaysOnRepository {
     const row = this.tx.db.prepare(`SELECT task_id, run_id, dedupe_key FROM outbox_messages
       WHERE external_message_id = ? AND kind = 'approval_request' AND target_channel IN ('telegram', 'all')
         AND task_id IS NOT NULL AND run_id IS NOT NULL ORDER BY sent_at DESC LIMIT 1`)
-      .get(externalMessageId) as { task_id: string; run_id: string; dedupe_key: string } | undefined;
-    return row ? { taskId: row.task_id, runId: row.run_id, approvalId: row.dedupe_key.startsWith('apr:') ? row.dedupe_key.slice(4) : null } : null;
+      .get(externalMessageId) as { task_id: string; run_id: string; dedupe_key: string | null } | undefined;
+    return row ? { taskId: row.task_id, runId: row.run_id, approvalId: row.dedupe_key?.startsWith('apr:') ? row.dedupe_key.slice(4) : null } : null;
   }
 
   recordSentExternalReply(taskId: string, externalMessageId: string, summaryText: string): void {

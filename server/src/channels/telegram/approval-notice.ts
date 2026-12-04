@@ -1,4 +1,4 @@
-import { getApprovalLock } from '../../domain/approval-lock.js';
+import { getApprovalLock, verifyApprovalLock } from '../../domain/approval-lock.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import { isWorkspaceEditApproval } from '../../executor/workspace-approval.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
@@ -13,6 +13,7 @@ export function formatTelegramApproval(ops: OpsRepository, approvalId: string | 
   const desktop = { text: '请在桌面核对完整修改后批准。' };
   if (!approval || !lock) return desktop;
   if (approval.status !== 'pending') return { text: '这项审批已经处理。请查看事项当前状态。' };
+  if (!verifyApprovalLock(ops, approval).ok) return desktop;
   try {
     const { target, before, after } = JSON.parse(approval.payloadPreview) as Record<string, unknown>;
     if (typeof target !== 'string' || typeof before !== 'string' || typeof after !== 'string') return desktop;

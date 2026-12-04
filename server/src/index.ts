@@ -6,11 +6,14 @@ import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
-import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { TelegramBotChannel, telegramLegacyAccountKey } from './channels/telegram/bot.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
+import { TelegramApprovalButtons } from './channels/telegram/approval-buttons.js';
+import { telegramAccount } from './channels/telegram/account.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { dispatchQueuedResume } from './scheduler/approval-resume.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
+import { OutboxDeliveryError } from './domain/errors.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
 import { ContextAssembler } from './domain/context-assembler.js';
@@ -244,20 +247,47 @@ async function startService(
 
   const telegramIngressToken = randomUUID();
   let tgBot: TelegramBotChannel | null = null;
-  const reloadTelegramBot = () => {
-    if (tgBot) {
-      tgBot.stop();
-      tgBot = null;
-    }
+  let tgApprovalButtons: TelegramApprovalButtons | undefined;
+  let telegramHandoff = Promise.resolve();
+  let telegramHandoffsPending = 0;
+  let telegramGeneration = 0;
+  const reloadTelegramBot = (bindExistingAccount = false) => {
+    const generation = ++telegramGeneration;
+    const previousBot = tgBot;
+    const previousButtons = tgApprovalButtons;
+    previousBot?.stop();
+    previousButtons?.stop();
+    tgBot = null;
+    tgApprovalButtons = undefined;
+    const stopped = Promise.allSettled([telegramHandoff, previousBot?.whenStopped(), previousButtons?.whenStopped()]);
+    telegramHandoffsPending += 1;
     const tgCfg = settings.getTelegramStored();
     const chatId = Number(tgCfg.allowedUserId || '0');
-    if (tgCfg.enabled && tgCfg.botToken && chatId > 0) {
-      tgBot = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 }, { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl });
-      const channel = tgBot;
-      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken,
-        emergencyStop, telegramOwnerId: chatId }, channel, update));
-      console.log('[pegas-v2] Telegram channel active (long-polling started).');
+    if (!tgCfg.enabled || !tgCfg.botToken || !Number.isSafeInteger(chatId) || chatId <= 0) {
+      if (bindExistingAccount && config.piRpcBinary) ops.insertKvIfAbsent(telegramLegacyAccountKey, null);
+      telegramHandoff = stopped.then(() => { telegramHandoffsPending -= 1; });
+      return;
     }
+    const channel = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 },
+      { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl, approvalCallbacks: Boolean(config.piRpcBinary) });
+    if (bindExistingAccount && config.piRpcBinary) ops.insertKvIfAbsent(telegramLegacyAccountKey, channel.account);
+    telegramHandoff = stopped.then(() => {
+      if (generation !== telegramGeneration || isDraining()) return;
+      const buttons = config.piRpcBinary ? new TelegramApprovalButtons({
+        config, tasks, ops, emergencyStop, ingressToken: telegramIngressToken,
+        isAuthorized: () => {
+          const current = settings.getTelegramStored();
+          return current.enabled && current.notifyApproval
+            && channel.account === telegramAccount(current.botToken, Number(current.allowedUserId));
+        },
+      }, channel, chatId) : undefined;
+      tgBot = channel;
+      tgApprovalButtons = buttons;
+      buttons?.start();
+      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken,
+        emergencyStop, telegramOwnerId: chatId, approvalButtons: buttons }, channel, update));
+      console.log('[pegas-v2] Telegram channel active (long-polling started).');
+    }).finally(() => { telegramHandoffsPending -= 1; });
   };
   const ports = new PortAllocator();
   const worktrees = new WorktreeManager(config.worktreesDir);
@@ -333,21 +363,29 @@ async function startService(
     },
     onOutboxDeliver: async (msg) => {
       const tgCfg = settings.getTelegramStored();
-      if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgBot && tgCfg.enabled) {
+      const channel = tgBot;
+      if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgCfg.enabled) {
         const clarification = config.piRpcBinary && msg.kind === 'clarification_question';
         const allowClarification = clarification && tgCfg.notifyApproval;
         const allowApproval = msg.kind === 'approval_request' && tgCfg.notifyApproval;
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
         const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card' && !clarification;
-        if (allowApproval || allowDelivery || allowOther || allowClarification) {
+        if (!channel && telegramHandoffsPending && (allowApproval || allowDelivery || allowOther || allowClarification)) {
+          throw new OutboxDeliveryError('Telegram 配置切换中。');
+        }
+        if (channel && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           const dedupeKey = msg.dedupeKey;
-          const showEditHint = config.piRpcBinary && allowApproval && dedupeKey?.startsWith('apr:')
-            && isWorkspaceEditApproval(dedupeKey.slice(4));
-          const hint = allowClarification ? '\n请直接回复这条消息。' : showEditHint ? '\n回复「查看修改」可核对本次文件修改。' : '';
-          const messageId = await tgBot.sendText(msg.summaryText + hint, { urgent: msg.priority === 'urgent' });
-          const externalId = config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId) : String(messageId);
-          if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);
-          return { externalId };
+          const approvalId = allowApproval && dedupeKey?.startsWith('apr:') ? dedupeKey.slice(4) : undefined;
+          const urgent = msg.priority === 'urgent';
+          const hint = allowClarification ? '\n请直接回复这条消息。' : '';
+          const messageId = tgApprovalButtons && approvalId && isWorkspaceEditApproval(approvalId)
+            ? await tgApprovalButtons.sendNotice(msg.summaryText, approvalId, urgent)
+            : await channel.sendText(msg.summaryText + hint, { urgent });
+          if (messageId !== undefined) {
+            const externalId = config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId, channel.account) : String(messageId);
+            if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);
+            return { externalId };
+          }
         }
       }
       return { externalId: `web-${Date.now()}` };
@@ -356,7 +394,7 @@ async function startService(
 
   const scheduler = new SingleProcessScheduler(ops, briefing, (report, occurrenceId) => {
     const tgCfg = settings.getTelegramStored();
-    if (tgBot && tgCfg.enabled && tgCfg.notifyBriefing) {
+    if (tgCfg.enabled && tgCfg.notifyBriefing && tgCfg.botToken && Number.isSafeInteger(Number(tgCfg.allowedUserId)) && Number(tgCfg.allowedUserId) > 0) {
       const text = `Pegas 每日简报 (${report.generatedAt.slice(0, 10)})：进行中 ${report.runningCount} · 等待我 ${report.waitingCount} · 昨日费用 $${report.yesterdaySpendUsd.toFixed(4)}`;
       alwaysOn.enqueueOutbox({
         kind: 'briefing_digest', targetChannel: 'telegram', priority: 'normal',
@@ -384,20 +422,30 @@ async function startService(
     },
   );
 
+  let backgroundEpoch = 0;
   const stopBackground = () => {
+    backgroundEpoch += 1;
+    telegramGeneration += 1;
     checkRecovery.stop();
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
+    tgApprovalButtons?.stop();
     tgBot?.stop();
   };
   let activate = release.activate;
-  const startBackground = () => {
+  const startBackground = async () => {
+    const epoch = backgroundEpoch;
     activate?.();
     activate = undefined;
     recoverQueuedRuns();
-    reloadTelegramBot();
+    reloadTelegramBot(true);
+    for (let pendingTelegram: Promise<void> | undefined; pendingTelegram !== telegramHandoff;) {
+      pendingTelegram = telegramHandoff;
+      await pendingTelegram;
+      if (epoch !== backgroundEpoch || isDraining()) return;
+    }
     watchdog.start();
     checkRecovery.start();
     alwaysOnRuntime.start();
@@ -408,8 +456,10 @@ async function startService(
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
     deskRepo, deskWatcher, deskRunner: config.piRpcBinary ? undefined : deskRunner, watchdog, feedbackRepo, emergencyStop, ...release,
-    onDrainChange: (draining) => draining ? stopBackground() : startBackground(),
-    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans + Number(tgBot?.isProcessingUpdates ?? false) + Number(checkRecovery.isBusy),
+    onDrainChange: (draining) => draining ? stopBackground()
+      : void startBackground().catch(() => console.error('[pegas] Could not restart background services.')),
+    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans
+      + Number(tgBot?.isProcessingUpdates ?? false) + Number(tgApprovalButtons?.busy ?? false) + telegramHandoffsPending + Number(checkRecovery.isBusy),
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -418,7 +468,7 @@ async function startService(
       resolve();
     });
   });
-  if (!release.staged) startBackground();
+  if (!release.staged) await startBackground();
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -432,6 +482,8 @@ async function startService(
     if (stopping) await Promise.race([stopping, delay(2_000, undefined, { ref: false })]);
     await checkRecovery.waitForIdle()?.catch(() => undefined);
     await bridge.close();
+    const telegramStopped = Promise.allSettled([telegramHandoff, tgBot?.whenStopped(), tgApprovalButtons?.whenStopped()]);
+    await Promise.race([telegramStopped, delay(2_500, undefined, { ref: false })]);
     tx.close();
     process.exit(0);
   };

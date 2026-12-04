@@ -1,0 +1,342 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TaskSchema } from '../packages/contracts/src/index.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createApiServer } from '../server/src/api/server.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
+import { telegramAccount } from '../server/src/channels/telegram/account.js';
+import { TelegramApprovalButtons } from '../server/src/channels/telegram/approval-buttons.js';
+import { telegramApprovalReviewKey } from '../server/src/channels/telegram/approval-notice.js';
+import { TelegramBotChannel, telegramLegacyAccountKey, type TelegramKeyboard, type TelegramUpdate } from '../server/src/channels/telegram/bot.js';
+import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
+import { loadConfig } from '../server/src/config.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
+import { getApprovalLock } from '../server/src/domain/approval-lock.js';
+import { draftSkill } from '../server/src/domain/skill-store.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
+import { parkWorkspaceEdit } from '../server/src/executor/workspace-approval.js';
+import { parkWorkerClarification } from '../server/src/executor/worker-clarification.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+
+const owner = 103;
+const runId = 'run-telegram-fixture';
+const taskId = 'task-telegram-fixture';
+const token = 'fixture-fixture-token';
+const listen = async (server: Server) => {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return (server.address() as AddressInfo).port;
+};
+const close = (server: Server) => new Promise<void>(resolve => {
+  server.closeAllConnections();
+  server.close(() => resolve());
+});
+
+function botApi() {
+  const messages = new Map<number, { chat: number; text: string; buttons: TelegramKeyboard; previewDisabled: boolean }>();
+  const responses = new Map<string, string>();
+  const updates: TelegramUpdate[] = [];
+  const edits: Array<{ messageId: number; buttons: TelegramKeyboard }> = [];
+  let subscriptions: unknown;
+  let count = 0;
+  let failEdits = false;
+  let gateNextSend: (() => Promise<void>) | undefined;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    res.setHeader('content-type', 'application/json');
+    if (url.pathname.endsWith('/getUpdates')) {
+      subscriptions = JSON.parse(url.searchParams.get('allowed_updates') ?? 'null');
+      const offset = Number(url.searchParams.get('offset'));
+      res.end(JSON.stringify({ ok: true, result: updates.filter(update => update.update_id >= offset) }));
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
+    if (url.pathname.endsWith('/sendMessage')) {
+      const gate = gateNextSend;
+      gateNextSend = undefined;
+      await gate?.();
+      messages.set(++count, { chat: body.chat_id, text: body.text, buttons: body.reply_markup?.inline_keyboard ?? [],
+        previewDisabled: body.link_preview_options?.is_disabled === true });
+      res.end(JSON.stringify({ ok: true, result: { message_id: count } }));
+    } else if (url.pathname.endsWith('/editMessageReplyMarkup')) {
+      const current = messages.get(body.message_id);
+      const buttons = body.reply_markup.inline_keyboard;
+      edits.push({ messageId: body.message_id, buttons });
+      if (failEdits) res.writeHead(503).end(JSON.stringify({ ok: false, description: 'test API unavailable' }));
+      else if (!current || current.chat !== body.chat_id) {
+        res.writeHead(400).end(JSON.stringify({ ok: false, description: 'Bad Request: message to edit not found' }));
+      } else {
+        current.buttons = buttons;
+        res.end(JSON.stringify({ ok: true, result: { message_id: body.message_id } }));
+      }
+    } else if (url.pathname.endsWith('/answerCallbackQuery')) {
+      responses.set(body.callback_query_id, body.text);
+      res.end(JSON.stringify({ ok: true, result: true }));
+    } else res.writeHead(404).end(JSON.stringify({ ok: false }));
+  });
+  return { server, messages, responses, updates, edits, subscriptions: () => subscriptions,
+    failEditing: (fail: boolean) => { failEdits = fail; },
+    holdSend: () => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      gateNextSend = () => { started.resolve(); return finish.promise; };
+      return { started: started.promise, release: finish.resolve };
+    },
+  };
+}
+
+async function fixture(home: string) {
+  const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
+  const ingressToken = randomUUID();
+  const gateway = botApi();
+  const mirror = 'http://127.0.0.1:' + await listen(gateway.server);
+  const tx = new TransactionManager(config.dbPath);
+  const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const ops = new OpsRepository(tx);
+  const projects = new ProjectRepository(tx);
+  const alwaysOn = new AlwaysOnRepository(tx);
+  const settings = new SettingsService(ops);
+  settings.updateTelegram({ enabled: true, botToken: token, allowedUserId: String(owner), apiBaseUrl: mirror });
+  const now = new Date().toISOString();
+  const task = TaskSchema.parse({ id: taskId, title: '核对文章', intent: '保存校验流程', clarifiedGoal: null, projectId: null,
+    executorId: 'pi', status: 'queued', activeRunId: runId, workspaceMode: { kind: 'none' }, mergedAt: null,
+    reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now });
+  tasks.insertTask(task);
+  tasks.writeAheadQueuedRun(task, runId);
+  tasks.claimQueuedRun(task.id, runId);
+  const sse = new SseHub();
+  const executors = new ExecutorRegistry();
+  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const dispatch = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
+  const { server } = createApiServer({ config, tx, tasks, projects, ops, settings, alwaysOn, sse, executors, runManager, telegramIngressToken: ingressToken });
+  config.port = await listen(server);
+  const makeBot = () => new TelegramBotChannel(token, owner, ops, home, null, { apiBaseUrl: mirror, approvalCallbacks: true });
+  const bot = makeBot();
+  const makeButtons = () => new TelegramApprovalButtons({ config, tasks, ops, ingressToken, isAuthorized: () => {
+    const current = settings.getTelegramStored();
+    return current.enabled && current.notifyApproval && telegramAccount(current.botToken, Number(current.allowedUserId)) === bot.account;
+  } }, bot, owner);
+  let buttons = makeButtons();
+  buttons.start();
+  let updateId = 0;
+  const send = (messageId: number, data: string, actorId = owner, chatId = owner, kind = 'private') => {
+    const callback = { id: 'callback-' + ++updateId, from: { id: actorId }, data,
+      message: { message_id: messageId, chat: { id: chatId, type: kind }, date: 1 } };
+    gateway.updates.push({ update_id: updateId, callback_query: callback });
+    return callback.id;
+  };
+  const reply = (messageId: number, to: number, text: string) => gateway.updates.push({
+    update_id: ++updateId, message: { message_id: messageId, from: { id: owner }, chat: { id: owner, type: 'private' },
+      text, reply_to_message: { message_id: to } },
+  });
+  const poll = () => bot.pollOnce(update => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken,
+    telegramOwnerId: owner, approvalButtons: buttons }, bot, update));
+  let approvalId = '';
+  const decide = (body: object) => fetch(`http://127.0.0.1:${config.port}/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+    method: 'POST', headers: { authorization: 'Bearer '+config.apiToken, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const seed = (preview = '保存文章核验步骤。') => {
+    const content = '---\nname: check\ndescription: Verify an article.\n---\n\n' + preview + '\n';
+    const draft = draftSkill(home, 'check', content, null);
+    parkWorkspaceEdit({ tasks, ops, sse, artifactsDir: config.artifactsDir }, task, runId, draft, () => {});
+    approvalId = ops.listPendingApprovals()[0]!.id;
+    return approvalId;
+  };
+  return { gateway, tasks, ops, settings, dispatch, poll, decide, seed, send, reply, makeBot, bot,
+    replyToLegacyQuestion: () => {
+      ops.setKv(telegramLegacyAccountKey, bot.account);
+      parkWorkerClarification({ tasks, projects, ops, sse, alwaysOn, artifactsDir: config.artifactsDir },
+        taskId, runId, { question: '选哪种格式？', reason: '两种输出需要不同结构。' }, () => {});
+      const notice = alwaysOn.listPendingOutbox().find(row => row.kind === 'clarification_question')!;
+      alwaysOn.markOutboxSent(notice.id, `tg:${owner}:98`);
+      reply(234, 98, '采用 JSON');
+    },
+    notice: () => buttons.sendNotice('待审批：保存 Skill', approvalId, true),
+    restart: async () => {
+      buttons.stop();
+      await buttons.whenStopped();
+      buttons = makeButtons();
+      buttons.start();
+    },
+    close: async () => {
+      buttons.stop();
+      await buttons.whenStopped();
+      await Promise.all([close(server), close(gateway.server)]);
+      tx.close();
+    },
+  };
+}
+
+async function exercise(test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+  const home = await mkdtemp(join(tmpdir(), 'pegas-telegram-buttons-'));
+  const f = await fixture(home);
+  try { await test(f); }
+  finally { await f.close(); await rm(home, { recursive: true, force: true }); }
+}
+
+describe('OPS-01 V3 Telegram approval callbacks', () => {
+  it('gates the preview by owner and exact message and closes old keyboards across a failed edit and restart', async () => {
+    await exercise(async f => {
+      f.seed('保存文章核验步骤。 https://example.com/private-draft');
+      const messageId = (await f.notice())!;
+      await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons.flat().map(x => x.callback_data)).toEqual(['apr:view', 'apr:no']));
+      expect(f.gateway.messages.get(messageId)?.text).not.toContain('保存文章核验步骤。');
+      expect(f.gateway.messages.get(messageId)?.previewDisabled).toBe(true);
+      const foreign = f.send(messageId, 'apr:view', owner+1);
+      const separateChat = f.send(messageId, 'apr:view', owner, owner+9, 'group');
+      const forged = f.send(123, 'apr:view');
+      const early = f.send(messageId, 'apr:ok');
+      const review = f.send(messageId, 'apr:view');
+      expect(await f.poll()).toBe(5);
+      expect(f.gateway.subscriptions()).toEqual(['message', 'callback_query']);
+      expect(f.gateway.responses.get(foreign)).toContain('仅限');
+      expect(f.gateway.responses.get(separateChat)).toContain('仅限');
+      expect(f.gateway.responses.get(forged)).toContain('无法核验');
+      expect(f.gateway.responses.get(early)).toContain('先查看');
+      expect(f.gateway.responses.get(review)).toContain('已发送');
+      const replayView = f.send(messageId, 'apr:view');
+      await f.poll();
+      expect(f.gateway.responses.get(replayView)).toContain('已发送');
+      expect(f.gateway.messages.size).toBe(2);
+      const reviewed = f.gateway.messages.get(2)!;
+      expect(reviewed.text).toContain('保存文章核验步骤。');
+      expect(reviewed.previewDisabled).toBe(true);
+      await vi.waitFor(() => expect(reviewed.buttons.flat().map(x => x.callback_data)).toEqual(['apr:ok', 'apr:no']));
+      expect(f.gateway.edits.flatMap(x => x.buttons.flat()).map(x => Buffer.byteLength(x.callback_data, 'utf8')).every(n => n > 0 && n <= 64)).toBe(true);
+
+      f.gateway.failEditing(true);
+      const [approved, repeated] = [f.send(2, 'apr:ok'), f.send(2, 'apr:ok')];
+      await f.poll();
+      expect(f.gateway.responses.get(approved)).toBe('这项审批已批准。');
+      expect(f.gateway.responses.get(repeated)).toBe('这项审批已批准。');
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.tasks.listRunsByTask(taskId).filter(r => r.triggerKind === 'resume_child')).toHaveLength(1);
+      expect(reviewed.buttons).not.toEqual([]);
+      f.gateway.failEditing(false);
+      await f.restart();
+      await vi.waitFor(() => expect([...f.gateway.messages.values()].every(x => x.buttons.length === 0)).toBe(true));
+      const oldCancel = f.send(messageId, 'apr:no');
+      await f.poll();
+      expect(f.gateway.responses.get(oldCancel)).toBe('这项审批已批准。');
+    });
+  });
+
+  it('rejects old account actions and leaves sensitive previews on the desktop', async () => {
+    await exercise(async f => {
+      const approvalId = f.seed('超出私聊预览范围。'.repeat(400));
+      const messageId = (await f.notice())!;
+      await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons).not.toEqual([]));
+      const view = f.send(messageId, 'apr:view');
+      await f.poll();
+      expect(f.gateway.responses.get(view)).toContain('桌面');
+      expect(f.gateway.messages.size).toBe(1);
+      f.settings.updateTelegram({ allowedUserId: '999' });
+      const stale = f.send(messageId, 'apr:no');
+      await f.poll();
+      expect(f.gateway.responses.get(stale)).toContain('停用');
+      expect(f.ops.getApproval(approvalId)?.status).toBe('pending');
+      expect(f.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('commits exactly one decision in a race between desktop approval and Telegram stop', async () => {
+    await exercise(async f => {
+      const approvalId = f.seed();
+      const messageId = (await f.notice())!;
+      await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons).not.toEqual([]));
+      const pressed = f.send(messageId, 'apr:no');
+      const digest = getApprovalLock(f.ops, approvalId)?.sha256;
+      const result = await Promise.all([f.decide({ decision: 'approved', expectedPayloadDigest: digest }), f.poll()]);
+      expect([200, 409]).toContain(result[0].status);
+      const approved = result[0].ok;
+      expect(f.gateway.responses.get(pressed)).toBe(approved ? '这项审批已批准。' : '这项审批已中止。');
+      expect(f.ops.getApproval(approvalId)?.status).toBe(approved ? 'approved' : 'rejected');
+      expect(f.dispatch).toHaveBeenCalledTimes(Number(approved));
+      expect(f.tasks.listRunsByTask(taskId)).toHaveLength(approved ? 2 : 1);
+      await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons).toEqual([]), { timeout: 4_000 });
+    });
+  });
+
+  it('continues the bound Worker clarification from a notice sent before the upgrade', async () => {
+    await exercise(async f => {
+      f.replyToLegacyQuestion();
+      expect(await f.poll()).toBe(1);
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.tasks.listRunsByTask(taskId).filter(run => run.triggerKind === 'resume_child')).toHaveLength(1);
+    });
+  });
+
+  it('requires a fresh account-bound review to approve a legacy card', async () => {
+    await exercise(async f => {
+      const id = f.seed();
+      f.ops.setKv(telegramLegacyAccountKey, f.bot.account);
+      f.ops.setKv(telegramApprovalReviewKey(`tg:${owner}:98`), {
+        approvalId: id, taskId, runId, digest: getApprovalLock(f.ops, id)?.sha256,
+      });
+      f.reply(100, 98, '批准');
+      await f.poll();
+      expect(f.ops.getApproval(id)?.status).toBe('pending');
+      expect(f.gateway.messages.get(1)?.text).toContain('先回复');
+      f.reply(101, 98, '查看修改');
+      await f.poll();
+      expect(f.gateway.messages.get(2)?.text).toContain('保存文章核验步骤');
+      f.reply(102, 2, '批准');
+      await f.poll();
+      expect(f.ops.getApproval(id)?.status).toBe('approved');
+      expect(f.dispatch).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('keeps the binding of a successfully delivered card when the account is reloaded during send', async () => {
+    await exercise(async f => {
+      f.seed();
+      const hold = f.gateway.holdSend();
+      const notice = f.notice();
+      try {
+        await hold.started;
+        const replacement = f.restart();
+        hold.release();
+        const messageId = (await notice)!;
+        await replacement;
+        await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons.flat().map(x=>x.callback_data)).toContain('apr:view'));
+        expect(f.gateway.messages.size).toBe(1);
+      } finally {
+        hold.release();
+        await notice;
+      }
+    });
+  });
+
+  it('waits for an in-flight update to settle and cannot regress the saved poll cursor', async () => {
+    await exercise(async f => {
+      const { resolve: entered, promise: oldStarted } = Promise.withResolvers<void>();
+      const { resolve: release, promise: oldDone } = Promise.withResolvers<void>();
+      f.gateway.updates.push({ update_id: 10, message: { message_id: 10, chat: { id: owner }, text: 'first' } });
+      f.bot.startPolling(async () => { entered(); await oldDone; });
+      try {
+        await oldStarted;
+        f.bot.stop();
+        const stopped = f.bot.whenStopped()!;
+        const complete = vi.fn();
+        void stopped.then(complete);
+        await Promise.resolve();
+        expect(complete).not.toHaveBeenCalled();
+        f.gateway.updates.push({ update_id: 11, message: { message_id: 11, chat: { id: owner }, text: 'second' } });
+        await f.makeBot().pollOnce(async () => {});
+        release();
+        await stopped;
+        expect(f.ops.getKv('telegram_last_update_id.' + f.bot.account)).toBe(11);
+      } finally { release(); f.bot.stop(); await f.bot.whenStopped(); }
+    });
+  });
+});
