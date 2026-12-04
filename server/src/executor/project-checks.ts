@@ -46,6 +46,10 @@ async function getProfile(homeDir: string, projectId: string): Promise<ProjectPr
   }
 }
 
+function findCheck({ additionalChecks, ...standard }: ProjectProfile, id?: string): Profile | AdditionalProfile | undefined {
+  return id === undefined ? standard : additionalChecks.find((check) => check.id === id);
+}
+
 function getLeases(ops: OpsRepository): DockerCheckLease[] {
   return ops.getKv<DockerCheckLease[]>(leaseStoreKey) ?? [];
 }
@@ -131,7 +135,7 @@ function publishCheckProgress(context: CheckContext, text: string): void {
 }
 
 async function performCheck(
-  context: CheckContext, project: ProjectProfile, profile: Profile | AdditionalProfile, signal: AbortSignal, expectedSource?: string,
+  context: CheckContext, profile: Profile | AdditionalProfile, signal: AbortSignal, expectedSource?: string,
 ): Promise<CheckReport> {
   const { config, ops, taskId, runId, projectId } = context;
   const began = Date.now();
@@ -149,20 +153,34 @@ async function performCheck(
       throw new Error('等待清理上次未确认停止的项目检查。');
     }
     const root = context.authorize();
-    const authorize = async () => {
-      const current = await getProfile(config.homeDir, projectId);
-      if (JSON.stringify(current) !== JSON.stringify(project)) throw new Error('项目检查配置已变化，请重新运行。');
-      if (additional && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
+    const verifyRoot = () => {
       if (context.authorize() !== root) throw new Error('检查期间事项工作区已变化。');
+    };
+    const verifyAuthority = async () => {
+      const current = await getProfile(config.homeDir, projectId);
+      if (!current || JSON.stringify(findCheck(current, additional?.id)) !== JSON.stringify(profile)) {
+        throw new Error('项目检查配置已变化，请重新运行。');
+      }
+      if (additional && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
+      verifyRoot();
       signal.throwIfAborted();
     };
-    await authorize();
+    await verifyAuthority();
     scratch = await mkdtemp(join(await realpath(config.tmpDir), 'project-check-'));
     const stage = join(scratch, 'workspace');
     await mkdir(stage, { mode: 0o700 });
     report.sourceDigest = await snapshotProjectSource(root, stage, signal);
     if (expectedSource && report.sourceDigest !== expectedSource) throw new Error('各项检查必须验证同一份工作区版本，请重新运行。');
     const claim: DockerCheckLease = { name: `pegas-check-${randomUUID()}`, scratch, socket: engine.socket, owner: serviceInstance };
+    const authorize = async () => {
+      if (additional) {
+        verifyRoot();
+        if (await snapshotProjectSource(root, undefined, signal) !== report.sourceDigest) {
+          throw new Error('额外项目检查开始前源码已变化，请重新运行。');
+        }
+      }
+      await verifyAuthority();
+    };
     activeChecks.add(claim.name);
     const result = await runDockerProjectCheck({
       engine, lease: claim, workspace: stage, image: profile.image, argv: profile.command,
@@ -174,10 +192,10 @@ async function performCheck(
       cleared: () => { ops.setKv(leaseStoreKey, getLeases(ops).filter((saved) => saved.name !== claim.name)); lease = undefined; },
       onCleanupPending: () => publishCheckProgress(context, '正在回收项目检查，等待运行环境确认容器已停止。'),
     }).finally(() => { activeChecks.delete(claim.name); });
-    await authorize();
+    await verifyAuthority();
     const currentDigest = await snapshotProjectSource(root, undefined, signal);
     if (currentDigest !== report.sourceDigest) throw new Error('检查期间项目文件已变化，请重新运行。');
-    await authorize();
+    await verifyAuthority();
     report.status = result.timedOut ? 'timed_out' : result.exitCode === 0 ? 'passed' : 'failed';
     report.exitCode = result.timedOut ? null : result.exitCode;
     report.outputPreview = masker.mask(result.output).slice(0, 1_000);
@@ -201,6 +219,7 @@ async function performCheck(
 export async function enableProjectCheck(context: CheckContext): Promise<((worker: ExecutorHandle) => ExecutorHandle) | undefined> {
   const project = await getProfile(context.config.homeDir, context.projectId);
   if (!project) return;
+  const { additionalChecks, ...standard } = project;
   return (worker) => {
     const controller = new AbortController();
     let checking: Promise<CheckReport> | undefined;
@@ -236,15 +255,15 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             continue;
           }
           context.revokeTools();
-          const additional = context.mayAutoRunAdditional?.() ? project.additionalChecks.filter(({ preauthorize }) => preauthorize) : [];
-          const checks = [project, ...additional];
+          const additional = context.mayAutoRunAdditional?.() ? additionalChecks.filter(({ preauthorize }) => preauthorize) : [];
+          const checks = [standard, ...additional];
           const passed: string[] = [];
           let sourceDigest: string | undefined;
           for (const profile of checks) {
             yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
             if (controller.signal.aborted) return;
             checkFinished = false;
-            checking = performCheck(context, project, profile, controller.signal, sourceDigest).finally(() => { checkFinished = true; });
+            checking = performCheck(context, profile, controller.signal, sourceDigest).finally(() => { checkFinished = true; });
             let report: CheckReport;
             try {
               report = await checking;

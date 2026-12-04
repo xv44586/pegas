@@ -167,6 +167,8 @@ describe('EX-08 isolated project checks', () => {
     { label: 'policy revoked', allowed: true, change: 'policy', scheduled: ['default', 'extra'], started: ['default'], terminal: 'failed' },
     { label: 'edited command', allowed: true, change: 'config', scheduled: ['default', 'extra'], started: ['default'], terminal: 'failed' },
     { label: 'changed source', allowed: true, change: 'source', scheduled: ['default'], started: ['default'], terminal: 'failed' },
+    { label: 'source changed after staging', allowed: true, change: 'staged', scheduled: ['default', 'extra'], started: ['default'], terminal: 'failed' },
+    { label: 'unrelated optional config edited', allowed: false, change: 'unrelated', scheduled: ['default'], started: ['default'], terminal: 'completed' },
   ] as const)('isolates additional checks with $label', async ({ allowed, change, scheduled, started, terminal }) => {
     await usingTemporaryDirectory(async (area) => {
       const config = loadConfig({
@@ -190,7 +192,13 @@ describe('EX-08 isolated project checks', () => {
       const executed: string[] = [];
       const engine = vi.spyOn(docker, 'runDockerProjectCheck').mockImplementation(async ({ authorize, argv }) => {
         await authorize();
+        if (argv[1] === 'default' && change === 'unrelated') {
+          profile.projects.project.additionalChecks[0]!.command = ['/bin/echo', 'changed'];
+          await writeFile(registration, JSON.stringify(profile));
+          await authorize();
+        }
         if (argv[1] === 'extra') {
+          if (change === 'staged') await writeFile(join(source, 'fixture.txt'), 'New revision before container start.');
           if (change === 'policy') mayAutoRunAdditional = false;
           if (change === 'config') {
             profile.projects.project.additionalChecks[0]!.command = ['/bin/echo', 'changed'];
