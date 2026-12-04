@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { lstatSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 export class WorktreeManager {
+  readonly #creating = new Set<string>();
   readonly #mergeLocks = new Map<string, Promise<unknown>>();
 
   constructor(private readonly worktreesDir: string) {
@@ -19,21 +19,37 @@ export class WorktreeManager {
   }> {
     const branchName = `pegas/${params.taskId}-${params.runId}`;
     const worktreePath = join(this.worktreesDir, `${params.taskId}-${params.runId}`);
-    await execFileAsync('git', ['-C', params.repoPath, 'worktree', 'add', '-b', branchName, worktreePath, params.baseBranch]);
-    if (params.bootstrapCmd) {
+    if (this.#creating.has(worktreePath) || lstatSync(worktreePath, { throwIfNoEntry: false })) {
+      throw new Error(`Worktree path is already in use: ${worktreePath}`);
+    }
+    this.#creating.add(worktreePath);
+    try {
+      const branchRef = `refs/heads/${branchName}`;
+      const [{ stdout: head }, { stdout: refs }] = await Promise.all([
+        execFileAsync('git', ['-C', params.repoPath, 'rev-parse', '--verify', '--end-of-options', `${params.baseBranch}^{commit}`]),
+        execFileAsync('git', ['-C', params.repoPath, 'for-each-ref', '--format=%(refname)', branchRef]),
+      ]);
+      if (refs.split('\n').includes(branchRef)) throw new Error(`Worktree branch already exists: ${branchName}`);
       try {
-        await execFileAsync('/bin/sh', ['-c', params.bootstrapCmd], {
-          cwd: worktreePath,
-          env: { ...process.env, PEGAS_REPO_ROOT: params.repoPath, PEGAS_WORKTREE_PATH: worktreePath },
-        });
+        await execFileAsync('git', ['-C', params.repoPath, 'worktree', 'add', '-b', branchName, worktreePath, head.trim()]);
+        if (params.bootstrapCmd) {
+          await execFileAsync('/bin/sh', ['-c', params.bootstrapCmd], {
+            cwd: worktreePath,
+            env: { ...process.env, PEGAS_REPO_ROOT: params.repoPath, PEGAS_WORKTREE_PATH: worktreePath },
+          });
+        }
       } catch (err) {
-        await this.cleanup(params.repoPath, worktreePath, branchName).catch((cleanupErr: unknown) => {
-          console.warn(`[pegas-worktree] rollback cleanup failed for ${worktreePath}:`, cleanupErr);
-        });
+        if (lstatSync(worktreePath, { throwIfNoEntry: false })) {
+          const removed = await this.#rollbackEmptyCreation(params.repoPath, worktreePath, branchName, head)
+            .catch(() => false);
+          if (!removed) throw new Error(`Worktree setup failed. Workspace retained at ${worktreePath}.`, { cause: err });
+        }
         throw err;
       }
+      return { worktreePath, branchName };
+    } finally {
+      this.#creating.delete(worktreePath);
     }
-    return { worktreePath, branchName };
   }
 
   // Serialized per-repo merge lock: rebase -> re-test -> fast-forward merge
@@ -66,39 +82,15 @@ export class WorktreeManager {
     return next;
   }
 
-  async cleanup(repoPath: string, worktreePath: string, branchName?: string | null): Promise<void> {
-    const hasRepo = Boolean(repoPath && existsSync(join(repoPath, '.git')));
-    if (existsSync(worktreePath)) {
-      if (hasRepo) {
-        try {
-          await execFileAsync('git', ['-C', repoPath, 'worktree', 'remove', '--force', worktreePath]);
-        } catch {
-          // Fallback to direct removal if git metadata is stale or detached
-          if (this.#isManagedWorktreePath(worktreePath)) {
-            await rm(worktreePath, { recursive: true, force: true });
-          }
-        }
-        try {
-          await execFileAsync('git', ['-C', repoPath, 'worktree', 'prune']);
-        } catch {
-          // Ignore prune errors if repo was concurrently modified
-        }
-      } else if (this.#isManagedWorktreePath(worktreePath)) {
-        await rm(worktreePath, { recursive: true, force: true });
-      }
-    }
-    if (branchName && hasRepo) {
-      try {
-        await execFileAsync('git', ['-C', repoPath, 'branch', '-D', branchName]);
-      } catch {
-        // Branch may already be deleted or not created yet
-      }
-    }
-  }
-
-  #isManagedWorktreePath(targetPath: string): boolean {
-    const base = resolve(this.worktreesDir);
-    const resolved = resolve(targetPath);
-    return resolved.startsWith(`${base}${sep}`);
+  async #rollbackEmptyCreation(repoPath: string, worktreePath: string, branchName: string, initialHead: string): Promise<boolean> {
+    const [{ stdout: head }, { stdout: changes }, { stdout: currentBranch }] = await Promise.all([
+      execFileAsync('git', ['-C', worktreePath, 'rev-parse', 'HEAD']),
+      execFileAsync('git', ['-C', worktreePath, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching']),
+      execFileAsync('git', ['-C', worktreePath, 'symbolic-ref', '--short', 'HEAD']),
+    ]);
+    if (head !== initialHead || changes.trim() || currentBranch.trim() !== branchName) return false;
+    await execFileAsync('git', ['-C', repoPath, 'worktree', 'remove', worktreePath]);
+    await execFileAsync('git', ['-C', repoPath, 'branch', '-d', branchName]).catch(() => undefined);
+    return true;
   }
 }

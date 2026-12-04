@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -92,7 +92,7 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
     pair3.release();
   });
 
-  it('TaskRepository.listOrphanActiveTasks accurately captures running/queued tasks without active runs, plus worktree GC queries', () => {
+  it('TaskRepository.listOrphanActiveTasks accurately captures running/queued tasks without active runs', () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-orphan-tasks-'));
     const tx = new TransactionManager(join(home, 'test.db'));
     const tasks = new TaskRepository(tx, new PrivacyMasker());
@@ -126,11 +126,6 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
       expect(tasks.getTask('task-healthy-queued')?.activeRunId).toBe('run-wa-1');
       expect(tasks.listZombieRuns().map((r) => r.id)).toContain('run-wa-1');
 
-      // Verify worktree GC query & markWorktreeCleaned
-      const uncleaned = tasks.listUncleanedTerminalWorktrees('2025-06-01T00:00:00.000Z');
-      expect(uncleaned.map((r) => r.id)).toEqual(['run-done-1']);
-      tasks.markWorktreeCleaned('run-done-1', '2025-06-02T00:00:00.000Z');
-      expect(tasks.listUncleanedTerminalWorktrees('2025-06-01T00:00:00.000Z')).toEqual([]);
     } finally {
       tx.close();
       rmSync(home, { recursive: true, force: true });
@@ -203,6 +198,43 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
     }
   });
 
+  it('never launches an executor after cancellation during workspace initialization', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-wt-cancel-'));
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'workspace-fixture' });
+    const tx = new TransactionManager(config.dbPath);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const worktrees = new WorktreeManager(join(home, 'worktrees'));
+    const entered = Promise.withResolvers<void>();
+    const initialized = Promise.withResolvers<{ worktreePath: string; branchName: string }>();
+    vi.spyOn(worktrees, 'create').mockImplementation(() => {
+      entered.resolve();
+      return initialized.promise;
+    });
+    const executors = new ExecutorRegistry();
+    const startAdapter = vi.fn(async () => { throw new Error('unexpected adapter start'); });
+    executors.register({ id: 'mock', healthCheck: async () => ({ ok: true }), startRun: startAdapter });
+    const manager = new RunManager(config, new ProjectRepository(tx), tasks, new OpsRepository(tx), executors, new SseHub(), undefined, undefined, worktrees);
+    try {
+      execFileSync('git', ['init', '-b', 'main', home], { stdio: 'pipe' });
+      const task: Task = {
+        ...makeTask('task-workspace', 'run-workspace'),
+        workspaceMode: { kind: 'git_worktree', repoPath: home, baseBranch: 'main' },
+      };
+      tasks.insertTask(task);
+      const starting = manager.startRun(task, 'run-workspace');
+      await entered.promise;
+      await manager.cancel(task.id);
+      initialized.resolve({ worktreePath: home, branchName: 'pegas/task-workspace-run-workspace' });
+      await starting;
+      expect(startAdapter).not.toHaveBeenCalled();
+      expect(tasks.getTask(task.id)?.status).toBe('cancelled');
+      expect(manager.getSlotStatus().activeRegular).toBe(0);
+    } finally {
+      tx.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('WorktreeManager async create rolls back worktree directory and branch when bootstrapCmd fails', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pegas-wt-rollback-'));
     const repoPath = join(root, 'repo');
@@ -232,6 +264,26 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
       expect(existsSync(expectedPath)).toBe(false);
       const branches = execFileSync('git', ['-C', repoPath, 'branch', '--list', expectedBranch], { encoding: 'utf-8' }).trim();
       expect(branches).toBe('');
+
+      const earlier = join(worktreesDir, 'task-wt-2-run-wt-2');
+      await expect(manager.create({
+        repoPath, taskId: 'task-wt-2', runId: 'run-wt-2', baseBranch: 'main',
+        bootstrapCmd: 'echo retained-output > result.txt && exit 1',
+      })).rejects.toThrow();
+      expect(readFileSync(join(earlier, 'result.txt'), 'utf8')).toContain('retained-output');
+      const retained = execFileSync('git', ['-C', repoPath, 'branch', '--list', 'pegas/task-wt-2-run-wt-2'], { encoding: 'utf-8' });
+      expect(retained).toContain('pegas/task-wt-2-run-wt-2');
+
+      const hooks = join(repoPath, '.git', 'hooks');
+      execFileSync('git', ['-C', repoPath, 'config', 'core.hooksPath', hooks], { stdio: 'pipe' });
+      writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      await expect(manager.create({
+        repoPath, taskId: 'task-wt-3', runId: 'run-wt-3', baseBranch: 'main',
+      })).rejects.toThrow();
+      expect(existsSync(join(worktreesDir, 'task-wt-3-run-wt-3'))).toBe(false);
+      const registry = execFileSync('git', ['-C', repoPath, 'worktree', 'list', '--porcelain'], { encoding: 'utf-8' });
+      expect(registry).not.toContain('task-wt-3-run-wt-3');
+
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

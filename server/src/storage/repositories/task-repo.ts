@@ -295,21 +295,9 @@ export class TaskRepository {
   }
 
 
-  listUncleanedTerminalWorktrees(olderThanIso: string): Run[] {
-    const rows = this.tx.db.prepare(`
-      SELECT * FROM runs
-      WHERE status IN ('succeeded', 'failed', 'cancelled', 'superseded')
-        AND worktree_cleaned_at IS NULL
-        AND worktree_path IS NOT NULL AND branch_name IS NOT NULL
-        AND COALESCE(finished_at, created_at) <= ?
-      ORDER BY COALESCE(finished_at, created_at) ASC
-      LIMIT 100
-    `).all(olderThanIso) as Array<Record<string, unknown>>;
-    return rows.map(mapRun);
-  }
-
-  markWorktreeCleaned(runId: string, cleanedAt: string): void {
-    this.tx.db.prepare('UPDATE runs SET worktree_cleaned_at = ? WHERE id = ?').run(cleanedAt, runId);
+  setRunWorkspace(runId: string, worktreePath: string, branchName: string): void {
+    this.tx.db.prepare('UPDATE runs SET worktree_path = ?, branch_name = ? WHERE id = ?')
+      .run(worktreePath, branchName, runId);
   }
 
   insertArtifact(a: ArtifactRow): void {

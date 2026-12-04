@@ -24,7 +24,6 @@ import { SleepGuard } from './executor/caffeinate.js';
 import { PortAllocator } from './executor/port-allocator.js';
 import { ExecutorRegistry } from './executor/registry.js';
 import { RunManager } from './executor/run-manager.js';
-import { expandHome } from './executor/run-manager-helpers.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
@@ -299,26 +298,6 @@ async function main(): Promise<void> {
     },
   );
 
-  const runWorktreeGc = async (): Promise<void> => {
-    const cutoff = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
-    for (const run of tasks.listUncleanedTerminalWorktrees(cutoff)) {
-      if (!run.worktreePath) continue;
-      const task = run.taskId ? tasks.getTask(run.taskId) : null;
-      const repoPath = task?.workspaceMode.kind === 'git_worktree' ? expandHome(task.workspaceMode.repoPath) : '';
-      try {
-        await worktrees.cleanup(repoPath, run.worktreePath, run.branchName);
-        tasks.markWorktreeCleaned(run.id, new Date().toISOString());
-      } catch (err) {
-        console.warn(`[pegas-worktree-gc] failed to clean ${run.worktreePath} (${run.id}):`, err);
-      }
-    }
-  };
-  void runWorktreeGc().catch((err: unknown) => console.warn('[pegas-worktree-gc] startup sweep failed:', err));
-  const worktreeGcTimer = setInterval(() => {
-    void runWorktreeGc().catch((err: unknown) => console.warn('[pegas-worktree-gc] periodic sweep failed:', err));
-  }, 6 * 60 * 60_000);
-  worktreeGcTimer.unref?.();
-
   const { server } = createApiServer({ config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage, executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo });
   await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
   // Initialize Telegram channel before background dispatchers so startup briefings and pending outbox are not dropped.
@@ -332,7 +311,6 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    clearInterval(worktreeGcTimer);
     watchdog.stop();
     deskWatcher.stop();
     alwaysOnRuntime.stop();
