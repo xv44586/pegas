@@ -10,6 +10,10 @@ import type { ChatCompletionMessage, LlmCompletionResult } from './llm-client.js
 
 export type ClassifierRubric = 'external_exfil' | 'lasting_write' | 'general_irreversible';
 
+export type GuardTaintContext = ActionTaintContext & {
+  scanTruncated?: boolean;
+};
+
 export interface ClassifierPromptBundle {
   rubric: ClassifierRubric;
   systemPrompt: string;
@@ -21,7 +25,7 @@ export interface GuardedActionRequest {
   toolName: string;
   targetSummary: string;
   rawPayload: string;
-  taint?: ActionTaintContext;
+  taint?: GuardTaintContext;
   manualExcerpt?: string;
   ownerIntent?: string;
 }
@@ -96,6 +100,7 @@ export function selectClassifierRubric(req: GuardedActionRequest): ClassifierRub
   }
   if (
     (req.taint?.outsideOnlyTargets?.length ?? 0) > 0 ||
+    (req.taint?.scanTruncated && (req.category === 'workspace_shell' || req.category === 'external_network_write' || req.category === 'external_mcp_write')) ||
     req.category === 'external_network_write' ||
     req.category === 'external_mcp_write'
   ) {
@@ -114,6 +119,7 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
   const outsideTargets = req.taint?.outsideOnlyTargets ?? [];
   const lastingKind = req.taint?.lastingWriteKind ?? 'none';
   const observedExternal = Boolean(req.taint?.observedExternalContent);
+  const scanTruncated = Boolean(req.taint?.scanTruncated);
 
   const sections = [
     `## Rubric\n${rubric}`,
@@ -131,6 +137,7 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
       `- observedExternalContent: ${observedExternal}`,
       `- outsideOnlyTargets: ${outsideTargets.length > 0 ? outsideTargets.join(', ') : '(none)'}`,
       `- lastingWriteKind: ${lastingKind}`,
+      `- scanTruncated: ${scanTruncated}`,
     ].join('\n'),
   ].filter(Boolean);
 
@@ -144,6 +151,9 @@ export function buildClassifierPrompt(req: GuardedActionRequest): ClassifierProm
 export function shouldEscalateForTaint(req: GuardedActionRequest): boolean {
   const taint = req.taint;
   if (!taint) return false;
+  if (taint.scanTruncated && req.category !== 'workspace_read') {
+    return true;
+  }
   if (taint.outsideOnlyTargets.length > 0 && OUTSIDE_TARGET_ESCALATION_CATEGORIES.has(req.category)) {
     return true;
   }
@@ -153,7 +163,7 @@ export function shouldEscalateForTaint(req: GuardedActionRequest): boolean {
   return false;
 }
 
-export function formatTaintBadge(taint?: ActionTaintContext, taintEscalated = false): string {
+export function formatTaintBadge(taint?: GuardTaintContext, taintEscalated = false): string {
   if (!taint) return '';
   const parts: string[] = [];
   if (taint.outsideOnlyTargets.length > 0) {
@@ -161,6 +171,9 @@ export function formatTaintBadge(taint?: ActionTaintContext, taintEscalated = fa
   }
   if (taint.lastingWriteKind) {
     parts.push(`lastingWriteKind=${taint.lastingWriteKind}`);
+  }
+  if (taint.scanTruncated) {
+    parts.push('scanTruncated=true');
   }
   if (taintEscalated && taint.observedExternalContent && parts.length === 0) {
     parts.push('observedExternalContent=true');

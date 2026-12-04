@@ -2,6 +2,10 @@ import type { ActionTaintContext, LastingWriteKind } from '@pegas/contracts';
 
 export const MAX_TAINT_SCAN_CHARS = 64 * 1024;
 
+export type ActionTaintContextWithScan = ActionTaintContext & {
+  scanTruncated?: boolean;
+};
+
 const IGNORED_LOCAL_HOSTS = new Set([
   'localhost',
   'localhost.localdomain',
@@ -117,23 +121,41 @@ function scanSingleVariant(text: string, out: Set<string>): void {
   }
 }
 
-export function extractTargets(text: string): string[] {
-  if (!text) return [];
-  const bounded = truncateScanInput(text);
-  const out = new Set<string>();
+function scanSegmentIntoSet(segment: string, out: Set<string>): void {
+  scanSingleVariant(segment, out);
 
-  scanSingleVariant(bounded, out);
-
-  const decodedOnce = safePercentDecodeOnce(bounded);
-  if (decodedOnce !== bounded) {
+  const decodedOnce = safePercentDecodeOnce(segment);
+  if (decodedOnce !== segment) {
     scanSingleVariant(truncateScanInput(decodedOnce), out);
     const decodedTwice = safePercentDecodeOnce(decodedOnce);
     if (decodedTwice !== decodedOnce) {
       scanSingleVariant(truncateScanInput(decodedTwice), out);
     }
   }
+}
 
+export function extractTargets(text: string): string[] {
+  if (!text) return [];
+  const bounded = truncateScanInput(text);
+  const out = new Set<string>();
+  scanSegmentIntoSet(bounded, out);
   return Array.from(out).sort();
+}
+
+export function extractTargetsWindowed(text: string): { targets: string[]; truncated: boolean } {
+  if (!text) return { targets: [], truncated: false };
+  if (text.length <= MAX_TAINT_SCAN_CHARS) {
+    const out = new Set<string>();
+    scanSegmentIntoSet(text, out);
+    return { targets: Array.from(out).sort(), truncated: false };
+  }
+
+  const headSize = Math.floor(MAX_TAINT_SCAN_CHARS / 2);
+  const tailSize = MAX_TAINT_SCAN_CHARS - headSize;
+  const out = new Set<string>();
+  scanSegmentIntoSet(text.slice(0, headSize), out);
+  scanSegmentIntoSet(text.slice(-tailSize), out);
+  return { targets: Array.from(out).sort(), truncated: true };
 }
 
 function isHostMatchingSet(candidate: string, set: ReadonlySet<string>): boolean {
@@ -155,6 +177,7 @@ function serializePayload(actionPayload: string | Record<string, unknown>): stri
 
 export class RunTaintTracker {
   #observedExternalContent = false;
+  #scanTruncated = false;
   readonly #trustedHosts = new Set<string>();
   readonly #trustedEmails = new Set<string>();
   readonly #externalHosts = new Set<string>();
@@ -162,6 +185,10 @@ export class RunTaintTracker {
 
   get observedExternalContent(): boolean {
     return this.#observedExternalContent;
+  }
+
+  get scanTruncated(): boolean {
+    return this.#scanTruncated;
   }
 
   get trustedTargets(): string[] {
@@ -174,7 +201,7 @@ export class RunTaintTracker {
 
   recordTrustedText(text: string): void {
     if (!text) return;
-    for (const target of extractTargets(text)) {
+    for (const target of extractTargetsWindowed(text).targets) {
       this.#addTrustedNormalized(target);
     }
   }
@@ -202,6 +229,9 @@ export class RunTaintTracker {
   recordExternalObservation(text: string): void {
     this.#observedExternalContent = true;
     if (!text) return;
+    if (text.length > MAX_TAINT_SCAN_CHARS) {
+      this.#scanTruncated = true;
+    }
     for (const target of extractTargets(text)) {
       const atIdx = target.indexOf('@');
       if (atIdx > 0) {
@@ -217,7 +247,7 @@ export class RunTaintTracker {
   computeOutsideOnlyTargets(actionPayload: string | Record<string, unknown>): string[] {
     if (!this.#observedExternalContent) return [];
     const serialized = serializePayload(actionPayload);
-    const candidates = extractTargets(serialized);
+    const { targets: candidates } = extractTargetsWindowed(serialized);
     if (candidates.length === 0) return [];
 
     const outsideOnly: string[] = [];
@@ -245,11 +275,16 @@ export class RunTaintTracker {
   buildTaintContext(
     actionPayload: string | Record<string, unknown>,
     opts?: { lastingWriteKind?: LastingWriteKind; ownerIntentDigest?: string },
-  ): ActionTaintContext {
-    const ctx: ActionTaintContext = {
+  ): ActionTaintContextWithScan {
+    const serialized = serializePayload(actionPayload);
+    const payloadTruncated = serialized.length > MAX_TAINT_SCAN_CHARS;
+    const ctx: ActionTaintContextWithScan = {
       observedExternalContent: this.#observedExternalContent,
-      outsideOnlyTargets: this.computeOutsideOnlyTargets(actionPayload),
+      outsideOnlyTargets: this.computeOutsideOnlyTargets(serialized),
     };
+    if (this.#scanTruncated || payloadTruncated) {
+      ctx.scanTruncated = true;
+    }
     if (opts?.lastingWriteKind) {
       ctx.lastingWriteKind = opts.lastingWriteKind;
     }

@@ -314,6 +314,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **7.4 可配置权限策略与轻量 Auto Mode 风控（`server/src/security/auto-guard.ts`）**
 
+风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
+
 参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，在 `config.json` 与项目级配置中通过 PermissionPolicyConfigSchema（packages/contracts/src/security.ts）支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
 
 * **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
