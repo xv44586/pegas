@@ -1,8 +1,8 @@
 # Pegas v2 Feature Map（功能全景与实现状态）
 
-> 更新日期：2026-12-03
+> 更新日期：2026-12-04（2.8.0）
 >
-> 唯一主文档入口：`docs/architecture.md`（v2.5 融合定稿版）、`docs/router-memory-design.md`、`docs/desk-mechanism-design.md`、`docs/ui-ux-design.md`  
+> 运行边界见[总体架构](architecture.md)，交互见 [V5 统一对话与单事聚焦](ui-ux-v5-unified-thread-architecture.md)，本次交付见 [2.8.0 发布说明](release-notes-v2-8-0.md)。专题见[文档导航](index.md)。
 > 状态定义（按 `AGENTS.md` 第 5.3 节如实标记，存在关键缺口或缺少必要交互入口时不得标为 `Usable`）：
 > - `Scaffold`：仅有设计、契约、目录或表结构骨架，尚未形成主链路闭环
 > - `Partial`：核心后端或局部能力已实现，但存在明显未接线项、缺少关键 UI/配置入口或待重构
@@ -36,7 +36,7 @@
 | `EX-04` | 执行器健康检查与自动 `PATH` 探测 | `Usable` | 自动补齐 nvm Node `bin`、`~/.local/bin`、Homebrew 路径 | `test/cli-adapters.test.ts` | 设置页增加「重新探测」按钮与版本展示 |
 | `EX-05` | 对话页快捷切换执行器（全局持久化） | `Usable` | 「模型与设置」页与对话页 `ComposerBar.tsx` 快捷菜单均已支持切换执行器并持久化 | `test/settings-and-messages.test.ts`、`pnpm --filter @pegas/web build` | 展示更多执行器版本与诊断提示 |
 | `EX-06` | 外部 CLI 交付、权限策略与人工介入桥接 | `Usable` | `dsh-delivery.ts` 保存本轮助手正文，流截断时从同一私有会话恢复。支持 `read_only` / `ask` / `workspace_auto` 映射与 `ComposerBar.tsx` 权限预设快捷切换，`dsh` headless 沙箱拒绝（含 exit 0 兜底路径）升级为 Pegas 3 秒审批卡并透传 `--add-dir` + `--session-id` 续跑。非权限 `BLOCKED` 转 `human_intervention` 等待人工补充说明并续跑 | `test/dsh-delivery.test.ts`、`test/cli-adapters.test.ts`、`pnpm --filter @pegas/web build` | 持续扩展到更多外部 CLI 的沙箱拦截桥接 |
-| `EX-07` | 临时 Agent Team 黑盒 Run（`/team` + Team Bus MCP） | `Usable` | `server/src/mcp/team-bus-mcp.ts`、Watchdog 已落地 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 增加团队协作进度视图卡片 |
+| `EX-07` | Team 模式与 Team Bus MCP | `Partial` | 支持 `/team`、Run 的 team 模式与 `team-bus-mcp.ts` 的文件化团队总线。 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | 验证真实异构成员编排、协作进度及跨执行器互审 |
 
 ---
 
@@ -58,27 +58,27 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `GW-01` | 四协议统一客户端（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | `Usable` | 支持 Magpie 一键预设、草稿直测连通性、实时拉取 `/models` | `test/llm-multi-protocol.test.ts` | — |
 | `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。滚动费用查询复用 SQLite 预编译语句，按每次的精确截止时间读取账本。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
-| `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式。本次覆盖出站上下文与回执脱敏。 | `test/gw-03-context-privacy.test.ts` | 设置页增加脱敏开关与规则查看 |
+| `GW-03` | 规则驱动的出站脱敏 | Hardened | `PrivacyMasker` 与 `SessionPrivacyRedactor` 处理已知敏感模式。覆盖 Worker 上下文和快照、CLI 提示、实时插话与审批备注、模型调用及 Telegram 出站摘要。 | `test/gw-03-context-privacy.test.ts` | 验证真实通道行为并扩展规则可见性 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | Phase 3 TODO（见 `docs/engineering-todo.md` `ENG-07`）：补齐外部 MCP Client 传输层、per-server OAuth 刷新锁与连接失败静默降级 |
 
 ---
 
-## 5. Web UI/UX 与交互体验（详见 `docs/ui-ux-design.md`）
+## 5. Web UI/UX 与交互体验
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `UI-01` | 消息类型视觉区分（6 类卡片） | `Partial` | 已有基本气泡/任务/交付区分，层次偏平待按 UI 规范重构 | `test/ui-tool-and-artifact-contracts.test.ts` | 统一左侧语义色条 + 独立头部标签 + 6 类卡片规范 |
-| `UI-02` | 权限审批卡片（对话流内联 + 顶部提醒） | `Partial` | 后端 API 与弹窗存在，对话流内联审批卡片待补齐 | `test/api-server-and-sse.test.ts` | 对话流内联渲染高优先级审批卡片 + 顶部待审批提醒条 |
-| `UI-03` | 对话页进行中任务快捷入口（Active Tasks Strip） | `Partial` | 目前仅左侧栏可见，对话页缺少悬浮/固定快捷条 | — | 对话页顶部新增 Active Tasks Strip |
-| `UI-04` | 实时汇报入口（带进行中/待审批角标） | `Partial` | 顶栏已有基础入口，缺少醒目角标与 Active Strip 联动 | — | 升级为带进行中/待审批角标的醒目入口 |
-| `UI-05` | 输入框回车即时清空 + 乐观上屏 + IME 防误触 | `Partial` | 需重构为多行自适应 `textarea` + 完整乐观上屏与失败回填恢复 | — | 落实 `LESSON-13` 全量交互体验与回归测试 |
-| `UI-06` | 左侧最近任务关闭/筛选/清理 | `Usable` | 支持单项 `×` 隐藏、仅进行中筛选、清理与恢复 | `web/src/` 编译与类型检查 | 后续补充归档至后端数据库持久化 |
+| `UI-01` | 消息归属、进展与交付的视觉层级 | Partial | `ConversationFeedItem` 与 `ConversationMessageCards` 区分用户消息、路由、进展和交付。阶段汇报与工具轨迹采用中性边框，保留明确状态。 | `test/conversation-feed.test.ts`、[卡片浏览器验收](tasks/ui-12-v280-card-hierarchy.md) | 补齐主要异常、窄屏与键盘路径的端到端视觉回归 |
+| `UI-02` | 权限审批与提醒入口 | Usable | `LiveActionTray`、聚焦现状条、收件箱与后台胶囊共用按 `approvalId` 提交的决策。展示明确影响，旧或失效请求按服务端状态刷新。 | `test/p2-frontend-state.test.ts`、`test/ao-09-approval-lock.test.ts` | 验证真实跨端同时查看和处理同一审批 |
+| `UI-03` | 主对话活动任务与单次定向入口 | Usable | `ActiveTaskDock` 位于输入框上方，事项可一键聚焦，定向芯片仅绑定下一次发送。保留待审批与介入事项，普通已完成事项退出活动条。 | `test/p2-frontend-state.test.ts`、[UI-12 浏览器验收](tasks/ui-12-v5-unified-thread.md) | 扩大并发事项与小屏幕入口验证 |
+| `UI-04` | 后台胶囊与实时汇报 | Usable | `DynamicCapsule` 汇总连接状态、活跃事项和待处理数量，展开可进入对应事项、处理审批及预算暂停。 | `test/client-notifications-and-watchdog-card.test.ts`、`test/task-watchdog.test.ts` | 补充后台胶囊端到端交互回归 |
+| `UI-05` | 输入框、乐观反馈与 IME 防误触 | Partial | `ComposerBar` 使用多行输入，发送时清空草稿并由 `ConversationPage` 显示乐观消息，失败保留带原始目标的重试入口。主输入框和聚焦输入框处理输入法组合态。 | `test/lesson-guard.test.ts`、`pnpm build` | 补齐真实 IME、附件失败和长线程下的浏览器回归 |
+| `UI-06` | 事项归档与筛选 | Usable | `useArchivedTasks` 和 `POST /v1/tasks/:id/archive` 管理服务端 UI 归档与浏览器旧偏好迁移，任务库提供归档回访。显式恢复优先于旧偏好。 | `test/v5-server-e2e.test.ts`、`test/inbox-and-tasks-alignment.test.ts`、`test/p2-frontend-state.test.ts` | 补充跨端归档同步场景 |
 | `UI-07` | 长内容折叠、单卡快捷重跑与同任务多轮折叠 | `Usable` | `conversation-delivery.ts` 将首次和重跑的完整 Worker 结果发布回发起任务的对话，按 Run 去重并拒绝旧轮完成事件。支持折叠预览、直接「重跑」与「带要求重跑」，在档案保留历史各轮 | `test/conversation-delivery.test.ts`、`test/dsh-delivery.test.ts`、`web/src/` 类型检查 | 细化卡片间距、渐变遮罩与排版呼吸感 |
-| `UI-08` | Task-First 心流交互体系、双层级因果图谱与 5 类视觉化证据 | `Usable` | Tactile Studio 设计令牌与三档主题、侧栏和后台胶囊、`DecisionCard`、单事档案、双层级因果图谱、`RunPlanCard`、工具轨迹、证据 Lightbox、检索与偏好设置已接入实时 API/SSE。任务库选择标记与列表重排、后台胶囊浮层采用连续过渡并适配减少动态效果偏好。`ConversationRunCards.tsx` 消费 `task-repo.ts` 从 Run 表生成的启动回执与失败记录，最新失败可人工重跑或切换 builtin；`git-diff-collector.ts` + `RunManager` 在交付时自动采集当前仓库及外部新建 worktree 的 Git Diff 落盘为 `diff` 产物，经 `/v1/tasks/:id` 供 `TaskArchiveModal` 真实渲染；`project-artifacts.ts`、RunManager 和任务 API 登记明确声明的独立项目，产物页支持历史补登记和 Git 提交卡片 | `test/ui-tool-and-artifact-contracts.test.ts`、`test/project-artifacts.test.ts`、`test/git-diff-artifacts.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 接入 RT-09 后补齐跨续跑 Diff；持续接入更多执行器的截图/录屏/文档 Diff；减少动态效果设置变更后需刷新 |
+| `UI-08` | 工作台视觉体系、事项档案、Git Diff 与项目产物 | `Usable` | Tactile Studio 设计令牌与三档主题、侧栏和后台胶囊、`DecisionCard`、单事档案、双层级因果图谱、`RunPlanCard`、工具轨迹、证据 Lightbox、检索与偏好设置已接入实时 API/SSE。任务库选择标记与列表重排、后台胶囊浮层采用连续过渡并适配减少动态效果偏好。`ConversationRunCards.tsx` 消费 `task-repo.ts` 从 Run 表生成的启动回执与失败记录，最新失败可人工重跑或切换 builtin；`git-diff-collector.ts` + `RunManager` 在交付时自动采集当前仓库及外部新建 worktree 的 Git Diff 落盘为 `diff` 产物，经 `/v1/tasks/:id` 供 `TaskArchiveModal` 真实渲染；`project-artifacts.ts`、RunManager 和任务 API 登记明确声明的独立项目，产物页支持历史补登记和 Git 提交卡片 | `test/ui-tool-and-artifact-contracts.test.ts`、`test/project-artifacts.test.ts`、`test/git-diff-artifacts.test.ts`、`test/worker-run-feedback.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 接入 RT-09 后补齐跨续跑 Diff；持续接入更多执行器的截图/录屏/文档 Diff；减少动态效果设置变更后需刷新 |
 | `UI-09` | 单事 Run 谱系树、主对话原地翻轮与用户输入编辑重发 | `Usable` | `008_run_lineage.sql` 扩展 `runs` 谱系列（`parent_run_id`/`trigger_kind`/`trigger_instruction`），`POST /v1/tasks/:id/reopen` 与 `POST /v1/messages/:eventId/edit` 支持兄弟重跑、父子返工/续跑、纯 Chat 局部版本与未合并/已合并任务编辑重发；主对话支持 `‹ 第 k/n 轮 ›` 原地翻轮、重跑中保留上轮折叠条与用户气泡内联编辑；`TaskArchiveModal` 接入 `RunLineageList` 缩进谱系树 | `test/run-lineage-and-edit.test.ts`、`test/storage-and-migrations.test.ts`、`test/architecture-guard.test.ts`、`pnpm --filter @pegas/web build` | 后续补充多轮交付产物 Diff 对比视图 |
 | `UI-10` | Codex 风格单事动态过程流与结束后整体折叠 | `Usable` | `run_progress_note` SSE + `run_audit_entries`（`progress_note`）按序记录中间汇报，`publishWorkerDelivery` 落库 `durationMs`/`toolCount`；前端 `RunActivityStream` 在执行中交替展示折叠工具批次与中间汇报，结束后整体折叠为「用时 · 工具调用数」单行并在下方干净呈现最终交付 | `test/run-activity-stream.test.ts`、`test/conversation-feed.test.ts`、`pnpm --filter @pegas/web build` | 后续支持在展开的批次内按工具类型快速筛选 |
 | `UI-11` | 统一异步收件箱（Inbox Zero 分流 + 按 Task 聚合 + 左列表右详情 + 简报收敛） | `Usable` | Migration `009_outbox_read_state.sql` 为 `outbox_messages` 新增可空 `read_at`/`archived_at` 列与索引，`routes-inbox.ts` 暴露 `GET /v1/inbox` 与 `POST /v1/inbox/state`；前端 `InboxPage`（`inbox-model.ts`）以左列表 + 右详情整合「待处理 / 未读动态 / 每日简报 / 历史归档」，按 `taskId` 聚合折叠通知并支持已读、归档、类型过滤与检索；左侧 5 项主导航将「收件箱」置于第 2 位（带待处理/未读角标）并收敛原「简报」页，顶部 `DynamicCapsule` 提供「进入收件箱」快捷入口；收件箱交付支持 GFM 表格及绑定交付 Run 的已引用文本文件预览 | `test/inbox-delivery-file.test.ts`、`test/inbox-markdown.test.ts`、`test/inbox-and-migration.test.ts`、`test/storage-and-migrations.test.ts`、`pnpm --filter @pegas/web build` | 后续支持键盘快捷键（`j/k/e`）快速批量 Triage |
-| `UI-12` | V5 统一对话、事项聚焦、跟进与相关收件箱入口 | `Partial` | `TaskRepository.claimTaskReopen` 认领执行轮次，审批与预算续跑在槽位认领时原子消费 `resume.payload`，旧审批按当前暂停轮次拒绝，事项历史按游标合并，归档迁移保留服务端显式偏好。沿用 Migration 011。 | `test/v5-audit-regressions.test.ts`、`test/v5-server-e2e.test.ts`、`test/p0-runtime-invariants.test.ts`、`test/storage-and-migrations.test.ts` | 继续补齐真实执行器跨端并发、历史定位及安全改绑。累计改动展示历史产物。 |
+| `UI-12` | V5 统一对话、事项聚焦与跟进 | Partial | `ConversationPage` 和 `TaskFocusView` 读取同一权威时间线。历史复合游标分页，实时分片与反馈按 Run 归属。聚焦视图显示现状、轮次、历史产物和继续入口。完成事项退出活动条，归档独立于执行。续跑在槽位认领时消费持久参数。 | `test/v5-server-e2e.test.ts`、`test/p0-runtime-invariants.test.ts`、`test/turn-aggregator.test.ts`、`test/p2-frontend-state.test.ts` | 真实执行器和 Telegram 跨端并发、长历史性能与精确定位、安全改绑待验收 |
 
 ---
 
@@ -88,10 +88,10 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Usable` | 后端 `TelegramBotChannel` 与设置页 `TelegramSettingsCard.tsx`（含 Token、代理、测试发送与热启停）均已打通 | `test/m2-telegram-and-ops.test.ts`、`pnpm --filter @pegas/web build` | 补充真实 Bot 长连接稳定性观测 |
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
-| `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地。先构建自包含候选并排空旧实例，停机确认后备份，按发布与进程身份验证候选。回滚保留失败数据及原备份。 | `test/ops-03-upgrade-recovery.test.ts`、`test/ops-03-drain.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
-| `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
+| `OPS-03` | 候选升级、SQLite 备份和回滚 | Usable | `scripts/pegas-upgrade.mjs` 构建候选并装入冻结生产依赖。旧进程排空退出并确认独占数据目录后备份，按发布 ID 与进程身份验证候选，激活前失败按条件回滚。见[运行手册](upgrade-and-rollback.md)。 | `test/ops-03-upgrade-recovery.test.ts`、`test/ops-03-drain.test.ts` | 补齐一体化独立 Supervisor 和持续健康观察（ENG-04） |
+| `OPS-04` | 开发流程与文档治理 | Usable | `AGENTS.md` 约束独立 worktree 和验收，`docs/tasks/` 收录交付任务单。[文档导航](index.md)连接运行架构、实现状态、交互设计与版本交付。 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | 随实际交付更新工作流与文档 |
 | `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出。本次覆盖编译产物冒烟验证。 | `pnpm smoke --dist` | — |
-| `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke`。本次覆盖构建门禁与 Web 分包。 | `pnpm build` | 推送至远程启用分支保护门禁 |
+| `ENG-02` | GitHub Actions CI 工作流 | Usable | Linux 门禁运行冻结安装、生产构建、类型检查与测试、棘轮和冒烟。Windows 门禁执行未签名桌面打包和后端启动验证。 | `.github/workflows/ci.yml`、`test/dsk-04-windows-bridge.test.ts` | 签名安装校验与更完整的客户端覆盖 |
 | `ENG-06` | 工程棘轮门禁（Ratchets）基线系统 | `Usable` | `scripts/checks/ratchets.mjs` 纯 Node 棘轮引擎 + `scripts/checks/ratchets/{no-explicit-any,no-ts-suppress,no-silent-catch,web-file-lines}.mjs` 与已冻结基线、`package.json` `ratchets:check` / `ratchets:tighten` 及 `scripts/checks/README.md` 已落地并接入主门禁。桌面主进程与 preload 纳入显式 any 和 TypeScript 禁检注释两条棘轮。显式 any 由既有 TypeScript 解析器识别。 | `test/eng-06-desktop-ratchets.test.ts` | 后续结合日常清理逐步执行 `pnpm ratchets:tighten` 归零 `no-silent-catch` 与 `web-file-lines` 历史存量 |
 
 ---
@@ -100,7 +100,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先以 fail-closed 探测独占 Local Bridge socket（仅 `ECONNREFUSED`/`ENOENT` 视为 stale），再扫描恢复僵尸 Run。异步消息的事项及待运行记录同事务保存并可重启恢复，Telegram 按确认回执与安全错误信息处理退避或死信，迁移 012 索引化计划到期查询并保留原发生键。 | `test/ao-01-always-on-delivery.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
+| `AO-01` | Event Inbox / Outbox / Follow-up 持久化（Migration 003） | `Usable` | Scheduler 事务内入箱与推进，按发生键幂等建立 Task/Run，消费前切 `observe` 补写审计且继承来源 `workerProfile`，未启动队列重启后可恢复。服务先取得数据目录的 Local Bridge 端点再打开 SQLite 和恢复运行。异步消息的事项及待运行记录同事务保存并可重启恢复，Telegram 按确认回执与安全错误信息处理退避或死信，迁移 012 索引化计划到期查询并保留原发生键。 | `test/ao-01-always-on-delivery.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Telegram 跨通道审批与外部投递对账 |
 | `AO-02` | Park-and-Resume 跨执行器断点续传（`progress.md`） | `Usable` | 审批挂起写 `progress.md` 并释放 Worker 槽位；通过后自动拉起新 Run 注入断点 | `test/v23-always-on-and-security.test.ts` | 接入外部 CLI 原生 `--resume` 会话句柄 |
 | `AO-03` | `Past Messages` 防重复播报注入 | `Usable` | `ContextAssembler` 自动读取最近已发送 Outbox 摘要注入任务上下文 | `test/v23-always-on-and-security.test.ts` | 增加前端 Outbox 历史查看面板 |
 | `AO-04` | 文件化 Role Profile（`~/.pegas/profiles/*.md` + `adapters.yaml`） | `Usable` | 内置 5 个角色，`TaskRepository` 完整持久化 `worker_profile` | `test/v23-always-on-and-security.test.ts` | 支持 Web 设置页更丰富的 Profile 编辑体验 |
@@ -119,7 +119,7 @@
 | `DSK-01` | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | `Usable` | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | `test/desk-mechanism.test.ts`、`test/storage-and-migrations.test.ts` | 补充多目录统计概览 |
 | `DSK-02` | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | `Usable` | `desk-watcher.ts` 仅扫根目录与一级子目录，无变化 0 Token 短路 | `test/desk-mechanism.test.ts` | 支持前端查看差量文件清单 |
 | `DSK-03` | 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | `Usable` | 只读 `DESK.md`、产物写 `_out/`、重算指纹、支持 `deny_on_prompt` / `ask_human` 审批与「转入对话」升格 | `test/desk-mechanism.test.ts` | 接入 Telegram 内联「转入对话」按钮 |
-| `DSK-04` | 单进程 Electron 桌面端（`desktop/`） | `Usable` | 单实例锁、登录 Shell `PATH` 继承、托盘与快捷键唤起、60s 闲置轻量化模式、远程模式。打包 Web 通过可跨启动复用的本地 HTTP 端口加载，preload 仅向主窗口下发连接配置，后端携带独立的运行包与迁移。Windows Bridge 使用按数据目录派生的命名管道。 | `test/dsk-04-desktop-hardening.test.ts`、`test/dsk-04-windows-bridge.test.ts` | 签名、公证及 Windows 安装验证 |
+| `DSK-04` | Electron 桌面端与独立后端 | Usable | Electron 管理窗口、托盘、快捷键与本地后端子进程，也可连接远程后端。打包 Web 使用可跨启动复用的回环端口，preload 限制在受信主窗口。Windows 后端按数据目录绑定命名管道。 | `test/dsk-04-desktop-hardening.test.ts`、`test/dsk-04-windows-bridge.test.ts`、[桌面指南](desktop-client-guide.md) | macOS 签名公证和 Windows 签名安装体验 |
 
 ---
 
