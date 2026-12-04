@@ -241,9 +241,9 @@ export const StandaloneProgressCard: React.FC<{
   return (
     <article
       onClick={task ? () => onOpenTask(task) : undefined}
-      className={`pl-3.5 pr-2 py-2 rounded-r-[14px] border-l-2 space-y-2 tr-fast ${task ? 'cursor-pointer' : ''} ${muted ? 'opacity-70' : ''}`}
+      className={`px-3.5 py-2 rounded-[14px] border space-y-2 tr-fast ${task ? 'cursor-pointer' : ''} ${muted ? 'opacity-70' : ''}`}
       style={{
-        borderColor: muted ? 'var(--border)' : 'var(--brand)',
+        borderColor: 'var(--border)',
         background: focused ? 'var(--bg-soft)' : 'transparent',
       }}
     >
