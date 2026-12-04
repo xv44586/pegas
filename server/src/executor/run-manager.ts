@@ -194,7 +194,9 @@ export class RunManager {
       const executorStateDir = resolveExecutorStateDir(baseExecutorsDir, execId, task.projectId);
       mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const llmBinding = resolveExecutorLlmBinding(this.settings);
-      const capabilityFilePath = this.bridge ? this.bridge.issueCapability(runId, task.projectId, task.id) : this.config.tmpDir;
+      const capabilityFilePath = this.bridge
+        ? this.bridge.issueCapability(runId, task.projectId, task.id, { requireLiveRun: Boolean(this.config.piRpcBinary) })
+        : this.config.tmpDir;
       issuedCap = Boolean(this.bridge);
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();

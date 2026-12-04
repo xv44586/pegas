@@ -14,6 +14,7 @@ interface RunCapability {
   taskId: string | null;
   secret: string;
   filePath: string;
+  requireLiveRun: boolean;
 }
 
 export interface LocalBridgeHandlers {
@@ -86,11 +87,16 @@ export class LocalBridgeServer {
     return list;
   }
 
-  issueCapability(runId: string, projectId: string | null, taskId: string | null = null): string {
+  issueCapability(
+    runId: string,
+    projectId: string | null,
+    taskId: string | null = null,
+    options?: { requireLiveRun?: boolean },
+  ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
-    this.#caps.set(secret, { runId, projectId, taskId, secret, filePath });
+    this.#caps.set(secret, { runId, projectId, taskId, secret, filePath, requireLiveRun: options?.requireLiveRun ?? false });
     return filePath;
   }
 
@@ -183,14 +189,21 @@ export class LocalBridgeServer {
         const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
         const pollingSteer = req.method === 'GET' && parsedUrl.pathname === '/bridge/poll-steer';
         const task = cap.taskId ? tasks.getTask(cap.taskId) : null;
-        if (!pollingSteer && cap.taskId && task?.projectId !== cap.projectId) {
+        if ((!pollingSteer || cap.requireLiveRun) && cap.taskId && task?.projectId !== cap.projectId) {
           throw new HttpError(403, 'forbidden_project_scope', 'Run capability no longer matches the project.');
         }
         const requireCurrentRun = () => {
           if (task?.activeRunId !== cap.runId || task.status !== 'running') {
             throw new HttpError(409, 'run_changed', 'Run capability no longer owns this task.');
           }
+          if (cap.requireLiveRun) {
+            const run = tasks.getRun(cap.runId);
+            if (run?.taskId !== task.id || run.status !== 'running') {
+              throw new HttpError(409, 'run_changed', 'Run capability no longer owns this task.');
+            }
+          }
         };
+        if (cap.requireLiveRun) requireCurrentRun();
 
         if (req.method === 'POST' && parsedUrl.pathname === '/bridge/search-memory') {
           const items = memories.searchActive(String(body.query ?? ''), cap.projectId, 5);

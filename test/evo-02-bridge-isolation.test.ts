@@ -188,6 +188,40 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       tx.close();
     }
   });
+  it('checks SQLite Run authority before serving any candidate bridge operation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-v3-bridge-run-'));
+    tempDirs.push(dir);
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const socketPath = join(dir, 'bridge.sock');
+    const bridge = new LocalBridgeServer(socketPath, dir, new MemoryRepository(tx), tasks);
+    await bridge.start();
+    try {
+      const task = makeTask({ id: 'task-candidate', status: 'running' });
+      const runId = task.activeRunId!;
+      tasks.insertTask(task);
+      tasks.writeAheadQueuedRun(task, runId);
+      const file = bridge.issueCapability(runId, null, task.id, { requireLiveRun: true });
+      const { secret } = JSON.parse(readFileSync(file, 'utf8'));
+      const search = (path: string) => unixRequest(socketPath, 'POST', `/bridge/${path}`, secret, {});
+      expect((await search('search-memory')).status).toBe(409);
+      expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
+      expect((await search('search-memory')).status).toBe(200);
+      expect((await search('search-tasks')).status).toBe(200);
+
+      tasks.finishRun(runId, 'waiting_approval', null, null);
+      expect((await search('search-memory')).status).toBe(409);
+      tasks.updateTaskStatus(task.id, 'waiting_approval', runId);
+      expect((await search('search-tasks')).status).toBe(409);
+      tasks.updateTaskStatus(task.id, 'running', 'run-replacement');
+      expect((await search('search-memory')).status).toBe(409);
+      bridge.revokeCapability(runId);
+      expect((await search('search-tasks')).status).toBe(401);
+    } finally {
+      await bridge.close();
+      tx.close();
+    }
+  });
   it('keeps the configured parent directory permissions unchanged', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-bridge-dir-'));
     tempDirs.push(dir);
