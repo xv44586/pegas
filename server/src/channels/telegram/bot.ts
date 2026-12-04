@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { OutboxDeliveryError } from '../../domain/errors.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import { resolveTelegramApiOrigin, telegramJsonRequest } from './telegram-http.js';
 
@@ -57,7 +58,7 @@ export class TelegramBotChannel {
 
   async sendText(text: string, opts?: { urgent?: boolean; inlineButtons?: Array<Array<{ text: string; callback_data: string }>> }): Promise<number> {
     const silent = !opts?.urgent && isInQuietHours(new Date().getHours(), this.quietHours);
-    const { data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
+    const { ok, status, data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
       method: 'POST',
       proxyUrl: this.#proxyUrl,
       body: {
@@ -66,8 +67,14 @@ export class TelegramBotChannel {
         disable_notification: silent,
         reply_markup: opts?.inlineButtons ? { inline_keyboard: opts.inlineButtons } : undefined,
       },
+    }).catch(() => {
+      throw new OutboxDeliveryError('Telegram message transport failed.');
     });
-    return Number((data.result as { message_id?: number } | undefined)?.message_id ?? 0);
+    const messageId = (data?.result as { message_id?: number } | undefined)?.message_id;
+    if (!ok || data?.ok !== true || typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId <= 0) {
+      throw new OutboxDeliveryError(`Telegram rejected the message (HTTP ${status}).`);
+    }
+    return messageId;
   }
 
   // Rich delivery: sends screenshots & single-file HTML/MD reports directly into chat (no localhost dead links)

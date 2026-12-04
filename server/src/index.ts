@@ -29,6 +29,7 @@ import { RunManager } from './executor/run-manager.js';
 import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
+import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -120,7 +121,7 @@ async function startService(
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
-    if (isQueuedScheduledRun(zombie)) continue;
+    if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
     if (zombie.pgid && zombie.pgid !== process.pid) {
       try {
@@ -231,12 +232,16 @@ async function startService(
   });
 
   const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
+  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
   let recoveredQueuedRuns = false;
   const recoverQueuedRuns = () => {
     if (recoveredQueuedRuns) return;
     recoveredQueuedRuns = true;
     for (const run of outstandingRuns.filter(isQueuedScheduledRun)) {
       void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
+    }
+    for (const run of outstandingRuns.filter(isQueuedInboxMessageRun)) {
+      void inboxMessageRuns.recover(run).catch((err: unknown) => console.error(`[pegas-inbox] recovery failed for ${run.id}:`, err));
     }
     for (const run of queuedResumedRuns) {
       if (!run.taskId) continue;
@@ -275,36 +280,8 @@ async function startService(
   const alwaysOnRuntime = new AlwaysOnRuntime(alwaysOn, {
     onInboxBatch: async (batch) => {
       for (const ev of batch) {
-        if (ev.payload.kind === 'timer_fired') {
-          await scheduledRuns.dispatch(ev);
-          continue;
-        }
-        if (ev.payload.kind !== 'user_message') continue;
-        const prompt = ev.payload.text.trim();
-        if (!prompt) continue;
-        const taskId = `task-${randomUUID().slice(0, 8)}`;
-        const runId = `run-${randomUUID().slice(0, 8)}`;
-        const now = new Date().toISOString();
-        const taskRec = {
-          id: taskId, projectId: null, title: prompt.slice(0, 60),
-          intent: prompt, clarifiedGoal: prompt, workspaceMode: { kind: 'none' as const },
-          workerProfile: 'general' as const, executionMode: 'standard' as const,
-          executorId: settings.getStored().defaultExecutor || 'builtin',
-          status: 'running' as const, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
-          activeRunId: runId, createdAt: now, updatedAt: now,
-        };
-        const originEventId = `ev-${randomUUID().slice(0, 8)}`;
-        tx.run(() => {
-          tasks.insertTask(taskRec);
-          tasks.insertTimelineEvent({
-            id: originEventId, taskId, runId: null, sourceChannel: ev.sourceChannel === 'telegram' ? 'telegram' : 'web',
-            externalMessageId: ev.dedupeKey, kind: 'user_message', content: prompt,
-            steerConsumedByRunId: null, metadata: { inboxId: ev.id, taskOrigin: true }, createdAt: now,
-          });
-        });
-        sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId });
-        sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
-        void runManager.startRun(taskRec, runId);
+        if (ev.payload.kind === 'timer_fired') await scheduledRuns.dispatch(ev);
+        else await inboxMessageRuns.dispatch(ev);
       }
     },
     onOutboxDeliver: async (msg) => {
@@ -384,7 +361,6 @@ async function startService(
     });
   });
   if (!release.staged) startBackground();
-  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -400,6 +376,7 @@ async function startService(
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 
 main().catch((err) => {
