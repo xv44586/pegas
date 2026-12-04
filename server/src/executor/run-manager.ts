@@ -25,7 +25,7 @@ import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
-import { drainQueuedFollowUps, supersedeAndRerunTask } from './run-followups.js';
+import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
 import { buildFallbackAssembledContext, collectUpstreamDeliveries, maybeConvertBlockedToIntervention, resolveExecutorLlmBinding, resolveExecutorStateDir, resolveRunWorkDir, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { toRunToolSseMessage } from './tool-result-parser.js';
@@ -260,11 +260,7 @@ export class RunManager {
   }
 
   async steer(taskId: string, instruction: string): Promise<boolean> {
-    this.bridge?.enqueueSteer(taskId, instruction);
-    const handle = this.#activeHandles.get(taskId);
-    if (!handle) return false;
-    await handle.steer(instruction);
-    return true;
+    return forwardLiveInstruction(this.#activeHandles.get(taskId), this.bridge, taskId, instruction);
   }
 
   #followUpDeps() {
@@ -280,10 +276,7 @@ export class RunManager {
   #drainQueuedFollowUps(taskId: string, finishedRunId: string): void { drainQueuedFollowUps(this.#followUpDeps(), taskId, finishedRunId); }
 
   async resolveApproval(taskId: string, approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<boolean> {
-    const handle = this.#activeHandles.get(taskId);
-    if (!handle) return false;
-    await handle.resolveApproval(approvalId, decision, note);
-    return true;
+    return forwardLiveApproval(this.#activeHandles.get(taskId), approvalId, decision, note);
   }
   async cancel(taskId: string, finalRunStatus: 'cancelled' | 'superseded' = 'cancelled', opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean; requireWaitingContinuation?: boolean }): Promise<void> {
     await this.#withTaskGate(taskId, async () => {

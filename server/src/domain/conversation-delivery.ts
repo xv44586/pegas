@@ -2,6 +2,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ArtifactRow, TaskRepository } from '../storage/repositories/task-repo.js';
+import { PrivacyMasker } from './privacy-masker.js';
 import type { TurnCheckReport, UsageReceipt } from './turn-checks.js';
 
 interface ConversationDeliveryDeps {
@@ -52,10 +53,13 @@ export function publishWorkerDelivery(
       createdAt,
     });
     if (!appended) throw new Error(`Delivery card already exists for ${runId}.`);
-    const text = `✅ 任务完成 (${task.title})：${markdown.slice(0, 200)}`;
+    const masker = new PrivacyMasker();
+    const outboundTitle = masker.mask(task.title);
+    const outboundMarkdown = masker.mask(markdown);
+    const text = `✅ 任务完成 (${outboundTitle})：${outboundMarkdown.slice(0, 200)}`;
     alwaysOn?.enqueueOutbox({
       targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId, runId, timelineEventId: eventId,
-      dedupeKey: `deliv:${runId}`, summaryText: text, payload: { title: task.title, markdown, actions: [] },
+      dedupeKey: `deliv:${runId}`, summaryText: text, payload: { title: outboundTitle, markdown: outboundMarkdown, actions: [] },
     });
     return text;
   });

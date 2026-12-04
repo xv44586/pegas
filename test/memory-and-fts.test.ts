@@ -139,7 +139,7 @@ describe('Memory Isolation, Trigram CJK FTS5 & Physical Delete', () => {
     expect(existsSync(pinnedPath)).toBe(true);
     expect(readFileSync(pinnedPath, 'utf-8')).toContain('交付截图必须附带暗色模式');
 
-    service.deleteMemoryAndRefresh('m-del', 'user', null);
+    service.deleteMemoryAndRefresh('m-del');
     expect(repo.searchActive('交付截图', null)).toEqual([]);
     expect(readFileSync(pinnedPath, 'utf-8')).not.toContain('交付截图必须附带暗色模式');
     tx.close();
@@ -317,7 +317,7 @@ describe('MEM-05: Timed Memories (until / expires_at) & Auto-Archive', () => {
     const badTool = await executeBuiltinTool(
       'memory_save',
       { content: '临时测试网关', category: 'fact', until: '2026-02-31' },
-      { cwd: dir, taskId: null, projectId: null, memories, tx },
+      { cwd: dir, taskId: null, projectId: null, memories, memoryService, tx },
     );
     expect(badTool.ok).toBe(false);
     expect(memories.searchActive('临时测试网关', null)).toEqual([]);
@@ -325,10 +325,12 @@ describe('MEM-05: Timed Memories (until / expires_at) & Auto-Archive', () => {
     const goodTool = await executeBuiltinTool(
       'memory_save',
       { content: '临时切用测试网关', category: 'fact', until: '2026-12-06' },
-      { cwd: dir, taskId: null, projectId: null, memories, tx },
+      { cwd: dir, taskId: null, projectId: null, memories, memoryService, tx },
     );
     expect(goodTool.ok).toBe(true);
     expect(goodTool.output).toContain('[until 2026-12-06]');
+    const candidate = memories.listByStatus('user', null, 'candidate')[0]!;
+    expect(memoryService.confirmCandidate(candidate.id).ok).toBe(true);
 
     // Scheduler tick sweeps expired memories automatically
     await scheduler.tick('2026-12-07T01:00:00.000Z');

@@ -190,7 +190,7 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 SQLite 中仍持有事项的运行轮次。切换轮次时保留未消费的纠偏。Worker 的退回请求可以在自己的项目内继续流转，跨项目或全局操作交回主对话等待用户确认。
 
-1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：服务启动时先绑定该 Unix socket，作为同一数据目录的单实例占用标记；只有成功取得 socket 的实例可以扫描/清理僵尸 Run 并启动调度器。若已有监听者，启动立即失败且不触碰任务状态；崩溃后遗留的无监听 socket 可清理后重试。Bridge 同时提供：
+1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：该端点作为同一数据目录的单实例占用标记。Windows 使用从数据目录真实路径派生的命名管道，macOS 和 Linux 使用该 Unix socket。只有成功取得 socket 的实例可以扫描/清理僵尸 Run 并启动调度器。若已有监听者，启动立即失败且不触碰任务状态；崩溃后遗留的无监听 socket 可清理后重试。Bridge 同时提供：
    * `memory_search(query, projectId?)` / `memory_read(memoryIds)` / `session_search(query)` / `searchTasks(query)`：均前置过滤 `status='active'` 与 Scope，单次 Run 硬限最多 6 次召回、单次 ≤ 1,000 tokens，所有异构 Worker 与 Team 成员共享只读通道，绝不并发直写 SQLite。  
    * `POST /bridge/request-approval`：提交审批并触发强制 `park_for_approval`（落盘断点、写 Outbox 审批卡、释放 Worker 槽位）。  
    * `POST /bridge/schedule-followup`：允许 Worker 在 Run 结束前自主设定一次性跟进定时器（`kind = 'follow_up'`，如 15 分钟后回查 PR CI）。  
@@ -250,6 +250,8 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
 
 Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导航与 IPC，preload 通过受控配置接口提供连接信息。安装包内 Web 资源由绑定 127.0.0.1 的持久化渲染端口提供，IPC 仅对该渲染器的主窗口主 frame 开放。后端运行包与 SQLite 迁移随安装资源分发。桌面 workspace 的类型检查纳入构建门禁。
 
+HTTP 显式记忆写入与 Worker 候选提议共用凭据和污染检查。Worker 的 `memory_save` 统一经候选服务入库，用户确认后生效。候选服务不可用时结束写入并返回明确错误。确认、删除与记忆文件刷新沿既有服务路径完成。
+
 1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，结案只产 `candidate` 附在交付卡底部供人工确认。  
 2. **来源分级与防污染**：`memories` 表记录 `source_type`（`user_explicit` / `external_obs` / `model_inferred`）与 `source_event_ids`（防 Recall Feedback Loop）；`external_obs` 绝不自动升格为偏好或指令；入库前经确定性安全扫描拦截注入文本与密钥片段。  
 3. **Tombstone 墓碑防复活**：删除记忆同步写 `status='deleted'`、`content='[DELETED]'`、`deleted_at` 并清除 FTS5、重渲染 `pinned.md`；任何异步 `candidate` 落库前在同事务内校验 `content_hash` / `source_event_ids` 未命中 Tombstone。  
@@ -259,6 +261,8 @@ Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导�
 ## **4.3 大模型四协议接入、Context Inspector、Token 账本与正则脱敏（吸收 yetone/magpie）**
 
 预算判定以最近 24 小时的精确费用为准。SQLite 复用预编译语句，每次按实际时间边界及当前事务状态求和。
+
+Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项目、历史与前序交付。降级上下文也使用同一脱敏器。
 
 * **路由模型绑定**：渠道池保存时选定路由渠道，Stage 1 使用该渠道的默认模型。`PUT /v1/settings` 可同时显式提供 `routerModel` 覆盖默认值。只更新其他设置时保留覆盖值，继承渠道默认值的路由模型随该默认值更新。
 * **四协议统一接入（`openai-chat` / `openai-responses` / `anthropic` / `gemini`）**：支持一键接入本机 [Magpie](https://github.com/yetone/magpie) 网关（`127.0.0.1:3425`）、自动 URL 归一化、实时拉取 `/models`、草稿直测连通性、`models.dev` 元数据快照、**5 分钟前缀缓存粘性**与按错误类型分级冷却；**严禁凭本地估算把 502/超时改写成 `context_length_exceeded`**。  
@@ -337,8 +341,12 @@ Worker 端口成对申请，失败撤销已占用端口。Git 工作区隔离初
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 
-* **Fail-Closed 鉴权 \+ 宿主机沙箱**：清洗 `SSH_AUTH_SOCK/GH_TOKEN/GITHUB_TOKEN` 等环境，macOS `sandbox-exec` / Linux `bwrap` 硬阻断子进程读写 `pegas.sqlite` 与 `config.json`；下载接口 `fs.realpath` 校验 \+ `nosniff`；出站请求做 SSRF 防护与公网 IP Pinning。  
-* **`pegas-upgrade.mjs`（\~120 行外部脚本）**：`~/.pegas/runtime/.upgrade.lock` 互斥锁 → `POST /internal/drain` 优雅排空 → `releases/<sha>` 独立实体化构建 → `VACUUM INTO` 备份与 `schema_version` 记录 → 切 `current` 软链并探测 `/healthz` → 15 秒失败自动停进程并原子回滚库与 `previous`。
+升级器先构建独立候选、安装冻结的生产依赖，再暂停旧服务。排空状态包含正在启动及排队的 Worker、已进入的 HTTP 写入和后台工作。排空中断且旧进程仍存活时，恢复同一实例的读写。
+
+* **停机与备份**：由部署方配置 `PEGAS_STOP_CMD` 与 `PEGAS_RESTART_CMD`。启动或回退命令通过 `PEGAS_RELEASE_DIR` 获得目标目录。确认旧实例和 HTTP 监听均已退出后，升级器短暂占用该数据目录的 Bridge socket，再做 SQLite 备份和切换。服务必须在打开 SQLite 之前持有同一个 socket。
+* **候选验证**：候选由编译产物旁的发布 ID 标识。验证期间关闭写入和后台调度。就绪后更新 `previous` 并按进程身份开放候选写入。
+* **失败恢复**：只在确认候选已停止且处于验证期间时替换数据库。保留失败候选的 SQLite 与 WAL，保留原备份。无法确定数据库所有权或激活结果时保留恢复状态和升级锁。旧版服务可用 `--skip-drain` 显式走停机路径，同样执行停机确认。通过独立方式启动的旧服务需要配置 `PEGAS_ROLLBACK_CMD` 恢复原实例。
+* **Fail-Closed 鉴权与宿主机沙箱**：清洗 Worker 环境中的宿主凭据，限制 SQLite 与配置的访问范围。出站请求受目标和网络策略约束。
 
 # **8\. 目录结构与 4 阶段落地里程碑**
 
@@ -348,7 +356,7 @@ pegas-v2/
 ├── server/src/
 │   ├── index.ts                # 单进程装配 + 崩溃自愈 + caffeinate 管理
 │   ├── api/                    # projects, tasks, events, approvals, memories, usage, search, capabilities, sse, drain
-│   ├── bridge/                 # Local Bridge Unix Domain Socket (approval park / followup / steer)
+│   ├── bridge/                 # Local Bridge socket / Windows named pipe (approval park / followup / steer)
 │   ├── security/               # credential-proxy.ts（具名反代/Host白名单）+ auto-guard.ts（L0-L3 风控预审）
 │   ├── mcp/                    # mcp-hub.ts（渐进式加载/目录卡片/按服务回收）+ memory-mcp.ts + team-bus-mcp.ts
 │   ├── llm/                    # model-client.ts（四协议/Magpie预设/冷却）+ usage-ledger.ts + privacy-redact.ts
@@ -406,7 +414,7 @@ pegas-v2/
 
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
-在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入零外部依赖的纯 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
+在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
 
 * **新文件零容忍、旧文件只降不升**：未登记在基线中的新文件默认上限为 `0`；历史存量文件通过 `--freeze <rule>` 冻结基线，清理后通过 `--tighten [rule]` 只降不升收紧并自动移除归零条目。
-* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；详单见 `docs/tasks/eng-06-ratchets-governance.md`。
+* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；桌面主进程与 preload 纳入 `no-explicit-any` 和 `no-ts-suppress`，复用仓库的 TypeScript 解析器区分类型关键字与同名值。详单见 `docs/tasks/eng-06-ratchets-governance.md`。

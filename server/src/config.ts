@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { getBridgeAddress } from './bridge/transport.js';
 
 export interface PegasConfig {
   homeDir: string;
@@ -35,10 +36,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     throw new Error('PEGAS_MAX_RUN_STEPS must be a positive integer.');
   }
   const homeDir = !rawHome ? join(homedir(), '.pegas') : rawHome.startsWith('~/') ? join(homedir(), rawHome.slice(2)) : rawHome;
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   const cfg: PegasConfig = {
     homeDir,
     dbPath: join(homeDir, 'pegas.sqlite'),
-    bridgeSocketPath: join(homeDir, 'run-bridge.sock'),
+    bridgeSocketPath: getBridgeAddress(homeDir),
     chatWorkspaceDir: join(homeDir, 'chat-workspace'),
     executorsDir: join(homeDir, 'executors'),
     memoryDir: join(homeDir, 'memory'),
@@ -57,7 +59,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PegasConfig {
     maxDailyUsd: Number(env.PEGAS_MAX_DAILY_USD ?? '5.0'),
   };
   for (const dir of [
-    cfg.homeDir,
     cfg.chatWorkspaceDir,
     cfg.executorsDir,
     cfg.memoryDir,

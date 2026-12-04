@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
 import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
+import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
@@ -366,7 +367,7 @@ export async function handleExtendedRoutes(
     const projectId = scope === 'project' ? (body.projectId ?? null) : null;
     const status = body.status === 'candidate' ? ('candidate' as const) : ('active' as const);
     const cat = MemoryCategorySchema.safeParse(body.category);
-    const item = {
+    const input = {
       id: `mem-${randomUUID().slice(0, 8)}`,
       scope,
       projectId,
@@ -387,9 +388,18 @@ export async function handleExtendedRoutes(
       createdAt: now,
       updatedAt: now,
     };
-    deps.memories.insert(item);
-    if (status === 'active') {
-      deps.memoryService?.renderPinnedFile(scope, projectId);
+    let item;
+    if (deps.memoryService) {
+      const created = deps.memoryService.createMemory(input);
+      if (!created.ok) throw new HttpError(400, 'validation_error', created.error);
+      item = created.item;
+    } else {
+      const scan = new PrivacyMasker().scanCandidateMemory(`${content}\n${input.keywords}`);
+      if (!scan.ok) {
+        throw new HttpError(400, 'privacy_blocked', scan.reason ?? 'Blocked memory content containing raw secret or prompt injection.');
+      }
+      deps.memories.insert(input);
+      item = input;
     }
     res.writeHead(201, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ item }));
@@ -398,6 +408,7 @@ export async function handleExtendedRoutes(
 
   const memConfirm = /^\/v1\/memories\/([^/]+)\/confirm$/.exec(path);
   if (method === 'POST' && memConfirm?.[1] && deps.memories) {
+    const memId = decodeRouteParam(memConfirm[1], 'memoryId');
     const body = (await readJson(req)) as { until?: unknown; expiresAt?: unknown };
     let overrideProvided = false;
     let expiresAt: string | null = null;
@@ -418,18 +429,12 @@ export async function handleExtendedRoutes(
     }
     const confirmed = deps.memoryService
       ? (() => {
-          const out = deps.memoryService.confirmCandidate(
-            memConfirm[1],
-            overrideProvided ? { expiresAt } : undefined,
-          );
+          const out = deps.memoryService.confirmCandidate(memId, overrideProvided ? { expiresAt } : undefined);
           if (!out.ok) throw new HttpError(404, 'not_found', out.error);
           return out.item;
         })()
       : (() => {
-          const item = deps.memories.confirmCandidate(
-            memConfirm[1],
-            overrideProvided ? { expiresAt } : undefined,
-          );
+          const item = deps.memories.confirmCandidate(memId, overrideProvided ? { expiresAt } : undefined);
           if (!item) throw new HttpError(404, 'not_found', 'Candidate memory not found.');
           return item;
         })();
@@ -440,15 +445,14 @@ export async function handleExtendedRoutes(
 
   const memDel = /^\/v1\/memories\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && memDel?.[1] && deps.memories) {
-    const projectId = url.searchParams.get('projectId');
-    const scope = projectId ? 'project' : 'user';
+    const memId = decodeRouteParam(memDel[1], 'memoryId');
     if (deps.memoryService) {
-      deps.memoryService.deleteMemoryAndRefresh(memDel[1], scope, projectId);
+      deps.memoryService.deleteMemoryAndRefresh(memId);
     } else {
-      deps.memories.deleteHard(memDel[1]);
+      deps.memories.deleteHard(memId);
     }
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, deletedId: memDel[1] }));
+    res.end(JSON.stringify({ ok: true, deletedId: memId }));
     return true;
   }
 
