@@ -50,7 +50,7 @@ AO-09 用真实 Pi 1.7.0、生产 HTTP、SQLite 与临时 Git 项目验证注册
 
 ## 模块 1：控制面与路由瘦身
 
-RT-07 候选已验证严格三选一、确定性回读、来源绑定的澄清回复和稳定回执。生产入口重启后，真实 Pi 认领原待执行 Run，保留父轮次、原指令及附件引用，交付一次。本地 Chromium 实测澄清卡提交、刷新和打开事项。聊天流式使用合成四协议模型验证增量、脱敏、中断、重放和用量。首批模型语料已复验，实际模型流式直出与真实 Telegram 输送仍待验收。见 [路由证据](tasks/rt-07-v3-three-way-router.md#候选证据) 与 [聊天流式证据](tasks/rt-07-v3-stream-chat.md)。
+RT-07 候选已验证严格三选一、确定性回读、来源绑定的澄清回复和稳定回执。生产入口重启后，真实 Pi 认领原待执行 Run，保留父轮次、原指令及附件引用，交付一次。本地 Chromium 实测澄清卡提交、刷新和打开事项。聊天流式使用合成四协议模型验证增量、脱敏、中断、重放和用量，并用首批日常模型 `deepseek/deepseek-flash` 在生产消息路由收到了终态前的增量。Chromium 和 Electron 已验证渲染、刷新和中断后重新发送。真实 Telegram 输送仍待验收。见 [路由证据](tasks/rt-07-v3-three-way-router.md#候选证据) 与 [聊天流式证据](tasks/rt-07-v3-stream-chat.md)。
 
 - [x] **AC-1.1 Stage 0 直通零 LLM**：在单事聚焦态发消息、回复任务卡片、或发 `/tasks` `/waiting` `/stop` `/cancel <id>`，`routerTrace` 记录 `stage: 0` 且 LLM 调用次数为 `0`（斜杠命令走独立 `Stage0CommandSchema`）。
 

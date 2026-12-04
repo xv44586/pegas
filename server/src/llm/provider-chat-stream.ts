@@ -32,8 +32,9 @@ function getUsage(protocol: LlmProtocol, source: Frame): ChatStreamUsage | undef
     : protocol === 'openai-responses' ? record(source.input_tokens_details).cached_tokens
       : protocol === 'gemini' ? source.cachedContentTokenCount : source.cache_read_input_tokens;
   const cacheReadTokens = count(cacheRead) ?? 0;
-  const cacheWriteTokens = protocol === 'anthropic' ? count(source.cache_creation_input_tokens) ?? 0
-    : protocol === 'openai-responses' ? count(record(source.input_tokens_details).cache_write_tokens) ?? 0 : 0;
+  const cacheWriteTokens = (protocol === 'anthropic' ? count(source.cache_creation_input_tokens)
+    : protocol === 'openai-responses' ? count(record(source.input_tokens_details).cache_write_tokens)
+      : protocol === 'openai-chat' ? count(record(source.prompt_tokens_details).cache_write_tokens) : undefined) ?? 0;
   const cost = source.cost;
   return {
     inputTokens: input + (protocol === 'anthropic' ? cacheReadTokens + cacheWriteTokens : 0),
@@ -53,11 +54,13 @@ function completeJson(protocol: LlmProtocol, frame: Frame, emit: (value: string)
   let done = false;
   if (protocol === 'openai-chat') {
     const choice = list(frame.choices)[0] ?? {};
-    body = text(record(choice.message).content);
+    const message = record(choice.message);
+    body = text(message.content) + text(message.refusal);
     done = choice.finish_reason === 'stop' || (!choice.finish_reason && body.length > 0);
   } else if (protocol === 'openai-responses') {
     body = text(frame.output_text) || list(frame.output).filter(item => item.type === 'message')
-      .flatMap(item => list(item.content)).filter(part => part.type === 'output_text').map(part => text(part.text)).join('');
+      .flatMap(item => list(item.content)).map(part => part.type === 'output_text' ? text(part.text)
+        : part.type === 'refusal' ? text(part.refusal) : '').join('');
     done = frame.status === 'completed' || (!frame.status && body.length > 0);
   } else if (protocol === 'anthropic') {
     body = list(frame.content).filter(part => part.type === 'text').map(part => text(part.text)).join('');
@@ -114,12 +117,13 @@ export async function readProviderChat(
       if (frame.error || type === 'error') return { completed: false, usage: getUsage(protocol, usage) };
       if (protocol === 'openai-chat') {
         const choice = list(frame.choices)[0] ?? {};
-        const delta = text(record(choice.delta).content);
-        if (delta) emit(delta);
+        const delta = record(choice.delta);
+        const visible = text(delta.content) + text(delta.refusal);
+        if (visible) emit(visible);
         if (choice.finish_reason) stopReason = choice.finish_reason;
         if (frame.usage) usage = record(frame.usage);
       } else if (protocol === 'openai-responses') {
-        if (type === 'response.output_text.delta' && typeof frame.delta === 'string') emit(frame.delta);
+        if ((type === 'response.output_text.delta' || type === 'response.refusal.delta') && typeof frame.delta === 'string') emit(frame.delta);
         if (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed') {
           usage = record(record(frame.response).usage);
           completed = type === 'response.completed';

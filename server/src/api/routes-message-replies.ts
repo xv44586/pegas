@@ -66,7 +66,7 @@ export async function generateChatReply(
       const result = await deps.settings.streamChat(messages, onDelta);
       const label = '这次模型回复已中断。你可以发送一条新消息重试。';
       return {
-        reply: result.completed ? result.content || '(empty response)' : [result.content, label].filter(Boolean).join('\n\n'),
+        reply: result.completed ? result.content || '模型已结束回复，但没有返回文字。' : [result.content, label].filter(Boolean).join('\n\n'),
         interrupted: !result.completed,
         usageUnknown: !result.usage,
         ...(result.usage ? { usage: {

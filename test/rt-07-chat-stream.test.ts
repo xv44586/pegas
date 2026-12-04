@@ -203,6 +203,32 @@ describe('RT-07 V3 streamed chat', () => {
     });
   });
 
+  it.each(['openai-chat', 'openai-responses'] as const)('preserves the visible refusal with %s', async (protocol) => {
+    const refusal = '这个请求无法完成。';
+    await runFixture(protocol, gateway => {
+      gateway.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (protocol === 'openai-chat') {
+        writeFrame(gateway, { choices: [{ delta: { refusal }, finish_reason: 'stop' }] });
+        writeFrame(gateway, { choices: [], usage: { prompt_tokens: 12, completion_tokens: 7,
+          prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 3 } } });
+        writeFrame(gateway, '[DONE]');
+      } else {
+        writeFrame(gateway, { type: 'response.refusal.delta', delta: refusal });
+        writeFrame(gateway, { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 7,
+          input_tokens_details: { cached_tokens: 2, cache_write_tokens: 3 } } } });
+      }
+      gateway.end();
+    }, async ({ send, tx }) => {
+      const response = await send('visible-refusal');
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      const frames: ChatReplyStreamEvent<Receipt>[] = [];
+      for await (const { data } of readEventFrames(response.body!)) frames.push(JSON.parse(data));
+      expect(frames[0]).toEqual({ type: 'delta', text: refusal });
+      expect(frames[1]).toMatchObject({ type: 'done', receipt: { reply: refusal } });
+      expect(tx.db.prepare("SELECT cache_write_tokens FROM usage_records WHERE source='chat'").all()).toEqual([{ cache_write_tokens: 3 }]);
+    });
+  });
+
   it('settles a stream after the browser disconnects and returns the saved reply on replay', async () => {
     const release = Promise.withResolvers<void>();
     await runFixture('openai-chat', async (gateway) => {
