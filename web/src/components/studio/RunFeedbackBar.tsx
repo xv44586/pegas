@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Check, ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { RunFeedback, RunFeedbackReason } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
@@ -27,7 +26,6 @@ export const RunFeedbackBar: React.FC<RunFeedbackBarProps> = ({
   initialFeedback = null,
   onSaved,
 }) => {
-  const reduced = useReducedMotion();
   const [rating, setRating] = useState<'up' | 'down' | null>(initialFeedback?.rating ?? null);
   const [reasons, setReasons] = useState<RunFeedbackReason[]>(initialFeedback?.reasons ?? []);
   const [note, setNote] = useState(initialFeedback?.note ?? '');
@@ -127,56 +125,48 @@ export const RunFeedbackBar: React.FC<RunFeedbackBarProps> = ({
         )}
       </div>
 
-      <AnimatePresence initial={false}>
-        {showDownPanel && rating === 'down' && (
-          <motion.div
-            initial={reduced ? false : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={reduced ? undefined : { opacity: 0, height: 0 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-            className="overflow-hidden"
-          >
-            <div className="studio-well p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {REASON_OPTIONS.map((opt) => {
-                  const active = reasons.includes(opt.id);
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => toggleReason(opt.id)}
-                      className="px-2.5 py-1 rounded-full t-sm tr-fast tactile"
-                      style={{
-                        background: active ? 'var(--danger-soft)' : 'var(--bg-surface)',
-                        color: active ? 'var(--danger)' : 'var(--ink-2)',
-                        boxShadow: active ? '0 0 0 1px var(--danger-border)' : 'var(--shadow-btn-secondary)',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <form onSubmit={submitNote} className="flex items-center gap-2">
-                <input
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="可选 1 行归因备注（回车保存，沉淀至简报复盘）..."
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-full t-sm focus:outline-none"
-                  style={{
-                    background: 'var(--bg-surface)',
-                    color: 'var(--ink)',
-                    boxShadow: 'var(--shadow-btn-secondary)',
-                  }}
-                />
-                <button type="submit" disabled={saving} className="px-3.5 py-1.5 btn-sec t-sm font-medium shrink-0">
-                  保存
-                </button>
-              </form>
+      {showDownPanel && rating === 'down' && (
+        <div className="overflow-hidden transition-all duration-150">
+          <div className="studio-well p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {REASON_OPTIONS.map((opt) => {
+                const active = reasons.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => toggleReason(opt.id)}
+                    className="px-2.5 py-1 rounded-full t-sm tr-fast tactile"
+                    style={{
+                      background: active ? 'var(--danger-soft)' : 'var(--bg-surface)',
+                      color: active ? 'var(--danger)' : 'var(--ink-2)',
+                      boxShadow: active ? '0 0 0 1px var(--danger-border)' : 'var(--shadow-btn-secondary)',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <form onSubmit={submitNote} className="flex items-center gap-2">
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="可选 1 行归因备注（回车保存，沉淀至简报复盘）..."
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-full t-sm focus:outline-none"
+                style={{
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink)',
+                  boxShadow: 'var(--shadow-btn-secondary)',
+                }}
+              />
+              <button type="submit" disabled={saving} className="px-3.5 py-1.5 btn-sec t-sm font-medium shrink-0">
+                保存
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
