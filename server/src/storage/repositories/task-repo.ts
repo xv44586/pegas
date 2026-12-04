@@ -300,7 +300,6 @@ export class TaskRepository {
     const row = this.tx.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? mapRun(row) : null;
   }
-
   getCurrentParkedRun(task: Task | null, runId: string, status: 'waiting_approval' | 'waiting_continue'): Run | null {
     if (task?.status !== status || task.activeRunId !== runId) return null;
     const run = this.getRun(runId);
@@ -311,8 +310,10 @@ export class TaskRepository {
     const rows = this.tx.db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY created_at DESC').all(taskId) as Array<Record<string, unknown>>;
     return rows.map(mapRun);
   }
-
-
+  findRunOrigin(runId: string): TimelineEvent | null {
+    const row = this.tx.db.prepare("SELECT * FROM timeline_events WHERE run_id = ? AND kind = 'user_message' ORDER BY created_at, rowid LIMIT 1").get(runId);
+    return row ? mapTimelineEventRow(row) : null;
+  }
   setRunWorkspace(runId: string, worktreePath: string, branchName: string | null): void {
     this.tx.db.prepare('UPDATE runs SET worktree_path = ?, branch_name = ? WHERE id = ?')
       .run(worktreePath, branchName, runId);
@@ -417,9 +418,9 @@ export class TaskRepository {
     return row?.task_id ?? null;
   }
 
-  findTimelineEventByExternalMessage(channel: string, externalMessageId: string): { taskId: string | null; kind: string } | null {
-    const row = this.tx.db.prepare('SELECT task_id, kind FROM timeline_events WHERE source_channel = ? AND external_message_id = ? ORDER BY created_at LIMIT 1').get(channel, externalMessageId) as { task_id: string | null; kind: string } | undefined;
-    return row ? { taskId: row.task_id, kind: row.kind } : null;
+  findTimelineEventByExternalMessage(channel: string, externalMessageId: string): { id: string; taskId: string | null; kind: string } | null {
+    const row = this.tx.db.prepare('SELECT id, task_id, kind FROM timeline_events WHERE source_channel = ? AND external_message_id = ? ORDER BY created_at LIMIT 1').get(channel, externalMessageId) as { id: string; task_id: string | null; kind: string } | undefined;
+    return row ? { id: row.id, taskId: row.task_id, kind: row.kind } : null;
   }
 
   updateTimelineExternalMessage(eventId: string, externalMessageId: string): void {

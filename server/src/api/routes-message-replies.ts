@@ -11,6 +11,7 @@ export function recordAssistantReply(
   reply: string,
   taskId: string | null = null,
   extraMeta?: Record<string, unknown>,
+  broadcast = true,
 ): string {
   const eventId = `ev-${randomUUID().slice(0, 8)}`;
   deps.tasks.insertTimelineEvent({
@@ -19,7 +20,7 @@ export function recordAssistantReply(
     metadata: { ...(routerTrace ? { routerTrace } : {}), sourceUserText, ...(extraMeta ?? {}) },
     createdAt: new Date().toISOString(),
   });
-  deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+  if (broadcast) deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
   return eventId;
 }
 

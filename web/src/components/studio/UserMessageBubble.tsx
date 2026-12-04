@@ -36,6 +36,8 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
     attachments?: UploadedAttachment[];
     followUpMode?: 'append' | 'steer' | 'supersede';
     followUpStatus?: 'queued' | 'steered' | 'consumed_by_next_run' | 'consumed_by_steer' | 'cancelled' | 'superseded';
+    v3SteerStatus?: 'dispatching' | 'accepted' | 'unknown';
+    routingClarificationId?: string;
   };
 
   const handleFollowUpAction = async (action: 'cancel' | 'supersede_now') => {
@@ -44,6 +46,8 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
     try {
       await pegasApi.resolveFollowUp(linkedTask.id, ev.id, action);
       onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '无法更新这条跟进。');
     } finally {
       setActing(false);
     }
@@ -147,7 +151,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             </button>
           </div>
         )}
-        {!editing && (
+        {!editing && meta.routedTo !== 'routing_answer' && !(meta.routingClarificationId && !ev.taskId) && (
           <button
             type="button"
             onClick={startEdit}
@@ -184,6 +188,19 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           return (
             <div className="px-2.5 py-0.5 rounded-full t-xs" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
               已取消排队 · 「{cleanTaskTitle(linkedTask.title)}」
+            </div>
+          );
+        }
+        if (meta.v3SteerStatus && status !== 'consumed_by_steer' && status !== 'consumed_by_next_run') {
+          const title = cleanTaskTitle(linkedTask.title);
+          const label = meta.v3SteerStatus === 'accepted' ? `插话已送达「${title}」`
+            : meta.v3SteerStatus === 'unknown' ? `「${title}」的插话送达待确认` : `正在向「${title}」投递插话`;
+          const canDismiss = meta.v3SteerStatus !== 'accepted' && ['completed', 'failed', 'cancelled'].includes(linkedTask.status);
+          return (
+            <div className="flex flex-wrap justify-end gap-2 t-xs">
+              <button type="button" className="btn-sec px-2.5 py-1" onClick={() => onOpenTask?.(linkedTask)}>{label}</button>
+              {canDismiss && <button type="button" disabled={acting} className="btn-sec px-2.5 py-1"
+                onClick={() => void handleFollowUpAction('cancel')}>放弃跟进</button>}
             </div>
           );
         }
@@ -245,6 +262,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           </button>
         );
       })()}
+      {!editing && error && <p role="status" className="t-sm" style={{ color: 'var(--err)' }}>{error}</p>}
     </div>
   );
 };

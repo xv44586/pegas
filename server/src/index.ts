@@ -5,7 +5,8 @@ import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
-import { readTelegramRoutingResult, TelegramBotChannel } from './channels/telegram/bot.js';
+import { TelegramBotChannel } from './channels/telegram/bot.js';
+import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
@@ -33,7 +34,7 @@ import { WorktreeManager } from './executor/worktree-manager.js';
 import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
-import { isQueuedRoutedRun, recoverRoutedRun } from './scheduler/routed-message-runs.js';
+import { isQueuedRoutedRun, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
 import { DeskRunner } from './domain/desk-runner.js';
@@ -121,6 +122,7 @@ async function startService(
   mcpHub.buildCapabilityInstructions();
 
   bridge.setRepositories(memories, tasks);
+  if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
 
@@ -176,6 +178,7 @@ async function startService(
     executors.register(createCodexAdapter());
   }
 
+  const telegramIngressToken = randomUUID();
   let tgBot: TelegramBotChannel | null = null;
   const reloadTelegramBot = () => {
     if (tgBot) {
@@ -186,30 +189,8 @@ async function startService(
     const chatId = Number(tgCfg.allowedUserId || '0');
     if (tgCfg.enabled && tgCfg.botToken && chatId > 0) {
       tgBot = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 }, { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl });
-      tgBot.startPolling(async (update) => {
-        const message = update.message;
-        const text = message?.text?.trim() ?? message?.caption?.trim();
-        if (!text || !message || !tgBot) return;
-        const repliedMessageId = message.reply_to_message?.message_id;
-        const replyToTaskId = repliedMessageId === undefined ? null : (
-          tasks.findTaskIdByExternalMessage('telegram', String(repliedMessageId))
-          ?? alwaysOn.findTaskIdByExternalMessage(String(repliedMessageId))
-        );
-        const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
-        const response = await fetch(`http://${localHost}:${config.port}/v1/messages`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            text, mode: 'auto', sourceChannel: 'telegram', externalMessageId: String(message.message_id),
-            dedupeKey: `tg:${update.update_id}`, replyToTaskId,
-          }),
-        });
-        const result = await readTelegramRoutingResult(response);
-        const reply = result.reply ?? (result.task ? `已派发到任务「${result.task.title}」（${result.task.id}）。` : '消息已处理。');
-        const sentMessageId = await tgBot.sendText(reply);
-        if (result.replyEventId) tasks.updateTimelineExternalMessage(result.replyEventId, String(sentMessageId));
-        if (result.task?.id) alwaysOn.recordSentExternalReply(result.task.id, String(sentMessageId), reply);
-      });
+      const channel = tgBot;
+      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken }, channel, update));
       console.log('[pegas-v2] Telegram channel active (long-polling started).');
     }
   };
@@ -298,7 +279,7 @@ async function startService(
         const allowOther = msg.kind === 'briefing_digest' ? tgCfg.notifyBriefing : msg.kind !== 'approval_request' && msg.kind !== 'delivery_card';
         if (allowApproval || allowDelivery || allowOther) {
           const messageId = await tgBot.sendText(msg.summaryText, { urgent: msg.priority === 'urgent' });
-          return { externalId: String(messageId) };
+          return { externalId: config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId) : String(messageId) };
         }
       }
       return { externalId: `web-${Date.now()}` };
@@ -356,7 +337,7 @@ async function startService(
     deskWatcher.start();
   };
   const { server } = createApiServer({
-    config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage,
+    config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
     deskRepo, deskWatcher, deskRunner, watchdog, feedbackRepo, ...release,
     onDrainChange: (draining) => draining ? stopBackground() : startBackground(),

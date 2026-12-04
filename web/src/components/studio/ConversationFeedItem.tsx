@@ -16,6 +16,7 @@ import {
   type FeedReplyRef,
 } from './conversation-feed.js';
 import { describeWatchdogNotice } from './watchdog-notice.js';
+import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
 
 export interface ConversationFeedItemProps {
   item: FeedItem;
@@ -87,6 +88,15 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
 
   const ev = item.ev;
   const isSuperseded = Boolean(ev.taskId && latestKeyByTask.get(ev.taskId) && latestKeyByTask.get(ev.taskId) !== itemKey);
+
+  const clarification = ev.metadata?.routingClarification as RoutingClarificationState | undefined;
+  if (ev.kind === 'assistant_reply' && clarification && (clarification.status === 'pending' || clarification.status === 'consumed')) {
+    return (
+      <div data-feed-key={itemKey} className={wrapClass}>
+        <RoutingClarificationCard event={ev} state={clarification} tasks={tasks} projectName={projectName} onOpenTask={onOpenTask} onRefresh={onRefresh} />
+      </div>
+    );
+  }
 
   if (ev.kind === 'budget_progress') {
     const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;

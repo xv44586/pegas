@@ -61,13 +61,14 @@ export class WorkerSlotScheduler {
     }
   }
 
-  cancelQueued(taskId: string): boolean {
-    const hIdx = this.#humanQueue.findIndex((w) => w.taskId === taskId);
+  cancelQueued(taskId: string, runId?: string | null): boolean {
+    const matches = (waiter: QueuedWaiter) => waiter.taskId === taskId && (runId === undefined || waiter.runId === runId);
+    const hIdx = this.#humanQueue.findIndex(matches);
     if (hIdx >= 0) {
       this.#humanQueue.splice(hIdx, 1);
       return true;
     }
-    const bIdx = this.#backgroundQueue.findIndex((w) => w.taskId === taskId);
+    const bIdx = this.#backgroundQueue.findIndex(matches);
     if (bIdx >= 0) {
       this.#backgroundQueue.splice(bIdx, 1);
       return true;

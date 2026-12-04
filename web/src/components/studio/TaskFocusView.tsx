@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowUp, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
-import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
+import { ApiError, pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
@@ -66,6 +66,7 @@ export interface TaskFocusViewProps {
   projects: Project[];
   approvals: PendingApprovalItem[];
   archived: boolean;
+  routingV3?: boolean;
   onBack: () => void;
   onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
   onOpenArchive?: (task: Task) => void;
@@ -75,7 +76,7 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, projects, approvals, archived, onBack, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
+  task, projects, approvals, archived, routingV3 = false, onBack, onOpenOtherTask, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -83,10 +84,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState('');
-  const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>('append');
+  const [steerMode, setSteerMode] = useState<'append' | 'steer' | 'supersede'>(routingV3 ? 'steer' : 'append');
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingRequest = useRef<{ payload: string; id: string; expectedRunId: string | null } | null>(null);
 
   const liveSlice = useTaskLiveSlice(task.id);
   const project = projects.find((p) => p.id === task.projectId);
@@ -154,7 +156,22 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     setSending(true);
     setSendFeedback(null);
     try {
-      if (isRunning) {
+      if (routingV3) {
+        const payload = JSON.stringify([task.id, text, steerMode]);
+        if (pendingRequest.current?.payload !== payload) {
+          pendingRequest.current = { payload, id: crypto.randomUUID(), expectedRunId: displayedTask.activeRunId };
+        }
+        const res = await pegasApi.sendMessage(text, 'auto', [], {
+          taskId: task.id, clientMessageId: pendingRequest.current.id, deliveryIntent: steerMode, expectedRunId: pendingRequest.current.expectedRunId,
+        });
+        const feedback = res.deliveryState === 'dispatching' ? '正在投递插话。'
+          : res.queued ? '已排队。' : res.steerAccepted ? '插话已送达当前轮。' : null;
+        setSendFeedback(res.reply ?? feedback);
+        if (res.task && res.task.id !== task.id) onOpenOtherTask(res.task.id, res.task);
+        else if (archived) onUnarchive(task.id);
+        pendingRequest.current = null;
+        setDraft('');
+      } else if (isRunning) {
         const res = await pegasApi.steerTask(task.id, text, steerMode, displayedTask.activeRunId);
         if (archived) onUnarchive(task.id);
         setSendFeedback(
@@ -175,6 +192,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       void refreshDetail();
       onRefresh();
     } catch (err) {
+      if (err instanceof ApiError && ['route_target_changed', 'run_changed'].includes(err.code ?? '')) pendingRequest.current = null;
       setSendFeedback(err instanceof Error ? err.message : '发送失败，请重试。');
       onRefresh();
     } finally {

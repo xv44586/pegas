@@ -61,6 +61,7 @@ export const App: React.FC = () => {
     deskCount,
     yesterdaySpendUsd,
     hasApiKey,
+    routingV3,
     defaultExecutor,
     approvalPolicy,
     executors,
@@ -224,6 +225,7 @@ export const App: React.FC = () => {
               livenessByTask={livenessByTask}
               archivedTaskIds={archivedTaskIds}
               hasApiKey={hasApiKey}
+              routingV3={routingV3}
               defaultExecutor={defaultExecutor}
               executors={executors}
               approvalPolicy={approvalPolicy}
@@ -241,6 +243,7 @@ export const App: React.FC = () => {
                 projects={projects}
                 approvals={approvals}
                 archived={archivedTaskIds.has(focusedTask.id)}
+                routingV3={routingV3}
                 onBack={closeTaskFocus}
                 onOpenOtherTask={openOtherTaskFocus}
                 onOpenArchive={setArchiveModalTask}
@@ -282,6 +285,7 @@ export const App: React.FC = () => {
           <TaskArchiveModal
             task={archiveModalTask}
             projects={projects}
+            routingV3={routingV3}
             onClose={() => setArchiveModalTask(null)}
             onRefresh={refresh}
           />

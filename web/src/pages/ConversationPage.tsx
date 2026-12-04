@@ -26,6 +26,7 @@ export interface ConversationPageProps {
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   archivedTaskIds?: Set<string>;
   hasApiKey: boolean;
+  routingV3?: boolean;
   defaultExecutor: string;
   executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
@@ -41,6 +42,7 @@ interface OptimisticMsg {
   text: string;
   attachments: UploadedAttachment[];
   targetTaskId: string | null;
+  expectedRunId?: string | null;
   steerMode: 'append' | 'steer' | 'supersede';
   overrideMode: 'auto' | 'task';
   status: 'sending' | 'error';
@@ -76,6 +78,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   livenessByTask,
   archivedTaskIds = EMPTY_TASK_ID_SET,
   hasApiKey,
+  routingV3 = false,
   defaultExecutor,
   executors,
   approvalPolicy,
@@ -118,7 +121,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const selectTargetTask = (task: Task) => {
     setTargetTaskId((prev) => {
-      if (prev !== task.id) setSteerMode('append');
+      if (prev !== task.id) setSteerMode(routingV3 ? 'steer' : 'append');
       return task.id;
     });
   };
@@ -143,20 +146,25 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     text: string,
     attachments: UploadedAttachment[],
     overrideMode: 'auto' | 'task' = 'auto',
-    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede' },
+    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null },
   ) => {
     const resolvedTargetId = opts?.ignoreTarget ? null : (opts?.explicitTargetId !== undefined ? opts.explicitTargetId : targetTaskId);
     const activeTarget = resolvedTargetId ? tasks.find((t) => t.id === resolvedTargetId) ?? null : null;
-    const modeToUse = opts?.explicitSteerMode ?? steerMode;
+    const modeToUse = opts?.explicitSteerMode ?? (routingV3 && !resolvedTargetId ? 'steer' : steerMode);
+    const expectedRunId = opts?.requestId ? opts.expectedRunId : activeTarget?.activeRunId;
     if (!opts?.ignoreTarget) setTargetTaskId(null);
-    const tempId = `opt-${Date.now().toString(36)}`;
+    const tempId = opts?.requestId ?? `opt-${crypto.randomUUID()}`;
     const display = text || `已上传 ${attachments.length} 个附件`;
     setOptimistic((prev) => [
-      ...prev,
-      { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId, steerMode: modeToUse, overrideMode, status: 'sending' },
+      ...prev.filter((message) => message.id !== tempId),
+      { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId, expectedRunId, steerMode: modeToUse, overrideMode, status: 'sending' },
     ]);
     try {
-      if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
+      if (routingV3) {
+        await pegasApi.sendMessage(text, overrideMode, attachments, {
+          taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
+        });
+      } else if (activeTarget && activeTarget.status === 'running' && attachments.length === 0) {
         await pegasApi.steerTask(activeTarget.id, text, modeToUse, activeTarget.activeRunId);
       } else if (resolvedTargetId) {
         await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: resolvedTargetId });
@@ -273,10 +281,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       type="button"
                       onClick={() => {
                         setOptimistic((prev) => prev.filter((x) => x.id !== m.id));
-                        if (m.attachments.length > 0) {
+                        if (routingV3 || m.attachments.length > 0) {
                           void sendOptimistic(m.rawText, m.attachments, m.overrideMode, {
                             explicitTargetId: m.targetTaskId,
                             explicitSteerMode: m.steerMode,
+                            requestId: m.id,
+                            expectedRunId: m.expectedRunId,
                           });
                         } else {
                           setTargetTaskId(m.targetTaskId);
@@ -286,7 +296,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       }}
                       className="underline"
                     >
-                      {m.attachments.length > 0 ? '直接重试' : '回填重试'}
+                      {routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
                     </button>
                   </div>
                 )}

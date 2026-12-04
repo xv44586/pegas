@@ -33,6 +33,12 @@ export const RouterDecisionV3Schema = z.discriminatedUnion('action', [
 ]);
 export type RouterDecisionV3 = z.infer<typeof RouterDecisionV3Schema>;
 
+export const RoutingClarificationChoiceSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('create_task'), projectId: z.string().min(1).nullable().optional() }).strict(),
+  z.object({ action: z.literal('continue_task'), taskId: z.string().min(1), expectedRunId: z.string().min(1).nullable().optional() }).strict(),
+]);
+export type RoutingClarificationChoice = z.infer<typeof RoutingClarificationChoiceSchema>;
+
 const WorkspaceHintSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('git_worktree'), baseBranch: z.string().optional() }),
   z.object({ kind: z.literal('directory'), targetPath: z.string().optional() }),

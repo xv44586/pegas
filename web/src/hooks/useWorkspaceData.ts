@@ -100,6 +100,7 @@ export function useWorkspaceData() {
   const [deskCount, setDeskCount] = useState(0);
   const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
+  const [routingV3, setRoutingV3] = useState(false);
   const [defaultExecutor, setDefaultExecutor] = useState('builtin');
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
   const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
@@ -209,6 +210,7 @@ export function useWorkspaceData() {
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
     pegasApi.getSettings().then((r) => {
       setHasApiKey(r.settings.hasApiKey);
+      setRoutingV3(r.routingV3 === true);
       setDefaultExecutor(r.settings.defaultExecutor);
       setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
       setExecutors(r.executors);
@@ -245,6 +247,7 @@ export function useWorkspaceData() {
     deskCount,
     yesterdaySpendUsd,
     hasApiKey,
+    routingV3,
     defaultExecutor,
     approvalPolicy,
     executors,

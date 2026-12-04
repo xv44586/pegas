@@ -24,8 +24,8 @@ import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
 import { selectV3MessageRoute } from './routes-v3-message.js';
-import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, routingClarificationKey } from './routes-v3-clarification.js';
-import { routedRunPrefix } from '../scheduler/routed-message-runs.js';
+import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
+import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
 
 export async function handlePostMessage(
   req: IncomingMessage,
@@ -40,6 +40,7 @@ export async function handlePostMessage(
     taskId?: string | null;
     replyToTaskId?: string | null;
     sourceChannel?: 'web' | 'telegram';
+    telegramChatId?: string;
     externalMessageId?: string | null;
     dedupeKey?: string | null;
     clientMessageId?: string;
@@ -50,18 +51,18 @@ export async function handlePostMessage(
   const candidate = Boolean(deps.config.piRpcBinary);
   const intent = DeliveryIntentSchema.safeParse(candidate ? (body.deliveryIntent ?? 'steer') : 'steer');
   if (!intent.success) throw new HttpError(400, 'invalid_delivery_intent', '请选择实时插话、排队或中止重跑。');
-  const sourceChannel = body.sourceChannel ?? 'web';
+  const sourceChannel = candidate ? routingSource(req, deps, body.sourceChannel) : (body.sourceChannel ?? 'web');
+  const account = candidate ? routingAccount(sourceChannel, body.telegramChatId) : sourceChannel;
   const requestedAttachments = Array.isArray(body.attachments) ? body.attachments : [];
   const rawText = (body.text ?? '').trim();
-  const clarificationRequest = candidate ? routingClarificationKey(sourceChannel,
+  const clarificationRequest = candidate ? routingClarificationKey(account,
     sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId, {
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
       expectedRunId: body.expectedRunId, deliveryIntent: intent.data, attachments: requestedAttachments.map((attachment) => attachment?.id),
     }) : undefined;
   const recorded = readRoutingReceipt(deps, clarificationRequest);
   if (recorded) {
-    res.writeHead(recorded.statusCode, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(recorded.body));
+    sendRoutingReceipt(res, recorded);
     return;
   }
   const attachments = candidate ? resolveUploadedAttachments(deps.config.inboxFilesDir, requestedAttachments, deps.ops) : requestedAttachments;
@@ -107,10 +108,16 @@ export async function handlePostMessage(
   const command = candidate && body.mode !== 'chat' ? parseStage0Command(rawText) : undefined;
   const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
-  const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => executeMessageContinuation({
-    deps, res, sourceChannel, externalMessageId: body.externalMessageId, expectedRunId: body.expectedRunId, now,
-    text, rawText, candidate, deliveryIntent: intent.data, attachments, activeProjects, recordIncoming,
-  }, target, subAction, instruction, trace);
+  const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {
+    sendRoutingReceipt(res, await dispatchV3Message(deps, {
+      source: sourceChannel, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
+      request: clarificationRequest,
+    }, () => ({ selection })));
+  };
+  const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace) => candidate
+    ? dispatch({ kind: 'continue', taskId: target.id, expectedRunId: body.expectedRunId !== undefined ? body.expectedRunId : target.activeRunId }, trace)
+    : executeMessageContinuation({ deps, res, sourceChannel, externalMessageId: body.externalMessageId, now,
+      text, rawText, attachments, activeProjects, recordIncoming }, target, subAction, instruction, trace);
 
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'continue_task') {
     const s0Dec = stage0.decision;
@@ -153,15 +160,15 @@ export async function handlePostMessage(
     finalAction: shouldCreateTask ? 'create_task' : 'route_to_chat',
   };
 
-  const recordRootMessage = (task?: Task, runId: string | null = null) => {
+  const recordRootMessage = (task?: Task, broadcast = true) => {
     const userEvId = `ev-${randomUUID().slice(0, 8)}`;
     recordIncoming({
-      id: userEvId, taskId: task?.id ?? null, runId, turnId: runId, sourceChannel,
+      id: userEvId, taskId: task?.id ?? null, runId: null, sourceChannel,
       externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: text,
       steerConsumedByRunId: null,
       metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
       createdAt: now,
-    }, task, !runId);
+    }, task, broadcast);
     deps.alwaysOn?.enqueueInbox({
       sourceChannel, eventType: 'user_message', batchKey: `${sourceChannel}:main`, dedupeKey: body.dedupeKey ?? `${sourceChannel}:${body.externalMessageId ?? userEvId}`,
       payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] },
@@ -171,6 +178,19 @@ export async function handlePostMessage(
   };
 
   const replyInChat = (reply: string) => {
+    if (candidate) {
+      const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
+        const originEventId = recordRootMessage(undefined, false);
+        const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, { replyToEventId: originEventId }, false);
+        return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
+      });
+      if (created) {
+        deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
+        if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
+      }
+      sendRoutingReceipt(res, receipt);
+      return;
+    }
     const originEventId = recordRootMessage();
     const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply);
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -187,8 +207,30 @@ export async function handlePostMessage(
   if (command) {
     routerTrace = { ...routerTrace, stage: 0, decision: command, finalAction: command.command, rawResponse: JSON.stringify(command) };
     const operation = command.command === 'list_tasks' ? 'list_active_tasks' : command.command;
-    const reply = await executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null);
-    replyInChat(reply ?? '操作未完成。');
+    const execute = () => executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null);
+    if (command.command === 'list_tasks' || command.command === 'list_waiting') {
+      replyInChat((await execute()) ?? '操作未完成。');
+      return;
+    }
+    const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => ({
+      statusCode: 200, body: { route: 'chat', reply: '已登记停止请求。请在事项列表查看当前状态。', task: null,
+        originEventId: recordRootMessage(undefined, false), routerTrace },
+    }));
+    if (created) {
+      const originEventId = receipt.body.originEventId;
+      deps.sse.broadcast({ type: 'timeline_updated', eventId: originEventId, taskId: null });
+      try {
+        receipt.body.reply = (await execute()) ?? '操作未完成。';
+      } catch (error) {
+        receipt.body.reply = error instanceof HttpError ? error.message : '未能确认停止结果。请查看当前事项状态。';
+      }
+      deps.tx.run(() => {
+        receipt.body.replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, receipt.body.reply!, null, { replyToEventId: originEventId }, false);
+        refreshRoutingReceipt(deps, clarificationRequest, receipt);
+      });
+      if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
+    }
+    sendRoutingReceipt(res, receipt);
     return;
   }
 
@@ -201,10 +243,9 @@ export async function handlePostMessage(
     if (result.kind === 'clarify') {
       const receipt = openRoutingClarification(deps, {
         taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
-        steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '' }, createdAt: now,
-      }, result.clarification, routerTrace, clarificationRequest);
-      res.writeHead(receipt.statusCode, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(receipt.body));
+        steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '', explicitProjectId: stage0.explicitProjectId }, createdAt: now,
+      }, result.clarification, routerTrace, clarificationRequest, { intent: intent.data, account });
+      sendRoutingReceipt(res, receipt);
       return;
     }
     if (result.kind === 'continue') { await executeContinue(result.target, 'steer_running', text, routerTrace); return; }
@@ -351,13 +392,19 @@ export async function handlePostMessage(
     }
   }
 
+  if (candidate && shouldCreateTask) {
+    await dispatch({ kind: 'create', projectId: routedProjectId, title: routedTitle, goal: routedGoal,
+      upstreamTaskIds: routedUpstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
+    return;
+  }
+
   if (shouldCreateTask) {
     const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
     const available = deps.executors.listIds();
     const execId = available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : (available[0] ?? 'mock'));
     const taskId = `task-${randomUUID().slice(0, 8)}`;
-    const runId = `${candidate ? routedRunPrefix : 'run-'}${randomUUID().slice(0, 8)}`;
-    if (!candidate && !routedProjectId) {
+    const runId = `run-${randomUUID().slice(0, 8)}`;
+    if (!routedProjectId) {
       const byName = activeProjects.find((p) => text.toLowerCase().includes(p.name.toLowerCase()));
       if (byName) routedProjectId = byName.id;
       else {
@@ -366,14 +413,14 @@ export async function handlePostMessage(
         if (byHist) routedProjectId = byHist.id;
       }
     }
-    if (!candidate && routedUpstreamTaskIds.length === 0 && needsConversationContext(rawText)) {
+    if (routedUpstreamTaskIds.length === 0 && needsConversationContext(rawText)) {
       const recentDelivery = findRecentDeliveryTask(priorEvents, candidateTasks, nowMs);
       if (recentDelivery) {
         routedUpstreamTaskIds = [recentDelivery.id];
         if (!routedProjectId && recentDelivery.projectId) routedProjectId = recentDelivery.projectId;
       }
     }
-    const enrichedGoal = candidate ? routedGoal : enrichReferentialGoal(rawText, routedGoal, priorEvents);
+    const enrichedGoal = enrichReferentialGoal(rawText, routedGoal, priorEvents);
     const workspaceMode: Task['workspaceMode'] =
       suppliedDirAtCreate && !routedProjectId ? { kind: 'directory', targetPath: suppliedDirAtCreate } : { kind: 'none' };
     const task: Task = {
@@ -386,7 +433,7 @@ export async function handlePostMessage(
       workerProfile: routedWorkerProfile,
       executionMode: routedExecutionMode,
       executorId: execId,
-      status: candidate ? 'queued' : 'running',
+      status: 'running',
       mergedAt: null,
       reopenedCount: 0,
       upstreamTaskIds: routedUpstreamTaskIds,
@@ -394,20 +441,6 @@ export async function handlePostMessage(
       createdAt: now,
       updatedAt: now,
     };
-    if (candidate) {
-      const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
-        const originEventId = recordRootMessage(task, runId);
-        return { statusCode: 201, body: { route: 'task', task, reply: null, originEventId, routerTrace } };
-      });
-      if (created) {
-        deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId });
-        deps.sse.broadcast({ type: 'task_updated', taskId, status: 'queued' });
-        if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments, 'human', { durableQueue: true });
-      }
-      res.writeHead(receipt.statusCode, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(receipt.body));
-      return;
-    }
     const originEventId = recordRootMessage(task);
     deps.sse.broadcast({ type: 'task_updated', taskId, status: 'running' });
     if (deps.runManager) void deps.runManager.startRun(task, runId, undefined, attachments);
@@ -416,6 +449,10 @@ export async function handlePostMessage(
     return;
   }
 
+  if (candidate) {
+    replyInChat(await composeChatReply(deps, activeProjects, priorEvents, text));
+    return;
+  }
   const originEventId = recordRootMessage();
   const replyText = await composeChatReply(deps, activeProjects, priorEvents, text);
   const replyEvId = recordAssistantReply(deps, sourceChannel, routerTrace, text, replyText, null, { replyToEventId: originEventId });

@@ -1,22 +1,46 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Task, TimelineEvent } from '@pegas/contracts';
+import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HttpError } from '../domain/errors.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import type { ServerDeps } from './server.js';
 
 type Origin = Omit<TimelineEvent, 'id' | 'kind'>;
 type ClarificationDeps = Pick<ServerDeps, 'tx' | 'tasks' | 'ops' | 'sse'>;
-interface Reply {
+export interface Reply {
   route: 'chat' | 'task';
   task: Task | null;
   reply: string | null;
   originEventId: string;
   replyEventId?: string;
   clarificationId?: string;
+  continued?: boolean;
+  followUpMode?: 'steer' | 'append' | 'supersede';
+  queued?: boolean;
+  steerAccepted?: boolean;
+  deliveryState?: 'dispatching' | 'unknown' | 'not_delivered';
   routerTrace: RouterTrace;
 }
-interface Receipt { statusCode: number; body: Reply }
-interface RequestKey { key: string; fingerprint: string }
+export interface Receipt { statusCode: number; body: Reply }
+export interface RequestKey { key: string; fingerprint: string }
+export type RoutingSource = 'web' | 'telegram';
+
+export function routingSource(req: IncomingMessage, deps: Pick<ServerDeps, 'telegramIngressToken'>, raw: unknown): RoutingSource {
+  if (raw === undefined || raw === 'web') return 'web';
+  if (raw === 'telegram' && deps.telegramIngressToken && req.headers['x-pegas-telegram-ingress'] === deps.telegramIngressToken) return raw;
+  throw new HttpError(403, 'message_source_forbidden', '该消息来源不允许使用这个入口。');
+}
+
+export function routingAccount(source: RoutingSource, value: unknown): string {
+  if (source === 'web') return 'web';
+  if (typeof value === 'string' && /^[1-9][0-9]{0,16}$/.test(value)) return `telegram:${value}`;
+  throw new HttpError(400, 'invalid_telegram_account', 'Telegram 消息缺少有效的来源标识。');
+}
+
+export function sendRoutingReceipt(res: ServerResponse, receipt: Receipt): void {
+  res.writeHead(receipt.statusCode, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(receipt.body));
+}
 
 export function routingClarificationKey(source: string, messageId: unknown, input: object): RequestKey | undefined {
   if (messageId === undefined || messageId === null) return;
@@ -32,7 +56,28 @@ export function readRoutingReceipt(deps: ClarificationDeps, request?: RequestKey
   const previous = deps.ops?.getKv<{ fingerprint: string; receipt: Receipt }>(request.key);
   if (!previous) return;
   if (previous.fingerprint !== request.fingerprint) throw new HttpError(409, 'message_id_conflict', '同一消息标识已用于另一条消息。');
-  return previous.receipt;
+  const { receipt } = previous;
+  if (receipt.body.deliveryState !== 'dispatching') return receipt;
+  const origin = deps.tasks.getTimelineEventById(receipt.body.originEventId);
+  const body = { ...receipt.body };
+  const status = origin?.metadata.v3SteerStatus;
+  if (status === 'accepted') {
+    delete body.deliveryState;
+    body.queued = false;
+    body.steerAccepted = true;
+  } else if (status === 'unknown') {
+    body.deliveryState = 'unknown';
+    body.reply = '未能确认插话是否送达。请查看当前轮进展。';
+  } else if (origin?.metadata.followUpMode === 'append') {
+    delete body.deliveryState;
+    body.followUpMode = 'append';
+    body.queued = true;
+    body.steerAccepted = false;
+  } else if (origin?.metadata.followUpStatus === 'cancelled') {
+    body.deliveryState = 'not_delivered';
+    body.reply = '这件事项已切换执行轮次。请看一下当前状态再发送。';
+  }
+  return { ...receipt, body };
 }
 
 export function commitRoutingReceipt(
@@ -47,8 +92,13 @@ export function commitRoutingReceipt(
   });
 }
 
+export function refreshRoutingReceipt(deps: ClarificationDeps, request: RequestKey | undefined, receipt: Receipt): void {
+  if (request) deps.ops?.setKv(request.key, { fingerprint: request.fingerprint, receipt });
+}
+
 export function openRoutingClarification(
   deps: ClarificationDeps, origin: Origin, reply: string, routerTrace: RouterTrace, request?: RequestKey,
+  context?: { intent: DeliveryIntent; account: string },
 ): Receipt {
   const opened = commitRoutingReceipt(deps, request, () => {
     const originEventId = `ev-${randomUUID()}`;
@@ -56,9 +106,11 @@ export function openRoutingClarification(
     const prompt: TimelineEvent = {
       id: clarificationId, taskId: null, runId: null, sourceChannel: origin.sourceChannel, externalMessageId: null,
       kind: 'assistant_reply', content: reply, steerConsumedByRunId: null, createdAt: new Date().toISOString(),
-      metadata: { routerTrace, replyToEventId: originEventId, routingClarification: { originEventId, status: 'pending' } },
+      metadata: { routerTrace, replyToEventId: originEventId, routingClarification: { originEventId, status: 'pending', ...context } },
     };
-    if (!deps.tasks.insertTimelineEvent({ ...origin, id: originEventId, kind: 'user_message' }) || !deps.tasks.insertTimelineEvent(prompt)) {
+    if (!deps.tasks.insertTimelineEvent({ ...origin, id: originEventId, kind: 'user_message',
+      metadata: { ...origin.metadata, routingClarificationId: clarificationId },
+    }) || !deps.tasks.insertTimelineEvent(prompt)) {
       throw new HttpError(409, 'message_id_conflict', '该来源的消息标识已被使用。');
     }
     return { statusCode: 200, body: { route: 'chat', task: null, reply, originEventId, replyEventId: clarificationId, clarificationId, routerTrace } };

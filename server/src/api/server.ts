@@ -29,6 +29,7 @@ import type { ProjectRepository } from '../storage/repositories/project-repo.js'
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { decodeRouteParam, isAuthorized, readJson } from './http-utils.js';
 import { handlePostMessage } from './routes-messages.js';
+import { handleRoutingAnswer } from './routes-v3-answer.js';
 import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
 import type { SseHub } from './sse-hub.js';
@@ -58,6 +59,7 @@ export interface ServerDeps {
   feedbackRepo?: FeedbackRepository;
   releaseId?: string | null;
   staged?: boolean;
+  telegramIngressToken?: string;
   onDrainChange?: (draining: boolean) => void;
   activeBackgroundWork?: () => number;
 }
@@ -165,7 +167,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         const execIds = deps.executors.listIds();
         const execHealth = await Promise.all(execIds.map(async (id) => ({ id, ...(await deps.executors.get(id).healthCheck()) })));
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ settings: deps.settings.getPublic(), executors: execHealth }));
+        res.end(JSON.stringify({ settings: deps.settings.getPublic(), executors: execHealth, routingV3: Boolean(deps.config.piRpcBinary) }));
         return;
       }
 
@@ -253,6 +255,12 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (req.method === 'POST' && url.pathname === '/v1/messages') {
         await handlePostMessage(req, res, deps, readJson, getRouterService);
+        return;
+      }
+
+      const routingAnswer = /^\/v1\/messages\/clarifications\/([^/]+)\/resolve$/.exec(url.pathname);
+      if (req.method === 'POST' && routingAnswer?.[1]) {
+        await handleRoutingAnswer(req, res, deps, decodeRouteParam(routingAnswer[1], 'clarificationId'), await readJson(req));
         return;
       }
 

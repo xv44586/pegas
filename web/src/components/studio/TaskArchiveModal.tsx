@@ -8,6 +8,7 @@ import { TaskDetailWorkspace } from './TaskDetailWorkspace.js';
 export interface TaskArchiveModalProps {
   task: Task | null;
   projects: Project[];
+  routingV3?: boolean;
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -15,6 +16,7 @@ export interface TaskArchiveModalProps {
 export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
   task,
   projects,
+  routingV3 = false,
   onClose,
   onRefresh,
 }) => {
@@ -31,6 +33,7 @@ export const TaskArchiveModal: React.FC<TaskArchiveModalProps> = ({
       <TaskDetailWorkspace
         task={task}
         projects={projects}
+        showComposer={!routingV3}
         tools={live.tools}
         activity={live.activity}
         liveDelta={live.liveDelta}

@@ -21,6 +21,7 @@ export interface TaskDetailWorkspaceProps {
   liveDelta: string;
   liveness?: TaskLivenessSnapshot;
   compact?: boolean;
+  showComposer?: boolean;
   onClose: () => void;
   onExpandModal?: () => void;
   onRefresh: () => void;
@@ -36,6 +37,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   liveDelta,
   liveness,
   compact = false,
+  showComposer = true,
   onClose,
   onExpandModal,
   onRefresh,
@@ -332,7 +334,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
       </div>
 
       {/* Bottom Single-Task Dedicated Input */}
-      <form onSubmit={(e) => void handleBottomSubmit(e)} className={`${padX} py-3 border-t space-y-2 shrink-0`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
+      {showComposer && <form onSubmit={(e) => void handleBottomSubmit(e)} className={`${padX} py-3 border-t space-y-2 shrink-0`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
         {activeTask.status === 'running' && (
           <div className="flex items-center gap-1.5 t-xs">
             {([
@@ -373,7 +375,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             </span>
           </button>
         </div>
-      </form>
+      </form>}
     </div>
   );
 };

@@ -12,12 +12,14 @@ import type {
   RunFeedback,
   RunFeedbackReason,
   RunFeedbackSummary,
+  RoutingClarificationChoice,
   Task,
   TaskLivenessSnapshot,
   TimelineEvent,
   WorkerSlotStatus,
 } from '@pegas/contracts';
 import { ApiError } from './api-error.js';
+import type { MessageRoutingOptions, RoutedMessageReceipt } from './message-types.js';
 
 export { ApiError } from './api-error.js';
 
@@ -231,7 +233,7 @@ function readFileAsBase64(file: File): Promise<string> {
 
 export const pegasApi = {
   healthz: () => apiFetch<{ ok: boolean; schemaVersion: number; executorHealthy: boolean; draining: boolean }>('/healthz'),
-  getSettings: () => apiFetch<{ settings: PublicRuntimeSettings; executors: ExecutorHealthItem[] }>('/v1/settings'),
+  getSettings: () => apiFetch<{ settings: PublicRuntimeSettings; executors: ExecutorHealthItem[]; routingV3?: boolean }>('/v1/settings'),
   updateSettings: (patch: Record<string, unknown>) =>
     apiFetch<{ settings: PublicRuntimeSettings }>('/v1/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   getTelegramSettings: () => apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram'),
@@ -266,12 +268,17 @@ export const pegasApi = {
     text: string,
     mode: 'auto' | 'chat' | 'task' = 'auto',
     attachments?: UploadedAttachment[],
-    routing?: { taskId?: string; replyToTaskId?: string },
+    routing?: MessageRoutingOptions,
   ) =>
-    apiFetch<{ route: 'chat' | 'task'; reply: string | null; task: Task | null; continued?: boolean; originEventId?: string; replyEventId?: string }>('/v1/messages', {
+    apiFetch<RoutedMessageReceipt>('/v1/messages', {
       method: 'POST',
       body: JSON.stringify({ text, mode, attachments: attachments ?? [], ...routing }),
     }),
+  answerRoutingClarification: (clarificationId: string, clientMessageId: string, choice: RoutingClarificationChoice) =>
+    apiFetch<RoutedMessageReceipt>(
+      `/v1/messages/clarifications/${encodeURIComponent(clarificationId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ clientMessageId, choice }) },
+    ),
   editMessage: (eventId: string, text: string) =>
     apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
       method: 'POST', body: JSON.stringify({ text }),

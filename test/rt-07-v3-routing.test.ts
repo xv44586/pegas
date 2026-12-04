@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
+import { refreshRoutingReceipt, routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
+import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import type { PegasConfig } from '../server/src/config.js';
@@ -14,8 +16,9 @@ import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { resolveContinueTransition } from '../server/src/domain/task-transition.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
-import { recoverRoutedRun } from '../server/src/scheduler/routed-message-runs.js';
+import { recoverRoutedRun, recoverRoutedSteers } from '../server/src/scheduler/routed-message-runs.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
@@ -26,11 +29,15 @@ async function listen(server: Server): Promise<string> {
 }
 
 async function withRouterFixture(run: (fixture: {
-  send: (body: Record<string, unknown>, path?: string) => Promise<Response>;
+  send: (body: Record<string, unknown>, path?: string, trusted?: boolean) => Promise<Response>;
   model: (response: object) => void;
   prompts: string[];
   tasks: TaskRepository;
   config: PegasConfig;
+  tx: TransactionManager;
+  ops: OpsRepository;
+  telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
+  telegramReplies: string[];
 }) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-v3-router-'));
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
@@ -50,19 +57,30 @@ async function withRouterFixture(run: (fixture: {
   const baseLlm = await listen(gateway);
   const ops = new OpsRepository(tx);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
+  const alwaysOn = new AlwaysOnRepository(tx);
+  const ingressToken = randomUUID();
   const settings = new SettingsService(ops, { PEGAS_LLM_BASE_URL: baseLlm + '/v1' });
-  const { server } = createApiServer({ config, tx, tasks, ops, settings,
+  const { server } = createApiServer({ config, tx, tasks, ops, settings, alwaysOn, telegramIngressToken: ingressToken,
     projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub() });
   const api = await listen(server);
+  config.port = (server.address() as AddressInfo).port;
+  const telegramReplies: string[] = [];
   try {
     writeFileSync(join(config.memoryDir, 'manual.md'), 'private manual fixture');
     writeFileSync(join(config.memoryDir, 'pinned.md'), 'private pinned fixture');
     await run({
-      send: (body, path = '/v1/messages') => fetch(api + path, {
-        method: 'POST', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json' },
+      send: (body, path = '/v1/messages', trusted = true) => fetch(api + path, {
+        method: 'POST', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json',
+          ...(trusted ? { 'x-pegas-telegram-ingress': ingressToken } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
       }),
-      model: (response) => { results.push(response); }, prompts, tasks, config,
+      model: (response) => { results.push(response); }, prompts, tasks, config, tx, ops, telegramReplies,
+      telegram: (message) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken }, {
+        async sendText(text) { telegramReplies.push(text); return 100 + telegramReplies.length; },
+      }, { update_id: message.id, message: {
+        message_id: message.id, text: message.text, chat: { id: 42, type: 'private' }, from: { id: message.sender ?? 42 },
+        reply_to_message: message.replyTo === undefined ? undefined : { message_id: message.replyTo },
+      } }),
     });
   } finally {
     server.close();
@@ -111,7 +129,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(receipt).toMatchObject({ route: 'chat', task: null, clarificationId: expect.stringMatching(/^ev-/) });
       expect(tasks.getTimelineEventById(receipt.originEventId)?.content).toBe(text);
       expect(tasks.getTimelineEventById(receipt.clarificationId)?.metadata.routingClarification).toEqual({
-        originEventId: receipt.originEventId, status: 'pending',
+        originEventId: receipt.originEventId, status: 'pending', intent: 'steer', account: 'web',
       });
       const repeated = await send({ text, clientMessageId: 'readback-message', mode: 'task' });
       expect(await repeated.json()).toEqual(receipt);
@@ -145,7 +163,7 @@ describe('V3 route selection through the production messages endpoint', () => {
       const decision = { action: 'create_task', projectId: null, title: '安排快递', goal: '安排今天寄件', confidence: 0.95 };
       model(decision);
       model(decision);
-      const input = { text: '安排今天寄件', sourceChannel: 'telegram', externalMessageId: '10001' };
+      const input = { text: '安排今天寄件', sourceChannel: 'telegram', telegramChatId: '42', externalMessageId: 'tg:42:10001' };
       const [a, b] = await Promise.all([send(input), send(input)]);
       expect([a.status, b.status]).toEqual([201, 201]);
       const receipt = await a.json();
@@ -158,8 +176,125 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(run.status).toBe('queued');
       expect(tasks.getTimelineEventById(receipt.originEventId)?.runId).toBe(run.id);
       const startRun = vi.fn();
-      await recoverRoutedRun(config, tasks, { startRun }, run);
+      await recoverRoutedRun(config, tasks, { startRun, cancel: vi.fn() }, run);
       expect(startRun).toHaveBeenCalledWith(target, run.id, undefined, [], 'human', { durableQueue: true });
+    });
+  });
+
+  it('consumes a clarification once, and binds the original upload and text to its queued Run', async () => {
+    await withRouterFixture(async ({ tasks, send, model, prompts, config }) => {
+      const uploadResponse = await send({ filename: '样例.txt', base64: Buffer.from('attachment fixture').toString('base64') }, '/v1/uploads');
+      const { attachment } = await uploadResponse.json();
+      model({ action: 'chat', confidence: 0.6 });
+      const prompt = await (await send({ text: '先看看这个文件', attachments: [attachment], clientMessageId: 'ambiguous-file' })).json();
+      const path = `/v1/messages/clarifications/${prompt.clarificationId}/resolve`;
+      const first = { clientMessageId: 'reply-a', choice: { action: 'create_task' } };
+      const [a, b] = await Promise.all([send(first, path), send(first, path)]);
+      expect(a.status).toBe(201);
+      expect(b.status).toBe(201);
+      const receipt = await a.json();
+      expect(await b.json()).toEqual(receipt);
+      expect((await send({ ...first, clientMessageId: 'reply-b' }, path)).status).toBe(409);
+      expect(tasks.listTasks()).toHaveLength(1);
+      const origin = tasks.getTimelineEventById(prompt.originEventId);
+      expect(origin).toMatchObject({ taskId: receipt.task.id, runId: receipt.task.activeRunId, content: expect.stringContaining('先看看这个文件'),
+        metadata: { attachments: [expect.objectContaining({ id: attachment.id })] } });
+      expect(tasks.getTimelineEventById(prompt.clarificationId)?.metadata.routingClarification).toMatchObject({ status: 'consumed', taskId: receipt.task.id });
+      const run = tasks.getRun(receipt.task.activeRunId)!;
+      const startRun = vi.fn();
+      await recoverRoutedRun(config, tasks, { startRun, cancel: vi.fn() }, run);
+      expect(startRun.mock.calls[0]?.[3]).toEqual([expect.objectContaining({ id: attachment.id })]);
+      expect(prompts).toHaveLength(1);
+    });
+  });
+
+  it('keeps rejected selections pending and deduplicates a continuation into the original target', async () => {
+    await withRouterFixture(async ({ tasks, send, model, prompts }) => {
+      const paused = putTask(tasks, 'task-paused', 'waiting_approval', '待审批任务', 'run-approval');
+      const target = putTask(tasks, 'task-track', 'queued', '排队任务', 'run-track');
+      model({ action: 'continue_task', taskId: target.id, instruction: '补一个反例', confidence: 0.61 });
+      const prompt = await (await send({ text: '把失败路径也补上', clientMessageId: 'ambiguous-continue' })).json();
+      const path = `/v1/messages/clarifications/${prompt.clarificationId}/resolve`;
+      const select = (task: Task, runId: string) => ({ clientMessageId: `choose-${task.id}`, choice: { action: 'continue_task', taskId: task.id, expectedRunId: runId } });
+      expect((await send(select(paused, 'run-approval'), path)).status).toBe(409);
+      expect((await send(select(target, 'run-retired'), path)).status).toBe(409);
+      expect(tasks.getTimelineEventById(prompt.clarificationId)?.metadata.routingClarification).toMatchObject({ status: 'pending' });
+      const chosen = select(target, 'run-track');
+      const first = await send(chosen, path);
+      const output = await first.json();
+      expect(output).toMatchObject({ task: { id: target.id }, continued: true, followUpMode: 'append' });
+      expect(await (await send(chosen, path)).json()).toEqual(output);
+      expect(tasks.listPendingFollowUps(target.id)).toEqual([expect.objectContaining({
+        id: prompt.originEventId, metadata: expect.objectContaining({ followUpInstruction: '把失败路径也补上', queuedForAfterRunId: 'run-track' }),
+      })]);
+      expect(tasks.listPendingFollowUps(paused.id)).toHaveLength(0);
+      expect(prompts).toHaveLength(1);
+    });
+  });
+
+  it('reports an interrupted live dispatch as unknown on restart and does not requeue it', async () => {
+    await withRouterFixture(async ({ tasks, send, model, tx, ops }) => {
+      const target = putTask(tasks, 'task-recover-steer', 'queued', '测试断链', 'run-original');
+      model({ action: 'continue_task', taskId: target.id, instruction: '保留同一轮', confidence: 0.6 });
+      const prompt = await (await send({ text: '保留同一轮' })).json();
+      const path = `/v1/messages/clarifications/${prompt.clarificationId}/resolve`;
+      const answer = { clientMessageId: 'lost-ack', choice: { action: 'continue_task', taskId: target.id } };
+      const receipt = await (await send(answer, path)).json();
+      const currentPrompt = tasks.getTimelineEventById(prompt.clarificationId)!;
+      tasks.updateTimelineEventMetadata(receipt.originEventId, { v3SteerStatus: 'dispatching', followUpMode: 'steer' });
+      tasks.updateTimelineEventMetadata(prompt.clarificationId, { routingClarification: {
+        ...(currentPrompt.metadata.routingClarification as object), disposition: '正在投递',
+      } });
+      const request = routingClarificationKey('web', answer.clientMessageId, { clarificationId: prompt.clarificationId, choice: answer.choice });
+      refreshRoutingReceipt({ tx, tasks, ops, sse: new SseHub() }, request, {
+        statusCode: 200, body: { ...receipt, followUpMode: 'steer', queued: undefined, deliveryState: 'dispatching' },
+      });
+      recoverRoutedSteers(tx, tasks);
+      expect(await (await send(answer, path)).json()).toMatchObject({ originEventId: receipt.originEventId, deliveryState: 'unknown' });
+      expect(tasks.listPendingFollowUps(target.id, true)).toEqual([]);
+      expect(tasks.getTimelineEventById(prompt.clarificationId)?.metadata.routingClarification).toMatchObject({
+        status: 'consumed', disposition: expect.stringContaining('未能确认插话是否送达'),
+      });
+    });
+  });
+
+  it('binds a Telegram reply to its original card and rejects an untrusted source claim', async () => {
+    await withRouterFixture(async ({ tasks, send, model, prompts, telegram, telegramReplies }) => {
+      model({ action: 'chat', confidence: 0.6 });
+      await telegram({ id: 1, text: '顺便加一个复核' });
+      const prompt = tasks.findTimelineEventByExternalMessage('telegram', 'tg:42:101');
+      expect(prompt?.kind).toBe('assistant_reply');
+      const path = `/v1/messages/clarifications/${prompt!.id}/resolve`;
+      const claim = { clientMessageId: 'spoof', sourceChannel: 'telegram', telegramChatId: '42', choice: { action: 'create_task' } };
+      expect((await send(claim, path, false)).status).toBe(403);
+      expect((await send({ ...claim, telegramChatId: '43' }, path)).status).toBe(404);
+      await telegram({ id: 2, replyTo: 101, text: '新建' });
+      await telegram({ id: 2, replyTo: 101, text: '新建' });
+      expect(telegramReplies).toHaveLength(2);
+      expect(tasks.listTasks()).toEqual([expect.objectContaining({ intent: '顺便加一个复核' })]);
+      expect(tasks.getTimelineEventById(prompt!.id)?.metadata.routingClarification).toMatchObject({ status: 'consumed' });
+      await telegram({ id: 3, replyTo: 102, text: '再补失败路径' });
+      expect(prompts).toHaveLength(1);
+      expect(tasks.listTasks()).toHaveLength(1);
+      const [task] = tasks.listTasks();
+      expect(tasks.listPendingFollowUps(task!.id)).toMatchObject([{ content: '再补失败路径' }]);
+    });
+  });
+
+  it('returns a Telegram rejection for a paused selection and handles the next message', async () => {
+    await withRouterFixture(async ({ tasks, model, prompts, telegram, telegramReplies }) => {
+      const paused = putTask(tasks, 'task-paused', 'waiting_approval', '需先审批', 'run-approval');
+      model({ action: 'continue_task', taskId: paused.id, instruction: '再检查一下', confidence: 0.6 });
+      await telegram({ id: 1, text: '再检查一下？' });
+      const opener = tasks.findTimelineEventByExternalMessage('telegram', 'tg:42:101');
+      await telegram({ id: 2, replyTo: 101, text: `继续 #${paused.id}` });
+      expect(telegramReplies[1]).toContain('先处理这件事项的审批');
+      expect(tasks.getTimelineEventById(opener!.id)?.metadata.routingClarification).toMatchObject({ status: 'pending' });
+      model({ action: 'create_task', projectId: null, title: '寄件', goal: '安排寄件', confidence: 0.98 });
+      await telegram({ id: 3, text: '安排寄件' });
+      expect(prompts).toHaveLength(2);
+      expect(telegramReplies[2]).toContain('寄件');
+      expect(tasks.listTasks()).toHaveLength(2);
     });
   });
 

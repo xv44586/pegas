@@ -22,7 +22,8 @@ export interface TelegramUpdate {
   update_id: number;
   message?: {
     message_id: number;
-    chat: { id: number };
+    chat: { id: number; type?: string };
+    from?: { id: number };
     text?: string;
     caption?: string;
     reply_to_message?: { message_id: number };
@@ -43,14 +44,18 @@ interface TelegramRoutingResult {
   task?: { id: string; title: string } | null;
   originEventId?: string;
   replyEventId?: string;
+  clarificationId?: string;
 }
 
 export async function readTelegramRoutingResult(response: Response): Promise<TelegramRoutingResult> {
   if (response.ok) return await response.json() as TelegramRoutingResult;
-  if (response.status === 409) {
+  if ([400, 404, 409].includes(response.status)) {
     const failure = await response.json() as { error?: string; message?: string };
     if (typeof failure.message === 'string' &&
-      ['task_target_ambiguous', 'task_target_conflict', 'task_target_missing'].some((code) => code === failure.error)) {
+      ['task_target_ambiguous', 'task_target_conflict', 'task_target_missing', 'project_target_ambiguous',
+        'route_target_changed', 'route_target_paused', 'approval_decision_required', 'budget_decision_required', 'clarification_reply_required',
+        'invalid_routing_answer', 'clarification_not_found', 'clarification_closed', 'readback_target_required',
+        'attachment_unavailable', 'message_id_conflict'].some((code) => code === failure.error)) {
       return { route: 'chat', reply: failure.message };
     }
   }

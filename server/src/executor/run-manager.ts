@@ -294,7 +294,7 @@ export class RunManager {
       const activeRunId = opts?.expectedRunId !== undefined ? opts.expectedRunId : task.activeRunId;
       const liveRunId = this.#activeRunIds.get(taskId) ?? this.#slots.getActiveRunId(taskId);
       const canCancelHandle = opts?.expectedRunId === undefined || liveRunId === activeRunId;
-      this.#slots.cancelQueued(taskId);
+      this.#slots.cancelQueued(taskId, opts?.expectedRunId);
       if (liveRunId && canCancelHandle) this.#cancelledRuns.add(liveRunId);
       const handle = this.#activeHandles.get(taskId);
       const confirmStop = canCancelHandle && handle?.requiresStopConfirmation;
