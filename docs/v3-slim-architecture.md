@@ -94,12 +94,14 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 - `POST /v1/messages` 新增显式参数 `deliveryIntent?: 'steer' | 'append' | 'supersede'`（默认 `'steer'`），由前端输入框直接透传；
 - `action: 'chat'` 直接由服务端 `LlmClient` 轻量流式直出，不拉起 `pi` 子进程；
 - `confidence < 0.72` 时持久化一条路由澄清记录，绑定原消息、附件和回复标识，发出 1 句追问。收到对应回复后，服务端一次性消费该记录，再执行 `create_task` 或 `continue_task`。路由澄清允许没有 Task 或 Run。
+- 从主对话识别出继续指令时，若已达到通过首批语料校验的置信门槛，且只有一个可投递目标，直接投递并显示事项名称、投递状态和详情入口。多个候选或目标冲突时请用户选择。置信度不改变当前 Run 校验、权限或审批规则。仅查询进度、结果或产物时，从现有事项读取，保持执行状态不变。
 - Worker 澄清绑定既有 Task 和当前挂起 Run。桌面卡片与 Telegram 回复把同一澄清 ID 交给服务端，服务端校验来源和状态后原子消费，并提交续跑。陈旧回复返回已处理或已失效。同一用户同时有多个待回复事项时，未绑定的文本进入普通路由。
+- 桌面和 Telegram 的一次发送都绑定稳定的消息标识。请求已提交但回执丢失时，重试返回原消息和处理结果，保持任务、Run 和附件引用只有一份。使用相同标识提交不同内容时返回冲突。
 
 ### 3.3 Stage 0 直通 Fast Path（`server/src/domain/router.ts`）
 确定性入口直接转发，LLM 调用次数为零。
 1. 斜杠命令：`/tasks`、`/waiting`、`/stop`（触发全局急停）、`/cancel <taskId>` → 返回 `Stage0Command`；
-2. 显式任务绑定：单事聚焦态 `explicitTaskId`、回复卡片 `replyToTaskId`、消息中的 `#<taskId或标题>` → 返回 `continue_task`；
+2. 显式任务绑定：聚焦态 `explicitTaskId`、回复卡片 `replyToTaskId` 和文本 `#<taskId或标题>` 提供目标。唯一且一致的目标可直接绑定。重名或不一致时让用户选择。绑定目标后仍区分读状态和发执行指令。
 3. `@项目名` 或隐式项目名仅做提取，作为提示传给 Stage 1。
 
 ### 3.4 确定性状态迁移表（新增 `server/src/domain/task-transition.ts`）
@@ -118,7 +120,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 | `completed` / `failed` / `cancelled` | `mergedAt != null` | `spawn_derived_task` | 自动开新 Task 并挂载 `upstreamTaskIds` |
 | `completed` / `failed` / `cancelled` | `mergedAt == null` | `reopen_in_place` | 保留事项 ID 并复用可用工作区，工作区缺失时走重建流程 |
 
-`mergedAt` 沿用 Pegas 的应用验收标记。用户通过事项验收操作更新该标记，开发事项和个人事务应用同一条续办规则。需要展示 Git 合并状态时另查仓库。
+`mergedAt` 沿用 Pegas 的应用验收标记。Worker 交付后显示「待验收」。用户在事项详情页点击「验收」才更新该标记。开发事项和个人事务共用这条续办规则。Git 合并状态独立核验。
 
 服务端在写入或派发时校验当前事项状态与预期 Run。显式插话遇到轮次切换时返回状态变化，请用户确认新的投递目标。Run 已结束且无替代 Run 时，走已声明的排队接续流程。
 
@@ -187,7 +189,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - **`session_compact`**：上下文压缩后重新锚定 `manual.md` 核心铁律、当前目标与 `tainted` 状态。
 - **`agent_end`** 上报摘要候选。服务端校验当前 Run 后保存，进入同一进度投影路径。
 
-向 Pi 注册 **5 组经 Local Bridge 通信的工具**（解决 Pi 无原生 MCP Client 的接线问题）：
+向 Pi 注册 **5 组经 Local Bridge 通信的工具**。候选 Pi 的原生 MCP、扩展自动发现和其他独立工具入口由 Pegas 控制。需要服务端鉴权的 MCP 一律通过 Bridge 注册的入口，避免同一工具由两处配置并执行。
 1. `pegas_memory_search` / `pegas_memory_propose`
 2. `pegas_ask_clarification`（调 `/bridge/ask-clarification` 后主动退出让位）
 3. `pegas_schedule_followup`
@@ -292,6 +294,8 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
 4. **输入框左下角改造**：移除旧 `dsh` 执行器切换，只保留**权限预设**、**插话模式切换（默认 `Enter` = `Steer` / `Cmd+Shift+Enter` = `Append`）**，并在 CUA 占用时显示醒目急停状态；补齐多行自适应、乐观上屏与中文 IME `isComposing` 防误触。
 5. **内联审批卡**：L1/L2 审批卡直接内联渲染在对话流，清晰展示工具名、目标路径/URL、`tainted` 来源与「批准 / 附 1 行理由拒绝 / 直接中止」。
 
+后台事项交付时，主对话只显示一条交付回执，包含事项名、结果短摘要和详情入口。完整结论与产物集中在事项详情。新回执保留用户正在阅读的位置和输入焦点。
+
 ### 7.2 任务详情页（单事聚焦态）首屏「4 问」闭环
 当用户从任务列表、收件箱、系统通知或历史记录重新打开一件事时，任务详情页首屏（不依赖翻滚长工具日志）必须直接给出 4 个确定答案：
 1. **做到哪了**。用 `Task.activeRunId` 和权威时间线确定当前状态、轮次和进度。对应 Run 的持久摘要提供要点，`progress.md` 补充说明。累计耗时和费用从账本读取。
@@ -309,7 +313,7 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
   - 开启「桌面操控（CUA）」或首次触发 CUA 时，通过执行 **`cua-driver permissions status`**（而非 Electron 的 `systemPreferences`，因为独立模式下 macOS 辅助功能与屏幕录制 TCC 权限归属 `CuaDriver.app` daemon 而非 `Pegas.app`）实时获取真实授权状态；缺失时展示红/绿状态灯并调用 `cua-driver permissions grant` 引导授权，授权后自动刷新就绪。（若未来切换为 `cua-driver mcp --direct` / `EmbeddedCuaDriverHost` 嵌入模式，再改为检测 `Pegas.app` 自身权限。）
 - **核心交互增强**：
   - 全局急停快捷键 `CommandOrControl+Shift+.`；
-  - 后台收到 `approval_request` 发 macOS 原生通知，点击直达主窗口并滚动定位该审批卡；
+  - 后台收到 `approval_request` 发 macOS 原生通知。用户点击后打开事项当前首屏。若审批仍待处理，显示对应决策卡。若已处理，显示当前状态和原审批结果，原卡保留为只读历史。通知到达时保留当前窗口焦点。
   - 托盘实时展示运行中/待审批/CUA 占用状态，并提供「打开 Pegas 浏览器手动登录」一键入口；
   - 现阶段先打磨 macOS 闭环，暂不投入 Windows 安装包、签名与公证。
 
