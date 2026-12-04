@@ -17,6 +17,9 @@ import { PureRouterService } from '../server/src/domain/router-service.js';
 import { resolveContinueTransition } from '../server/src/domain/task-transition.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { recordWorkerApproval } from '../server/src/executor/run-approval.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
+import { parkWorkerClarification, workerQuestionKey } from '../server/src/executor/worker-clarification.js';
 import { recoverRoutedRun, recoverRoutedSteers } from '../server/src/scheduler/routed-message-runs.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
@@ -42,7 +45,7 @@ async function withRouterFixture(run: (fixture: {
   ops: OpsRepository;
   telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
   telegramReplies: string[];
-}) => Promise<void>) {
+}) => Promise<void>, wireWorker = false) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-v3-router-'));
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
   const tx = new TransactionManager(config.dbPath);
@@ -67,8 +70,11 @@ async function withRouterFixture(run: (fixture: {
   const alwaysOn = new AlwaysOnRepository(tx);
   const ingressToken = randomUUID();
   const settings = new SettingsService(ops, { PEGAS_LLM_BASE_URL: baseLlm + '/v1' });
+  const executors = new ExecutorRegistry();
+  const sse = new SseHub();
+  const runManager = wireWorker ? new RunManager(config, projects, tasks, ops, executors, sse) : undefined;
   const { server } = createApiServer({ config, tx, tasks, ops, settings, alwaysOn, telegramIngressToken: ingressToken,
-    projects, executors: new ExecutorRegistry(), sse: new SseHub() });
+    projects, executors, sse, runManager });
   const api = await listen(server);
   config.port = (server.address() as AddressInfo).port;
   const telegramReplies: string[] = [];
@@ -221,12 +227,95 @@ describe('V3 route selection through the production messages endpoint', () => {
       });
       const punctuation = await send({ text: '#task-live，做到哪了？' });
       expect(await punctuation.json()).toMatchObject({ continued: false, routerTrace: { finalAction: 'task_readback' } });
-      const command = await send({ text: '/tasks', taskId: target.id });
+      const command = await send({ text: '/tasks', taskId: target.id, mode: 'chat' });
       expect(await command.json()).toMatchObject({ routerTrace: { stage: 0, decision: { command: 'list_tasks' } } });
       const stale = await send({ text: '先补测试', taskId: target.id, expectedRunId: 'run-retired' });
       expect(stale.status).toBe(409);
       expect(tasks.getTask(target.id)?.activeRunId).toBe('run-current');
       expect(tasks.listPendingFollowUps(target.id)).toHaveLength(0);
+      expect(prompts).toHaveLength(0);
+    });
+  });
+
+  it('handles Telegram commands even when the reply points to an active Worker clarification', async () => {
+    await withRouterFixture(async ({ tasks, projects, ops, tx, config, telegram, telegramReplies, prompts }) => {
+      const runId = 'run-worker-clarifying';
+      const task = putTask(tasks, 'task-worker-clarifying', 'queued', '核对配送规则', runId);
+      const alwaysOn = new AlwaysOnRepository(tx);
+      tasks.writeAheadQueuedRun(task, runId);
+      expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
+      parkWorkerClarification({ tasks, projects, ops, alwaysOn, sse: new SseHub(), artifactsDir: config.artifactsDir },
+        task.id, runId, { question: '配送费用如何取整？', reason: '需要明确规则' }, () => undefined);
+      const notice = alwaysOn.listPendingOutbox().find(item => item.timelineEventId === workerQuestionKey(runId))!;
+      alwaysOn.linkWorkerClarificationNotice(notice.id, 'tg:42:55');
+
+      for (const [index, text, command] of [
+        [11, '/tasks', 'list_tasks'], [12, '/waiting', 'list_waiting'],
+        [13, '/cancel ' + task.id, 'cancel_task'],
+      ] as const) {
+        await telegram({ id: index, text, replyTo: 55 });
+        const ref = tasks.findTimelineEventByExternalMessage('telegram', `tg:42:${index}`);
+        expect(tasks.getTimelineEventById(ref!.id)?.metadata).toMatchObject({ routerTrace: { stage: 0, decision: { command } } });
+        expect(tasks.getTask(task.id)?.status).toBe(command === 'cancel_task' ? 'cancelled' : 'clarifying');
+      }
+      await telegram({ id: 13, text: '/cancel ' + task.id, replyTo: 55 });
+      expect(telegramReplies).toHaveLength(3);
+      expect(tasks.listRunsByTask(task.id).map(({ id, status }) => ({ id, status }))).toEqual([{ id: runId, status: 'cancelled' }]);
+      expect(prompts).toHaveLength(0);
+    }, true);
+  });
+
+  it('keeps plain continuation behind the approval and only proposes a new direction when instructed', async () => {
+    await withRouterFixture(async ({ tasks, ops, config, send, prompts }) => {
+      const runId = 'run-approval';
+      const task = putTask(tasks, 'task-approval', 'queued', '核对配送规则', runId);
+      tasks.writeAheadQueuedRun(task, runId);
+      expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
+      recordWorkerApproval({ tasks, ops, sse: new SseHub(), artifactsDir: config.artifactsDir }, task, runId,
+        { type: 'approval_needed', approvalId: 'appr-pending', actionKind: 'system_change', summary: '变更配送规则', payloadPreview: '{}' }, []);
+      for (const text of ['继续执行。', '请按原方案继续', 'Please proceed as planned.']) {
+        const response = await send({ text, taskId: task.id, expectedRunId: runId });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: 'route_target_paused' });
+      }
+      expect(tasks.listTimelineEvents(100, task.id)).toEqual([]);
+      const response = await send({ text: '先不改配送规则，补边界测试', taskId: task.id, expectedRunId: runId });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ approvalRedirectId: expect.any(String), continued: false, routerTrace: { stage: 0 } });
+      expect(tasks.getTask(task.id)).toMatchObject({ activeRunId: runId, status: 'waiting_approval' });
+      expect(ops.listPendingApprovals()).toHaveLength(1);
+      expect(prompts).toHaveLength(0);
+    });
+  });
+
+  it('guards Telegram card replies with the shown Run and reports what happened to the instruction', async () => {
+    await withRouterFixture(async ({ tasks, tx, telegram, telegramReplies, prompts }) => {
+      const task = putTask(tasks, 'task-run-cards', 'queued', '梳理配送规则', 'run-old');
+      const alwaysOn = new AlwaysOnRepository(tx);
+      for (const runId of ['run-old', 'run-current']) {
+        tasks.writeAheadQueuedRun(task, runId);
+        expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
+        if (runId === 'run-old') {
+          expect(tasks.completeActiveRun(task.id, runId, '已有交付', new Date().toISOString())).toBe(true);
+        }
+      }
+      const oldNotice = alwaysOn.enqueueOutbox({ targetChannel: 'telegram', priority: 'normal', kind: 'delivery_card',
+        taskId: task.id, runId: 'run-old', timelineEventId: null, dedupeKey: 'fixture-delivery', summaryText: '已有交付', payload: {} });
+      expect(alwaysOn.markOutboxSent(oldNotice.id, 'tg:42:55')).toBe(true);
+      await telegram({ id: 21, text: '先补测试', replyTo: 55 });
+      expect(telegramReplies[0]).toContain('已切换执行轮次');
+      expect(tasks.listPendingFollowUps(task.id)).toHaveLength(0);
+
+      await telegram({ id: 22, text: '做到哪了？', replyTo: 55 });
+      expect(telegramReplies[1]).toContain('执行中');
+      expect(tasks.listPendingFollowUps(task.id)).toHaveLength(0);
+      expect(alwaysOn.findTaskReplyByExternalMessage('tg:42:102')).toEqual({ taskId: task.id, runId: 'run-current' });
+
+      await telegram({ id: 23, text: '先补测试', replyTo: 102 });
+      expect(telegramReplies[2]).toContain('指令已排队');
+      expect(tasks.listPendingFollowUps(task.id)).toMatchObject([
+        { content: '先补测试', metadata: { followUpMode: 'append', queuedForAfterRunId: 'run-current', routerTrace: { stage: 0 } } },
+      ]);
       expect(prompts).toHaveLength(0);
     });
   });

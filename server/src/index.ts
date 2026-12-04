@@ -285,7 +285,7 @@ async function startService(
       tgBot = channel;
       tgApprovalButtons = buttons;
       buttons?.start();
-      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken: telegramIngressToken,
+      channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, sse, ingressToken: telegramIngressToken,
         emergencyStop, telegramOwnerId: chatId, approvalButtons: buttons, isCurrentTelegram: () => generation === telegramGeneration && !isDraining(),
         canReadImages: () => resolveExecutorLlmBinding(settings)?.visionEnabled === true }, channel, update));
       console.log('[pegas-v2] Telegram channel active (long-polling started).');

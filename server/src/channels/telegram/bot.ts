@@ -50,7 +50,10 @@ export const telegramLegacyAccountKey = 'telegram.legacy_account';
 interface TelegramRoutingResult {
   route: 'chat' | 'task';
   reply?: string | null;
-  task?: { id: string; title: string } | null;
+  task?: { id: string; title: string; activeRunId?: string | null } | null;
+  queued?: boolean;
+  steerAccepted?: boolean;
+  steerApplied?: boolean;
   originEventId?: string;
   replyEventId?: string;
   clarificationId?: string;

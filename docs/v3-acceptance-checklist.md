@@ -52,11 +52,11 @@ AO-09 用真实 Pi 1.7.0、生产 HTTP、SQLite 与临时 Git 项目验证注册
 
 RT-07 候选已验证严格三选一、确定性回读、来源绑定的澄清回复和稳定回执。生产入口重启后，真实 Pi 认领原待执行 Run，保留父轮次、原指令及附件引用，交付一次。本地 Chromium 实测澄清卡提交、刷新和打开事项。Telegram 路径已用本地适配器夹具验证。首批模型语料已复验，聊天流式与真实 Telegram 输送仍需验收。见 [RT-07 任务单](tasks/rt-07-v3-three-way-router.md#候选证据)。
 
-- [ ] **AC-1.1 Stage 0 直通零 LLM**：在单事聚焦态发消息、回复任务卡片、或发 `/tasks` `/waiting` `/stop` `/cancel <id>`，`routerTrace` 记录 `stage: 0` 且 LLM 调用次数为 `0`（斜杠命令走独立 `Stage0CommandSchema`）。
+- [x] **AC-1.1 Stage 0 直通零 LLM**：在单事聚焦态发消息、回复任务卡片、或发 `/tasks` `/waiting` `/stop` `/cancel <id>`，`routerTrace` 记录 `stage: 0` 且 LLM 调用次数为 `0`（斜杠命令走独立 `Stage0CommandSchema`）。
 
-  * 验证日期：
+  * 验证日期：2026-12-05
 
-  * 验证证据：
+  * 验证证据：生产 HTTP、Telegram 入站处理器、隔离 SQLite 和计数网关覆盖四个命令、聚焦态直投、回复任务卡与回复 Worker 澄清卡。命令和显式投递的路由请求计数为 0。查询不改变 Run，取消不会消费澄清卡为用户答复。急停先同步暂停，保存 Stage 0 回执。Bot 发送失败后重试发送原回执，仅执行一次急停。见 [Stage 0 跨入口复验](tasks/rt-07-v3-three-way-router.md#stage-0-跨入口复验)。
 
 - [x] **AC-1.2 三选一路由回归与低置信度反问**。固定首批模型配置和 20 条真实语料，覆盖闲聊、新开发任务、新个人事务、追问运行中/已完成待验收/已验收事项。分类准确率 `>= 95%` 且符合三选一 schema。模糊语料触发 `confidence < 0.72` 时只追问一次，保存原消息和附件，等相关回复后才建事项或续办。
 
@@ -71,7 +71,7 @@ RT-07 候选已验证严格三选一、确定性回读、来源绑定的澄清�
 
   * 验证日期：
 
-  * 验证证据：
+  * 候选证据：Telegram 回复旧交付的执行指令返回轮次变化，查询仍读取事项当前状态。回复当前卡的排队指令按实际状态反馈。等待文件审批时，沿原方案继续的指令要求先决定原审批，新方向仍生成确认卡。见 [RT-07 跨入口复验](tasks/rt-07-v3-three-way-router.md#stage-0-跨入口复验)。
 
 ## 模块 2：单一主力执行引擎（`pi --mode rpc` + `pegas-extension.ts` + Local Bridge V3）
 

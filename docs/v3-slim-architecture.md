@@ -105,6 +105,8 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
 2. 显式任务绑定：聚焦态 `explicitTaskId`、回复卡片 `replyToTaskId` 和文本 `#<taskId或标题>` 提供目标。唯一且一致的目标可直接绑定。重名或不一致时让用户选择。绑定目标后仍区分读状态和发执行指令。
 3. `@项目名` 或隐式项目名仅做提取，作为提示传给 Stage 1。
 
+Telegram 先验证私聊所有者，再识别精确命令。命令优先于卡片回复。急停同步调用本地控制并保存 Stage 0 回执。回复已绑定 Run 的旧卡时，执行指令需要当前 Run 仍匹配，进度或结果查询仍可读取当前事项。Telegram 回执显示实际的排队或插话状态。
+
 ### 3.4 确定性状态迁移表（新增 `server/src/domain/task-transition.ts`）
 命中 `continue_task(taskId)` 后，由纯函数 `resolveContinueTransition()` 100% 确定性决策：
 

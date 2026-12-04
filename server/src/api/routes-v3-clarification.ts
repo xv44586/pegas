@@ -8,6 +8,7 @@ import type { ServerDeps } from './server.js';
 
 type Origin = Omit<TimelineEvent, 'id' | 'kind'>;
 type ClarificationDeps = Pick<ServerDeps, 'tx' | 'tasks' | 'ops' | 'sse'>;
+export type RoutingReceiptDeps = Pick<ClarificationDeps, 'tasks' | 'ops'> & { tx: Pick<ClarificationDeps['tx'], 'run'> };
 export interface Reply {
   route: 'chat' | 'task';
   task: Task | null;
@@ -66,7 +67,7 @@ export function routingClarificationKey(source: string, messageId: unknown, inpu
   return { key: `router.message.${source}.${hash(messageId)}`, fingerprint: hash(JSON.stringify(input)) };
 }
 
-export function readRoutingReceipt(deps: ClarificationDeps, request?: RequestKey): Receipt | undefined {
+export function readRoutingReceipt(deps: Pick<RoutingReceiptDeps, 'tasks' | 'ops'>, request?: RequestKey): Receipt | undefined {
   if (!request) return;
   const previous = deps.ops?.getKv<{ fingerprint: string; receipt: Receipt }>(request.key);
   if (!previous) return;
@@ -114,7 +115,7 @@ export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, re
 }
 
 export function commitRoutingReceipt(
-  deps: ClarificationDeps, request: RequestKey | undefined, write: () => Receipt,
+  deps: RoutingReceiptDeps, request: RequestKey | undefined, write: () => Receipt,
 ): { receipt: Receipt; created: boolean } {
   return deps.tx.run(() => {
     const existing = readRoutingReceipt(deps, request);

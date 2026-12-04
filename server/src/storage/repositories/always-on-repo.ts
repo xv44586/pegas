@@ -407,12 +407,16 @@ export class AlwaysOnRepository {
   }
 
   findTaskIdByExternalMessage(externalMessageId: string): string | null {
+    return this.findTaskReplyByExternalMessage(externalMessageId)?.taskId ?? null;
+  }
+
+  findTaskReplyByExternalMessage(externalMessageId: string): { taskId: string; runId: string | null } | null {
     const row = this.tx.db.prepare(`
-      SELECT task_id FROM outbox_messages
+      SELECT task_id, run_id FROM outbox_messages
       WHERE external_message_id = ? AND target_channel IN ('telegram', 'all') AND task_id IS NOT NULL
       ORDER BY sent_at DESC LIMIT 1
-    `).get(externalMessageId) as { task_id: string | null } | undefined;
-    return row?.task_id ?? null;
+    `).get(externalMessageId) as { task_id: string; run_id: string | null } | undefined;
+    return row ? { taskId: row.task_id, runId: row.run_id } : null;
   }
 
   linkWorkerClarificationNotice(outboxId: string, externalId: string): void {
@@ -435,7 +439,7 @@ export class AlwaysOnRepository {
     return row ? { taskId: row.task_id, runId: row.run_id, approvalId: row.dedupe_key?.startsWith('apr:') ? row.dedupe_key.slice(4) : null } : null;
   }
 
-  recordSentExternalReply(taskId: string, externalMessageId: string, summaryText: string): void {
+  recordSentExternalReply(taskId: string, externalMessageId: string, summaryText: string, runId: string | null = null): void {
     const nowIso = new Date().toISOString();
     const id = `out-${randomUUID().slice(0, 8)}`;
     this.tx.run(() => {
@@ -444,8 +448,9 @@ export class AlwaysOnRepository {
           id, target_channel, priority, kind, task_id, run_id, timeline_event_id, dedupe_key,
           summary_text, payload_json, status, deliver_after, attempt_count, max_attempts,
           external_message_id, created_at, sent_at
-        ) VALUES (?, 'telegram', 'normal', 'assistant_reply', ?, NULL, NULL, ?, ?, '{}', 'sent', ?, 1, 1, ?, ?, ?)
-      `).run(id, taskId, `tg-reply:${externalMessageId}`, summaryText.slice(0, 500), nowIso, externalMessageId, nowIso, nowIso);
+        ) VALUES (?, 'telegram', 'normal', 'assistant_reply', ?, (SELECT id FROM runs WHERE id = ? AND task_id = ?),
+          NULL, ?, ?, '{}', 'sent', ?, 1, 1, ?, ?, ?)
+      `).run(id, taskId, runId, taskId, `tg-reply:${externalMessageId}`, summaryText.slice(0, 500), nowIso, externalMessageId, nowIso, nowIso);
     });
   }
 

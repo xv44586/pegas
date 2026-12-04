@@ -375,7 +375,7 @@ describe('AO-10 emergency stop', () => {
     expect(grant).toHaveBeenCalledOnce();
   });
 
-  it('accepts only the Telegram owner and intercepts /stop before interpreting a reply', async () => {
+  it.each([false, true])('accepts only the Telegram owner and records one urgent /stop (failed reply: %s)', async missedReply => {
     const { deps, db } = await fixture();
     const stop = new EmergencyStop(deps);
     const sendText = vi.fn().mockResolvedValue(300);
@@ -387,10 +387,21 @@ describe('AO-10 emergency stop', () => {
     try {
       await routeTelegramUpdate(telegram, { sendText }, update(98));
       expect(sendText).not.toHaveBeenCalled();
+      if (missedReply) {
+        sendText.mockRejectedValueOnce(new Error('fixture send failure'));
+        await expect(routeTelegramUpdate(telegram, { sendText }, update(99))).rejects.toThrow('fixture send failure');
+        await stop.whenIdle();
+        expect(stop.status().phase).toBe('stopped');
+      }
       await routeTelegramUpdate(telegram, { sendText }, update(99));
       expect(sendText).toHaveBeenCalledWith(expect.stringContaining('已暂停派发'), { urgent: true });
       await stop.whenIdle();
       expect(stop.status().phase).toBe('stopped');
+      await routeTelegramUpdate(telegram, { sendText }, update(99));
+      expect(sendText).toHaveBeenCalledTimes(missedReply ? 2 : 1);
+      expect(deps.runs.stopEmergencyRuns).toHaveBeenCalledOnce();
+      const ref = deps.tasks.findTimelineEventByExternalMessage('telegram', 'tg:99:10');
+      expect(deps.tasks.getTimelineEventById(ref!.id)?.metadata).toMatchObject({ routerTrace: { stage: 0, decision: { command: 'stop_all' } } });
     } finally { db.close(); }
   });
 });

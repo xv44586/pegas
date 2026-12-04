@@ -4,7 +4,7 @@ import type { RouterTrace } from '../domain/router-service.js';
 import type { ServerDeps } from './server.js';
 
 export function recordAssistantReply(
-  deps: ServerDeps,
+  deps: Pick<ServerDeps, 'tasks'> & Partial<Pick<ServerDeps, 'sse'>>,
   sourceChannel: TimelineEvent['sourceChannel'],
   routerTrace: RouterTrace | null,
   sourceUserText: string,
@@ -20,7 +20,7 @@ export function recordAssistantReply(
     metadata: { ...(routerTrace ? { routerTrace } : {}), sourceUserText, ...(extraMeta ?? {}) },
     createdAt: new Date().toISOString(),
   });
-  if (broadcast) deps.sse.broadcast({ type: 'timeline_updated', eventId, taskId });
+  if (broadcast) deps.sse?.broadcast({ type: 'timeline_updated', eventId, taskId });
   return eventId;
 }
 

@@ -27,6 +27,7 @@ import { composeChatReply, recordAssistantReply } from './routes-message-replies
 import { selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
+import { stopFromMessage, telegramStopRequest } from './routes-v3-stop.js';
 
 export async function handlePostMessage(
   req: IncomingMessage,
@@ -56,8 +57,10 @@ export async function handlePostMessage(
   const account = candidate ? routingAccount(sourceChannel, body.telegramChatId) : sourceChannel;
   const requestedAttachments = Array.isArray(body.attachments) ? body.attachments : [];
   const rawText = (body.text ?? '').trim();
-  const clarificationRequest = candidate ? routingClarificationKey(account,
-    sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId, {
+  const stopCommand = candidate && !requestedAttachments.length && rawText === '/stop';
+  const identity = sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId;
+  const clarificationRequest = stopCommand && sourceChannel === 'telegram' ? telegramStopRequest(account, identity)
+    : candidate ? routingClarificationKey(account, identity, {
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
       expectedRunId: body.expectedRunId, deliveryIntent: intent.data, attachments: requestedAttachments.map((attachment) => attachment?.id),
     }) : undefined;
@@ -66,23 +69,9 @@ export async function handlePostMessage(
     sendRoutingReceipt(res, recorded);
     return;
   }
-  if (candidate && !requestedAttachments.length && rawText === '/stop') {
-    const stop = deps.emergencyStop;
-    if (!stop) throw new HttpError(503, 'emergency_stop_unavailable', '无法连接急停控制。');
-    const identity = sourceChannel === 'telegram' ? body.externalMessageId : body.clientMessageId;
-    const state = stop.stop(identity ? JSON.stringify([account, identity]) : undefined);
-    const routerTrace: RouterTrace = { stage: 0, systemPrompt: '', userPrompt: rawText, rawResponse: '',
-      decision: { command: 'stop_all' }, finalAction: 'stop_all' };
-    const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
-      const originEventId = `ev-${randomUUID().slice(0, 8)}`;
-      deps.tasks.insertTimelineEvent({ id: originEventId, taskId: null, runId: null, sourceChannel,
-        externalMessageId: body.externalMessageId ?? null, kind: 'user_message', content: rawText,
-        steerConsumedByRunId: null, metadata: { routerTrace }, createdAt: new Date().toISOString() });
-      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, rawText, state.message, null, { replyToEventId: originEventId }, false);
-      return { statusCode: 200, body: { route: 'chat', reply: state.message, task: null, originEventId, replyEventId, routerTrace } };
-    });
-    if (created) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
-    sendRoutingReceipt(res, receipt);
+  if (stopCommand) {
+    sendRoutingReceipt(res, stopFromMessage(deps, { source: sourceChannel, account, identity,
+      externalMessageId: body.externalMessageId, request: clarificationRequest }));
     return;
   }
   if (deps.emergencyStop?.paused && !['/tasks', '/waiting'].includes(rawText)) {
@@ -132,7 +121,7 @@ export async function handlePostMessage(
     }
     return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };
-  const command = candidate && !hasImage && (body.mode !== 'chat' || deps.emergencyStop?.paused) ? parseStage0Command(rawText) : undefined;
+  const command = candidate && !hasImage ? parseStage0Command(rawText) : undefined;
   const stage0: Stage0Result = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
 
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace) => {

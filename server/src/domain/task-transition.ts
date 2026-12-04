@@ -5,10 +5,11 @@ import { stripTaskReferences } from './router.js';
 export function resolveContinueTransition(
   task: Pick<Task, 'status' | 'mergedAt'>,
   delivery: DeliveryIntent,
-  options: { hasAttachments: boolean; hasLiveHandle: boolean },
+  options: { hasAttachments: boolean; hasLiveHandle: boolean; changesApprovalDirection?: boolean },
 ) {
   switch (task.status) {
     case 'waiting_approval':
+      return options.changesApprovalDirection ? 'confirm_approval_redirect' : 'reject_paused';
     case 'waiting_continue':
       return 'reject_paused';
     case 'clarifying':
@@ -24,6 +25,13 @@ export function resolveContinueTransition(
     case 'cancelled':
       return task.mergedAt ? 'spawn_derived_task' : 'reopen_in_place';
   }
+}
+
+export function changesApprovalDirection(text: string, hasAttachments: boolean): boolean {
+  if (hasAttachments) return true;
+  const instruction = stripTaskReferences(text).trim().replace(/[。！？!?.,，、\s]+$/gu, '').trim();
+  if (!instruction) return false;
+  return !/^(?:(?:请|麻烦你?)?\s*(?:按原(?:计划|方案|指令|要求)\s*)?(?:继续(?:执行|运行|处理|原任务|这件事)?|接着(?:做|处理)|照常继续)|(?:please\s+)?(?:go ahead|proceed|continue)(?:\s+as planned)?)$/iu.test(instruction);
 }
 
 function refersToTitle(topic: string, title: string): boolean {
