@@ -4,22 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        var pref = localStorage.getItem('pegas_color_scheme');
-        var meta = document.querySelector('meta[name="color-scheme"]');
-        if (pref === 'light' || pref === 'dark') {
-          if (meta) meta.setAttribute('content', pref);
-          document.documentElement.dataset.theme = pref;
-        } else {
-          if (meta) meta.setAttribute('content', 'light dark');
-          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          document.documentElement.dataset.theme = sysDark ? 'dark' : 'light';
-        }
-      } catch (e) {
-        document.documentElement.dataset.theme = 'light';
-      }
-    </script>
+    <script src="/theme-init.js"></script>
     <title>Pegas · 个人 AI 助理</title>
   </head>
   <body>
