@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { TaskSchema } from '../packages/contracts/src/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
+import { routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { bindTelegramPhotoTask, canNotifyTelegramPhotoTask, telegramAccount } from '../server/src/channels/telegram/account.js';
 import { TelegramApprovalButtons } from '../server/src/channels/telegram/approval-buttons.js';
@@ -376,6 +377,27 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
         hold.release();
         await notice;
       }
+    });
+  });
+
+  it('acknowledges an interrupted chat and advances to the next Telegram command', async () => {
+    await exercise(async f => {
+      const text = '简单聊一句';
+      const message = routingClarificationKey(`telegram:${owner}`, `tg:${owner}:${f.bot.account}:20`, {
+        text, mode: 'auto', taskId: null, replyToTaskId: null, deliveryIntent: 'steer', attachments: [],
+      })!;
+      f.ops.setKv(message.key, { fingerprint: message.fingerprint, chatPending: true });
+      for (const [id, caption] of [[20, text], [21, '/tasks']] as const) {
+        f.gateway.updates.push({
+          update_id: id, message: { message_id: id, from: { id: owner }, chat: { id: owner, type: 'private' }, text: caption },
+        });
+      }
+      expect(await f.poll()).toBe(2);
+      expect(f.ops.getKv('telegram_last_update_id.' + f.bot.account)).toBe(21);
+      expect([...f.gateway.messages.values()].map((value) => value.text)).toEqual([
+        expect.stringContaining('上一次回复已中断'), expect.stringContaining('核对文章'),
+      ]);
+      expect(await f.poll()).toBe(0);
     });
   });
 
