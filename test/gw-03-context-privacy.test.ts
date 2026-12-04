@@ -1,0 +1,284 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Project, Task } from '@pegas/contracts';
+import { assertTaskTransitionAllowed, handleExtendedRoutes } from '../server/src/api/routes-tasks.js';
+import { createApiServer, type ServerDeps } from '../server/src/api/server.js';
+import { SseHub } from '../server/src/api/sse-hub.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { loadConfig } from '../server/src/config.js';
+import { ContextAssembler } from '../server/src/domain/context-assembler.js';
+import type { HttpError } from '../server/src/domain/errors.js';
+import { MemoryService } from '../server/src/domain/memory-service.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { buildCliTaskPrompt } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
+import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
+import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
+import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function createRouteEnv(options?: { omitMemoryService?: boolean }) {
+  const dir = mkdtempSync(join(tmpdir(), 'pegas-p0-guards-'));
+  dirs.push(dir);
+  const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'p0-test-token', PEGAS_PORT: '0' });
+  const tx = new TransactionManager(config.dbPath);
+  const masker = new PrivacyMasker();
+  const projects = new ProjectRepository(tx);
+  const tasks = new TaskRepository(tx, masker);
+  const memories = new MemoryRepository(tx);
+  const ops = new OpsRepository(tx);
+  const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
+  const executors = new ExecutorRegistry();
+  executors.register(new MockExecutorAdapter());
+  const deps: ServerDeps = {
+    config,
+    tx,
+    projects,
+    tasks,
+    memories,
+    ...(options?.omitMemoryService ? {} : { memoryService }),
+    ops,
+    executors,
+    sse: new SseHub(),
+  };
+
+  const invoke = async (method: string, pathWithQuery: string, body: unknown = {}) => {
+    let statusCode = 0;
+    let rawBody = '';
+    const req = { method, url: pathWithQuery } as IncomingMessage;
+    const res = {
+      writeHead(code: number) {
+        statusCode = code;
+        return res;
+      },
+      end(chunk?: string) {
+        rawBody = chunk ?? '';
+        return res;
+      },
+    } as unknown as ServerResponse;
+    const handled = await handleExtendedRoutes(
+      req,
+      res,
+      new URL(pathWithQuery, 'http://localhost'),
+      deps,
+      async () => body,
+    );
+    return { handled, statusCode, json: rawBody ? JSON.parse(rawBody) : null };
+  };
+
+  return { dir, tx, tasks, memories, memoryService, deps, invoke };
+}
+
+function insertTaskWithStatus(tasks: TaskRepository, id: string, status: Task['status']): void {
+  const now = new Date().toISOString();
+  tasks.insertTask({
+    id,
+    projectId: null,
+    title: `Task ${id}`,
+    intent: 'Test state transition guard',
+    clarifiedGoal: 'Test state transition guard',
+    workspaceMode: { kind: 'none' },
+    workerProfile: 'general',
+    executionMode: 'standard',
+    executorId: 'mock',
+    status,
+    mergedAt: null,
+    reopenedCount: 0,
+    upstreamTaskIds: [],
+    activeRunId: 'run-1',
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+it('masks newly covered credential formats at live outbound boundaries', () => {
+  const fixture = 'AIza' + 'Z'.repeat(35);
+  const redactor = new SessionPrivacyRedactor();
+  expect(redactor.redact(`Follow-up ${fixture}`)).not.toContain(fixture);
+  const { tx, deps } = createRouteEnv();
+  try {
+    const assembler = new ContextAssembler(deps.config.memoryDir, deps.config.projectsDir, deps.config.artifactsDir, new PrivacyMasker());
+    const privateKey = ['-----BEGIN' + ' TEST PRIVATE KEY-----', 'B'.repeat(150), '-----END' + ' TEST PRIVATE KEY-----'].join('\n');
+    writeFileSync(join(deps.config.memoryDir, 'manual.md'), 'A'.repeat(1740) + '\n' + privateKey);
+    insertTaskWithStatus(deps.tasks, 'boundary-task', 'running');
+    const { context } = assembler.assembleAndFreeze({
+      task: deps.tasks.getTask('boundary-task')!, runId: 'boundary-run', project: null,
+      attachments: [{ path: '/tmp/managed-fixture.txt', originalName: fixture, mimeType: 'text/plain' }],
+    });
+    expect(context.userPreferences).toContain('[REDACTED_PRIVATE_KEY]');
+    const prompt = buildCliTaskPrompt(context);
+    expect(prompt).not.toContain(fixture);
+    expect(prompt).toContain('/tmp/managed-fixture.txt');
+  } finally {
+    tx.close();
+  }
+});
+
+it('masks live follow-up instructions and approval notes before they reach workers', async () => {
+  const { dir, tx, tasks, memories, deps } = createRouteEnv();
+  const fixture = 'AIza' + 'Z'.repeat(35);
+  const finish = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const instructions: string[] = [];
+  const approvalNotes: Array<string | undefined> = [];
+  const executors = new ExecutorRegistry();
+  executors.register({
+    id: 'mock',
+    async healthCheck() { return { ok: true }; },
+    async startRun() {
+      return {
+        pgid: null,
+        async *events() {
+          ready.resolve();
+          await finish.promise;
+          yield { type: 'completed', summary: 'Finished' };
+        },
+        async steer(instruction) { instructions.push(instruction); },
+        async resolveApproval(_id, _decision, note) { approvalNotes.push(note); },
+        async cancel() { finish.resolve(); },
+      };
+    },
+  });
+  const bridge = new LocalBridgeServer(join(dir, 'bridge.sock'), dir, memories, tasks);
+  const manager = new RunManager(
+    deps.config, deps.projects, tasks, deps.ops, executors, deps.sse,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, bridge,
+  );
+  insertTaskWithStatus(tasks, 'live-boundary', 'queued');
+  const run = manager.startRun(tasks.getTask('live-boundary')!, 'run-1');
+  try {
+    await Promise.race([ready.promise, run.then(() => { throw new Error('Run finished before the worker started.'); })]);
+    expect(await manager.steer('live-boundary', `Follow up using ${fixture}`)).toBe(true);
+    expect(await manager.resolveApproval('live-boundary', 'approval-fixture', 'approved', `Approval note ${fixture}`)).toBe(true);
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]).toContain('Follow up using');
+    expect(instructions[0]).not.toContain(fixture);
+    expect(bridge.pollSteers('live-boundary')).toEqual(instructions);
+    expect(approvalNotes).toHaveLength(1);
+    expect(approvalNotes[0]).toContain('Approval note');
+    expect(approvalNotes[0]).not.toContain(fixture);
+  } finally {
+    finish.resolve();
+    await run;
+    await vi.waitFor(() => expect(manager.activeCount()).toBe(0));
+    await bridge.close();
+    tx.close();
+  }
+});
+
+describe('P0 PrivacyMasker credential coverage', () => {
+  it('masks Google API Key, AWS STS, Slack Token, and Telegram Bot Token', () => {
+    const masker = new PrivacyMasker();
+    const googleKey = 'AIza' + 'A'.repeat(35);
+    const awsSts = 'ASIA' + 'A'.repeat(16);
+    const slackToken = ['xoxb', '0'.repeat(12), 'A'.repeat(24)].join('-');
+    const telegramToken = ['0'.repeat(9), 'A'.repeat(35)].join(':');
+
+    const input = `g=${googleKey} a=${awsSts} s=${slackToken} t=${telegramToken}`;
+    const masked = masker.mask(input);
+
+    expect(masked).not.toContain(googleKey);
+    expect(masked).not.toContain(awsSts);
+    expect(masked).not.toContain(slackToken);
+    expect(masked).not.toContain(telegramToken);
+    expect(masked).toContain('[REDACTED_GOOGLE_API_KEY]');
+    expect(masked).toContain('[REDACTED_AWS_STS_KEY]');
+    expect(masked).toContain('[REDACTED_SLACK_TOKEN]');
+    expect(masked).toContain('[REDACTED_TELEGRAM_TOKEN]');
+
+    for (const secret of [googleKey, awsSts, slackToken, telegramToken]) {
+      const scan = masker.scanCandidateMemory(`Remember this key: ${secret}`);
+      expect(scan.ok).toBe(false);
+    }
+  });
+});
+
+describe('P0 ContextAssembler outbound in-memory masking', () => {
+  it('masks secrets in returned in-memory context as well as snapshot on disk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-p0-ctx-'));
+    dirs.push(dir);
+    const memoryDir = join(dir, 'memory');
+    const projectsDir = join(dir, 'projects');
+    const artifactsDir = join(dir, 'artifacts');
+    mkdirSync(memoryDir, { recursive: true });
+    mkdirSync(join(projectsDir, 'proj-sec'), { recursive: true });
+
+    const googleKey = 'AIza' + 'A'.repeat(35);
+    const awsSts = 'ASIA' + 'A'.repeat(16);
+    const slackToken = ['xoxb', '0'.repeat(12), 'A'.repeat(24)].join('-');
+    const telegramToken = ['0'.repeat(9), 'A'.repeat(35)].join(':');
+
+    writeFileSync(join(memoryDir, 'manual.md'), `User manual secret: ${googleKey}`);
+    writeFileSync(join(projectsDir, 'proj-sec', 'pinned.md'), `Project STS: ${awsSts}`);
+
+    const now = new Date().toISOString();
+    const project: Project = {
+      id: 'proj-sec',
+      name: 'Security Project',
+      description: `Slack: ${slackToken}`,
+      workspacePaths: [],
+      worktreeBootstrapCmd: null,
+      defaultExecutor: 'mock',
+      mergePolicy: 'manual',
+      allowedConnectionIds: [],
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const task: Task = {
+      id: 'task-sec-1',
+      projectId: 'proj-sec',
+      title: 'Check outbound masking',
+      intent: `Notify telegram ${telegramToken}`,
+      clarifiedGoal: null,
+      workspaceMode: { kind: 'none' },
+      workerProfile: 'general',
+      executionMode: 'standard',
+      executorId: 'mock',
+      status: 'running',
+      mergedAt: null,
+      reopenedCount: 0,
+      upstreamTaskIds: [],
+      activeRunId: 'run-sec-1',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const assembler = new ContextAssembler(memoryDir, projectsDir, artifactsDir, new PrivacyMasker());
+    const { context, snapshotPath } = assembler.assembleAndFreeze({ task, runId: 'run-sec-1', project });
+
+    // In-memory context fields must be masked before reaching LLM
+    expect(context.userPreferences).toContain('[REDACTED_GOOGLE_API_KEY]');
+    expect(context.userPreferences).not.toContain(googleKey);
+    expect(context.projectSummary).toContain('[REDACTED_AWS_STS_KEY]');
+    expect(context.projectSummary).toContain('[REDACTED_SLACK_TOKEN]');
+    expect(context.projectSummary).not.toContain(awsSts);
+    expect(context.projectSummary).not.toContain(slackToken);
+    expect(context.taskBrief).toContain('[REDACTED_TELEGRAM_TOKEN]');
+    expect(context.taskBrief).not.toContain(telegramToken);
+    expect(context.sections.manualAndPinned).not.toContain(googleKey);
+    expect(context.sections.manualAndPinned).not.toContain(awsSts);
+    expect(context.sections.taskAndHistory).not.toContain(telegramToken);
+
+    // Disk snapshot must also be masked
+    const snapText = readFileSync(snapshotPath, 'utf-8');
+    expect(snapText).not.toContain(googleKey);
+    expect(snapText).not.toContain(awsSts);
+    expect(snapText).not.toContain(slackToken);
+    expect(snapText).not.toContain(telegramToken);
+  });
+});

@@ -279,15 +279,15 @@ export class SettingsService {
     const redactor = new SessionPrivacyRedactor();
     const safeMessages = messages.map((m) => ({ ...m, content: redactor.redact(m.content) }));
     const enrich = (res: LlmCompletionResult): LlmCompletionResult => {
-      const restoredContent = redactor.restore(res.content);
-      if (res.estimatedCostUsd > 0) return { ...res, content: restoredContent };
+      const safeContent = redactor.redact(res.content);
+      if (res.estimatedCostUsd > 0) return { ...res, content: safeContent };
       const calc = calculateTieredCostUsd({
         model: res.model,
         uncachedInputTokens: Math.max(0, res.inputTokens - res.cacheReadTokens),
         outputTokens: res.outputTokens,
         cacheReadTokens: res.cacheReadTokens,
       });
-      return { ...res, content: restoredContent, estimatedCostUsd: calc ?? 0 };
+      return { ...res, content: safeContent, estimatedCostUsd: calc ?? 0 };
     };
     try {
       return enrich(await this.createClientFromProfile(primary.profile, primary.model).completeText(safeMessages));

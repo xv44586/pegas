@@ -45,7 +45,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `MEM-01` | L1 `manual.md`（人写只读）+ L2 `pinned.md`（原子重渲染） | `Hardened` | `server/src/domain/memory-service.ts` 使用 `fs.rename` 原子替换 | `test/memory-and-fts.test.ts` | 设置页支持直接预览/编辑 `manual.md` |
-| `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）、安全扫描与候选去噪 | `Usable` | `MemoryService.proposeCandidate()` 已入库并接入主链路，内置敏感信息扫描、`external_obs` 防提权、`isOpsStateNoise` 运行态噪音过滤与 `manual.md`/已生效记忆 `restates` 去重 | `test/memory-and-fts.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
+| `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）、安全扫描与候选去噪 | `Usable` | `MemoryService.proposeCandidate()` 已入库并接入主链路，内置敏感信息扫描、`external_obs` 防提权、`isOpsStateNoise` 运行态噪音过滤与 `manual.md`/已生效记忆 `restates` 去重。Worker 统一生成待确认候选，旧候选确认前重新验证，删除按数据库归属刷新记忆文件。 | `test/mem-02-memory-ingress.test.ts` | 在交付卡底部展示 `candidate` 记忆确认胶囊 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
 | `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Usable` | `006_memory_expiry.sql`、`parseMemoryUntil`、`MemoryRepository.archiveExpired` + 双重时间门禁、`MemoryService.sweepExpiredAndRefresh`、`SingleProcessScheduler` / 启动清扫、`memory_save` 与 `/v1/memories` 全链路已接线 | `test/memory-and-fts.test.ts`、`test/storage-and-migrations.test.ts` | Web 设置页补充时效记忆日期选择器与 `archived` 历史视图切换 |
@@ -58,7 +58,7 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `GW-01` | 四协议统一客户端（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | `Usable` | 支持 Magpie 一键预设、草稿直测连通性、实时拉取 `/models` | `test/llm-multi-protocol.test.ts` | — |
 | `GW-02` | 阶梯计费、工具步数预算与人工续跑 | `Usable` | `budget-guard.ts`、`worker-step-budget.ts` 和 `worker-budget-continuation.ts` 已接入 Worker 主链路。单轮默认 200 次，第 180 次请求汇报，触顶保存断点并同步写入 urgent Outbox，由 Web 决策接受部分交付（继承原通道并写 Outbox）、缩小范围或追加步数；`reopen` 拦截 `waiting_continue` 并在重跑运行中任务前先中止旧进程。滚动费用查询复用 SQLite 预编译语句，按每次的精确截止时间读取账本。 | `test/gw-02-spend-cache.test.ts` | 统一外部 CLI 的实时汇报与 Token 用量上报 |
-| `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式 | `test/architecture-guard.test.ts`、`test/audit-regressions.test.ts` | 设置页增加脱敏开关与规则查看 |
+| `GW-03` | 微秒级正则出站脱敏（Privacy Redact） | `Hardened` | `privacy-masker.ts` / `privacy-redact.ts` 覆盖密钥/Token/敏感模式。本次覆盖出站上下文与回执脱敏。 | `test/gw-03-context-privacy.test.ts` | 设置页增加脱敏开关与规则查看 |
 | `GW-04` | MCP Hub 渐进式能力目录 + 只读 Memory MCP | `Usable` | `server/src/mcp/mcp-hub.ts` 已接入主链路 | `test/v22-hybrid-architecture.test.ts`、`test/v23-always-on-and-security.test.ts` | Phase 3 TODO（见 `docs/engineering-todo.md` `ENG-07`）：补齐外部 MCP Client 传输层、per-server OAuth 刷新锁与连接失败静默降级 |
 
 ---
