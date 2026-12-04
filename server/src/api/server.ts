@@ -26,7 +26,7 @@ import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import { isAuthorized, readJson } from './http-utils.js';
+import { decodeRouteParam, isAuthorized, readJson } from './http-utils.js';
 import { handlePostMessage } from './routes-messages.js';
 import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
@@ -207,12 +207,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       const editMsgMatch = /^\/v1\/messages\/([^/]+)\/edit$/.exec(url.pathname);
       if (req.method === 'POST' && editMsgMatch?.[1]) {
-        let eventId: string;
-        try {
-          eventId = decodeURIComponent(editMsgMatch[1]);
-        } catch {
-          throw new HttpError(400, 'invalid_route_param', 'Invalid URL encoding for messageId.');
-        }
+        const eventId = decodeRouteParam(editMsgMatch[1], 'messageId');
         await handleEditMessage(req, res, deps, readJson, eventId);
         return;
       }

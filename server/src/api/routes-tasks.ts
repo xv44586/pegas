@@ -1,3 +1,4 @@
+import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -24,14 +25,6 @@ export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: 
   }
   if (task.status === 'waiting_continue') {
     throw new HttpError(409, 'budget_decision_required', '请先处理待继续卡片上的预算决策。');
-  }
-}
-
-function decodeRouteParam(raw: string, name: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    throw new HttpError(400, 'invalid_route_param', `Invalid URL encoding for ${name}.`);
   }
 }
 
