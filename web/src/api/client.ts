@@ -299,8 +299,8 @@ export const pegasApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<{ events: TimelineEvent[]; hasMore: boolean; oldestAt: string | null; oldestId: string | null }>(`/v1/tasks/${encodeURIComponent(id)}/events${suffix}`);
   },
-  setTaskArchived: (id: string, archived: boolean) =>
-    apiFetch<{ ok: boolean; task: Task }>(`/v1/tasks/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ archived }) }),
+  setTaskArchived: (id: string, archived: boolean, legacyMigration = false) =>
+    apiFetch<{ ok: boolean; task: Task }>(`/v1/tasks/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ archived, legacyMigration }) }),
   projectArtifactPath: (taskId: string) => `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/project`,
   registerProjectArtifact: (taskId: string, path: string) =>
     apiFetch<{ artifact: TaskArtifactPayload }>(pegasApi.projectArtifactPath(taskId), { method: 'POST', body: JSON.stringify({ path }) }),
