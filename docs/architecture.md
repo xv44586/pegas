@@ -323,6 +323,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 
+升级切换会在可用时排空旧进程并验证新进程的健康检查。回滚恢复发布指针和 SQLite 备份；停止和重启动作用显式配置。
+
 * **Fail-Closed 鉴权 \+ 宿主机沙箱**：清洗 `SSH_AUTH_SOCK/GH_TOKEN/GITHUB_TOKEN` 等环境，macOS `sandbox-exec` / Linux `bwrap` 硬阻断子进程读写 `pegas.sqlite` 与 `config.json`；下载接口 `fs.realpath` 校验 \+ `nosniff`；出站请求做 SSRF 防护与公网 IP Pinning。  
 * **`pegas-upgrade.mjs`（\~120 行外部脚本）**：`~/.pegas/runtime/.upgrade.lock` 互斥锁 → `POST /internal/drain` 优雅排空 → `releases/<sha>` 独立实体化构建 → `VACUUM INTO` 备份与 `schema_version` 记录 → 切 `current` 软链并探测 `/healthz` → 15 秒失败自动停进程并原子回滚库与 `previous`。
 

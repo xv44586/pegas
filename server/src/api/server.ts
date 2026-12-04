@@ -57,6 +57,8 @@ export interface ServerDeps {
   feedbackRepo?: FeedbackRepository;
 }
 
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
   let draining = false;
   const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
@@ -100,13 +102,27 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (req.method === 'POST' && url.pathname === '/internal/drain') {
         draining = true;
+        deps.sse.closeAll();
         const activeRuns = deps.runManager?.activeCount() ?? deps.tasks.listZombieRuns().length;
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ draining: true, activeRuns }));
         return;
       }
 
+      if (
+        draining &&
+        req.method &&
+        WRITE_METHODS.has(req.method) &&
+        url.pathname !== '/healthz' &&
+        !url.pathname.startsWith('/internal/')
+      ) {
+        throw new HttpError(503, 'server_draining', 'Server is draining and not accepting write requests.');
+      }
+
       if (req.method === 'GET' && url.pathname === '/v1/sse') {
+        if (draining) {
+          throw new HttpError(503, 'server_draining', 'Server is draining and not accepting SSE connections.');
+        }
         deps.sse.add(res);
         return;
       }

@@ -88,7 +88,7 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `OPS-01` | Telegram Bot 双向通道（含设置页配置与测试发送） | `Usable` | 后端 `TelegramBotChannel` 与设置页 `TelegramSettingsCard.tsx`（含 Token、代理、测试发送与热启停）均已打通 | `test/m2-telegram-and-ops.test.ts`、`pnpm --filter @pegas/web build` | 补充真实 Bot 长连接稳定性观测 |
 | `OPS-02` | 每日简报（Daily Briefing）与单进程调度器 | `Usable` | `scheduler.ts` 支持 ISO 一次性和带时区 cron。启用 Telegram 简报时，同事务保存 Outbox 与下次时间 | `test/durable-scheduler.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
-| `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地 | `test/m2-telegram-and-ops.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
+| `OPS-03` | 外部升级脚本与 SQLite 在线备份 | `Usable` | `scripts/pegas-upgrade.mjs` + `VACUUM INTO` 已落地。本次覆盖升级切换与回滚。 | `test/ops-03-upgrade-recovery.test.ts`、`test/ops-03-drain.test.ts` | 演进为不可变 Candidate + 独立 Supervisor（见 `ENG-04`） |
 | `OPS-04` | 开发流程规范与仓库文档治理 | `Usable` | `AGENTS.md`、统一容器 `pegas-workspace/{pegas,worktrees,research}`、分支内任务单 `docs/tasks/`、`docs/engineering-todo.md` 与 `docs/` 全小写 kebab-case 单源收口已落地 | `test/lesson-guard.test.ts`、`test/architecture-guard.test.ts` | — |
 | `ENG-01` | `pnpm smoke` 端到端冒烟脚本 | `Usable` | `scripts/smoke.mjs` + `package.json` `smoke` 覆盖隔离 `PEGAS_HOME` 服务启动、SQLite 初始化、`/healthz`、鉴权、SSE 与 `SIGTERM` 优雅退出 | `pnpm smoke` | — |
 | `ENG-02` | GitHub Actions CI 工作流 | `Usable` | `.github/workflows/ci.yml` 自动执行 `pnpm check`、`pnpm ratchets:check` 与 `pnpm smoke` | `.github/workflows/ci.yml` | 推送至远程启用分支保护门禁 |
