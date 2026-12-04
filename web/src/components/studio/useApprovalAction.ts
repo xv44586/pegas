@@ -4,6 +4,9 @@ import { ApiError, pegasApi } from '../../api/client.js';
 export function formatApprovalError(err: unknown): { message: string; isConflictOrHandled: boolean } {
   if (err instanceof ApiError) {
     const code = err.code ?? '';
+    if (code === 'approval_run_changed') {
+      return { message: '事项已离开此审批轮次，正在同步最新状态…', isConflictOrHandled: true };
+    }
     if (/approval_payload_drift/i.test(code) || /approval_payload_drift/i.test(err.message)) {
       return {
         message: '审批内容已发生变化（参数漂移），已刷新最新内容，请重新核对后再决定。',
