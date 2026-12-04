@@ -295,6 +295,11 @@ export class TaskRepository {
   }
 
 
+  setRunWorkspace(runId: string, worktreePath: string, branchName: string): void {
+    this.tx.db.prepare('UPDATE runs SET worktree_path = ?, branch_name = ? WHERE id = ?')
+      .run(worktreePath, branchName, runId);
+  }
+
   insertArtifact(a: ArtifactRow): void {
     let byteSize = 0;
     let sha256 = createHash('sha256').update(`${a.id}:${a.filePath}`).digest('hex');

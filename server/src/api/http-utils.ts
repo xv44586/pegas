@@ -2,6 +2,14 @@ import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { HttpError } from '../domain/errors.js';
 
+export function decodeRouteParam(raw: string, name: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, 'invalid_route_param', `Invalid URL encoding for ${name}.`);
+  }
+}
+
 export function isAuthorized(req: IncomingMessage, expectedToken: string): boolean {
   const header = req.headers.authorization ?? '';
   const match = /^Bearer\s+(\S+)$/i.exec(header);
