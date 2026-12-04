@@ -223,11 +223,11 @@ export async function handlePostMessage(
       metadata: { routerTrace, routedTo: task ? 'task' : 'chat', taskOrigin: Boolean(task), attachments },
       createdAt: now,
     }, task);
-    const inbox = deps.alwaysOn?.enqueueInbox({
+    deps.alwaysOn?.enqueueInbox({
       sourceChannel, eventType: 'user_message', batchKey: `${sourceChannel}:main`, dedupeKey: body.dedupeKey ?? `${sourceChannel}:${body.externalMessageId ?? userEvId}`,
       payload: { kind: 'user_message', text, mode: body.mode ?? 'auto', attachments: [] },
+      taskId: task?.id ?? null, alreadyProcessed: true,
     });
-    if (inbox) deps.alwaysOn?.ackInboxBatch([inbox.id]);
     return userEvId;
   };
 

@@ -188,6 +188,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **3.1 跨进程边界协议**
 
+Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 SQLite 中仍持有事项的运行轮次。切换轮次时保留未消费的纠偏。Worker 的退回请求可以在自己的项目内继续流转，跨项目或全局操作交回主对话等待用户确认。
+
 1. **Local Bridge（主进程监听 `~/.pegas/run-bridge.sock`）+ 内置只读 Memory MCP**：服务启动时先绑定该 Unix socket，作为同一数据目录的单实例占用标记；只有成功取得 socket 的实例可以扫描/清理僵尸 Run 并启动调度器。若已有监听者，启动立即失败且不触碰任务状态；崩溃后遗留的无监听 socket 可清理后重试。Bridge 同时提供：
    * `memory_search(query, projectId?)` / `memory_read(memoryIds)` / `session_search(query)` / `searchTasks(query)`：均前置过滤 `status='active'` 与 Scope，单次 Run 硬限最多 6 次召回、单次 ≤ 1,000 tokens，所有异构 Worker 与 Team 成员共享只读通道，绝不并发直写 SQLite。  
    * `POST /bridge/request-approval`：提交审批并触发强制 `park_for_approval`（落盘断点、写 Outbox 审批卡、释放 Worker 槽位）。  
@@ -246,6 +248,8 @@ Pegas 主进程与所有外部/异构 CLI 执行器（builtin、claude\_code、c
 
 ## **4.2 防竞态、防漂移、Tombstone 与 Past Messages 防重复播报**
 
+Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导航与 IPC，preload 通过受控配置接口提供连接信息。安装包内 Web 资源由绑定 127.0.0.1 的持久化渲染端口提供，IPC 仅对该渲染器的主窗口主 frame 开放。后端运行包与 SQLite 迁移随安装资源分发。桌面 workspace 的类型检查纳入构建门禁。
+
 HTTP 显式记忆写入与 Worker 候选提议共用凭据和污染检查。Worker 的 `memory_save` 统一经候选服务入库，用户确认后生效。候选服务不可用时结束写入并返回明确错误。确认、删除与记忆文件刷新沿既有服务路径完成。
 
 1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，结案只产 `candidate` 附在交付卡底部供人工确认。  
@@ -255,6 +259,8 @@ HTTP 显式记忆写入与 Worker 候选提议共用凭据和污染检查。Work
 5. **时效记忆与过期自动归档（`MEM-05` 规格增补）**：`memories` 表经增量迁移 `006_memory_expiry.sql` 增加可空列 `expires_at` / `archived_at`（默认 `NULL` 永不过期），`memory_save` 支持可选 `until`（`YYYY-MM-DD` 或 ISO-8601）；到达截止时间后由 `SingleProcessScheduler` 与启动自检原子转入 `status = 'archived'`、移出 `memories_fts` 并原子重渲染受影响 `pinned.md`（同时查询链路叠加 `expires_at` 双重过滤），**不写 Tombstone** 保留原文可读且不阻断后续重建（详单见 `docs/tasks/mem-05-memory-until-auto-archive.md`）。
 
 ## **4.3 大模型四协议接入、Context Inspector、Token 账本与正则脱敏（吸收 yetone/magpie）**
+
+预算判定以最近 24 小时的精确费用为准。SQLite 复用预编译语句，每次按实际时间边界及当前事务状态求和。
 
 Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项目、历史与前序交付。降级上下文也使用同一脱敏器。
 
@@ -293,6 +299,8 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 ## **7.1 Always-On 事件驱动闭环（Inbox → Router/Worker → Outbox）**
 
+常驻入箱逐条确认。异步消息在同一事务保存事项、待运行记录和来源时间线，重启会恢复尚未领取 Worker 槽位的记录。同步路由的入箱回执直接记为已处理。Telegram 确认送达后标记发件成功，失败按退避重试，超过上限进入死信。正在投递的旧结果不得覆盖用户取消状态。迁移 012 增加跟进索引和按实际到期时间检索的调度索引，已有计划保留原始时间文本以维持发生键。
+
 1. **统一入站与防抖合批（`InboxWorker`）**：所有 Web 消息、Telegram 消息、审批回复、定时器触发与未来 Webhook 均先快速 ACK 写入 `event_inbox`。单一活跃 `InboxWorker` 按 `batch_key` 与 `available_at` 将短窗口（如 Telegram 1.5s）内连发的多条消息合批送入一次路由推理，彻底避免重复路由与重复建 Task；崩溃重启后超期租约自动回收重试。  
 2. **Scheduler 单事务原子推进与试跑模式**。Scheduler 启动即扫描，此后定时检查到期计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未物化的事件在消费时再次检查 `auto`，`observe` 只记审计，`off` 跳过。
 3. **Pure Router \+ 双类 Worker \+ 按需 TeamWorker**：  
@@ -304,6 +312,8 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 6. **V5 对话读取与实时订阅（UI-12）**。全局时间线和 `GET /v1/tasks/:id/events` 以 `before` 与 `beforeId` 续页。前端按任务订阅实时输出，重连时用分页回补此前已知位置之后的事件。Migration 011 在 `runs` 与 `timeline_events` 上新增可空 `turn_id` 供聚焦视图归组，旧数据兼容空值。任务归档通过 `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at` 字段，执行状态、审批与 Outbox 各自保持原有生命周期。
 
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**
+
+Worker 端口成对申请，失败撤销已占用端口。Git 工作区隔离初始化失败时停止执行，只有确认工作区未产生内容且 HEAD 未移动时才回滚。已经运行的工作区保留给历史交付读取与续跑。
 
 * **启动崩溃自愈**。定时 Inbox 消费先事务写入当前 occurrence 的稳定 Task、queued Run 及来源事件。租约回收后重放使用同一身份。启动恢复可重派尚未启动的定时 queued Run。调度器分配后台槽位后，在调用 Adapter 前事务认领 queued Run 并切为 running。running 由既有启动清理终止可识别的孤儿进程组并记录失败，随后由人决定重跑。
 * **审批和预算续跑恢复**。审批提交在同一 SQLite 事务中保存结论、排队的 `resume_child` Run 和该 Run 的续跑参数。参数包含原 Run、工作目录来源、会话及对应的目录授权或追加步数。启动按原 Run ID 重派，缺少续跑参数的记录标记为失败。事项切轮通过 SQLite 的当前 Run 条件更新认领。 审批操作绑定当前暂停轮次。未领取 Worker 槽位的续跑保留参数并可在重启后恢复；认领与移除持久化参数同事务提交。停机停止向等待队列分配槽位。
@@ -318,17 +328,25 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 ## **7.4 可配置权限策略与轻量 Auto Mode 风控（`server/src/security/auto-guard.ts`）**
 
+风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
+
+书桌挂起审批的事项、Run、摘要锁、等待快照及通知在同一事务提交，旧巡检退出时保留人工已提交的决定。审批放行时校验持久化摘要和当前挂起轮次。启动时让无法核验的旧审批过期并隐藏陈旧通知，原事项回到可重试状态，书桌按当前规则重新检查。
+
 参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，在 `config.json` 与项目级配置中通过 PermissionPolicyConfigSchema（packages/contracts/src/security.ts）支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
 
 * **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
 * **四层判定流水线**：L0 硬规则与策略层（0ms）→ L1 工作区内读写与只读工具快通（0ms）→ L2 轻量分类器（复用 `models.yaml` `fast` 槽位，**严格剥离 Agent 推理独白与外部工具返回值**，仅输入「Task 原始意图 \+ `manual.md` \+ 待审调用参数」，输出 `allow / block_and_redirect / escalate_to_human`）→ L3 熔断与 Fail-Closed（单 Run 连续拦截 3 次或累计 10 次、或分类器不可用时强制转 `park_for_approval` 释放槽位）。  
 * **异构 Core 防双层审查**：`builtin` 全量走 `auto-guard.ts`；已自带 Auto Mode 的 `claude_code` 由 Pegas 守住 MCP Hub、Credential Proxy、主进程 Git 与宿主机沙箱（`sandbox-exec` / `bwrap`）外围边界。  
-* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
+* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批。操作参数超出扫描上限时拦截并提示拆分，外部观测扫描不完整时写操作须经人工确认（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
 
 ## **7.5 宿主机沙箱与 `pegas-upgrade.mjs` 安全升级**
 
-* **Fail-Closed 鉴权 \+ 宿主机沙箱**：清洗 `SSH_AUTH_SOCK/GH_TOKEN/GITHUB_TOKEN` 等环境，macOS `sandbox-exec` / Linux `bwrap` 硬阻断子进程读写 `pegas.sqlite` 与 `config.json`；下载接口 `fs.realpath` 校验 \+ `nosniff`；出站请求做 SSRF 防护与公网 IP Pinning。  
-* **`pegas-upgrade.mjs`（\~120 行外部脚本）**：`~/.pegas/runtime/.upgrade.lock` 互斥锁 → `POST /internal/drain` 优雅排空 → `releases/<sha>` 独立实体化构建 → `VACUUM INTO` 备份与 `schema_version` 记录 → 切 `current` 软链并探测 `/healthz` → 15 秒失败自动停进程并原子回滚库与 `previous`。
+升级器先构建独立候选、安装冻结的生产依赖，再暂停旧服务。排空状态包含正在启动及排队的 Worker、已进入的 HTTP 写入和后台工作。排空中断且旧进程仍存活时，恢复同一实例的读写。
+
+* **停机与备份**：由部署方配置 `PEGAS_STOP_CMD` 与 `PEGAS_RESTART_CMD`。启动或回退命令通过 `PEGAS_RELEASE_DIR` 获得目标目录。确认旧实例和 HTTP 监听均已退出后，升级器短暂占用该数据目录的 Bridge socket，再做 SQLite 备份和切换。服务必须在打开 SQLite 之前持有同一个 socket。
+* **候选验证**：候选由编译产物旁的发布 ID 标识。验证期间关闭写入和后台调度。就绪后更新 `previous` 并按进程身份开放候选写入。
+* **失败恢复**：只在确认候选已停止且处于验证期间时替换数据库。保留失败候选的 SQLite 与 WAL，保留原备份。无法确定数据库所有权或激活结果时保留恢复状态和升级锁。旧版服务可用 `--skip-drain` 显式走停机路径，同样执行停机确认。通过独立方式启动的旧服务需要配置 `PEGAS_ROLLBACK_CMD` 恢复原实例。
+* **Fail-Closed 鉴权与宿主机沙箱**：清洗 Worker 环境中的宿主凭据，限制 SQLite 与配置的访问范围。出站请求受目标和网络策略约束。
 
 # **8\. 目录结构与 4 阶段落地里程碑**
 
@@ -396,7 +414,7 @@ pegas-v2/
 
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
-在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入零外部依赖的纯 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
+在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），直接挂载到 `test/architecture-guard.test.ts` 与 `pnpm check`：
 
 * **新文件零容忍、旧文件只降不升**：未登记在基线中的新文件默认上限为 `0`；历史存量文件通过 `--freeze <rule>` 冻结基线，清理后通过 `--tighten [rule]` 只降不升收紧并自动移除归零条目。
-* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；详单见 `docs/tasks/eng-06-ratchets-governance.md`。
+* **首批落地规则**：`no-explicit-any`、`no-ts-suppress`、`no-silent-catch`、`web-file-lines`（将 `web/src` 400 行前端单文件软上限纳入棘轮）；桌面主进程与 preload 纳入 `no-explicit-any` 和 `no-ts-suppress`，复用仓库的 TypeScript 解析器区分类型关键字与同名值。详单见 `docs/tasks/eng-06-ratchets-governance.md`。

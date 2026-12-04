@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { computeApprovalDigest, getApprovalLock, verifyApprovalLock } from '../domain/approval-lock.js';
+import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
@@ -24,14 +24,7 @@ export async function handleApprovalRoutes(
   const method = req.method ?? 'GET';
 
   if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
-    const approvals = deps.ops.listPendingApprovals()
-      .filter((a) => deps.tasks.getCurrentParkedRun(
-        deps.tasks.getTask(a.taskId), a.runId, a.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval',
-      ))
-      .map((a) => ({
-        ...a,
-        payloadDigest: getApprovalLock(deps.ops!, a.id)?.sha256 ?? computeApprovalDigest(a),
-      }));
+    const approvals = listCurrentApprovalRequests(deps.tasks, deps.ops);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ approvals }));
     return true;
@@ -88,6 +81,9 @@ export async function handleApprovalRoutes(
         const lockCheck = verifyApprovalLock(deps.ops!, pendingBefore, {
           expectedDigest: body.expectedPayloadDigest ?? body.expectedPayloadSha256 ?? null,
         });
+        if (lockCheck.reason === 'missing_approval_lock') {
+          throw new HttpError(409, 'approval_lock_missing', '这项审批缺少可验证的原始摘要，请拒绝并重新发起事项。');
+        }
         if (!lockCheck.ok) {
           throw new HttpError(409, 'approval_payload_drift', lockCheck.reason ?? 'Approval payload SHA-256 mismatch.');
         }

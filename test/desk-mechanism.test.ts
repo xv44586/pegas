@@ -150,9 +150,12 @@ describe('Desk (书桌) 7 Acceptance Criteria, Router Implicit Project, RunTool 
       const port = (server.address() as { port: number }).port;
       try {
         const headers = { authorization: 'Bearer desk-tok', 'content-type': 'application/json' };
-        const corsRes = await fetch(`http://127.0.0.1:${port}/v1/desks`, { method: 'OPTIONS', headers: { origin: 'null' } });
-        expect(corsRes.status).toBe(204);
-        expect(corsRes.headers.get('access-control-allow-origin')).toBe('*');
+        const corsNull = await fetch(`http://127.0.0.1:${port}/v1/desks`, { method: 'OPTIONS', headers: { origin: 'null' } });
+        expect(corsNull.status).toBe(204);
+        expect(corsNull.headers.get('access-control-allow-origin')).toBeNull();
+        const corsLocal = await fetch(`http://127.0.0.1:${port}/v1/desks`, { method: 'OPTIONS', headers: { origin: 'http://localhost:4311' } });
+        expect(corsLocal.status).toBe(204);
+        expect(corsLocal.headers.get('access-control-allow-origin')).toBe('http://localhost:4311');
         const listRes = await (await fetch(`http://127.0.0.1:${port}/v1/desks`, { headers })).json() as { desks: unknown[] };
         expect(listRes.desks).toHaveLength(1);
         const promRes = await fetch(`http://127.0.0.1:${port}/v1/desks/${desk.id}/promote`, { method: 'POST', headers, body: JSON.stringify({ subdir: '.' }) });

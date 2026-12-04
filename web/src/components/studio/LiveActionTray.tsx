@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, ShieldAlert } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import type { PendingApprovalItem } from '../../api/client.js';
 import { cleanTaskTitle } from './conversation-feed.js';
-import { useApprovalAction } from './useApprovalAction.js';
+import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 
 export interface LiveActionTrayProps {
   approvals: PendingApprovalItem[];
@@ -175,7 +175,7 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
               </pre>
             )}
             <div className="t-xs" style={{ color: 'var(--ink-2)' }}>
-              影响说明：{impactText}
+              {current.approvalLockMissing ? UNVERIFIED_APPROVAL_NOTICE : impactText}
             </div>
             {statusNotice && (
               <div className="t-xs font-medium" style={{ color: 'var(--danger)' }}>{statusNotice}</div>
@@ -191,14 +191,16 @@ export const LiveActionTray: React.FC<LiveActionTrayProps> = ({
                 </button>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleResolve(current.id, 'approved', current.payloadDigest)}
-                    className="px-3.5 py-1 btn-ink t-xs font-medium disabled:opacity-50"
-                  >
-                    {busy ? '处理中…' : isHumanIntervention ? '继续执行' : '批准并继续'}
-                  </button>
+                  {!current.approvalLockMissing && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleResolve(current.id, 'approved', current.payloadDigest)}
+                      className="px-3.5 py-1 btn-ink t-xs font-medium disabled:opacity-50"
+                    >
+                      {busy ? '处理中…' : isHumanIntervention ? '继续执行' : '批准并继续'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busy}

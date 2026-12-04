@@ -1,7 +1,9 @@
+import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
+import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
@@ -28,14 +30,6 @@ export function assertTaskTransitionAllowed(task: Pick<Task, 'status'>, action: 
   }
 }
 
-function decodeRouteParam(raw: string, name: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    throw new HttpError(400, 'invalid_route_param', `Invalid URL encoding for ${name}.`);
-  }
-}
-
 export async function handleExtendedRoutes(
   req: IncomingMessage,
   res: ServerResponse,
@@ -50,7 +44,7 @@ export async function handleExtendedRoutes(
   if (method === 'GET' && path === '/v1/report') {
     const activeTasks = deps.tasks.listActiveTasks();
     const recentTasks = deps.tasks.listTasks(10);
-    const pendingApprovals = deps.ops?.listPendingApprovals() ?? [];
+    const pendingApprovals = deps.ops ? listCurrentApprovalRequests(deps.tasks, deps.ops) : [];
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
@@ -465,9 +459,10 @@ export async function handleExtendedRoutes(
   // DELETE /v1/projects/:id (archive)
   const projDel = /^\/v1\/projects\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && projDel?.[1]) {
-    deps.projects.archive(projDel[1]);
+    const projId = decodeRouteParam(projDel[1], 'projectId');
+    deps.projects.archive(projId);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, archivedId: projDel[1] }));
+    res.end(JSON.stringify({ ok: true, archivedId: projId }));
     return true;
   }
 

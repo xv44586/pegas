@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import type { StatementSync } from 'node:sqlite';
 import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
+
+// Match the expression indexed by Migration 012 without changing raw occurrence stamps.
+const SCHEDULE_DUE_INSTANT = "COALESCE(CASE WHEN lower(trim(next_run_at)) != 'now' THEN julianday(next_run_at) END, -1)";
+
+const HAS_TZ_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+
+function normalizeNextRunAt(value: string): string {
+  const trimmed = value.trim();
+  if (!HAS_TZ_OFFSET.test(trimmed)) return trimmed;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : trimmed;
+}
 
 export interface ApprovalRecord {
   id: string;
@@ -44,6 +57,8 @@ export interface CapabilityOrConnection {
 }
 
 export class OpsRepository {
+  #dailySpendStatement?: StatementSync;
+
   constructor(private readonly tx: TransactionManager) {}
 
   inTransaction<T>(callback: () => T): T {
@@ -64,6 +79,14 @@ export class OpsRepository {
   expireRunApprovals(taskId: string, runId: string): void {
     this.tx.db.prepare("UPDATE approvals SET status = 'expired', resolved_at = ? WHERE task_id = ? AND run_id = ? AND status = 'pending'")
       .run(new Date().toISOString(), taskId, runId);
+  }
+
+  expireApproval(id: string, note: string): boolean {
+    const result = this.tx.db.prepare(`
+      UPDATE approvals SET status = 'expired', resolution_note = ?, resolved_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(note, new Date().toISOString(), id);
+    return Number(result.changes) > 0;
   }
 
   getKv<T>(key: string): T | null {
@@ -162,9 +185,10 @@ export class OpsRepository {
   }
 
   dailySpendUsd(sinceIso: string): number {
-    const row = this.tx.db
-      .prepare('SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?')
-      .get(sinceIso) as { total: number };
+    const statement = this.#dailySpendStatement ??= this.tx.db.prepare(
+      'SELECT COALESCE(SUM(estimated_cost_usd), 0) AS total FROM usage_records WHERE created_at >= ?',
+    );
+    const row = statement.get(sinceIso) as { total: number };
     return Number(row?.total ?? 0);
   }
 
@@ -206,10 +230,12 @@ export class OpsRepository {
 
   listDueSchedules(nowIso: string) {
     const rows = this.tx.db
-      .prepare(`SELECT * FROM schedules WHERE enabled = 1 AND dispatch_mode != 'off'
-        AND (julianday(next_run_at) <= julianday(?) OR julianday(next_run_at) IS NULL)
-        ORDER BY next_run_at ASC LIMIT 20`)
-      .all(nowIso);
+      .prepare(`
+        SELECT * FROM schedules
+        WHERE enabled = 1 AND dispatch_mode != 'off' AND ${SCHEDULE_DUE_INSTANT} <= julianday(?)
+        ORDER BY ${SCHEDULE_DUE_INSTANT}, next_run_at ASC LIMIT 20
+      `)
+      .all(normalizeNextRunAt(nowIso)) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       projectId: row.project_id ? String(row.project_id) : null,
@@ -235,7 +261,7 @@ export class OpsRepository {
   }
 
   initializeScheduleRun(id: string, nextRunAt: string): void {
-    this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(nextRunAt, id);
+    this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
   listSchedules(limit = 50): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
@@ -282,7 +308,7 @@ export class OpsRepository {
         input.cronOrRunAt,
         JSON.stringify(input.payload ?? {}),
         input.enabled === false ? 0 : 1,
-        input.nextRunAt,
+        normalizeNextRunAt(input.nextRunAt),
         new Date().toISOString(),
         dispatchMode,
       );
@@ -346,7 +372,7 @@ export class OpsRepository {
   markScheduleRun(id: string, nowIso: string, nextRunIso: string): void {
     this.tx.db
       .prepare('UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?')
-      .run(nowIso, nextRunIso, id);
+      .run(nowIso, normalizeNextRunAt(nextRunIso), id);
   }
 
   disableSchedule(id: string, lastRunAt: string | null): void {

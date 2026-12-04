@@ -8,6 +8,7 @@ export default {
     'packages/contracts/src/**/*.{ts,tsx}',
     'server/src/**/*.{ts,tsx}',
     'web/src/**/*.{ts,tsx}',
+    'desktop/src/**/*.ts',
   ],
   message:
     'Do not suppress TypeScript diagnostics (@ts-ignore / @ts-nocheck / @ts-expect-error). Fix the underlying type contract instead.',
