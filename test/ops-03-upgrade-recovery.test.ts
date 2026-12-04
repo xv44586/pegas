@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { TransactionManager } from '../server/src/storage/db.js';
+import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const root = process.cwd();
 const upgradeScript = join(root, 'scripts', 'pegas-upgrade.mjs');
@@ -204,13 +207,36 @@ describe('verified process upgrade and SQLite rollback', () => {
     const f = await fixture();
     await f.upgrade();
     const running = await (await f.request('/internal/upgrade-status')).json();
+    const runId = 'run-inbox-staged-fixture';
+    const database = join(f.home, 'pegas.sqlite');
+    const tx = new TransactionManager(database);
+    try {
+      const tasks = new TaskRepository(tx, new PrivacyMasker());
+      const now = new Date().toISOString();
+      const task = {
+        id: 'task-staged-fixture', projectId: null, title: 'Queued inbox message', intent: 'Use the mock executor',
+        clarifiedGoal: '', workspaceMode: { kind: 'none' as const }, workerProfile: 'general',
+        executorId: 'mock', status: 'queued' as const, mergedAt: null, reopenedCount: 0,
+        upstreamTaskIds: [], activeRunId: runId, createdAt: now, updatedAt: now,
+      };
+      tasks.insertTask(task);
+      tasks.writeAheadQueuedRun(task, runId);
+    } finally {
+      tx.close();
+    }
+    const readRunStatus = () => {
+      const db = new DatabaseSync(database, { readOnly: true });
+      try { return db.prepare('SELECT status FROM runs WHERE id = ?').get(runId)?.status; } finally { db.close(); }
+    };
     writeFileSync(f.stage, JSON.stringify({ id: running.releaseId }));
     await f.restartCurrent();
     const staged = await (await f.request('/internal/upgrade-status')).json();
     expect(staged.draining).toBe(true);
+    expect(readRunStatus()).toBe('queued');
     const resumed = await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId });
     expect(await resumed.json()).toMatchObject({ draining: false, releaseId: running.releaseId });
     expect(existsSync(f.stage)).toBe(false);
+    await vi.waitFor(() => expect(readRunStatus()).toBe('succeeded'));
     await f.restartCurrent();
     expect(await (await f.request('/internal/upgrade-status')).json())
       .toMatchObject({ draining: false, releaseId: running.releaseId });
