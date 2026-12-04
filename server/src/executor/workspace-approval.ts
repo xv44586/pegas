@@ -9,6 +9,7 @@ import type { TransactionManager } from '../storage/db.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { recordWorkerApproval } from './run-approval.js';
+import type { SkillWrite } from '../domain/skill-store.js';
 
 const prefix = 'workspace-edit:';
 const masker = new PrivacyMasker();
@@ -20,7 +21,7 @@ interface EditRequest {
   taskId: string;
   projectId: string | null;
   parentRunId: string;
-  operation: WorkspaceEdit;
+  operation: WorkspaceEdit | SkillWrite;
 }
 
 export interface WorkspaceEditTicket {
@@ -29,8 +30,9 @@ export interface WorkspaceEditTicket {
   result?: { version: string; changed: boolean };
 }
 
-function describeEdit(operation: WorkspaceEdit): string {
-  const { path, oldText, newText } = operation.args;
+function describeEdit(operation: WorkspaceEdit | SkillWrite): string {
+  const { path, oldText, newText } = 'args' in operation ? operation.args
+    : { path: operation.target, oldText: operation.previous?.text ?? '', newText: operation.replacement };
   return JSON.stringify({
     tool: 'edit_file', target: masker.mask(operation.target), file: masker.mask(path), before: oldText, after: newText,
     operationDigest: createHash('sha256').update(JSON.stringify(operation)).digest('hex'),
@@ -38,9 +40,9 @@ function describeEdit(operation: WorkspaceEdit): string {
 }
 
 export function parkWorkspaceEdit(
-  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceEdit, stop: () => void, reason?: string,
+  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceEdit | SkillWrite, stop: () => void, reason?: string,
 ): void {
-  if (operation.args.oldText.length > 4000 || operation.args.newText.length > 4000) {
+  if ('args' in operation && (operation.args.oldText.length > 4000 || operation.args.newText.length > 4000)) {
     throw new HttpError(413, 'approval_edit_too_large', '请缩小修改范围，让审批卡可以展示完整内容。');
   }
   const approvalId = prefix + randomUUID();
@@ -49,7 +51,8 @@ export function parkWorkspaceEdit(
     .filter((entry) => entry.runId === runId && entry.entryType === 'tool_call').reverse().map((entry) => entry.summary);
   recordWorkerApproval(deps, task, runId, {
     type: 'approval_needed', approvalId, actionKind: 'system_change',
-    summary: `修改文件「${masker.mask(operation.target)}」需要批准。${reason ?? ''}`, payloadPreview: describeEdit(operation),
+    summary: `${'kind' in operation ? '保存 Skill' : '修改文件'}「${masker.mask(operation.target)}」需要批准。${reason ?? ''}`,
+    payloadPreview: describeEdit(operation),
   }, completed, { persist: () => deps.ops.setKv(requestKey(approvalId), request), afterCommit: stop });
 }
 
@@ -70,6 +73,7 @@ export function bindWorkspaceEditTicket(ops: OpsRepository, task: Task, approval
 export function applyWorkspaceEditTicket(
   ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, workspace: WorkspaceToolScope | undefined,
   authorizeLegacyTicketRoot?: WorkspaceToolScope['authorizeExternal'],
+  applySkill?: (operation: SkillWrite) => NonNullable<WorkspaceEditTicket['result']>,
 ): string | undefined {
   const key = workspaceEditTicketKey(runId);
   const claim = ops.inTransaction(() => {
@@ -83,10 +87,13 @@ export function applyWorkspaceEditTicket(
     const run = tasks.getRun(runId);
     if (approval?.status !== 'approved' || approval.taskId !== task.id || approval.consumedByRunId !== runId
       || current?.activeRunId !== runId || current.status !== 'running' || run?.status !== 'running'
-      || run.taskId !== task.id || run.parentRunId !== approval.runId || !workspace) {
+      || run.taskId !== task.id || run.parentRunId !== approval.runId) {
       throw new HttpError(409, 'approval_ticket_invalid', '审批票据与当前续跑轮次不匹配。');
     }
     const { operation } = loadOperation(ops, approval, current);
+    if ('kind' in operation ? !applySkill : !workspace) {
+      throw new HttpError(409, 'approval_ticket_invalid', '续跑轮次缺少该操作的执行权限。');
+    }
     if (ticket.state === 'ready') ops.setKv(key, { ...ticket, state: 'claimed' });
     return { ticket, operation, workspace };
   });
@@ -96,8 +103,11 @@ export function applyWorkspaceEditTicket(
     let result: WorkspaceEditTicket['result'];
     try {
       // Pre-snapshot Runs may finish the exact bound write without granting the Worker a secondary root.
-      const scope = authorizeLegacyTicketRoot ? { ...claim.workspace, authorizeExternal: authorizeLegacyTicketRoot } : claim.workspace;
-      result = applyApprovedWorkspaceEdit(scope, operation);
+      if ('kind' in operation) result = applySkill!(operation);
+      else {
+        const scope = authorizeLegacyTicketRoot ? { ...claim.workspace!, authorizeExternal: authorizeLegacyTicketRoot } : claim.workspace!;
+        result = applyApprovedWorkspaceEdit(scope, operation);
+      }
     } catch (error) {
       ops.setKv(key, { ...ticket, state: error instanceof HttpError ? 'not_executed' : 'unknown' });
       if (error instanceof HttpError) throw error;

@@ -4,6 +4,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import type { ExecutorLlmBinding } from '../adapter.js';
 import { PiRpcRecordError, readRpcLines } from './pi-rpc-lines.js';
+import type { SkillSnapshot } from '../../domain/skill-store.js';
 
 const SESSION_ID = /^[a-z0-9-]{8,80}$/i;
 
@@ -11,12 +12,18 @@ export function piTaskDirectory(stateDir: string, taskId: string): string {
   return join(stateDir, 'rpc', createHash('sha256').update(taskId).digest('hex'));
 }
 
-function sessionBinding(binding: ExecutorLlmBinding): string {
-  return JSON.stringify([binding.protocol, binding.baseUrl, binding.model]);
+type SkillCatalogue = ReadonlyArray<Pick<SkillSnapshot, 'name' | 'version'>>;
+
+function sessionBinding(binding: ExecutorLlmBinding, skills: SkillCatalogue): string {
+  const values = [binding.protocol, binding.baseUrl, binding.model];
+  if (skills.length) {
+    values.push(createHash('sha256').update(JSON.stringify(skills.map(({ name, version }) => [name, version]))).digest('hex'));
+  }
+  return JSON.stringify(values);
 }
 
 export async function findPiResumeFile(
-  sessionDir: string, sessionId: string, binding: ExecutorLlmBinding,
+  sessionDir: string, sessionId: string, binding: ExecutorLlmBinding, skills: SkillCatalogue = [],
 ): Promise<string | null> {
   if (!SESSION_ID.test(sessionId)) return null;
   try {
@@ -26,7 +33,7 @@ export async function findPiResumeFile(
     const [entry] = matches;
     if (!entry) return null;
     const path = join(sessionDir, entry.name);
-    if (await readFile(`${path}.pegas-binding`, 'utf8') !== sessionBinding(binding)) return null;
+    if (await readFile(`${path}.pegas-binding`, 'utf8') !== sessionBinding(binding, skills)) return null;
     let isExpectedSession = false;
     let hasMessage = false;
     for await (const line of readRpcLines(createReadStream(path))) {
@@ -49,7 +56,7 @@ export async function findPiResumeFile(
 }
 
 export async function recordPiSessionBinding(
-  sessionDir: string, sessionId: string, sessionFile: string, binding: ExecutorLlmBinding,
+  sessionDir: string, sessionId: string, sessionFile: string, binding: ExecutorLlmBinding, skills: SkillCatalogue = [],
 ): Promise<void> {
   const name = relative(sessionDir, sessionFile);
   if (!SESSION_ID.test(sessionId) || !isAbsolute(sessionFile) || isAbsolute(name) || name.includes('/') || name.includes('\\')
@@ -57,9 +64,9 @@ export async function recordPiSessionBinding(
     throw new Error('Pi returned a session outside the current task.');
   }
   try {
-    await writeFile(join(sessionDir, `${name}.pegas-binding`), sessionBinding(binding), { mode: 0o600, flag: 'wx' });
+    await writeFile(join(sessionDir, `${name}.pegas-binding`), sessionBinding(binding, skills), { mode: 0o600, flag: 'wx' });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST'
-      || await readFile(join(sessionDir, `${name}.pegas-binding`), 'utf8') !== sessionBinding(binding)) throw error;
+      || await readFile(join(sessionDir, `${name}.pegas-binding`), 'utf8') !== sessionBinding(binding, skills)) throw error;
   }
 }

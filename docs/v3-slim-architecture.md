@@ -261,6 +261,7 @@ export const McpServerConfigSchema = z.object({
 - 将 `~/.pegas/skills/` 挂入 `pi` 技能目录，新增/修改 `SKILL.md` 下一轮自动热生效；
 - 支持用户跑通某类场景后在对话中直接要求“沉淀为 Skill”，生成草稿并经 L1 持久化写审批后落盘；
 - 保留 `~/.pegas/tools/` 隔离工具目录供用户按需安装外部 CLI。
+- EX-09 候选仅将有效的 Pegas Skill 单文件复制到本轮私有目录。Pi 原生索引展示名称和描述，受管 `read` 仅能读取本轮精确位置。用户可用对话申请创建或替换完整 Skill，审批沿用现有卡片，并绑定原版本和完整内容。变更在下一轮生效，技能内容变化时从 SQLite 恢复续跑上下文。[EX-09](tasks/ex-09-v3-skill-lifecycle.md)
 
 ## 6. 模块 4：确定性安全门控、审批状态机与全局急停
 

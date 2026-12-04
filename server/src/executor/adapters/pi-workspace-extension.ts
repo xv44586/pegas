@@ -57,6 +57,22 @@ const definitions = {
     },
     required: ['path', 'version', 'oldText', 'newText'],
   },
+  read: {
+    label: 'Read a listed Skill',
+    description: 'Read the Skill matching an exact location from available_skills. Use read_file for workspace files.',
+    properties: { path: { type: 'string', description: 'Exact Skill location listed for this Run.' } },
+    required: ['path'],
+  },
+  propose_skill: {
+    label: 'Propose a reusable Skill',
+    description: 'Prepare a complete Skill for approval when the user asks to save a reusable workflow. Use a lowercase kebab-case name, matching YAML name and description, and Markdown instructions.',
+    properties: {
+      name: { type: 'string', maxLength: 64 },
+      content: { type: 'string', maxLength: 4_000 },
+      expectedVersion: { type: 'string', description: 'Version returned by read. Omit when creating a new Skill.' },
+    },
+    required: ['name', 'content'],
+  },
 } satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {

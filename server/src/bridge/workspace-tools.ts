@@ -10,6 +10,7 @@ import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
+import { draftSkill, skillDraftLimit, skillName, skillVersion, type SkillSnapshot, type SkillWrite } from '../domain/skill-store.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -31,9 +32,14 @@ const toolSchema = z.discriminatedUnion('tool', [
     path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
   }).strict() }).strict(),
   z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
+  z.object({ callId, tool: z.literal('read'), args: z.object({ path: pathSchema }).strict() }).strict(),
+  z.object({ callId, tool: z.literal('propose_skill'), args: z.object({
+    name: skillName, content: z.string().min(1).max(skillDraftLimit), expectedVersion: skillVersion.optional(),
+  }).strict() }).strict(),
 ]);
 type ToolInput = z.infer<typeof toolSchema>;
 export type WorkspaceToolName = ToolInput['tool'];
+type SkillToolInput = Extract<ToolInput, { tool: 'read' | 'propose_skill' }>;
 
 export interface WorkspaceToolReceipt {
   toolName: WorkspaceToolName;
@@ -49,6 +55,12 @@ export interface WorkspaceToolScope {
   requiresReview?: () => boolean;
   abortPark?: () => void;
   reserve: () => void;
+  skills?: {
+    home: string;
+    snapshot: SkillSnapshot[];
+    canDraft: () => boolean;
+    park: (operation: SkillWrite) => void;
+  };
 }
 
 type EditArgs = z.infer<typeof editArgs>;
@@ -272,6 +284,7 @@ export function applyApprovedWorkspaceEdit(scope: WorkspaceToolScope, operation:
 export class WorkspaceToolSession {
   readonly #calls = new Map<string, { digest: string; result: ToolResult; receipt: WorkspaceToolReceipt }>();
   readonly #readVersions = new Map<string, string>();
+  readonly #readSkills = new Set<string>();
   #parkFailed = false;
 
   constructor(private readonly scope: WorkspaceToolScope) {}
@@ -280,56 +293,88 @@ export class WorkspaceToolSession {
     return this.#calls.get(id)?.receipt;
   }
 
+  #park(park: () => void, message: string): ToolResult {
+    try { park(); }
+    catch (error) {
+      if (!(error instanceof HttpError)) {
+        this.#parkFailed = true;
+        this.scope.abortPark?.();
+      }
+      throw error;
+    }
+    return { ok: false, error: 'workspace_edit_parked', message, parked: true };
+  }
+
+  #useSkill(input: SkillToolInput): ToolResult {
+    const scope = this.scope.skills;
+    if (!scope) throw new HttpError(403, 'skill_unavailable', 'This Run has no Skill access.');
+    if (input.tool === 'read') {
+      const skill = scope.snapshot.find(entry => entry.location === input.args.path);
+      if (!skill) throw new HttpError(403, 'skill_not_granted', 'Use the exact location of a Skill listed for this Run.');
+      this.#readSkills.add(skill.name);
+      return { ok: true, data: { name: skill.name, content: skill.text, version: skill.version } };
+    }
+    if (!scope.canDraft()) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+    const { name, content, expectedVersion } = input.args;
+    const previous = scope.snapshot.find(entry => entry.name === name);
+    if ((previous && (!this.#readSkills.has(name) || previous.version !== expectedVersion)) || (!previous && expectedVersion)) {
+      throw new HttpError(409, 'skill_version_required', 'Read the current Skill before proposing a replacement.');
+    }
+    const draft = draftSkill(scope.home, name, content, previous ?? null);
+    return this.#park(() => scope.park(draft), 'Skill 草稿正在等待批准。');
+  }
+
   run(body: unknown): ToolResult {
     if (this.#parkFailed) throw new HttpError(409, 'workspace_run_stopping', 'This Run is stopping after an approval error.');
     const parsed = toolSchema.safeParse(body);
     if (!parsed.success) throw new HttpError(400, 'workspace_tool_input', 'The workspace tool request is invalid.');
     const input = parsed.data;
-    const authorize = () => workspaceTarget(this.scope, input.args.root);
-    const { root, canEdit } = authorize();
+    const skillCall = input.tool === 'read' || input.tool === 'propose_skill';
+    const authorize = () => workspaceTarget(this.scope, 'root' in input.args ? input.args.root : undefined);
+    const scope = skillCall ? undefined : authorize();
     const requestDigest = digest(JSON.stringify(input));
     const previous = this.#calls.get(input.callId);
     if (previous) {
       if (previous.digest !== requestDigest) throw new HttpError(409, 'workspace_call_changed', 'Tool call ID already used with different input.');
-      if (input.tool !== 'edit_file' || canEdit) return previous.result;
+      const stillWritable = input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
+        : input.tool !== 'edit_file' || scope?.canEdit;
+      if (stillWritable) return previous.result;
       return { ok: false, error: 'workspace_read_only', message: 'This Run is read-only.' };
     }
     this.scope.reserve();
 
     let result: ToolResult;
-    const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
-    const path = protector.mask(input.args.path).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
+    const args = input.args;
+    const path = input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : args.name)
+      .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
-      if (input.tool === 'list_dir') {
-        result = { ok: true, data: listDirectory(root, input.args.path, input.args.root !== undefined) };
+      if (skillCall) {
+        result = this.#useSkill(input);
+        outputPreview = result.ok ? 'Read the selected Skill.' : result.message;
+      } else if (input.tool === 'list_dir') {
+        result = { ok: true, data: listDirectory(scope!.root, input.args.path, input.args.root !== undefined) };
         outputPreview = `Listed ${path}.`;
       } else if (input.tool === 'read_file') {
-        const file = readText(workspacePath(root, input.args.path, false, input.args.root !== undefined));
+        const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
+        const file = readText(workspacePath(scope!.root, input.args.path, false, input.args.root !== undefined));
         this.#readVersions.set(versionKey, file.version);
         result = { ok: true, data: { ...previewText(file.text, input.args.startLine ?? 1), version: file.version } };
         outputPreview = `Read ${path}.`;
       } else {
-        if (!canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
         if (this.#readVersions.get(versionKey) !== input.args.version) {
           throw new HttpError(409, 'workspace_version_required', 'Read this file in the current Run before editing.');
         }
         if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
-          if (!this.scope.parkEdit) throw deniedPath();
-          const { operation } = checkEdit(root, input.args);
-          try {
-            this.scope.parkEdit(operation);
-          } catch (error) {
-            if (!(error instanceof HttpError)) {
-              this.#parkFailed = true;
-              this.scope.abortPark?.();
-            }
-            throw error;
-          }
+          const parkEdit = this.scope.parkEdit;
+          if (!parkEdit) throw deniedPath();
+          const { operation } = checkEdit(scope.root, input.args);
           outputPreview = 'This edit is waiting for approval.';
-          result = { ok: false, error: 'workspace_edit_parked', message: outputPreview, parked: true };
+          result = this.#park(() => parkEdit(operation), outputPreview);
         } else {
-          const data = editFile(root, input.args, authorize);
+          const data = editFile(scope.root, input.args, authorize);
           result = { ok: true, data };
           outputPreview = data.changed ? `Edited ${path}.` : `No change to ${path}.`;
         }

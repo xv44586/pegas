@@ -120,6 +120,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
 │   ├── manual.md                 # L2 项目级人写规则（系统只读）
 │   └── pinned.md                 # L2 项目级库生热索引（单向重渲染）
 ├── profiles/                     # 静态 Role Profile（YAML Frontmatter + Markdown，含 general.md / lead.md）
+├── skills/<name>/SKILL.md        # 用户维护或逐次审批保存的可复用工作方式
 ├── tools/                        # 受管本地工具隔离环境（venv / bin / MCP）
 ├── inbox-files/<event-id>/       # 入站附件（图片 / PDF / Office / 语音）
 ├── artifacts/<task-id>/
@@ -210,6 +211,8 @@ V3 Pi RPC 候选为绑定 Git 项目的新事项从项目已提交的 HEAD 创�
 2.8.0 将 Bridge 能力凭据限制到项目和 Run，模型渠道的配置及令牌在服务端管理。外部执行器通过受管适配器启动，按绑定配置建立模型调用环境，并接收独立工作目录与必要授权。WorktreeManager 负责工作区创建、取消和失败后的安全回滚。部分执行器及工具仍在宿主进程权限范围内运行。V3 Pi RPC 候选要求 Bridge 凭据匹配当前事项、项目及 SQLite 内正在运行的 Run，结束或挂起的轮次不再读取记忆和历史事项。
 
 V3 候选中的按版本编辑会为项目已登记的次工作目录及工作区内的 `SKILL.md` 请求审批。桥接服务在同一事务保存修改内容、目标和身份摘要、原 Run 挂起状态及 Outbox，提交后停止该执行器，进程退出后归还槽位。审批卡显示目标和前后内容，批准需提交该卡的摘要。旧进程仍活跃时，用户决定和续跑票据已持久化，续跑在队列中等待退出确认。服务器认领一次性票据，核对当前项目、文件版本与目标身份，执行后保存结果，再向 Pi 交付结果。附理由拒绝沿用断点并保持原权限。会话或进度文件缺失时，续跑从 SQLite 重建摘要。已认领且结果未知的操作等待人工核对。
+
+个人 Skill 使用同一个审批票据。每轮将有效的 `skills/<name>/SKILL.md` 复制到只属于当前 Pi 的目录，由 Pi 原生投影简介。读取正文只能经 Bridge 访问当前快照的精确位置。无 Git 工作区的事项也可起草 Skill，批准执行仍复查当前权限和目标身份。Skill 目录发生变化时，同事项续跑从 SQLite 重建上下文，避免恢复旧 Pi Session 中的 Skill 正文。
 
 具名凭证代理、外部 MCP OAuth 凭据经托管转发、统一收口所有远程 Git 操作与 OS 强沙箱是设计方向。2.8.0 的文档和产品界面不将它们当作当前安全保证。参见 [Always-On 历史设计](always-on-primitives.md)与[工程待办](engineering-todo.md)。
 

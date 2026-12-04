@@ -195,7 +195,7 @@ export class RunManager {
           if (failure) this.#recordFailure(task, runId, execId, failure);
         }).catch((error) => console.warn(`Could not complete parked Run cleanup ${runId}.`, error));
       };
-      const { approvalPolicy, workspaceTools, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
+      const { approvalPolicy, workspaceTools, skillRuntime, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
         config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget, attachments,
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
@@ -223,7 +223,7 @@ export class RunManager {
         executionMode: task.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding: resolveExecutorLlmBinding(this.settings),
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
-        approvalPolicy, workspaceToolReceipt: workspaceTools ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
+        approvalPolicy, skills: skillRuntime, workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
         externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined,
         attachmentToolReceipt: attachmentTools ? (callId) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,

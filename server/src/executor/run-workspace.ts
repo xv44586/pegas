@@ -24,6 +24,7 @@ import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-
 import { enableProjectCheck } from './project-checks.js';
 import { parkWorkerClarification } from './worker-clarification.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
+import { installSkill, snapshotSkills } from '../domain/skill-store.js';
 import type { WorktreeManager } from './worktree-manager.js';
 
 interface Workspace {
@@ -399,6 +400,10 @@ export async function prepareWorkspaceControls(params: {
     },
   } : undefined;
   const taintKey = taskExternalTaintKey(task.id);
+  const canDraftSkill = () => checkRunning() && approvalPolicy !== 'read_only' && readPolicy() !== 'read_only';
+  const requireSkillWrite = () => {
+    if (!canDraftSkill()) throw new HttpError(403, 'skill_write_unavailable', '当前权限或运行状态不允许保存 Skill。');
+  };
   const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
     runId, taskId: task.id, profile: task.workerProfile,
     mayControlCua: () => approvalPolicy !== 'read_only' && readPolicy() !== 'read_only',
@@ -408,8 +413,10 @@ export async function prepareWorkspaceControls(params: {
     reserve: () => reserveToolStep(ops, budget, limits),
     markTainted: (source) => ops.setKv(taintKey, source),
   }) : undefined;
-  const workspaceTools = workspace.authorizeToolWorkspace && bridge ? createWorkspaceToolScope({
-    authorizeToolWorkspace: workspace.authorizeToolWorkspace, initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
+  const scope = bridge && (workspace.authorizeToolWorkspace || config.piRpcBinary) ? createWorkspaceToolScope({
+    authorizeToolWorkspace: workspace.authorizeToolWorkspace ?? (() => {
+      throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace file access.');
+    }), initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
     authorizeExternal: workspace.authorizeExternal,
     requiresReview: () => Boolean(ops.getKv<ExternalMcpTaint>(taintKey)),
     parkEdit: (operation) => {
@@ -423,9 +430,9 @@ export async function prepareWorkspaceControls(params: {
   const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
     config, ops, taskId: task.id, runId, projectId: task.projectId,
     authorize: () => {
-      const scope = workspaceTools?.authorize();
-      if (!scope?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');
-      return scope.root;
+      const project = scope?.authorize();
+      if (!project?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');
+      return project.root;
     },
     revokeTools: () => bridge?.revokeCapability(runId),
     publishProgress: params.publishProgress,
@@ -433,11 +440,27 @@ export async function prepareWorkspaceControls(params: {
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
   const editOutcome = applyWorkspaceEditTicket(
-    ops, params.approvals.ledger.tasks, task, runId, workspaceTools, workspace.authorizeLegacyTicketRoot,
+    ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,
+    config.piRpcBinary ? (operation) => {
+      requireSkillWrite();
+      reserveToolStep(ops, budget, limits);
+      return installSkill(config.homeDir, operation, requireSkillWrite);
+    } : undefined,
   );
+  const skills = config.piRpcBinary && scope ? {
+    home: config.homeDir, snapshot: snapshotSkills(config.homeDir), canDraft: canDraftSkill,
+    park: (operation: Parameters<typeof installSkill>[1]) => {
+      requireSkillWrite();
+      parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop, '该 Skill 将用于后续事项。');
+    },
+  } : undefined;
+  const workspaceTools = scope && { ...scope, skills };
+  const skillRuntime = skills && {
+    files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),
+  };
   const askClarification = config.piRpcBinary && bridge ? (input: WorkerQuestion) => {
     if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
     return parkWorkerClarification(params.approvals.ledger, task.id, runId, input, params.approvals.stop);
   } : undefined;
-  return { approvalPolicy, workspaceTools, attachmentTools, externalMcp, askClarification, decorate, editOutcome };
+  return { approvalPolicy, workspaceTools, skillRuntime, attachmentTools, externalMcp, askClarification, decorate, editOutcome };
 }
