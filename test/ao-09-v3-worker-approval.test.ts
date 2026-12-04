@@ -12,6 +12,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { WorkspaceToolSession, type WorkspaceToolScope } from '../server/src/bridge/workspace-tools.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import type { ExecutorEvent } from '../server/src/executor/adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { parkedRunProgress } from '../server/src/executor/run-approval.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -37,7 +38,7 @@ vi.mock('node:fs', async (load) => {
   } };
 });
 
-function setup(home: string) {
+function setup(home: string, seedRunning: boolean) {
   const config = loadConfig({ PEGAS_HOME: join(home, 'data'), PEGAS_V3_PI_RPC: '1', PEGAS_API_TOKEN: randomUUID() });
   const tx = new TransactionManager(config.dbPath);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
@@ -51,8 +52,10 @@ function setup(home: string) {
     executorId: 'pi', status: 'queued', activeRunId: parkedRunId, workspaceMode: { kind: 'none' }, mergedAt: null,
     reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now };
   tasks.insertTask(task);
-  tasks.writeAheadQueuedRun(task, parkedRunId);
-  tasks.claimQueuedRun(task.id, parkedRunId);
+  if (seedRunning) {
+    tasks.writeAheadQueuedRun(task, parkedRunId);
+    tasks.claimQueuedRun(task.id, parkedRunId);
+  }
   const stop = vi.fn();
   const abortPark = vi.fn();
   const target = join(home, 'note.txt');
@@ -72,9 +75,9 @@ function setup(home: string) {
   return { config, tx, tasks, ops, task, session, scope, edit, stop, abortPark, target, start, server };
 }
 
-async function withApproval(test: (fixture: ReturnType<typeof setup> & { api: (path: string, input?: object) => Promise<Response> }) => Promise<void>) {
+async function withApproval(test: (fixture: ReturnType<typeof setup> & { api: (path: string, input?: object) => Promise<Response> }) => Promise<void>, seedRunning = true) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'pegas-approval-v3-')));
-  const fixture = setup(home);
+  const fixture = setup(home, seedRunning);
   const { server, config, tx } = fixture;
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -98,6 +101,66 @@ async function approvalCard(api: Parameters<Parameters<typeof withApproval>[0]>[
 }
 
 describe('V3 Worker edit approval', () => {
+  it.each([
+    { type: 'completed', summary: 'Stale result from the parked Run' },
+    { type: 'failed', error: 'Stale failure from the parked Run' },
+  ] satisfies ExecutorEvent[])('ignores a buffered $type event from the old Run after approval continuation starts', async (terminal) => {
+    await withApproval(async ({ api, config, tx, task, tasks, ops, start, edit }) => {
+      const oldOutput = Promise.withResolvers<ExecutorEvent>();
+      const nextOutput = Promise.withResolvers<ExecutorEvent>();
+      const oldRead = Promise.withResolvers<void>();
+      const sse = new SseHub();
+      const notifications = new AlwaysOnRepository(tx);
+      const executors = new ExecutorRegistry();
+      executors.register({
+        id: 'pi',
+        async healthCheck() { return { ok: true }; },
+        async startRun({ runId }) {
+          const old = runId === parkedRunId;
+          return {
+            pgid: null,
+            requiresStopConfirmation: true,
+            async *events() {
+              try { yield await (old ? oldOutput.promise : nextOutput.promise); }
+              finally { if (old) oldRead.resolve(); }
+            },
+            async steer() {}, async resolveApproval() {}, async cancel() {},
+          };
+        },
+      });
+      const runner = new RunManager(config, new ProjectRepository(tx), tasks, ops, executors, sse,
+        undefined, undefined, undefined, undefined, undefined, undefined, notifications);
+      start.mockImplementation(runner.startRun.bind(runner));
+      try {
+        await runner.startRun(task, parkedRunId);
+        expect(tasks.getRun(parkedRunId)?.status).toBe('running');
+        expect(edit()).toMatchObject({ parked: true });
+        const { path, digest } = await approvalCard(api);
+        const reply = await api(path, { decision: 'rejected', expectedPayloadDigest: digest, note: 'Retain the original file and report.' });
+        expect(reply.status).toBe(200);
+        const { resumedRunId } = await reply.json();
+        await vi.waitFor(() => expect(tasks.getRun(resumedRunId)?.status).toBe('running'));
+        oldOutput.resolve(terminal);
+        await oldRead.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(runner.hasActiveHandle(task.id)).toBe(true);
+        expect(tasks.getTask(task.id)).toMatchObject({ status: 'running', activeRunId: resumedRunId });
+        expect(tasks.getRun(parkedRunId)?.status).toBe('waiting_approval');
+        expect(tasks.getTimelineEventById(`delivery:${parkedRunId}`)).toBeNull();
+        expect(tasks.listAuditByTask(task.id)).not.toContainEqual(expect.objectContaining({ runId: parkedRunId, entryType: 'run_failed' }));
+        nextOutput.resolve({ type: 'completed', summary: 'Current Run result' });
+        await vi.waitFor(() => expect(tasks.getTask(task.id)).toMatchObject({ status: 'completed', activeRunId: resumedRunId }));
+        expect(notifications.listPendingOutbox().filter(row => row.kind === 'delivery_card')).toMatchObject([
+          { runId: resumedRunId, timelineEventId: `delivery:${resumedRunId}` },
+        ]);
+      } finally {
+        oldOutput.resolve(terminal);
+        nextOutput.resolve({ type: 'completed', summary: 'Current Run result' });
+        await runner.cancelAllActive();
+      }
+    }, false);
+  });
+
   it('serializes approval and applies the exact authorized edit once in the resumed Run', async () => {
     await withApproval(async ({ api, task, tasks, ops, scope, edit, stop, start, target }) => {
       expect(edit()).toMatchObject({ parked: true });

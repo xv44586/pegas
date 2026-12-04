@@ -32,4 +32,5 @@ Pegas 在受控文件操作需要批准时说明要做什么、目标在哪里�
 
 - 安全边界。启动仅探测 SQLite 记录的进程组。确认退出以前，所有事项继续等待。桌面恢复复用 AO-10 本机入口，已提交的决定和已排队的 Run 保持原身份。
 - 2026-12-05 验证。真实 Pi 1.7.0 和 loopback 模型验证挂起后同一批第二个编辑未写入，旧组退出后其他事项可以运行。并发批准只入队一次，保留 Session 时沿原会话续跑。删除原 Session 和进度文件后，Pi 从 SQLite 审批摘要继续。
-- `pnpm exec vitest run test/ao-09-v3-worker-approval.test.ts test/ao-10-v3-emergency-stop.test.ts` 使用真实 SQLite 和隔离进程组，覆盖挂起状态部分写入回滚、缺失工作区记录、待决定、决定已入队、中止，以及退出确认后跳过旧组号。AC-2.3 仍需完成澄清及迟到终止事件复验。
+- `pnpm exec vitest run test/ao-09-v3-worker-approval.test.ts test/ao-10-v3-emergency-stop.test.ts test/rt-10-v3-worker-clarification.test.ts test/conversation-delivery.test.ts` 使用真实 SQLite 和隔离进程组，覆盖挂起状态部分写入回滚、缺失工作区记录、待决定、决定已入队、中止，以及退出确认后跳过旧组号。生产 HTTP 和桌面本机入口联测确认，旧进程组在两次重启后仍然阻止派发，核验后原续跑精确写入一次。
+- 真实 Pi 澄清复验中，甲丢失 Session 和进度文件后从 SQLite 恢复问题、答复和原 worktree，并用两份附件的密封引用读取原文。乙保持挂起，收到自己的答复后沿原 Session 续跑。另在生产 RunManager 中注入上一轮迟到的完成与失败事件，当前轮保持运行与执行句柄，仅当前轮写入一条交付和一条通知。
