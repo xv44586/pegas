@@ -23,7 +23,8 @@ import { resolveUploadedAttachments, type UploadedAttachment } from './upload-an
 import { loadMessageRoutingSnapshot } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
-import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
+import { composeChatReply, generateChatReply, recordAssistantReply, type ChatReply } from './routes-message-replies.js';
+import { readChatFlight, resolveChatReply } from './routes-v3-chat.js';
 import { selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
 import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
@@ -67,6 +68,11 @@ export async function handlePostMessage(
   const recorded = readRoutingReceipt(deps, clarificationRequest);
   if (recorded) {
     sendRoutingReceipt(res, recorded);
+    return;
+  }
+  const chatFlight = readChatFlight(deps, clarificationRequest);
+  if (chatFlight) {
+    sendRoutingReceipt(res, await chatFlight);
     return;
   }
   if (stopCommand) {
@@ -193,24 +199,29 @@ export async function handlePostMessage(
     return userEvId;
   };
 
-  const replyInChat = (reply: string) => {
-    if (candidate) {
-      const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
-        const originEventId = recordRootMessage(undefined, false);
-        const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, { replyToEventId: originEventId }, false);
-        return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
-      });
-      if (created) {
-        deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
-        if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
-      }
-      sendRoutingReceipt(res, receipt);
-      return;
+  const commitV3ChatReply = ({ reply, usage }: ChatReply) => {
+    const { receipt, created } = commitRoutingReceipt(deps, clarificationRequest, () => {
+      const originEventId = recordRootMessage(undefined, false);
+      const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply, null, { replyToEventId: originEventId }, false);
+      if (usage) deps.ops?.recordUsage(usage);
+      return { statusCode: 200, body: { route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace } };
+    });
+    if (created) {
+      deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.originEventId, taskId: null });
+      if (receipt.body.replyEventId) deps.sse.broadcast({ type: 'timeline_updated', eventId: receipt.body.replyEventId, taskId: null });
     }
+    return receipt;
+  };
+  const replyInChat = (reply: string) => {
+    if (candidate) return sendRoutingReceipt(res, commitV3ChatReply({ reply }));
     const originEventId = recordRootMessage();
     const replyEventId = recordAssistantReply(deps, sourceChannel, routerTrace, text, reply);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ route: 'chat', reply, task: null, originEventId, replyEventId, routerTrace }));
+  };
+  const generateV3Chat = async (history: typeof priorEvents, projects: typeof activeProjects) => {
+    const receipt = await resolveChatReply(deps, clarificationRequest, () => generateChatReply(deps, history, text, projects), commitV3ChatReply);
+    sendRoutingReceipt(res, receipt);
   };
 
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'manage_meta') {
@@ -254,6 +265,8 @@ export async function handlePostMessage(
     const commitRoute = async (classify?: V3Classifier) => {
       const replay = readRoutingReceipt(deps, clarificationRequest);
       if (replay) return sendRoutingReceipt(res, replay);
+      const flight = readChatFlight(deps, clarificationRequest);
+      if (flight) return sendRoutingReceipt(res, await flight);
       const result = await selectV3MessageRoute({
         text: rawText, attachmentNames: attachments.map(({ originalName }) => originalName), hasImage, classify,
         loadSnapshot: loadRoutingSnapshot, stage0: (snapshot) => routeDirect(snapshot.activeProjects, snapshot.candidateTasks), deps,
@@ -274,7 +287,7 @@ export async function handlePostMessage(
         return dispatch({ kind: 'create', projectId, title, goal, upstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
       }
       const { activeProjects: projects, priorEvents: history } = loadRoutingSnapshot();
-      replyInChat(await composeChatReply(deps, history, text, projects));
+      await generateV3Chat(history, projects);
     };
     const router = getRouterService();
     return router ? router.enqueueV3(commitRoute) : commitRoute();
@@ -472,7 +485,8 @@ export async function handlePostMessage(
   }
 
   if (candidate) {
-    replyInChat(hasImage ? '图片已保留。要读取图片，请将它发给当前事项或新建事项。' : await composeChatReply(deps, priorEvents, text, activeProjects));
+    if (hasImage) replyInChat('图片已保留。要读取图片，请将它发给当前事项或新建事项。');
+    else await generateV3Chat(priorEvents, activeProjects);
     return;
   }
   const originEventId = recordRootMessage();

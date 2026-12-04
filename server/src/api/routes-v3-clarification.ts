@@ -69,10 +69,10 @@ export function routingClarificationKey(source: string, messageId: unknown, inpu
 
 export function readRoutingReceipt(deps: Pick<RoutingReceiptDeps, 'tasks' | 'ops'>, request?: RequestKey): Receipt | undefined {
   if (!request) return;
-  const previous = deps.ops?.getKv<{ fingerprint: string; receipt: Receipt }>(request.key);
+  const previous = deps.ops?.getKv<{ fingerprint: string; receipt?: Receipt }>(request.key);
   if (!previous) return;
   if (previous.fingerprint !== request.fingerprint) throw new HttpError(409, 'message_id_conflict', '同一消息标识已用于另一条消息。');
-  return projectRoutingReceipt(deps, previous.receipt);
+  return previous.receipt && projectRoutingReceipt(deps, previous.receipt);
 }
 
 export function projectRoutingReceipt(deps: Pick<ClarificationDeps, 'tasks'>, receipt: Receipt): Receipt {

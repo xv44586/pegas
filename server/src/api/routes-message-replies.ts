@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Project, TimelineEvent } from '@pegas/contracts';
 import type { RouterTrace } from '../domain/router-service.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
+import type { UsageInsert } from '../storage/repositories/ops-repo.js';
 import type { ServerDeps } from './server.js';
 
 export function recordAssistantReply(
@@ -25,13 +26,16 @@ export function recordAssistantReply(
   return eventId;
 }
 
-export async function composeChatReply(
+export interface ChatReply { reply: string; usage?: UsageInsert }
+const chatFailure = '模型暂时未能回复。请重试，或在「模型与设置」检查连接。';
+
+export async function generateChatReply(
   deps: ServerDeps, priorEvents: TimelineEvent[], text: string, activeProjects?: Project[],
-): Promise<string> {
+): Promise<ChatReply> {
   const activeChat = deps.settings?.getActiveProvider('chat');
   if (!deps.settings || !activeChat || !(activeChat.profile.apiKey || activeChat.profile.baseUrl.includes('127.0.0.1')
     || activeChat.profile.baseUrl.includes('localhost'))) {
-    return '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。';
+    return { reply: '请先前往「模型与设置」页面配置大模型 Base URL、API Key 与模型名称，保存后即可直接对话。' };
   }
 
   try {
@@ -55,22 +59,28 @@ export async function composeChatReply(
     const completion = await deps.settings.completeChatWithFallback([
       { role: 'system', content: system }, ...historyMsgs, { role: 'user', content: text },
     ]);
-    deps.ops?.recordUsage({
-      source: 'chat',
-      projectId: null,
-      taskId: null,
-      runId: null,
-      executorId: null,
-      provider: completion.provider,
-      model: completion.model,
-      inputTokens: completion.inputTokens,
-      outputTokens: completion.outputTokens,
-      cacheReadTokens: completion.cacheReadTokens,
-      cacheWriteTokens: 0,
-      estimatedCostUsd: completion.estimatedCostUsd,
-    });
-    return completion.content || '(empty response)';
+    return {
+      reply: completion.content || '(empty response)',
+      usage: {
+        source: 'chat', projectId: null, taskId: null, runId: null, executorId: null,
+        provider: completion.provider, model: completion.model,
+        inputTokens: completion.inputTokens, outputTokens: completion.outputTokens,
+        cacheReadTokens: completion.cacheReadTokens, cacheWriteTokens: 0, estimatedCostUsd: completion.estimatedCostUsd,
+      },
+    };
   } catch {
-    return '模型暂时未能回复。请重试，或在「模型与设置」检查连接。';
+    return { reply: chatFailure };
+  }
+}
+
+export async function composeChatReply(
+  deps: ServerDeps, priorEvents: TimelineEvent[], text: string, activeProjects?: Project[],
+): Promise<string> {
+  const { reply, usage } = await generateChatReply(deps, priorEvents, text, activeProjects);
+  try {
+    if (usage) deps.ops?.recordUsage(usage);
+    return reply;
+  } catch {
+    return chatFailure;
   }
 }

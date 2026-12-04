@@ -35,7 +35,7 @@ async function listen(server: Server): Promise<string> {
 type ModelResult = object | ((prompt: string) => object | Promise<object>);
 
 async function withRouterFixture(run: (fixture: {
-  send: (body: Record<string, unknown>, path?: string, trusted?: boolean) => Promise<Response>;
+  send: (body: Record<string, unknown>, path?: string, trusted?: boolean, signal?: AbortSignal) => Promise<Response>;
   model: (response: ModelResult) => void;
   prompts: string[];
   tasks: TaskRepository;
@@ -45,6 +45,7 @@ async function withRouterFixture(run: (fixture: {
   ops: OpsRepository;
   telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
   telegramReplies: string[];
+  restartApi: (run: (send: (body: Record<string, unknown>) => Promise<Response>) => Promise<void>) => Promise<void>;
 }) => Promise<void>, wireWorker = false) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-v3-router-'));
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
@@ -82,11 +83,29 @@ async function withRouterFixture(run: (fixture: {
     writeFileSync(join(config.memoryDir, 'manual.md'), 'private manual fixture');
     writeFileSync(join(config.memoryDir, 'pinned.md'), 'private pinned fixture');
     await run({
-      send: (body, path = '/v1/messages', trusted = true) => fetch(api + path, {
+      send: (body, path = '/v1/messages', trusted = true, signal) => fetch(api + path, {
         method: 'POST', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json',
           ...(trusted ? { 'x-pegas-telegram-ingress': ingressToken } : {}) },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
+        body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]),
       }),
+      restartApi: async (check) => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        const reopened = new TransactionManager(config.dbPath);
+        const nextOps = new OpsRepository(reopened);
+        const nextSettings = new SettingsService(nextOps, { PEGAS_LLM_BASE_URL: baseLlm + '/v1' });
+        const next = createApiServer({ config, tx: reopened, tasks: new TaskRepository(reopened, new PrivacyMasker()), ops: nextOps,
+          settings: nextSettings, projects: new ProjectRepository(reopened), executors, sse: new SseHub() }).server;
+        try {
+          const url = await listen(next);
+          await check((body) => fetch(url + '/v1/messages', {
+            method: 'POST', headers: { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json' },
+            body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
+          }));
+        } finally {
+          await new Promise<void>((resolve) => next.close(() => resolve()));
+          reopened.close();
+        }
+      },
       model: (response) => { results.push(response); }, prompts, tasks, projects, config, tx, ops, telegramReplies,
       telegram: (message) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken }, {
         async sendText(text) { telegramReplies.push(text); return 100 + telegramReplies.length; },
@@ -113,6 +132,78 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 }
 
 describe('V3 route selection through the production messages endpoint', () => {
+  it('coalesces concurrent explicit chat requests before calling the model or recording usage', async () => {
+    await withRouterFixture(async ({ send, model, prompts, tasks, tx }) => {
+      const completion = Promise.withResolvers<object>();
+      model(() => completion.promise);
+      const message = { text: '聊聊昨天的安排', mode: 'chat', clientMessageId: 'one-chat' };
+      const original = send(message);
+      let duplicate: Promise<Response> | undefined;
+      try {
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        duplicate = send(message);
+        const conflict = await send({ ...message, text: '另一条消息' });
+        expect.soft(conflict.status).toBe(409);
+      } finally {
+        completion.resolve({ greeting: '昨天安排得不错。' });
+      }
+      const [first, repeated] = await Promise.all([original, duplicate!]);
+      expect(first.status).toBe(200);
+      expect(repeated.status).toBe(200);
+      expect(await repeated.json()).toEqual(await first.json());
+      expect(prompts).toHaveLength(1);
+      expect(tasks.listTimelineEvents(10)).toHaveLength(2);
+      expect(tx.db.prepare("SELECT COUNT(*) AS count FROM usage_records WHERE source = 'chat'").get()).toEqual({ count: 1 });
+    });
+  });
+
+  it('keeps chat replies and usage atomic and refuses to repeat an interrupted model call after reopening the database', async () => {
+    await withRouterFixture(async ({ send, prompts, tasks, tx, restartApi }) => {
+      const message = { text: '聊聊今天的安排', mode: 'chat', clientMessageId: 'failed-chat-commit' };
+      tx.db.exec(`CREATE TEMP TRIGGER fail_chat_usage BEFORE INSERT ON usage_records
+        WHEN NEW.source = 'chat' BEGIN SELECT RAISE(ABORT, 'fixture chat usage write failed'); END`);
+      expect((await send(message)).status).toBe(500);
+      expect(prompts).toHaveLength(1);
+      expect(tasks.listTimelineEvents(10)).toEqual([]);
+      expect(tx.db.prepare('SELECT COUNT(*) AS count FROM usage_records').get()).toEqual({ count: 0 });
+
+      await restartApi(async (resend) => {
+        const repeated = await resend(message);
+        expect(repeated.status).toBe(409);
+        expect(await repeated.json()).toMatchObject({ error: 'chat_reply_interrupted' });
+        expect(prompts).toHaveLength(1);
+
+        const newChat = await resend({ ...message, clientMessageId: 'new-chat-attempt' });
+        expect(newChat.status).toBe(200);
+        expect(await newChat.json()).toMatchObject({ reply: '测试聊天返回' });
+        expect(prompts).toHaveLength(2);
+      });
+      expect(tasks.listTimelineEvents(10)).toHaveLength(2);
+      expect(tx.db.prepare('SELECT COUNT(*) AS count FROM usage_records').get()).toEqual({ count: 1 });
+    });
+  });
+
+  it('completes a claimed chat after its original client disconnects', async () => {
+    await withRouterFixture(async ({ send, model, prompts, tx }) => {
+      const completion = Promise.withResolvers<object>();
+      model(() => completion.promise);
+      const client = new AbortController();
+      const message = { text: '简单聊一句', mode: 'chat', clientMessageId: 'lost-chat-connection' };
+      const original = send(message, undefined, true, client.signal);
+      try {
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        client.abort();
+        await expect(original).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        completion.resolve({ greeting: '已经回复。' });
+      }
+      const result = await send(message);
+      expect(await result.json()).toMatchObject({ reply: '{"greeting":"已经回复。"}' });
+      expect(prompts).toHaveLength(1);
+      expect(tx.db.prepare("SELECT COUNT(*) AS count FROM usage_records WHERE source = 'chat'").get()).toEqual({ count: 1 });
+    });
+  });
+
   it.each([
     ['库存报表导出', '导出报表那件事现在进展如何？', 'running'],
     ['配送地址校验', '配送地址校验目前卡在哪里？', 'running'],
