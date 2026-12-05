@@ -8,9 +8,6 @@ import type {
   OutboxMessageRecord,
   Project,
   RoleProfileSummaryV25,
-  RunFeedback,
-  RunFeedbackReason,
-  RunFeedbackSummary,
   RoutingClarificationChoice,
   Task,
   TaskLivenessSnapshot,
@@ -118,8 +115,6 @@ export interface DailyBriefingPayload {
   waitingCount: number;
   runningCount: number;
   byProject: Array<{ project: Project; running: Task[]; waiting: Task[]; completedRecent: Task[] }>;
-  feedbackSummary?: RunFeedbackSummary;
-  harnessFeedback?: { markdown: string; recentDown: RunFeedback[] };
 }
 
 export interface UsageBreakdownRow {
@@ -379,19 +374,4 @@ export const pegasApi = {
   probeTask: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
-  submitRunFeedback: (
-    runId: string,
-    input: { rating: 'up' | 'down'; reasons?: RunFeedbackReason[]; note?: string; taskId?: string | null; eventId?: string | null },
-  ) =>
-    apiFetch<{ ok: boolean; feedback: RunFeedback }>(`/v1/runs/${encodeURIComponent(runId)}/feedback`, { method: 'POST', body: JSON.stringify(input) }),
-  listOpsFeedback: (opts?: { rating?: 'up' | 'down'; taskId?: string; limit?: number }) => {
-    const params = new URLSearchParams();
-    if (opts?.rating) params.set('rating', opts.rating);
-    if (opts?.taskId) params.set('taskId', opts.taskId);
-    if (opts?.limit) params.set('limit', String(opts.limit));
-    const qs = params.toString();
-    return apiFetch<{ items: RunFeedback[]; summary: RunFeedbackSummary }>(qs ? `/v1/ops/feedback?${qs}` : '/v1/ops/feedback');
-  },
-  listTaskFeedback: (taskId: string) =>
-    apiFetch<{ items: RunFeedback[] }>(`/v1/tasks/${encodeURIComponent(taskId)}/feedback`),
 };

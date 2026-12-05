@@ -3,7 +3,6 @@ import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
 import { taskDeliveryHref } from '../../hooks/useTaskLocation.js';
-import { RunFeedbackBar } from './RunFeedbackBar.js';
 import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
 import {
   DeliveryVersionCard,
@@ -266,20 +265,17 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       <div className="t-body" style={{ color: 'var(--ink)' }}>
         <MarkdownView text={ev.content} />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <RunFeedbackBar runId={ev.runId ?? `evt:${ev.id}`} taskId={ev.taskId} eventId={ev.id} />
-        {!ev.taskId && meta.sourceUserText && (
-          <button
-            type="button"
-            onClick={() => onConvertToTask(meta.sourceUserText!)}
-            className="inline-flex items-center gap-1 t-sm hover:underline"
-            style={{ color: 'var(--ink-3)' }}
-          >
-            <span>误判？转为后台任务执行</span>
-            <ArrowRight size={13} strokeWidth={1.6} />
-          </button>
-        )}
-      </div>
+      {!ev.taskId && meta.sourceUserText && (
+        <button
+          type="button"
+          onClick={() => onConvertToTask(meta.sourceUserText!)}
+          className="inline-flex items-center gap-1 t-sm hover:underline"
+          style={{ color: 'var(--ink-3)' }}
+        >
+          <span>误判？转为后台任务执行</span>
+          <ArrowRight size={13} strokeWidth={1.6} />
+        </button>
+      )}
     </div>
   );
 };
