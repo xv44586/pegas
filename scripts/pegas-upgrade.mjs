@@ -77,7 +77,11 @@ async function request(path, method = 'GET', body) {
 async function usesV3(status) {
   if (typeof status?.routingV3 === 'boolean') return status.routingV3;
   const settings = await request('/v1/settings').catch(() => null);
-  return settings?.status === 200 && settings.body.routingV3 === true;
+  if (settings?.status !== 200) return;
+  if (typeof settings.body.routingV3 === 'boolean') return settings.body.routingV3;
+  // Versions before the routing flag expose their legacy executor registry in settings.
+  if (Array.isArray(settings.body.executors)
+      && settings.body.executors.some(executor => executor?.id === 'builtin' || executor?.id === 'dsh')) return false;
 }
 
 async function waitFor(label, check) {
@@ -235,7 +239,10 @@ async function main() {
     oldService = await request('/healthz');
     const status = oldService ? await request('/internal/upgrade-status') : null;
     if (status?.status === 200 && typeof status.body.instanceId === 'string') oldStatus = status.body;
-    if (oldService) oldUsesV3 = await usesV3(oldStatus);
+    if (oldService) {
+      oldUsesV3 = await usesV3(oldStatus);
+      if (oldUsesV3 === undefined) throw new Error('Could not confirm the active service routing mode.');
+    }
     if (oldService && !oldTarget && !options.rollback) {
       throw new Error('Upgrade from an unmanaged service requires --rollback-cmd to recover the original process.');
     }

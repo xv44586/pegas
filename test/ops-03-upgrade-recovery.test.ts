@@ -288,6 +288,33 @@ describe('verified process upgrade and SQLite rollback', () => {
     expect(f.queryDb()).toBe('last old write before stop');
   }, 30_000);
 
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('leaves the old service running when compatibility mode cannot be established', async () => {
+    const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
+    const paths: string[] = [];
+    const compatibilityPeer = createServer(async (req, res) => {
+      const path = req.url ?? '/';
+      paths.push(path);
+      if (path === '/v1/settings' || path === '/internal/drain') {
+        res.writeHead(503).end();
+        return;
+      }
+      const response = await f.request(path);
+      const { routingV3: _unknownLegacyStatus, ...body } = await response.json();
+      res.writeHead(response.status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    try {
+      const port = await listen(compatibilityPeer);
+      await expect(f.upgrade({ PEGAS_BASE_URL: `http://127.0.0.1:${port}` })).rejects.toMatchObject({
+        stderr: expect.stringContaining('Could not confirm the active service routing mode'),
+      });
+      expect(paths).not.toContain('/internal/drain');
+      expect(readlinkSync(f.current)).toBe(root);
+      expect(await (await f.request('/internal/upgrade-status')).json()).toMatchObject({ draining: false, routingV3: true });
+    } finally {
+      if (compatibilityPeer.listening) await close(compatibilityPeer);
+    }
+  }, 30_000);
+
   it('refuses to promote when the start hook returns success without starting the candidate', async () => {
     const f = await fixture();
     f.setMode('no-launch');
