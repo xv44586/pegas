@@ -52,7 +52,7 @@ export function queueParkedResume(
   const run: Run = {
     id: `run-${randomUUID().slice(0, 8)}`,
     taskId: task.id, turnId: parent.turnId ?? parent.id,
-    executorId: task.executorId, executionMode: task.executionMode, status: 'queued',
+    executorId: task.executorId, executionMode: 'standard', status: 'queued',
     parentRunId: parent.id, triggerKind: 'resume_child', triggerInstruction: payload.triggerInstruction ?? null,
     pgid: null, leaseExpiresAt: null, branchName: parent.branchName, worktreePath: parent.worktreePath, worktreeCleanedAt: null,
     executorSessionRef: parent.executorSessionRef, contextSnapshotPath: null, summary: null, errorMessage: null,

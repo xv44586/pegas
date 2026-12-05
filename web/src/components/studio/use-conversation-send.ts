@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Task, TimelineEvent } from '@pegas/contracts';
+import { isRetiredTeamCommand, retiredTeamCommandMessage, type Task, type TimelineEvent } from '@pegas/contracts';
 import { ApiError, pegasApi, type UploadedAttachment } from '../../api/client.js';
 import {
   loadConversationDraft, saveConversationDraft, matchesRefilledMessage, loadPendingMessages,
@@ -134,6 +134,11 @@ export function useConversationSend(
   };
 
   const submitDraft = (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery) => {
+    if (isRetiredTeamCommand(text)) {
+      setDraft(recovery?.restore() ?? text);
+      setComposerNotice(retiredTeamCommandMessage);
+      return;
+    }
     const epoch = ++composerTurn.current;
     const intent = mode ?? (routingV3 && !targetTaskId ? 'steer' : steerMode);
     const previous = refilled?.message;

@@ -26,6 +26,12 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(walk('web/src').map((file) => basename(file))).not.toContain('ActiveTaskDock.tsx');
   });
 
+  it('keeps retired Team Worker and Team Bus out of the runtime and command suggestions', () => {
+    const retired = ['team-worker.ts', 'team-bus-mcp.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+    expect(readFileSync('web/src/components/ComposerBar.tsx', 'utf-8')).not.toContain("token: '/team'");
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {

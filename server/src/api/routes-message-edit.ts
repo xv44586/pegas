@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { rejectRetiredTeamCommand } from '../domain/router.js';
 import { bindRunWorkspacePolicy } from '../domain/workspace-policy.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
@@ -17,6 +18,7 @@ export async function handleEditMessage(
 ): Promise<void> {
   const body = (await readJson(req)) as { text?: string };
   const text = (body.text ?? '').trim();
+  rejectRetiredTeamCommand(text);
   if (!text) throw new HttpError(400, 'validation_error', '编辑后的消息内容不能为空。');
 
   const original = deps.tasks.getTimelineEventById(eventId);
@@ -76,7 +78,7 @@ export async function handleEditMessage(
     const derived: Task = {
       id: newTaskId, projectId: task.projectId, title: text.slice(0, 60),
       intent: text, clarifiedGoal: text, workspaceMode: task.workspaceMode,
-      workerProfile: task.workerProfile, executionMode: task.executionMode,
+      workerProfile: task.workerProfile, executionMode: 'standard',
       executorId: task.executorId, status: 'running', mergedAt: null,
       reopenedCount: 0, upstreamTaskIds: [task.id], activeRunId: newRunId,
       createdAt: now, updatedAt: now,

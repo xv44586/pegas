@@ -137,6 +137,28 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 }
 
 describe('V3 route selection through the production messages endpoint', () => {
+  it('rejects a retired Team command before classifying, starting, or appending work', async () => {
+    await withRouterFixture(async ({ send, tasks, prompts, telegram, telegramReplies }) => {
+      const active = putTask(tasks, 'task-active', 'running', '当前事项', 'run-active');
+      for (const body of [
+        { text: '/team' },
+        { text: '/team\n进行评审', mode: 'task' },
+        { text: '/team 把这个拆开', taskId: active.id, deliveryIntent: 'append' },
+      ]) {
+        const rejected = await send(body);
+        expect(rejected.status).toBe(410);
+        expect(await rejected.json()).toMatchObject({ error: 'team_command_retired' });
+      }
+      await telegram({ id: 880, text: '/team@PegasBot 运行一个团队' });
+      await telegram({ id: 880, text: '/team@PegasBot 运行一个团队' });
+      expect(telegramReplies).toEqual([expect.stringContaining('团队模式已下线')]);
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tasks.listRunsByTask(active.id)).toEqual([]);
+      expect(tasks.listTimelineEvents()).toEqual([]);
+      expect(prompts).toEqual([]);
+    });
+  });
+
   it('keeps the requested workspace policy when an accepted task or append waits in the queue', async () => {
     await withRouterFixture(async ({ send, model, prompts, tasks, projects, ops, config, setModelSettings }) => {
       const routerDecision = Promise.withResolvers<object>();

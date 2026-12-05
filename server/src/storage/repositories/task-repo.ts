@@ -224,7 +224,7 @@ export class TaskRepository {
     const now = new Date().toISOString();
     this.tx.run(() => {
       this.insertRun({
-        id: runId, taskId: task.id, executorId: task.executorId, executionMode: task.executionMode ?? 'standard', status: 'queued',
+        id: runId, taskId: task.id, executorId: task.executorId, executionMode: 'standard', status: 'queued',
         parentRunId: opts?.parentRunId ?? null, triggerKind: opts?.triggerKind ?? 'initial', triggerInstruction: opts?.triggerInstruction ?? null,
         pgid: null, leaseExpiresAt: null, branchName: null, worktreePath: null, worktreeCleanedAt: null,
         executorSessionRef: null, contextSnapshotPath: null, summary: null, errorMessage: null, startedAt: null, finishedAt: null, createdAt: now,

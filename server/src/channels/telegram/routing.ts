@@ -5,6 +5,7 @@ import type { EmergencyStop } from '../../domain/emergency-stop.js';
 import type { AlwaysOnRepository } from '../../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import { HttpError } from '../../domain/errors.js';
+import { isRetiredTeamCommand, retiredTeamCommandMessage } from '@pegas/contracts';
 import { parseStage0Command } from '../../domain/router.js';
 import { taskReadbackScope } from '../../domain/task-transition.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
@@ -75,6 +76,7 @@ export async function routeTelegramUpdate(
       if (sendKey) ops.setKv(sendKey, sentMessageId);
     });
   };
+  if (isRetiredTeamCommand(text)) return sendResult({ route: 'chat', reply: retiredTeamCommandMessage });
   if (command?.command === 'stop_all') {
     if (message.chat.id !== deps.telegramOwnerId) return;
     const account = `telegram:${message.chat.id}`;

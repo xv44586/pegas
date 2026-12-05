@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Run, Task } from '../packages/contracts/src/index.js';
+import { RouterDecisionSchema, type Run, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { executeMetaDecision } from '../server/src/api/routes-message-meta.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
@@ -183,7 +183,7 @@ describe('Router-to-Worker dispatch closure', () => {
       expect(tasks.getTask(paused.id)?.status).toBe('cancelled');
       expect(tasks.listRunsByTask(paused.id)[0]?.status).toBe('cancelled');
 
-      const telegramBody = JSON.stringify({ text: '/team telegram duplicate check', sourceChannel: 'telegram', externalMessageId: 'tg-in-500', dedupeKey: 'tg:500' });
+      const telegramBody = JSON.stringify({ text: 'telegram duplicate check', mode: 'task', sourceChannel: 'telegram', externalMessageId: 'tg-in-500', dedupeKey: 'tg:500' });
       const firstTelegram = await fetch(`${base}/v1/messages`, { method: 'POST', headers, body: telegramBody });
       expect(firstTelegram.status).toBe(201);
       const created = await firstTelegram.json();
@@ -245,7 +245,7 @@ describe('Router-to-Worker dispatch closure', () => {
     }
   });
 
-  it('uses the Stage 0 title for /team tasks', async () => {
+  it('rejects retired Team commands and the old bus while retaining historical Task and Run data', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-router-team-'));
     dirs.push(home);
     const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'test-token', PEGAS_PORT: '0' });
@@ -259,13 +259,44 @@ describe('Router-to-Worker dispatch closure', () => {
     const { server } = createApiServer({ config, tx, ops, settings, projects, tasks, executors, sse: new SseHub() });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
+    const post = (path: string, body: object) => fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body) });
     try {
-      const response = await fetch(`${base}/v1/messages`, {
-        method: 'POST', headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
-        body: JSON.stringify({ text: '/team inspect dispatch flow' }),
+      const history = { ...task('task-team-history', 'running', 'run-team-history'), executionMode: 'team' as const };
+      tasks.insertTask(history);
+      tasks.insertRun({ ...run(history.id, history.activeRunId!, 'running'), executionMode: 'team' });
+      for (const [path, body] of [
+        ['/v1/messages', { text: '/team inspect dispatch flow' }],
+        ['/v1/messages', { mode: 'task', text: ' /TEAM\tinspect dispatch flow ' }],
+        ['/v1/messages', { mode: 'chat', text: '/team' }],
+        [`/v1/tasks/${history.id}/steer`, { instruction: '/team split this work' }],
+        [`/v1/tasks/${history.id}/handback`, { message: '/team split this work', reason: 'fixture' }],
+      ] as const) {
+        const rejected = await post(path, body);
+        expect(rejected.status, path).toBe(410);
+        expect(await rejected.json()).toMatchObject({ error: 'team_command_retired' });
+      }
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tasks.listTimelineEvents()).toEqual([]);
+
+      const detail = await fetch(`${base}/v1/tasks/${history.id}`, { headers });
+      expect(detail.status).toBe(200);
+      expect(await detail.json()).toMatchObject({
+        task: { id: history.id, executionMode: 'team', activeRunId: 'run-team-history' },
+        runs: [{ id: 'run-team-history', executionMode: 'team' }],
       });
-      expect(response.status).toBe(201);
-      expect((await response.json()).task).toMatchObject({ title: 'inspect dispatch flow', executionMode: 'team' });
+      tasks.writeAheadQueuedRun(history, 'run-new');
+      expect(tasks.listRunsByTask(history.id)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'run-team-history', executionMode: 'team' }),
+        expect.objectContaining({ id: 'run-new', executionMode: 'standard' }),
+      ]));
+      expect(tasks.getTask(history.id)?.executionMode).toBe('team');
+      expect(RouterDecisionSchema.safeParse({
+        action: 'create_task', projectId: null, title: 'Former model output', executionMode: 'team', confidence: 1,
+      }).success).toBe(false);
+      const regular = await post('/v1/messages', { mode: 'task', text: 'Document the old /team command' });
+      expect(regular.status).toBe(201);
+      expect(await regular.json()).toMatchObject({ task: { executionMode: 'standard' } });
     } finally {
       server.close();
       tx.close();
@@ -335,6 +366,15 @@ describe('Router-to-Worker dispatch closure', () => {
       const projectContextOnly = await post('@Alpha 今天真冷');
       expect((await projectContextOnly.json()).route).toBe('chat');
       expect(tasks.listTasks()).toHaveLength(0);
+
+      routerContent = JSON.stringify({
+        action: 'create_task', projectId: 'proj-alpha', title: '修复登录问题', clarifiedGoal: '修复登录问题',
+        workerProfile: 'coding', workspaceHint: { kind: 'none' }, confidence: 0.99,
+      });
+      const regular = await post('Alpha 项目帮我修复登录问题');
+      expect(regular.status).toBe(201);
+      const result = await regular.json() as { task: Task };
+      expect(tasks.getTask(result.task.id)).toMatchObject({ workerProfile: 'coding', executionMode: 'standard' });
     } finally {
       server.close();
       gateway.close();

@@ -86,13 +86,7 @@ adapters:
 Pure Router 保持极简，仅负责决策路由：单一领域任务直派专业 Profile，跨领域复杂任务可路由给 `~/.pegas/profiles/lead.md`。
 
 * **Lead 的本质**：`lead.md` 是标准 Role Profile，仅在工具白名单中额外授予 `list_profiles`（只读各角色 `id` 与 `description` 摘要）、`spawn_worker` 与 `plan.md` 读写权限，并在 `limits` 中强制锁死 `max_depth: 1`（禁止嵌套套娃）与最大子任务数。  
-* **双通道协作**：重产物（代码、调研文档、`plan.md`、`progress.md`）落盘至 `~/.pegas/artifacts/<task-id>/` 与独立 `worktree`，Worker 之间仅传文件路径；轻信令走本地 Team Bus MCP（`/mcp/team/:runId`），杜绝全量聊天记录互相转发。  
-* **Subagent 与 Agent Team 统一底座**：两者复用同一套 Role Profile 与瞬时 Run 引擎，仅靠拉起时是否启用 `executionMode = 'team'` 区分：
-
-| 协作模式 | 拓扑与通信 | 默认占比 | 适用场景 |
-| :---- | :---- | :---- | :---- |
-| **Subagent（默认 `standard`）** | 树状父子委派，子 Worker 之间不可见，仅返回产物路径与结果摘要 | \~90% | 可干净切分的并行调研、独立编码、单测执行 |
-| **Agent Team（按需 `team`）** | 共享任务表 `tasks.json` \+ `/mcp/team/:runId`（4 个总线工具），支持跨模型互审 | \~10% | 边界模糊、强耦合、或触发 `escalate_to_team` 审批的复杂工程 |
+* **协作产物**：代码、调研文档与进度记录保存在事项产物目录及对应 worktree。Phase 2 已退役独立团队总线。历史事项的执行模式仅供读取。见 [EX-07](tasks/ex-07-retire-team.md)。
 
 ---
 

@@ -3,7 +3,7 @@ import type { ConfirmedExternalWrite } from '../mcp/external-write-approval.js';
 import type { AttachmentCatalogItem, AttachmentToolReceipt } from '../bridge/attachment-tools.js';
 import type { WorkspaceToolReceipt } from '../bridge/workspace-tools.js';
 import type { SkillSnapshot } from '../domain/skill-store.js';
-import type { ApprovalActionKind, ArtifactKind, BudgetProgress, ContextBreakdown, DecisionContext, ExecutionMode, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
+import type { ApprovalActionKind, ArtifactKind, BudgetProgress, ContextBreakdown, DecisionContext, ExecutorId, ToolCategory, ToolStructuredResult, WorkerProfileId } from '@pegas/contracts';
 
 export interface AssembledContext {
   userPreferences: string;
@@ -39,7 +39,8 @@ export interface ExecutionRequest {
   runId: string;
   taskId: string | null;
   workerProfile?: WorkerProfileId;
-  executionMode?: ExecutionMode;
+  // The legacy Desk runner still supplies the standard marker.
+  executionMode?: 'standard';
   workingDirectory: string;
   executorStateDir?: string;
   llmBinding?: ExecutorLlmBinding;

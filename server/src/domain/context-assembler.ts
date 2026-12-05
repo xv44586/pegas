@@ -83,7 +83,7 @@ export class ContextAssembler {
         ].filter(Boolean).join('\n')
       : [
           'You are Pegas Work Worker with isolated local workspace and read-only Memory MCP access.',
-          `Worker Profile: ${params.task.workerProfile} | Execution Mode: ${params.task.executionMode}`,
+          `Worker Profile: ${params.task.workerProfile}`,
           'Follow user manual.md rules first, execute tools cleanly, and return a concise Markdown final summary.',
         ].join('\n');
 

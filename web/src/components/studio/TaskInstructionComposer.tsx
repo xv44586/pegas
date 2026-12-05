@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ArrowUp, Loader2 } from 'lucide-react';
-import type { Task, TimelineEvent } from '@pegas/contracts';
+import { isRetiredTeamCommand, retiredTeamCommandMessage, type Task, type TimelineEvent } from '@pegas/contracts';
 import { ApiError, pegasApi } from '../../api/client.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { consumeComposerEnter } from './composer-keyboard.js';
@@ -43,6 +43,11 @@ export function TaskInstructionComposer({
   const handleSend = async () => {
     const text = draft.trim();
     if (!text || sendingRequest.current || composing.current) return;
+    if (isRetiredTeamCommand(text)) {
+      setFeedbackOrigin(null);
+      setSendFeedback(retiredTeamCommandMessage);
+      return;
+    }
     const sentVersion = draftVersion.current;
     const draftUntouched = () => draftVersion.current === sentVersion;
     const clearSentDraft = () => {

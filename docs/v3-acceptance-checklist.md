@@ -42,6 +42,8 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
 
   * UI-08 已拆除任务库和单事档案的图谱。任务列表与档案的历程、产物、审计继续使用主链路。[图谱退役](tasks/ui-08-retire-causal-maps.md)
 
+  * EX-07 已删除 Team Bus 和输入框团队入口。旧命令明确提示退役，历史 Task、Run 模式仍可读取。[Team 退役](tasks/ex-07-retire-team.md)
+
   * 验证日期：
 
   * 验证证据：

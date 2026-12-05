@@ -4,11 +4,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { runStage0Router } from '../server/src/domain/router.js';
 import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { calculateTieredCostUsd, summarizeHonestCost } from '../server/src/llm/usage-ledger.js';
 import { LocalMcpHub } from '../server/src/mcp/mcp-hub.js';
-import { EphemeralTeamBus, TEAM_MAX_REVIEW_ROUNDS } from '../server/src/mcp/team-bus-mcp.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
@@ -98,27 +96,5 @@ describe('v2.2 (2026-11-29) Hybrid Architecture Upgrades', () => {
     }
     expect((await hub.invokeTool('run-1', 'memory_search', { query: 'test' })).ok).toBe(false);
     tx.close();
-  });
-
-  it('enforces Team Bus dependency claiming, Watchdog 3-round cap, and Stage 0 /team routing', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pegas-v22-team-'));
-    dirs.push(dir);
-    const bus = new EphemeralTeamBus(dir, 'task-1', 'run-1');
-    bus.seedTasks([
-      { id: 't1', title: 'Implement API', dependsOn: [], owner: null, status: 'open' },
-      { id: 't2', title: 'Security Review', dependsOn: ['t1'], owner: null, status: 'open' },
-    ]);
-    expect(bus.claimTask('t2', 'reviewer').ok).toBe(false);
-    expect(bus.claimTask('t1', 'coder').ok).toBe(true);
-    bus.completeTask('t1', 'done');
-    expect(bus.claimTask('t2', 'reviewer').ok).toBe(true);
-    expect(bus.sendMessage({ from: 'reviewer', to: 'coder', round: TEAM_MAX_REVIEW_ROUNDS + 1, text: 'loop' }).ok).toBe(false);
-
-    const stage0 = runStage0Router({ text: '/team 多角度评审心跳网关架构' }, [], []);
-    expect(stage0.handled).toBe(true);
-    expect(stage0.decision?.action).toBe('create_task');
-    if (stage0.decision?.action === 'create_task') {
-      expect(stage0.decision.executionMode).toBe('team');
-    }
   });
 });
