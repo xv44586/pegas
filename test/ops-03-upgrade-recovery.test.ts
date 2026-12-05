@@ -132,7 +132,14 @@ async function fixture(pinnedPi?: string, home = temporaryDirectory()) {
             await start(payload.target, { PEGAS_PORT: '-1' });
           }
         }
-        await start(payload.target, mode === 'wrong-executor' && payload.target !== root ? { PEGAS_V3_PI_RPC: '0' } : {});
+        if (mode === 'wrong-executor' && payload.target !== root) {
+          const api = join(payload.target, 'server', 'dist', 'api', 'server.js');
+          const source = readFileSync(api, 'utf8');
+          const statusMode = 'routingV3: Boolean(deps.config.piRpcBinary), activeBackground:';
+          if (!source.includes(statusMode)) throw new Error('Candidate routing mode fixture is out of date.');
+          writeFileSync(api, source.replace(statusMode, 'routingV3: false, activeBackground:'));
+        }
+        await start(payload.target);
         if (payload.target !== root) persist('staged candidate write');
       }
       res.end('ok');
@@ -228,7 +235,7 @@ describe('verified process upgrade and SQLite rollback', () => {
       const tasks = new TaskRepository(tx, new PrivacyMasker());
       const now = new Date().toISOString();
       const task = {
-        id: 'task-staged-fixture', projectId: null, title: 'Queued inbox message', intent: 'Use the mock executor',
+        id: 'task-staged-fixture', projectId: null, title: 'Queued inbox message', intent: 'Complete after activation',
         clarifiedGoal: '', workspaceMode: { kind: 'none' as const }, workerProfile: 'general',
         executorId: 'mock', status: 'queued' as const, mergedAt: null, reopenedCount: 0,
         upstreamTaskIds: [], activeRunId: runId, createdAt: now, updatedAt: now,
@@ -258,7 +265,14 @@ describe('verified process upgrade and SQLite rollback', () => {
     const resumed = await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId });
     expect(await resumed.json()).toMatchObject({ draining: false, releaseId: running.releaseId });
     expect(existsSync(f.stage)).toBe(false);
-    await vi.waitFor(() => expect(readRunStatus()).toBe('succeeded'));
+    await vi.waitFor(() => expect(readRunStatus()).toBe('failed'));
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      expect(db.prepare('SELECT error_message FROM runs WHERE id = ?').get(runId)?.error_message)
+        .toContain('Executor adapter not registered: mock');
+    } finally {
+      db.close();
+    }
     await f.restartCurrent();
     expect(await (await f.request('/internal/upgrade-status')).json())
       .toMatchObject({ draining: false, releaseId: running.releaseId });
@@ -285,7 +299,7 @@ describe('verified process upgrade and SQLite rollback', () => {
     });
   }, 30_000);
 
-  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('rolls back if a supervisor drops the selected V3 runtime', async () => {
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('rolls back if a staged candidate advertises a different routing runtime', async () => {
     const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
     f.setMode('wrong-executor');
     await expect(f.upgrade()).rejects.toMatchObject({ stderr: expect.stringContaining('Candidate did not retain the active V3 runtime') });

@@ -255,8 +255,8 @@ function bootstrap(): void {
   const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
-  const browserSetupKey = endpoint.mode === 'local' && process.env.PEGAS_V3_PI_RPC === '1'
-    && (process.platform === 'darwin' || process.platform === 'linux') ? randomBytes(32).toString('hex') : undefined;
+  const browserSetupKey = endpoint.mode === 'local' && (process.platform === 'darwin' || process.platform === 'linux')
+    ? randomBytes(32).toString('hex') : undefined;
   const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local' ? createSetupDoctor() : undefined;
   const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
   const resourcesPath = (process as ElectronProcess).resourcesPath;
