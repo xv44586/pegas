@@ -7,7 +7,7 @@ export function telegramAccount(botToken: string, ownerId: number): string {
 }
 
 // Reuse persisted photo bindings when a clarification first binds a task to Telegram.
-const telegramTaskAccountKey = (taskId: string) => `telegram.photo_task_account.${taskId}`;
+export const telegramTaskAccountKey = (taskId: string) => `telegram.photo_task_account.${taskId}`;
 
 export function bindTelegramTaskAccount(ops: OpsRepository, taskId: string, account: string): void {
   const key = telegramTaskAccountKey(taskId);

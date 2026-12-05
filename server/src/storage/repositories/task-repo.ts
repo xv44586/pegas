@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 import { listPendingFollowUpRows, updateTimelineEventMetadataRow } from './task-followup-repo.js';
+import { queryCompletedTaskSummaries, type CompletedTaskSummary, type TelegramHistoryScope } from './task-history-queries.js';
 import { queryTaskArtifacts } from './task-artifact-reads.js';
 import { HttpError } from '../../domain/errors.js';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
@@ -67,17 +68,8 @@ export class TaskRepository {
     return [];
   }
 
-  listCompletedTaskSummaries(projectId: string, query: string, limit: number) {
-    return this.tx.db.prepare(`
-      SELECT t.id, t.title, r.summary, r.finished_at AS finishedAt
-      FROM tasks t
-      JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id AND r.status = 'succeeded' AND r.summary IS NOT NULL
-      JOIN timeline_events delivery ON delivery.id = 'delivery:' || r.id AND delivery.task_id = t.id
-        AND delivery.run_id = r.id AND delivery.kind = 'delivery_card'
-      WHERE t.project_id = ? AND t.status = 'completed' AND t.ui_archived_at IS NULL
-        AND (instr(lower(t.title), lower(?)) > 0 OR instr(lower(r.summary), lower(?)) > 0)
-      ORDER BY t.updated_at DESC, t.id DESC LIMIT ?
-    `).all(projectId, query, query, limit) as Array<{ id: string; title: string; summary: string; finishedAt: string | null }>;
+  listCompletedTaskSummaries(projectId: string, query: string, limit: number, viewer: TelegramHistoryScope | null): CompletedTaskSummary[] {
+    return queryCompletedTaskSummaries(this.tx, projectId, query, limit, viewer);
   }
 
   listActiveTasks(): Task[] {

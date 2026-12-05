@@ -11,6 +11,9 @@ import { expect, it, vi } from 'vitest';
 import type { MemoryItemInput, Project, Task } from '@pegas/contracts';
 import { createApiServer } from '../server/src/api/server.js';
 import { taskExternalTaintKey } from '../server/src/mcp/external-mcp-run.js';
+import { bindTelegramTaskAccount, telegramAccount } from '../server/src/channels/telegram/account.js';
+import { WorkspaceToolSession } from '../server/src/bridge/workspace-tools.js';
+import { createWorkerMemoryTools } from '../server/src/bridge/worker-memory-tools.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
@@ -172,6 +175,100 @@ it.each([false, true])('recalls only authorized content and binds candidates to 
   } finally {
     await manager.cancelAllActive();
     await bridge.close();
+    tx.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('filters account-scoped and desktop-only work before limiting same-project recall', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pegas-memory-telegram-scope-'));
+  const tx = new TransactionManager(join(root, 'data.sqlite'));
+  try {
+    const masker = new PrivacyMasker();
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, masker);
+    const ops = new OpsRepository(tx);
+    const memory = new MemoryService(new MemoryRepository(tx), masker, root, root);
+    const owner = 42;
+    const botA = randomUUID();
+    const botB = randomUUID();
+    let configuredBot = botB;
+    const accountA = telegramAccount(botA, owner);
+    const accountB = telegramAccount(botB, owner);
+    const now = '2026-08-01T01:00:00.000Z';
+    const project: Project = {
+      id: 'same-project', name: 'Project', description: '', workspacePaths: [], worktreeBootstrapCmd: null,
+      defaultExecutor: 'pi', mergePolicy: 'manual', allowedConnectionIds: [], archivedAt: null, createdAt: now, updatedAt: now,
+    };
+    projects.upsert(project);
+    const add = ({ id, completed, source, externalMessageId, binding, latest }: {
+      id: string; completed: boolean; source: 'web' | 'telegram' | 'scheduler';
+      externalMessageId?: string; binding?: string; latest?: boolean;
+    }) => {
+      const runId = 'run-' + id;
+      const task: Task = {
+        id, projectId: project.id, title: id, intent: id, clarifiedGoal: null,
+        workspaceMode: { kind: 'none' }, workerProfile: 'general', executorId: 'pi',
+        status: completed ? 'completed' : 'running', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+        activeRunId: runId, createdAt: now, updatedAt: latest ? '2026-08-02T01:00:00.000Z' : now,
+      };
+      tasks.insertTask(task);
+      tasks.insertRun({
+        id: runId, taskId: id, executorId: 'pi', executionMode: 'standard', status: completed ? 'succeeded' : 'running',
+        pgid: null, leaseExpiresAt: null, branchName: null, worktreePath: null, worktreeCleanedAt: null,
+        executorSessionRef: null, contextSnapshotPath: null, summary: completed ? 'Summary of ' + id : null,
+        errorMessage: null, startedAt: now, finishedAt: completed ? now : null, createdAt: now,
+      });
+      tasks.insertTimelineEvent({
+        id: 'origin-' + id, kind: 'user_message', taskId: id, runId, content: id, sourceChannel: source,
+        externalMessageId: externalMessageId ?? null, steerConsumedByRunId: null, metadata: { taskOrigin: true }, createdAt: now,
+      });
+      if (completed) tasks.insertTimelineEvent({
+        id: 'delivery:' + runId, kind: 'delivery_card', taskId: id, runId, content: 'Summary of ' + id, sourceChannel: source,
+        externalMessageId: null, steerConsumedByRunId: null, metadata: {}, createdAt: now,
+      });
+      if (binding) bindTelegramTaskAccount(ops, task.id, binding);
+      return task;
+    };
+    for (let i = 0; i < 6; i++) {
+      add({ id: 'old-bound-' + i, completed: true, source: 'scheduler', binding: accountA, latest: true });
+    }
+    add({ id: 'desktop-only-result', completed: true, source: 'scheduler', binding: 'desktop-only', latest: true });
+    add({ id: 'old-telegram-origin', completed: true, source: 'telegram', externalMessageId: `tg:${owner}:${accountA}:81`, latest: true });
+    add({ id: 'invalid-origin', completed: true, source: 'telegram', externalMessageId: `tg:${owner}:${accountB}:broken`, latest: true });
+    add({ id: 'allowed-telegram-origin', completed: true, source: 'telegram', externalMessageId: `tg:${owner}:${accountB}:82` });
+    add({ id: 'allowed-bound', completed: true, source: 'scheduler', binding: accountB });
+    add({ id: 'ordinary', completed: true, source: 'web' });
+    const mobile = add({ id: 'mobile-viewer', completed: false, source: 'telegram', externalMessageId: `tg:${owner}:${accountB}:83` });
+    const desktop = add({ id: 'desktop-viewer', completed: false, source: 'web' });
+    const scheduled = add({ id: 'scheduled-viewer', completed: false, source: 'scheduler', binding: accountB });
+
+    const session = (task: Task) => new WorkspaceToolSession({
+      authorize: () => { throw new Error('History recall does not authorize files.'); }, reserve: () => undefined,
+      memory: createWorkerMemoryTools({ memory, ops, tasks, projects, task, runId: task.activeRunId!, canPropose: () => false,
+        readTelegram: () => ({ enabled: true, botToken: configuredBot, allowedUserId: String(owner) }) }),
+    });
+    const search = (from: WorkspaceToolSession, query?: string) => from.run({
+      tool: 'pegas_memory', callId: 'history', args: { operation: 'search_tasks', ...(query ? { query } : {}) },
+    });
+    const worker = session(mobile);
+    const authorized = search(worker);
+    expect(authorized).toEqual({ ok: true, data: { items: [
+      { id: 'ordinary', title: 'ordinary', summary: 'Summary of ordinary', finishedAt: now },
+      { id: 'allowed-telegram-origin', title: 'allowed-telegram-origin', summary: 'Summary of allowed-telegram-origin', finishedAt: now },
+      { id: 'allowed-bound', title: 'allowed-bound', summary: 'Summary of allowed-bound', finishedAt: now },
+    ] } });
+    expect(search(session(desktop), 'desktop-only-result')).toMatchObject({ ok: true, data: { items: [{ id: 'desktop-only-result' }] } });
+    const scheduledWorker = session(scheduled);
+    expect(search(scheduledWorker)).toEqual(authorized);
+
+    configuredBot = botA;
+    expect(search(worker)).toMatchObject({ ok: false, error: 'memory_telegram_scope_changed' });
+    expect(search(scheduledWorker)).toMatchObject({ ok: false, error: 'memory_telegram_scope_changed' });
+    configuredBot = botB;
+    tasks.updateTimelineExternalMessage('origin-mobile-viewer', `tg:${owner}:${accountB}:broken-viewer`);
+    expect(search(worker)).toMatchObject({ ok: false, error: 'memory_telegram_scope_changed' });
+  } finally {
     tx.close();
     rmSync(root, { recursive: true, force: true });
   }

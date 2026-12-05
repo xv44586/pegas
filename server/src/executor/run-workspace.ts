@@ -484,6 +484,7 @@ export async function prepareWorkspaceControls(params: {
   } : undefined;
   const memory = config.piRpcBinary && params.memoryService ? createWorkerMemoryTools({
     memory: params.memoryService, ops, tasks: params.approvals.ledger.tasks, projects: params.projects, task, runId, canPropose: canDraftSkill,
+    readTelegram: params.readTelegram,
   }) : undefined;
   const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, memory, reminders: skills && { canDraft: canDraftSkill,
     park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.readTelegram?.()) } };

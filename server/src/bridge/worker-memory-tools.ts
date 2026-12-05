@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { MemoryScopeSchema, type Task } from '@pegas/contracts';
 import { z } from 'zod';
+import { telegramAccount, telegramTaskAccount } from '../channels/telegram/account.js';
 import { HttpError } from '../domain/errors.js';
 import type { MemoryService } from '../domain/memory-service.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
+import type { TelegramHistoryScope } from '../storage/repositories/task-history-queries.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 
 const callId = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
@@ -40,9 +43,37 @@ function safePreview(text: string, size: number): string {
   return clean.length > size ? clean.slice(0, size) + '…' : clean;
 }
 
+type TelegramSettings = Pick<StoredTelegramSettings, 'enabled' | 'botToken' | 'allowedUserId'>;
+
+function telegramHistoryScope(
+  tasks: TaskRepository, ops: OpsRepository, taskId: string, runId: string, readTelegram?: () => TelegramSettings | undefined,
+): TelegramHistoryScope | null {
+  const changed = () => new HttpError(403, 'memory_telegram_scope_changed', '无法确认当前 Telegram 账号的历史事项权限。');
+  const runOrigin = tasks.findRunOrigin(runId);
+  if (runOrigin && runOrigin.taskId !== taskId) throw changed();
+  if (runOrigin?.sourceChannel === 'web') return null;
+
+  const origin = runOrigin ?? tasks.findTaskOriginMessage(taskId);
+  const bound = telegramTaskAccount(ops, taskId);
+  const comesFromTelegram = origin?.sourceChannel === 'telegram';
+  if (!comesFromTelegram && (!bound || bound === 'desktop-only')) return null;
+
+  const settings = readTelegram?.();
+  const ownerId = Number(settings?.allowedUserId);
+  if (!settings?.enabled || !settings.botToken || !Number.isSafeInteger(ownerId) || ownerId <= 0) throw changed();
+  const account = telegramAccount(settings.botToken, ownerId);
+  if (bound && bound !== account) throw changed();
+  if (comesFromTelegram) {
+    const identity = (runOrigin ?? tasks.getTimelineEventById(origin.id))?.externalMessageId;
+    const parsed = /^tg:([1-9][0-9]*):([a-f0-9]{64}):[1-9][0-9]*$/.exec(identity ?? '');
+    if (parsed?.[1] !== String(ownerId) || parsed?.[2] !== account) throw changed();
+  }
+  return { ownerId, account };
+}
+
 export function createWorkerMemoryTools(params: {
   memory: MemoryService; ops: OpsRepository; tasks: TaskRepository; projects: ProjectRepository;
-  runId: string; task: Task; canPropose: () => boolean;
+  runId: string; task: Task; canPropose: () => boolean; readTelegram?: () => TelegramSettings | undefined;
 }): WorkerMemoryTools {
   const { memory, ops, tasks, projects, task, runId, canPropose } = params;
   const taintKey = taskExternalTaintKey(task.id);
@@ -66,7 +97,8 @@ export function createWorkerMemoryTools(params: {
         })) };
       }
       if (args.operation === 'search_tasks') {
-        const items = projectId ? tasks.listCompletedTaskSummaries(projectId, args.query ?? '', limit) : [];
+        const viewer = telegramHistoryScope(tasks, ops, task.id, runId, params.readTelegram);
+        const items = projectId ? tasks.listCompletedTaskSummaries(projectId, args.query ?? '', limit, viewer) : [];
         if (items.length) taint(args.operation);
         return { items: items.map(({ id, title, summary, finishedAt }) => ({
           id, title: safePreview(title, 160), summary: safePreview(summary, 850), finishedAt,
