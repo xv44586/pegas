@@ -6,7 +6,6 @@ import type {
   MemoryItem,
   OutboxMessageRecord,
   Project,
-  RoleProfileSummaryV25,
   RoutingClarificationChoice,
   Task,
   TaskLivenessSnapshot,
@@ -351,11 +350,6 @@ export const pegasApi = {
     apiFetch<{ rows: UsageBreakdownRow[] }>(`/v1/usage?days=${days}&dim=${dim}`),
   search: (q: string) => apiFetch<{ hits: Array<{ kind: string; id: string; snippet: string }> }>(`/v1/search?q=${encodeURIComponent(q)}`),
   listCapabilities: () => apiFetch<{ items: Array<{ name: string; status: string; path: string | null }> }>('/v1/capabilities'),
-  listProfiles: () => apiFetch<{ profiles: RoleProfileSummaryV25[] }>('/v1/profiles'),
-  updateProfile: (id: string, content: string) =>
-    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
-  resolveProfileDefault: (id: string, action: 'keep_user' | 'adopt_default') =>
-    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}/resolve-default`, { method: 'POST', body: JSON.stringify({ action }) }),
   getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>

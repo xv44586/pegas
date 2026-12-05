@@ -16,8 +16,8 @@ function walk(dir: string): string[] {
 }
 
 describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
-  it('keeps retired causal maps out of the V3 frontend', () => {
-    const retired = ['GlobalTaskMap.tsx', 'SingleTaskCausalMap.tsx', 'causal-map-types.ts'];
+  it('keeps retired V3 frontend files out of production', () => {
+    const retired = ['GlobalTaskMap.tsx', 'SingleTaskCausalMap.tsx', 'causal-map-types.ts', 'ProfileVersionPanel.tsx'];
     const paths = walk('web/src');
     expect(paths.filter((file) => retired.includes(basename(file)))).toEqual([]);
   });
