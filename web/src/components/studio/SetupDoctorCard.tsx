@@ -19,35 +19,52 @@ type Doctor = NonNullable<PegasDesktopBridge['setupDoctor']>;
 
 export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
   const [status, setStatus] = useState<CuaSetupStatus>();
-  const [operation, setOperation] = useState<keyof Doctor>();
+  const [checking, setChecking] = useState(false);
+  const [guideFailed, setGuideFailed] = useState(false);
   const active = useRef(false);
-  const busy = useRef(false);
+  const pendingCheck = useRef<Promise<CuaSetupStatus> | undefined>(undefined);
+  const guidePending = useRef(false);
 
-  const request = useCallback(async (action: keyof Doctor) => {
-    if (busy.current) return;
-    busy.current = true;
-    setOperation(action);
-    try {
-      const next = await doctor[action]();
-      if (active.current) setStatus(next);
-    } catch {
-      if (active.current) setStatus({ state: 'unreachable' });
-    } finally {
-      busy.current = false;
-      if (active.current) setOperation(undefined);
+  const refresh = useCallback(async () => {
+    await pendingCheck.current;
+    if (!active.current || pendingCheck.current) return;
+    setChecking(true);
+    const check = Promise.resolve().then(() => doctor.status())
+      .catch((): CuaSetupStatus => ({ state: 'unreachable' }));
+    pendingCheck.current = check;
+    const next = await check;
+    pendingCheck.current = undefined;
+    if (active.current) {
+      setStatus(next);
+      setChecking(false);
     }
   }, [doctor]);
 
+  async function openGuide() {
+    if (guidePending.current) return;
+    guidePending.current = true;
+    setGuideFailed(false);
+    try {
+      // The native driver can keep waiting after the user closes its guide.
+      await doctor.grant();
+    } catch {
+      if (active.current) setGuideFailed(true);
+    } finally {
+      guidePending.current = false;
+      void refresh();
+    }
+  }
+
   useEffect(() => {
-    const refresh = () => { void request('status'); };
+    const refreshOnFocus = () => { void refresh(); };
     active.current = true;
-    refresh();
-    window.addEventListener('focus', refresh);
+    refreshOnFocus();
+    window.addEventListener('focus', refreshOnFocus);
     return () => {
       active.current = false;
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', refreshOnFocus);
     };
-  }, [request]);
+  }, [refresh]);
 
   const showGuide = status && 'version' in status;
   const showInstall = status?.state === 'missing' || status?.state === 'incompatible' || status?.state === 'untrusted';
@@ -61,7 +78,7 @@ export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
       <p role="status" className="t-sm" style={{ color: 'var(--ink-2)' }}>
         {status ? statusText[status.state] : ''}
       </p>
-      {!status && operation === 'status' && <p className="t-sm" style={{ color: 'var(--ink-3)' }}>正在检查权限…</p>}
+      {!status && checking && <p className="t-sm" style={{ color: 'var(--ink-3)' }}>正在检查权限…</p>}
       {status && 'accessibility' in status && (
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 t-sm">
           <dt>辅助功能</dt>
@@ -70,25 +87,22 @@ export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
           <dd style={{ color: status.screenRecording ? 'var(--ok)' : 'var(--err)' }}>{status.screenRecording ? '已授权' : '待授权'}</dd>
         </dl>
       )}
-      {operation === 'grant' && (
-        <p className="t-sm" style={{ color: 'var(--ink-2)' }}>在系统设置完成授权后，回到 Pegas 查看结果。</p>
+      {guideFailed && (
+        <p role="alert" className="t-sm" style={{ color: 'var(--err)' }}>暂时无法打开授权引导。请重试。</p>
       )}
       {showInstall && (
         <p className="t-sm" style={{ color: 'var(--ink-2)' }}>解压后，将 CuaDriver.app 移到「应用程序」。</p>
       )}
       <div className="flex flex-wrap gap-2">
         {showGuide && (
-          <button type="button" className="btn-sec px-3 py-1.5 t-sm" aria-disabled={Boolean(operation)}
-            onClick={() => { void request('grant'); }}>
-            {operation === 'grant' ? '正在引导授权…' : '打开授权引导'}
-          </button>
+          <button type="button" className="btn-sec px-3 py-1.5 t-sm" onClick={() => { void openGuide(); }}>打开授权引导</button>
         )}
         {showInstall && (
           <a className="btn-sec px-3 py-1.5 t-sm" href={driverArchive}
             target="_blank" rel="noreferrer">下载 CuaDriver {driverVersion}</a>
         )}
-        <button type="button" className="btn-sec px-3 py-1.5 t-sm" aria-disabled={Boolean(operation)}
-          onClick={() => { void request('status'); }}>重新检查权限</button>
+        <button type="button" className="btn-sec px-3 py-1.5 t-sm" aria-disabled={checking}
+          onClick={() => { if (!checking) void refresh(); }}>重新检查权限</button>
       </div>
     </section>
   );
