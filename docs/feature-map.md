@@ -41,7 +41,7 @@
 | `EX-06` | 旧 CLI 执行链路 | 已退役 | DSH、Claude Code、Codex 与 Pi JSON 的启动、解析和交付恢复已删除。Pi RPC 保留私有会话、模型绑定和项目交付，RunManager 校验并登记明确声明的 Git 根目录 | [退役与验证](tasks/ex-06-retire-cli-adapters.md)、`test/pi-rpc-adapter.test.ts`、`test/project-artifacts.test.ts`、`test/architecture-guard.test.ts` | 随模块 0 完成干净切库验收 |
 | `EX-07` | Team 模式与 Team Bus MCP | 已退役 | 首词 `/team` 明确提示退役。Team Bus HTTP 与输入框入口已删除。历史 Task 和 Run 的 `executionMode` 按原数据读取，新建事项和 Run 使用普通模式。 | `test/router-dispatch.test.ts`、`test/rt-07-v3-routing.test.ts`、[Team 退役](tasks/ex-07-retire-team.md) | V3 干净建库后清理历史模式字段 |
 | `EX-08` | V3 隔离项目检查与交付凭证 | `Usable` | `project-checks.ts` 在可写 Run 交付前使用用户配置的固定镜像检查受管 Git 工作区的副本。受管工作区与基线一致的只读 Run 可直接交付分析结果。额外检查按当前权限自动执行或使用一次性审批续跑。源码只读挂载，容器产物写入有容量上限的临时盘。失败本轮可展开脱敏输出并审阅 Diff。取消等待容器停止，后台按 SQLite 清理记录重试。 | `test/ex-08-project-checks.test.ts`、`test/turn-aggregator.test.ts`、[真实 Pi、容器及浏览器证据](tasks/ex-08-v3-isolated-project-checks.md#候选验证)、[只读交付](tasks/ex-08-v3-read-only-delivery.md)、[项目命令审批](tasks/ex-08-v3-project-commands.md#审批复验) | 继续验收 AC-4.1 的外部动作门控和桌面 AC-5.2 |
-| `EX-09` | V3 Skill 热加载与对话沉淀 | `Usable` | 当前 Run 的受管快照经 Pi 原生目录按需读取。个人事项可提议创建或修改 Skill，复用审批预览和一次性票据。 | `test/ex-09-v3-skill-lifecycle.test.ts`、[真实 Pi、模型与 HTTP 联测](tasks/ex-09-v3-skill-lifecycle.md#候选证据) | 桌面与手机跨端审批，以及不同模型的 Skill 选择验证 |
+| `EX-09` | V3 Skill 热加载与对话沉淀 | `Usable` | 当前 Run 的受管快照经 Pi 原生目录按需读取。个人事项可提议创建或修改全局 Skill，复用审批预览和一次性票据。项目事项保留快照读取。 | `test/ex-09-v3-skill-lifecycle.test.ts`、[个人提案边界](tasks/ex-09-personal-skill-proposals.md)、[真实 Pi、模型与 HTTP 联测](tasks/ex-09-v3-skill-lifecycle.md#候选证据) | 桌面与手机跨端审批，以及不同模型的 Skill 选择验证 |
 
 ---
 

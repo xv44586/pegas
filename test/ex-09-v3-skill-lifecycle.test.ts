@@ -7,14 +7,19 @@ import { TaskSchema } from '../packages/contracts/src/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
+import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { WorkspaceToolSession } from '../server/src/bridge/workspace-tools.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { draftSkill, installSkill, snapshotSkills } from '../server/src/domain/skill-store.js';
 import { findPiResumeFile, recordPiSessionBinding } from '../server/src/executor/adapters/pi-rpc-session.js';
+import { piRunTools } from '../server/src/executor/adapters/pi-workspace-extension.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { prepareWorkspaceControls } from '../server/src/executor/run-workspace.js';
+import { WorkerStepBudget } from '../server/src/executor/worker-step-budget.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit, recoverWorkspaceEditRuns, workspaceEditTicketKey } from '../server/src/executor/workspace-approval.js';
+import { queueParkedResume } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -24,9 +29,9 @@ const name = 'summary-check';
 const skill = (instructions: string, n = name, disabled = false) => `---\nname: ${n}\ndescription: Summarize reviewed records.\n${disabled ? 'disable-model-invocation: true\n' : ''}---\n\n${instructions}\n`;
 const content = skill('Preserve the three accepted rows.');
 
-async function withFixture<T>(test: (fixture: ReturnType<typeof fixture>) => T | Promise<T>) {
+async function withFixture<T>(test: (fixture: ReturnType<typeof fixture>) => T | Promise<T>, projectId: string | null = null) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-ex09-'));
-  const instance = fixture(home);
+  const instance = fixture(home, projectId);
   try {
     await new Promise<void>(resolve => instance.server.listen(0, '127.0.0.1', resolve));
     return await test(instance);
@@ -37,7 +42,7 @@ async function withFixture<T>(test: (fixture: ReturnType<typeof fixture>) => T |
   }
 }
 
-function fixture(home: string) {
+function fixture(home: string, projectId: string | null) {
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_V3_PI_RPC: '1', PEGAS_API_TOKEN: randomUUID() });
   const root = join(home, 'skills');
   mkdirSync(root);
@@ -56,14 +61,26 @@ function fixture(home: string) {
   const dispatch = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
   const { server } = createApiServer({ config, tx, tasks, projects, ops, sse, executors, runManager: manager });
   const now = new Date().toISOString();
+  const registerProject = (id: string) => projects.upsert({
+    id, name: 'Fixture project', description: '', workspacePaths: [], worktreeBootstrapCmd: null,
+    defaultExecutor: 'pi', mergePolicy: 'manual', allowedConnectionIds: [], archivedAt: null, createdAt: now, updatedAt: now,
+  });
+  if (projectId) registerProject(projectId);
   const runId = 'run-skill';
   const task = TaskSchema.parse({ id: 'task-skill', title: '保存个人工作方式', intent: '把刚才的流程沉淀为 Skill', clarifiedGoal: null,
-    projectId: null, executorId: 'pi', status: 'queued', activeRunId: runId, workspaceMode: { kind: 'none' },
+    projectId, executorId: 'pi', status: 'queued', activeRunId: runId, workspaceMode: { kind: 'none' },
     mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now });
   tasks.insertTask(task);
   tasks.writeAheadQueuedRun(task, runId);
   tasks.claimQueuedRun(task.id, runId);
   const stop = vi.fn();
+  const prepareControls = () => prepareWorkspaceControls({
+    config, ops, bridge: new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir), task, runId,
+    workspace: { workDir: home, branchName: null, project: projectId ? projects.getById(projectId) : null },
+    budget: new WorkerStepBudget(40), readPolicy: () => 'ask', checkRunning: () => true,
+    canReadImages: () => false, publishProgress() {},
+    approvals: { ledger: { ops, tasks, sse, artifactsDir: config.artifactsDir }, stop },
+  });
   let canDraft = true;
   const session = (snapshot = snapshotSkills(home)) => new WorkspaceToolSession({
     authorize: () => { throw new Error('fixture has no Git workspace'); }, reserve() {},
@@ -84,12 +101,69 @@ function fixture(home: string) {
     installSkill(home, operation, () => {
       if (!canDraft) throw new Error('fixture disallows writes');
     }));
-  return { tx, tasks, ops, task, runId, path, root, home, server, stop, dispatch, approval, api, session, propose, runApproved,
+  return { tx, tasks, ops, task, runId, path, root, home, server, stop, dispatch, approval, api, session, propose, runApproved, prepareControls, registerProject,
     makeReadOnly() { canDraft = false; },
   };
 }
 
 describe('EX-09 V3 Skill lifecycle', () => {
+  it('keeps approved Skill reads and reminders available in a project without registering or accepting proposals', async () => {
+    await withFixture(async ({ path, root, home, ops, stop, propose, prepareControls }) => {
+      mkdirSync(join(root, name));
+      writeFileSync(path, content);
+      const controls = await prepareControls();
+      const tools = piRunTools({ ...controls, skills: controls.skillRuntime, canAskClarification: true });
+      expect(tools).toContain('read');
+      expect(tools).toContain('propose_reminder');
+      expect(tools).not.toContain('propose_skill');
+      expect(controls.workspaceTools?.reminders?.canDraft()).toBe(true);
+      const [entry] = controls.skillRuntime!.files;
+      entry.location = join(home, 'run-catalog', name, 'SKILL.md');
+      const session = new WorkspaceToolSession(controls.workspaceTools!);
+      expect(session.run({ callId: randomUUID(), tool: 'read', args: { path: entry.location } })).toMatchObject({ ok: true, data: { content } });
+      expect(propose(session, { name: 'another-skill', content: skill('A project draft.', 'another-skill') })).toMatchObject({ ok: false, error: 'workspace_read_only' });
+      expect(stop).not.toHaveBeenCalled();
+      expect(ops.listPendingApprovals()).toEqual([]);
+    }, 'fixture-project');
+  });
+
+  it('revokes a personal Skill proposal capability when the task moves into a project', async () => {
+    await withFixture(async ({ task, tasks, stop, propose, prepareControls, registerProject }) => {
+      const controls = await prepareControls();
+      expect(controls.skillRuntime?.allowProposals).toBe(true);
+      const project = registerProject('fixture-project');
+      tasks.updateTaskWorkspace(task.id, { projectId: project.id, workspaceMode: task.workspaceMode });
+      expect(propose(new WorkspaceToolSession(controls.workspaceTools!))).toMatchObject({ ok: false, error: 'workspace_read_only' });
+      expect(stop).not.toHaveBeenCalled();
+    });
+  });
+
+  it('blocks both approving and applying old project Skill tickets', async () => {
+    await withFixture(async ({ path, tasks, ops, task, runId, session, propose, approval, api, runApproved, dispatch }) => {
+      // Seed the project approval through the old Worker path before testing the new execution boundaries.
+      expect(propose(session())).toMatchObject({ parked: true });
+      const { card, url } = await approval();
+      const response = await api(url, { decision: 'approved', expectedPayloadDigest: card.payloadDigest });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'skill_personal_scope_required' });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(ops.getApproval(card.id)?.status).toBe('pending');
+
+      // Treat the ticket as already approved by an older service when the new service starts.
+      const resumedRunId = ops.inTransaction(() => {
+        const parent = tasks.getCurrentParkedRun(tasks.getTask(task.id), runId, 'waiting_approval')!;
+        const { run } = queueParkedResume({ tasks, ops, policy: 'ask' }, task, parent, { kind: 'approval', resumeNote: 'Old approved Skill.' });
+        ops.resolveApproval(card.id, 'approved', null, run.id);
+        ops.setKv(workspaceEditTicketKey(run.id), { approvalId: card.id, state: 'ready' });
+        return run.id;
+      });
+      expect(tasks.claimQueuedRun(task.id, resumedRunId)).toBe(true);
+      expect(() => runApproved(resumedRunId)).toThrow('个人事项');
+      expect(existsSync(path)).toBe(false);
+      expect(ops.getKv(workspaceEditTicketKey(resumedRunId))).toMatchObject({ state: 'ready' });
+    }, 'fixture-project');
+  });
+
   it('parks an exact non-project Skill draft and applies a single approved write', async () => {
     await withFixture(async ({ path, home, ops, dispatch, tasks, task, stop, session, propose, approval, api, runApproved }) => {
       expect(propose(session())).toMatchObject({ parked: true });

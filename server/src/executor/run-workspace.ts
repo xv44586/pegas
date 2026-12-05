@@ -393,11 +393,10 @@ export async function prepareWorkspaceControls(params: {
   publishProgress: (text: string) => void;
   approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
-  const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning } = params;
-  const policy = readPolicy();
-  const run = config.piRpcBinary ? params.approvals.ledger.tasks.getRun(runId) : null;
+  const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning, approvals: { ledger } } = params;
+  const run = config.piRpcBinary ? ledger.tasks.getRun(runId) : null;
   const parentPolicy = run?.triggerKind === 'resume_child' ? runWorkspacePolicy(ops, run.parentRunId) : null;
-  const approvalPolicy = config.piRpcBinary ? bindRunWorkspacePolicy(ops, runId, policy, parentPolicy) : policy;
+  const approvalPolicy = config.piRpcBinary ? bindRunWorkspacePolicy(ops, runId, readPolicy(), parentPolicy) : readPolicy();
   const limits = { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd };
   const grantedAttachments = new Set(params.attachments?.map(({ id }) => id));
   const taintKey = taskExternalTaintKey(task.id);
@@ -424,13 +423,14 @@ export async function prepareWorkspaceControls(params: {
       return image;
     },
   } : undefined;
-  const canDraftSkill = () => checkRunning() && approvalPolicy !== 'read_only' && readPolicy() !== 'read_only';
+  const canWrite = () => checkRunning() && approvalPolicy !== 'read_only' && readPolicy() !== 'read_only';
+  const canDraftSkill = () => canWrite() && task.projectId === null && ledger.tasks.getTask(task.id)?.projectId === null;
   const requireSkillWrite = () => {
     if (!canDraftSkill()) throw new HttpError(403, 'skill_write_unavailable', '当前权限或运行状态不允许保存 Skill。');
   };
   const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
     runId, taskId: task.id, profile: task.workerProfile,
-    mayControlCua: canDraftSkill, write: externalWriteControl(params.approvals.ledger, task, runId, config.homeDir, canDraftSkill, params.approvals.stop),
+    mayControlCua: canWrite, write: externalWriteControl(params.approvals.ledger, task, runId, config.homeDir, canWrite, params.approvals.stop),
     assertRunning: () => {
       if (!checkRunning() || bridge?.toolsPaused) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
     },
@@ -471,7 +471,7 @@ export async function prepareWorkspaceControls(params: {
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
-  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canDraftSkill) ?? applyWorkspaceEditTicket(
+  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canWrite) ?? applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,
     config.piRpcBinary ? (operation) => {
       requireSkillWrite();
@@ -486,7 +486,7 @@ export async function prepareWorkspaceControls(params: {
       parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop, '该 Skill 将用于后续事项。');
     },
   } : undefined;
-  const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canDraftSkill,
+  const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canWrite,
     park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.readTelegram?.()) } };
   const skillRuntime = skills && {
     files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),
