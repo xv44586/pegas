@@ -373,7 +373,7 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
               ? request.attachmentToolReceipt?.(finished.toolCallId)
               : finished.toolName === 'find_tools' || finished.toolName === 'call_tool'
                 ? request.externalMcpReceipt?.(finished.toolCallId)
-                : finished.toolName === 'read' || finished.toolName === 'propose_skill' || finished.toolName === 'propose_reminder'
+                : finished.toolName === 'read' || finished.toolName === 'propose_skill' || finished.toolName === 'pegas_schedule_followup'
                     || finished.toolName === 'pegas_ask_clarification'
                   ? request.skills?.receipt(finished.toolCallId) : request.workspaceToolReceipt?.(finished.toolCallId);
             if (receipt && receipt.toolName !== finished.toolName) throw new Error('The workspace tool result does not match its receipt.');

@@ -1,9 +1,17 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from '../../domain/errors.js';
+import type { StoredTelegramSettings } from '../../domain/settings-service.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 
 export function telegramAccount(botToken: string, ownerId: number): string {
   return createHash('sha256').update(JSON.stringify([botToken, ownerId])).digest('hex');
+}
+
+export function telegramAccountForMessage(settings: StoredTelegramSettings | undefined, messageId?: string | null): string | null {
+  const owner = Number(settings?.allowedUserId);
+  if (!settings?.enabled || !settings.botToken || !Number.isSafeInteger(owner) || owner <= 0) return null;
+  const account = telegramAccount(settings.botToken, owner);
+  return messageId?.startsWith(`tg:${owner}:${account}:`) ? account : null;
 }
 
 // Reuse persisted photo bindings when a clarification first binds a task to Telegram.

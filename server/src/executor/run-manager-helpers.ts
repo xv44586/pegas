@@ -23,6 +23,8 @@ import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import { PROJECT_ARTIFACT_INSTRUCTION } from '../domain/project-artifacts.js';
 import { readProgressCheckpoint } from '../domain/progress-checkpoint.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import { approvedFollowUpRunKey, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
+import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import { parkedRunProgress } from './run-approval.js';
 import type { SettingsService } from '../domain/settings-service.js';
@@ -181,6 +183,12 @@ export function assembleRunContext(params: {
   const answers = input?.clarifications?.map(({ question, answer }) => `问题：${question}\n用户答复：${answer}`).join('\n\n');
   const effectiveTask: Task = { ...task, clarifiedGoal: [mergedGoal,
     answers ? `## 用户已确认的澄清\n${answers}` : null, PROJECT_ARTIFACT_INSTRUCTION, budgetInstruction].filter(Boolean).join('\n\n') };
+  const followUp = ops.getKv<ApprovedFollowUp>(approvedFollowUpRunKey(runId));
+  if (followUp) {
+    const taintKey = taskExternalTaintKey(task.id);
+    const sourceTaint = ops.getKv<ExternalMcpTaint>(taskExternalTaintKey(followUp.sourceTaskId));
+    if (sourceTaint && !ops.getKv(taintKey)) ops.setKv(taintKey, sourceTaint);
+  }
   const upstreamDeliveries = collectUpstreamDeliveries(tasks, task, runId);
   const exposedAttachments = config.piRpcBinary ? undefined : attachments;
   if (!contextAssembler) {

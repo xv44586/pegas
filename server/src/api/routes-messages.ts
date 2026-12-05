@@ -20,7 +20,7 @@ import {
 } from './routes-messages-helpers.js';
 import type { ServerDeps } from './server.js';
 import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
-import { loadMessageRoutingSnapshot } from './routes-message-followups.js';
+import { loadMessageRoutingSnapshot, routingTaskAccess } from './routes-message-followups.js';
 import { executeMetaDecision } from './routes-message-meta.js';
 import { executeMessageContinuation } from './routes-message-continue.js';
 import { composeChatReply, generateChatReply, recordAssistantReply, type ChatReply } from './routes-message-replies.js';
@@ -110,7 +110,8 @@ export async function handlePostMessage(
     });
     if (broadcast) deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
   };
-  const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId]);
+  const canViewTask = routingTaskAccess(deps, sourceChannel === 'telegram' && candidate ? body.externalMessageId ?? null : undefined);
+  const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId], canViewTask);
 
   let { priorEvents, activeProjects, candidateTasks, recentMsgs } = loadRoutingSnapshot();
   const input = { text, taskReferenceText: rawText, explicitTaskId: body.taskId, replyToTaskId: body.replyToTaskId };
@@ -118,10 +119,10 @@ export async function handlePostMessage(
     const targets = new Map(candidates.map((task) => [task.id, task]));
     for (const id of [body.taskId, body.replyToTaskId]) {
       const task = id ? deps.tasks.getTask(id) : null;
-      if (task) targets.set(task.id, task);
+      if (task && canViewTask(task.id)) targets.set(task.id, task);
     }
     for (const reference of taskReferencesInText(rawText)) {
-      for (const task of deps.tasks.findTasksForReference(reference)) targets.set(task.id, task);
+      for (const task of deps.tasks.findTasksForReference(reference)) if (canViewTask(task.id)) targets.set(task.id, task);
     }
     return (candidate ? runV3Stage0Router : runStage0Router)(input, projects, [...targets.values()]);
   };

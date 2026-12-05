@@ -1,18 +1,25 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ReminderScheduleKind, type Task } from '../packages/contracts/src/index.js';
+import { ReminderScheduleKind, type Project, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
+import { canNotifyTelegramTask } from '../server/src/channels/telegram/account.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
 import { BriefingService } from '../server/src/domain/briefing-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { buildWaitingQueue } from '../server/src/domain/waiting-queue.js';
+import { runWorkspacePolicy } from '../server/src/domain/workspace-policy.js';
+import { approvedFollowUpKey, approvedFollowUpRunKey, type ApprovedFollowUp } from '../server/src/scheduler/approved-followup.js';
 import type { ExecutorEvent } from '../server/src/executor/adapter.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { taskExternalTaintKey } from '../server/src/mcp/external-mcp-run.js';
+import { assembleRunContext } from '../server/src/executor/run-manager-helpers.js';
+import { prepareRunWorkspace } from '../server/src/executor/run-workspace.js';
+import { getCandidateSource } from '../server/src/executor/run-workspace-source.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { nextCronRun, normalizeScheduleInstant } from '../server/src/scheduler/schedule-time.js';
 import { ScheduledRunDispatcher, isQueuedScheduledRun } from '../server/src/scheduler/scheduled-runs.js';
@@ -198,6 +205,124 @@ describe('durable SQLite schedules', () => {
       const followUp = f.inbox.scheduleFollowUp({ taskId: parent.id, delaySeconds: 60, prompt: 'Continue the check', priority: 'normal' });
       await f.scheduler.tick(followUp.nextFireAt);
       expect(f.inbox.claimInboxBatch('first')[0]?.taskId).toBe(parent.id);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('dispatches an approved follow-up within its original project, policy and Telegram ownership', async () => {
+    const f = fixture();
+    try {
+      const parent = parentTask();
+      f.tasks.insertTask(parent);
+      const approval: ApprovedFollowUp = { sourceTaskId: parent.id, sourceRunId: 'prior-run', workspaceMode: parent.workspaceMode, primaryPath: null, projectId: null, policy: 'ask', telegramAccount: 'original-owner' };
+      const plan = f.ops.createSchedule({ id: 'reminder:approved', taskId: parent.id, kind: 'follow_up', title: 'Authorized check',
+        cronOrRunAt: due, nextRunAt: due, payload: { reminderTelegramAccount: approval.telegramAccount } });
+      f.ops.setKv(approvedFollowUpKey(plan.id), approval);
+      expect(f.ops.listSchedules(50, { telegramAccount: 'another-owner' })).toEqual([]);
+      expect(f.ops.listSchedules(50, { telegramAccount: 'original-owner' })).toMatchObject([{ id: plan.id }]);
+      expect(f.ops.cancelSchedule(plan.id, 'follow_up', 'another-owner')).toBe(false);
+      expect(await f.scheduler.tick(due)).toBe(1);
+      const [event] = f.inbox.claimInboxBatch('approval-fixed');
+      expect(event).toBeDefined();
+      const startRun = vi.fn<RunManager['startRun']>(async (task, runId) => {
+        expect(runWorkspacePolicy(f.ops, runId)).toBe('ask');
+        const source = { serverId: 'external-fixture', tool: 'observe' };
+        f.ops.setKv(taskExternalTaintKey(parent.id), source);
+        assembleRunContext({ config: f.config, ops: f.ops, tasks: f.tasks, task, runId, project: null, budgetInstruction: '' });
+        expect(f.ops.getKv(taskExternalTaintKey(task.id))).toEqual(source);
+        expect(f.tasks.claimQueuedRun(task.id, runId)).toBe(true);
+      });
+      const dispatcher = new ScheduledRunDispatcher(f.ops, f.tasks, f.projects, { startRun }, new SseHub(), () => 'pi', () => 'workspace_auto');
+      await dispatcher.dispatch(event!);
+      await dispatcher.dispatch(event!);
+      expect(startRun).toHaveBeenCalledTimes(1);
+      const [child] = startRun.mock.calls[0]!;
+      expect(child).toMatchObject({ projectId: null, upstreamTaskIds: [parent.id] });
+      expect(canNotifyTelegramTask(f.ops, child.id, 'another-owner')).toBe(false);
+      expect(canNotifyTelegramTask(f.ops, child.id, 'original-owner')).toBe(true);
+      expect(f.tasks.getTask(parent.id)).toMatchObject({ status: 'completed', activeRunId: null });
+    } finally {
+      f.close();
+    }
+  });
+
+  it.each(['registered primary changed', 'same path replaced'])('fails a queued follow-up when its %s', async (change) => {
+    const f = fixture();
+    const roots = mkdtempSync(join(tmpdir(), 'pegas-approved-project-'));
+    try {
+      const original = join(roots, 'original');
+      const alternate = join(roots, 'alternate');
+      mkdirSync(original);
+      mkdirSync(alternate);
+      const project: Project = {
+        id: 'first-project', name: 'First Project', description: '', defaultExecutor: 'pi', mergePolicy: 'manual',
+        workspacePaths: [{ alias: 'main', path: original, isPrimary: true }], worktreeBootstrapCmd: null,
+        allowedConnectionIds: [], archivedAt: null, createdAt: due, updatedAt: due,
+      };
+      f.projects.upsert(project);
+      const parent = parentTask(project.id);
+      f.tasks.insertTask(parent);
+      const sourceRunId = 'run-approved';
+      const source = getCandidateSource(parent, project, f.config.worktreesDir, f.config.homeDir);
+      f.ops.setKv('run.workspace.' + sourceRunId, { taskId: parent.id, projectId: parent.projectId, source });
+      const plan = f.ops.createSchedule({ id: 'reminder:bound-root', taskId: parent.id, projectId: project.id, kind: 'follow_up',
+        title: 'Check with approved root', cronOrRunAt: due, nextRunAt: due });
+      f.ops.setKv(approvedFollowUpKey(plan.id), {
+        sourceTaskId: parent.id, sourceRunId, workspaceMode: parent.workspaceMode, primaryPath: original,
+        projectId: project.id, policy: 'ask', telegramAccount: null,
+      } satisfies ApprovedFollowUp);
+      expect(await f.scheduler.tick(due)).toBe(1);
+      const [event] = f.inbox.claimInboxBatch('queue-with-bound-root');
+      const startRun = vi.fn<RunManager['startRun']>();
+      const dispatcher = new ScheduledRunDispatcher(f.ops, f.tasks, f.projects, { startRun }, new SseHub(), () => 'pi', () => 'workspace_auto');
+      await dispatcher.dispatch(event!);
+      const [child, runId] = startRun.mock.calls[0]!;
+      expect(f.ops.getKv(approvedFollowUpRunKey(runId))).toBeTruthy();
+      if (change === 'registered primary changed') {
+        f.projects.upsert({ ...project, workspacePaths: [{ alias: 'main', path: alternate, isPrimary: true }] });
+      } else {
+        renameSync(original, join(roots, 'previous-original'));
+        mkdirSync(original);
+      }
+      expect(f.tasks.claimQueuedRun(child.id, runId)).toBe(true);
+      await expect(prepareRunWorkspace({
+        task: child, runId, homeDir: f.config.homeDir, candidateRoot: f.config.worktreesDir,
+        tasks: f.tasks, projects: f.projects, ops: f.ops,
+      })).rejects.toThrow('批准跟进时的事项或项目工作区已变化');
+    } finally {
+      f.close();
+      rmSync(roots, { recursive: true, force: true });
+    }
+  });
+
+  it('does not dispatch a cancelled plan, a missing approval or a source moved to another project', async () => {
+    const f = fixture();
+    try {
+      const parent = parentTask();
+      f.tasks.insertTask(parent);
+      const approval: ApprovedFollowUp = { sourceTaskId: parent.id, sourceRunId: 'prior-run', workspaceMode: parent.workspaceMode, primaryPath: null, projectId: null, policy: 'ask', telegramAccount: null };
+      for (const name of ['cancelled', 'missing', 'moved']) {
+        const plan = f.ops.createSchedule({ id: 'reminder:' + name, taskId: parent.id, kind: 'follow_up', title: 'Authorized check',
+          cronOrRunAt: due, nextRunAt: due });
+        if (name !== 'missing') f.ops.setKv(approvedFollowUpKey(plan.id), approval);
+        if (name === 'cancelled') expect(f.ops.cancelSchedule(plan.id)).toBe(true);
+      }
+      f.projects.upsert({ id: 'new-project', name: 'New Project', description: '', workspacePaths: [], worktreeBootstrapCmd: null,
+        defaultExecutor: 'pi', mergePolicy: 'manual', allowedConnectionIds: [], archivedAt: null, createdAt: due, updatedAt: due });
+      f.tasks.updateTaskWorkspace(parent.id, { projectId: 'new-project', workspaceMode: { kind: 'none' } });
+      expect(await f.scheduler.tick(due)).toBe(2);
+      const startRun = vi.fn<RunManager['startRun']>();
+      const dispatcher = new ScheduledRunDispatcher(f.ops, f.tasks, f.projects, { startRun }, new SseHub(), () => 'pi', () => 'workspace_auto');
+      for (const name of ['first', 'second']) {
+        const events = f.inbox.claimInboxBatch('scope-recheck-' + name);
+        expect(events).toHaveLength(1);
+        await dispatcher.dispatch(events[0]!);
+        f.inbox.ackInboxBatch(events.map(event => event.id));
+      }
+      expect(startRun).not.toHaveBeenCalled();
+      expect(f.tasks.listTasks()).toMatchObject([{ id: parent.id, projectId: 'new-project' }]);
+      expect(f.tasks.listTimelineEvents(10, parent.id)).toMatchObject([{ content: expect.stringContaining('后台跟进未执行') }]);
     } finally {
       f.close();
     }

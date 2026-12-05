@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ProjectSchema, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { refreshRoutingReceipt, routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
+import { bindTelegramTaskAccount, telegramAccount } from '../server/src/channels/telegram/account.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from '../server/src/channels/telegram/routing.js';
 import type { TelegramBotChannel, TelegramUpdate } from '../server/src/channels/telegram/bot.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
@@ -595,6 +596,36 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.listRunsByTask(task.id).map(({ id, status }) => ({ id, status }))).toEqual([{ id: runId, status: 'cancelled' }]);
       expect(prompts).toHaveLength(0);
     }, true);
+  });
+
+  it('keeps scheduled task status and controls inside the bound Telegram account', async () => {
+    await withRouterFixture(async ({ tasks, ops, telegram, telegramReplies, send, model, prompts }) => {
+      const newToken = randomUUID();
+      const settings = new SettingsService(ops, {});
+      settings.updateTelegram({ enabled: true, botToken: newToken, allowedUserId: '42' });
+      const owner = telegramAccount(newToken, 42);
+      const previous = putTask(tasks, 'task-previous-owner', 'waiting_continue', '旧账号待继续说明', 'run-previous');
+      const desktop = putTask(tasks, 'task-desktop-only', 'running', '仅电脑可见的复查', 'run-desktop');
+      const own = putTask(tasks, 'task-current-owner', 'running', '当前账号的事项', 'run-current-owner');
+      bindTelegramTaskAccount(ops, previous.id, telegramAccount(randomUUID(), 42));
+      bindTelegramTaskAccount(ops, desktop.id, 'desktop-only');
+      bindTelegramTaskAccount(ops, own.id, owner);
+      await telegram({ id: 201, text: '/tasks', account: owner });
+      expect(telegramReplies.at(-1)).toContain(own.title);
+      expect(telegramReplies.at(-1)).not.toContain(previous.title);
+      expect(telegramReplies.at(-1)).not.toContain(desktop.title);
+      await telegram({ id: 202, text: '/waiting', account: owner });
+      expect(telegramReplies.at(-1)).not.toContain(previous.title);
+      await telegram({ id: 203, text: '/cancel ' + desktop.id, account: owner });
+      expect(telegramReplies.at(-1)).toContain('找不到任务');
+      expect(tasks.getTask(desktop.id)?.status).toBe('running');
+      model({ action: 'chat', confidence: 0.99 });
+      await telegram({ id: 204, text: '今天的普通问题', account: owner });
+      expect(prompts.join(' ')).not.toContain(desktop.title);
+      expect(prompts.join(' ')).not.toContain(previous.title);
+      const local = await send({ text: '/tasks' });
+      expect(await local.json()).toMatchObject({ reply: expect.stringContaining(desktop.title) });
+    });
   });
 
   it('keeps plain continuation behind the approval and only proposes a new direction when instructed', async () => {

@@ -148,8 +148,11 @@ export async function handleApprovalRoutes(
           : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
         if (externalWrite) resumeNote = decision === 'approved' ? 'Pegas 将按绑定的请求执行外部操作，收到回执后继续本事项。'
           : `用户拒绝了外部操作。理由：${note}\n请按理由继续原事项。`;
-        if (reminder) resumeNote = decision === 'approved' ? 'Pegas 将按批准的参数保存提醒，收到回执后向用户确认。'
-          : `用户拒绝了原提醒。理由：${note}\n请按理由继续，原提醒未保存。`;
+        if (reminder) {
+          const title = pendingBefore.summary === '后台跟进待批准' ? '后台跟进' : '提醒';
+          resumeNote = decision === 'approved' ? `Pegas 将按批准的参数保存${title}，收到回执后向用户确认。`
+            : `用户拒绝了原${title}。理由：${note}\n请按理由继续，原安排未保存。`;
+        }
         const policy = deps.config.piRpcBinary ? deps.settings?.getStored().approvalPolicy ?? 'ask' : undefined;
         resumed = queueParkedResume({ tasks, ops, policy }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,

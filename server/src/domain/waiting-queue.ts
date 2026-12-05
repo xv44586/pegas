@@ -56,15 +56,16 @@ export function buildWaitingQueue(deps: {
   schedulePage?: number;
 }): WaitingQueueSnapshot {
   const { ops, tasks, telegramAccount, telegramOwner } = deps;
+  const canViewTask = (taskId: string) => telegramAccount === undefined || !ops || canNotifyTelegramTask(ops, taskId, telegramAccount ?? '');
   const canReadQuestion = (taskId: string, runId: string) => telegramAccount === undefined
-    || Boolean(ops && telegramAccount && telegramOwner && canNotifyTelegramTask(ops, taskId, telegramAccount)
+    || Boolean(ops && telegramAccount && telegramOwner && canViewTask(taskId)
       && canSendTelegramWorkerQuestion(ops, tasks, taskId, runId, telegramOwner, telegramAccount));
   const approvals: WaitingApprovalItem[] = ops
-    ? listCurrentApprovalRequests(deps.tasks, ops).filter((approval) => approval.actionKind !== 'budget_override'
+    ? listCurrentApprovalRequests(deps.tasks, ops).filter((approval) => approval.actionKind !== 'budget_override' && canViewTask(approval.taskId)
       && (telegramAccount === undefined || !isReminderApproval(approval.id) || canReviewReminder(ops, approval, telegramAccount)))
     : [];
 
-  const activeTasks: Task[] = deps.tasks.listActiveTasks();
+  const activeTasks: Task[] = deps.tasks.listActiveTasks().filter(task => canViewTask(task.id));
   const clarifications = activeTasks.flatMap((task) => {
     const run = task.activeRunId && deps.tasks.getCurrentParkedRun(task, task.activeRunId, 'clarifying');
     return run && canReadQuestion(task.id, run.id)
@@ -98,7 +99,7 @@ export function buildWaitingQueue(deps: {
   const outbox = (deps.alwaysOn?.listAllQueuedOutbox(50) ?? []).filter((o) => {
     if (telegramAccount === undefined) return true;
     if (o.kind === 'clarification_question' && o.taskId && o.runId) return canReadQuestion(o.taskId, o.runId);
-    if (ops && telegramAccount && !canNotifyTelegramTask(ops, o.taskId, telegramAccount)) return false;
+    if (o.taskId && !canViewTask(o.taskId)) return false;
     const reminder = o.dedupeKey?.startsWith(`apr:${ReminderApprovalPrefix}`)
       || o.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`)
       || (o.kind === 'delivery_card' && o.runId && ops?.getKv(reminderTicketKey(o.runId)));
@@ -133,7 +134,9 @@ export function formatWaitingSchedules(q: WaitingQueueSnapshot): string {
   for (const s of q.schedules) {
     const time = s.nextRunAt || s.cronOrRunAt;
     const title = schedulePage && s.title.length > 360 ? s.title.slice(0, 360) + '…' : s.title;
-    if (s.kind === ReminderScheduleKind) lines.push(`- 提醒：${title}（${time}）。取消：\`/cancel ${s.id}\``);
+    const action = s.kind === ReminderScheduleKind ? '提醒'
+      : s.kind === 'follow_up' && s.id.startsWith(ReminderApprovalPrefix) ? '后台跟进' : null;
+    if (action) lines.push(`- ${action}：${title}（${time}）。取消：\`/cancel ${s.id}\``);
     else lines.push(`- \`${s.id}\` [${s.kind}] ${title}（下次：${time}）`);
   }
   if (!q.schedules.length) lines.push('本页没有启用的定时计划。');

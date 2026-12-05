@@ -75,7 +75,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
       }
       expect(body.stream).toBe(true);
       const first = ++requests % 2 === 1;
-      if (first) expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain('propose_reminder');
+      if (first) expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain('pegas_schedule_followup');
       else {
         expect(JSON.stringify(body.messages)).toContain('提醒已保存');
         if (requests === 2) {
@@ -86,7 +86,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
       }
       const delta = first
         ? { role: 'assistant', tool_calls: [{ index: 0, id: 'reminder-proof', type: 'function', function: {
-          name: 'propose_reminder', arguments: JSON.stringify({ delaySeconds: 8, text: content, channel: requests === 1 ? 'telegram' : 'inbox' }),
+          name: 'pegas_schedule_followup', arguments: JSON.stringify({ delaySeconds: 8, text: content, channel: requests === 1 ? 'telegram' : 'inbox' }),
         } }] } : { role: 'assistant', content: content + '提醒已保存，届时会出现在收件箱。' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const frame = (value: object, finish_reason: string | null) => response.write('data: ' + JSON.stringify({

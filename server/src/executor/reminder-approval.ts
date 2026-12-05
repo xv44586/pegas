@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { ReminderApprovalPrefix, ReminderDraftSchema, ReminderScheduleKind, type ReminderProposal, type Task } from '@pegas/contracts';
+import { ReminderApprovalPrefix, ReminderDraftSchema, ReminderScheduleKind, type Project, type ReminderProposal, type Task, type WorkerFollowUpProposal } from '@pegas/contracts';
 import { hasApprovalBidiControls, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import { isApprovalPolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
+import { approvedFollowUpKey, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { telegramAccount } from '../channels/telegram/account.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -28,7 +30,7 @@ function requireFuture(at: string) {
 }
 
 function reminderRecipient(deps: Parameters<typeof recordWorkerApproval>[0], taskId: string,
-  channel: ReminderProposal['channel'], telegram?: StoredTelegramSettings,
+  channel: ReminderProposal['channel'] | 'task', telegram?: StoredTelegramSettings,
 ) {
   const ownerId = Number(telegram?.allowedUserId);
   if (!telegram?.enabled || !telegram.botToken || !Number.isSafeInteger(ownerId) || ownerId <= 0) return;
@@ -42,9 +44,11 @@ function reminderRecipient(deps: Parameters<typeof recordWorkerApproval>[0], tas
 }
 
 export function parkReminder(deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string,
-  proposal: ReminderProposal, stop: () => void, telegram?: StoredTelegramSettings,
+  proposal: ReminderProposal | WorkerFollowUpProposal, stop: () => void, telegram?: StoredTelegramSettings,
 ): void {
-  const { text, channel } = proposal;
+  const followUp = 'prompt' in proposal;
+  const text = followUp ? proposal.prompt : proposal.text;
+  const channel = followUp ? 'task' : proposal.channel;
   const at = 'at' in proposal ? proposal.at : new Date(Date.now() + proposal.delaySeconds * 1000).toISOString();
   requireFuture(at);
   if (hasApprovalBidiControls(text) || /[\x00-\x08\x0b-\x1f\x7f]/u.test(text)) {
@@ -57,7 +61,7 @@ export function parkReminder(deps: Parameters<typeof recordWorkerApproval>[0], t
   const draft = { at, text: masker.mask(text), channel, recipient };
   recordWorkerApproval(deps, task, runId, {
     type: 'approval_needed', approvalId: ReminderApprovalPrefix + randomUUID(), actionKind: 'system_change',
-    summary: '定时提醒待批准', payloadPreview: JSON.stringify(draft),
+    summary: followUp ? '后台跟进待批准' : '定时提醒待批准', payloadPreview: JSON.stringify(draft),
   }, [], { afterCommit: stop, noticeTarget: recipient ? 'all' : 'web', noticeTelegramAccount: recipient?.account });
 }
 
@@ -92,7 +96,7 @@ export function bindReminderTicket(ops: OpsRepository, approval: ApprovalRecord,
     noticeTelegramAccount: draft.recipient?.account ?? null } satisfies ReminderTicket);
 }
 
-export function applyReminderTicket(ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, mayWrite: () => boolean) {
+export function applyReminderTicket(ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, mayWrite: () => boolean, project?: Project | null) {
   return ops.inTransaction(() => {
     const key = reminderTicketKey(runId);
     const ticket = ops.getKv<ReminderTicket>(key);
@@ -106,17 +110,28 @@ export function applyReminderTicket(ops: OpsRepository, tasks: TaskRepository, t
       throw new HttpError(409, 'reminder_ticket_invalid', '提醒票据与当前事项或轮次不匹配。');
     }
     const draft = readDraft(ops, approved);
+    const followUp = draft.channel === 'task';
     const plannedAt = new Date(draft.at).toISOString();
     if (ticket.state === 'ready') {
       if (!mayWrite()) throw new HttpError(403, 'reminder_write_unavailable', '当前权限或运行状态不允许保存提醒。');
       const schedule = ops.createSchedule({ id: ticket.approvalId, taskId: task.id, projectId: task.projectId,
-        kind: ReminderScheduleKind, title: draft.text, cronOrRunAt: plannedAt, nextRunAt: plannedAt, dispatchMode: 'auto',
-        payload: { runId, reminderTelegramAccount: ticket.telegramAccount },
+        kind: followUp ? 'follow_up' : ReminderScheduleKind, title: draft.text, cronOrRunAt: plannedAt, nextRunAt: plannedAt, dispatchMode: 'auto',
+        payload: { runId, reminderTelegramAccount: followUp ? ticket.noticeTelegramAccount : ticket.telegramAccount },
       });
+      if (followUp) {
+        const policy = runWorkspacePolicy(ops, runId);
+        if (!isApprovalPolicy(policy)) throw new HttpError(409, 'followup_policy_missing', '无法核对后台跟进权限。');
+        ops.setKv(approvedFollowUpKey(schedule.id), {
+          sourceTaskId: task.id, sourceRunId: runId, workspaceMode: task.workspaceMode, projectId: task.projectId, policy,
+          primaryPath: project?.workspacePaths.find(path => path.isPrimary)?.path ?? null, telegramAccount: ticket.noticeTelegramAccount,
+        } satisfies ApprovedFollowUp);
+      }
       ops.setKv(key, { ...ticket, state: 'applied' });
-      ops.appendAudit({ taskId: task.id, runId, entryType: 'reminder_scheduled', summary: '提醒已保存',
+      ops.appendAudit({ taskId: task.id, runId, entryType: followUp ? 'followup_scheduled' : 'reminder_scheduled',
+        summary: followUp ? '后台跟进已保存' : '提醒已保存',
         detail: { scheduleId: schedule.id, fireAt: plannedAt, channel: draft.channel } });
     }
+    if (followUp) return `Pegas 已核对批准，后台跟进已保存。触发时间为 ${draft.at}，届时创建一个关联的后台事项。请向用户确认，无需再次申请。`;
     return `Pegas 已核对批准并保存提醒。提醒已保存，时间为 ${draft.at}，渠道为 ${draft.channel === 'telegram' ? '收件箱和已绑定 Telegram' : '收件箱'}。请向用户确认，无需再次申请同一提醒。`;
   });
 }

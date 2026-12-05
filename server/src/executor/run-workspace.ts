@@ -1,16 +1,15 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import type { AttachmentToolScope } from '../bridge/attachment-tools.js';
 import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAttachment } from '../domain/uploaded-attachments.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
+import { approvedFollowUpRunKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
-import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
@@ -21,6 +20,7 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { isUnchangedProjectTree, readLocalGit } from './controlled-git.js';
+import { directoryIdentity, getCandidateSource, matchesSource, protectedProjectRoot, selectedPath, type WorkspaceSource } from './run-workspace-source.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
@@ -39,11 +39,6 @@ interface Workspace {
   authorizeLegacyTicketRoot?: (alias: string) => string;
   externalAliases?: string[];
 }
-interface WorkspaceSource {
-  path: string;
-  gitCommonDir: string | null;
-  identity: string;
-}
 interface ExternalDirectory {
   alias: string;
   root: string;
@@ -57,61 +52,6 @@ interface WorkspaceBinding extends Workspace {
   identity: string;
   stopped?: boolean;
   externalDirectories?: ExternalDirectory[];
-}
-
-function directoryIdentity(path: string): string {
-  const stat = statSync(path, { bigint: true });
-  if (!stat.isDirectory()) throw new Error('事项工作目录不可用，请重新选择。');
-  return `${stat.dev}:${stat.ino}`;
-}
-
-function selectedPath(task: Task, project: Project | null): string | undefined {
-  if (task.workspaceMode.kind === 'git_worktree') return task.workspaceMode.repoPath;
-  if (task.workspaceMode.kind === 'directory') return task.workspaceMode.targetPath;
-  return project?.workspacePaths.find((w) => w.isPrimary)?.path;
-}
-
-function getCandidateSource(task: Task, project: Project | null, root: string, homeDir: string): WorkspaceSource {
-  if (task.projectId && (!project || project.archivedAt)) throw new Error('事项项目不可用，请重新选择。');
-  const selected = selectedPath(task, project);
-  if (!selected && task.projectId) throw new Error('事项项目没有主工作目录，请重新选择。');
-  if (!selected) {
-    const directory = join(realpathSync(root), 'standalone', createHash('sha256').update(task.id).digest('hex'));
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const path = realpathSync(directory);
-    if (path !== directory) {
-      throw new Error('独立事项工作目录不可用。');
-    }
-    return { path, gitCommonDir: null, identity: directoryIdentity(path) };
-  }
-  const denied = () => new HttpError(403, 'workspace_path_denied', '事项工作目录与受保护的路径重叠，请在项目设置中更换目录。');
-  try {
-    const requested = expandHome(selected);
-    const canonical = realpathSync(requested);
-    if (protectedProjectRoot(requested, canonical, homeDir)) throw denied();
-    const identity = directoryIdentity(canonical);
-    // Recognize a configured Git root via its repository marker, including linked worktrees.
-    if (!existsSync(join(canonical, '.git')) && task.workspaceMode.kind !== 'git_worktree') {
-      for (let parent = dirname(canonical); parent !== dirname(parent); parent = dirname(parent)) {
-        if (existsSync(join(parent, '.git'))) throw new Error('请选择 Git 仓库根目录。');
-      }
-      return { path: canonical, gitCommonDir: null, identity };
-    }
-    const top = readLocalGit(canonical, ['rev-parse', '--show-toplevel']).trim();
-    if (!top || realpathSync(top) !== canonical) throw new Error('请选择 Git 仓库根目录。');
-    const common = readLocalGit(canonical, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
-    const gitCommonDir = realpathSync(common);
-    const repositoryRoot = (path: string) => basename(path) === '.git' ? dirname(path) : path;
-    if (protectedProjectRoot(repositoryRoot(common), repositoryRoot(gitCommonDir), homeDir)) throw denied();
-    return { path: canonical, gitCommonDir, identity: directoryIdentity(gitCommonDir) };
-  } catch (error) {
-    if (error instanceof HttpError || (error instanceof Error && error.message === '请选择 Git 仓库根目录。')) throw error;
-    throw new Error('事项工作目录不可用，请重新选择。', { cause: error });
-  }
-}
-
-function matchesSource(left: WorkspaceSource, right: WorkspaceSource): boolean {
-  return left.path === right.path && left.gitCommonDir === right.gitCommonDir && left.identity === right.identity;
 }
 
 function bindingMatchesDisk(binding: WorkspaceBinding, root: string): boolean {
@@ -130,11 +70,10 @@ function bindingMatchesDisk(binding: WorkspaceBinding, root: string): boolean {
 }
 
 async function candidateWorkspace(params: {
-  task: Task; project: Project | null; root: string; homeDir: string; worktrees?: WorktreeManager; runId: string;
+  task: Task; source: WorkspaceSource; root: string; worktrees?: WorktreeManager; runId: string;
   previous: Run | null; previousBinding: WorkspaceBinding | null; strictResume: boolean;
 }): Promise<WorkspaceBinding> {
-  const { task, project, root, homeDir, worktrees, runId, previous, previousBinding, strictResume } = params;
-  const source = getCandidateSource(task, project, root, homeDir);
+  const { task, source, root, worktrees, runId, previous, previousBinding, strictResume } = params;
   if (previous?.taskId === task.id && !previous.worktreeCleanedAt && previousBinding?.taskId === task.id
     && previousBinding.projectId === task.projectId && previousBinding.workDir === previous.worktreePath
     && previousBinding.branchName === previous.branchName && matchesSource(source, previousBinding.source)
@@ -203,8 +142,21 @@ export async function prepareRunWorkspace(params: {
   const previous = previousId ? tasks.getRun(previousId) : null;
   const previousBinding = previous ? ops.getKv<WorkspaceBinding>(`run.workspace.${previous.id}`) : null;
   const canReuse = previous && previousBinding?.stopped;
+  const followUp = ops.getKv<ApprovedFollowUp>(approvedFollowUpRunKey(runId));
+  const approvedWorkspace = followUp ? ops.getKv<WorkspaceBinding>(`run.workspace.${followUp.sourceRunId}`) : null;
+  const validateFollowUp = (selected: WorkspaceSource, currentProject: Project | null) => {
+    if (!followUp) return;
+    const original = tasks.getTask(followUp.sourceTaskId);
+    if (!original || !approvedWorkspace || approvedWorkspace.taskId !== original.id || approvedWorkspace.projectId !== followUp.projectId
+      || !followUpWorkspaceMatches(followUp, original, currentProject)
+      || ((followUp.projectId !== null || followUp.workspaceMode.kind !== 'none') && !matchesSource(approvedWorkspace.source, selected))) {
+      throw new Error('批准跟进时的事项或项目工作区已变化，请重新安排。');
+    }
+  };
+  const source = getCandidateSource(task, project, candidateRoot, homeDir);
+  validateFollowUp(source, project);
   const binding = await candidateWorkspace({
-    task, project, root: candidateRoot, homeDir, worktrees, runId, strictResume,
+    task, source, root: candidateRoot, worktrees, runId, strictResume,
     previous: canReuse ? previous : null,
     previousBinding: canReuse ? previousBinding : null,
   });
@@ -215,14 +167,16 @@ export async function prepareRunWorkspace(params: {
   if (!latest) return null;
   const latestProject = latest.projectId ? projects.getById(latest.projectId) : null;
   try {
-    if (!sameSelection(latest) || !matchesSource(binding.source, getCandidateSource(latest, latestProject, candidateRoot, homeDir))) {
+    const latestSource = getCandidateSource(latest, latestProject, candidateRoot, homeDir);
+    validateFollowUp(latestSource, latestProject);
+    if (!sameSelection(latest) || !matchesSource(binding.source, latestSource)) {
       throw new Error('事项工作区在派发前已变化，请重新运行。');
     }
   } catch (error) {
     noteWorkspaceStopped(ops, runId);
     throw error;
   }
-  const permitted = strictResume ? previousBinding?.externalDirectories ?? [] : null;
+  const permitted = followUp ? approvedWorkspace?.externalDirectories ?? [] : strictResume ? previousBinding?.externalDirectories ?? [] : null;
   const externalDirectories = (latestProject?.workspacePaths ?? []).flatMap(({ alias, isPrimary }) => {
     if (isPrimary) return [];
     try {
@@ -247,7 +201,9 @@ export async function prepareRunWorkspace(params: {
       || persisted.workDir !== binding.workDir || persisted.branchName !== binding.branchName) throw changed();
     try {
       const activeProject = current.projectId ? projects.getById(current.projectId) : null;
-      if (matchesSource(binding.source, getCandidateSource(current, activeProject, candidateRoot, homeDir))
+      const activeSource = getCandidateSource(current, activeProject, candidateRoot, homeDir);
+      validateFollowUp(activeSource, activeProject);
+      if (matchesSource(binding.source, activeSource)
         && bindingMatchesDisk(binding, candidateRoot)) return binding.workDir;
     } catch {
       // An unavailable project, directory, or Git binding has the same recovery path.
@@ -326,18 +282,6 @@ function projectExternalRoot(project: Project | null, alias: string, homeDir: st
   return root;
 }
 
-function protectedProjectRoot(raw: string, root: string, homeDir: string): boolean {
-  const data = realpathSync(homeDir);
-  const contains = (parent: string, path: string) => {
-    const child = process.platform === 'linux' ? relative(parent, path) : relative(parent.toLowerCase(), path.toLowerCase());
-    return child === '' || (!child.startsWith(`..${sep}`) && child !== '..' && !isAbsolute(child));
-  };
-  const system = ['/etc', '/private/etc', '/System', '/usr', '/proc', '/sys', '/dev', '/private/var/db'];
-  return root === dirname(root) || contains(data, root) || contains(root, data)
-    || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
-    || system.some((path) => contains(path, root) || contains(root, path));
-}
-
 function recordWorkspace(tasks: TaskRepository, ops: OpsRepository, runId: string, binding: WorkspaceBinding): void {
   ops.inTransaction(() => {
     tasks.setRunWorkspace(runId, binding.workDir, binding.branchName);
@@ -387,7 +331,7 @@ export function createWorkspaceToolScope(params: {
 }
 
 export async function prepareWorkspaceControls(params: {
-  config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
+  config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace & { project: Project | null };
   task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
   canReadImages: () => boolean; readTelegram?: () => StoredTelegramSettings | undefined;
   publishProgress: (text: string) => void;
@@ -471,7 +415,7 @@ export async function prepareWorkspaceControls(params: {
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
-  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canDraftSkill) ?? applyWorkspaceEditTicket(
+  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canDraftSkill, workspace.project) ?? applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,
     config.piRpcBinary ? (operation) => {
       requireSkillWrite();
