@@ -229,10 +229,10 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (deps.config.piRpcBinary && /^\/mcp\/(hub|team)(\/|$)/.test(url.pathname)) {
+      if (deps.config.piRpcBinary && /^\/mcp\/hub(?:\/|$)/.test(url.pathname)) {
         throw new HttpError(404, 'not_found', 'V3 MCP tools are available through the Local Bridge.');
       }
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
 

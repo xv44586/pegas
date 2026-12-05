@@ -1,7 +1,13 @@
 import { z } from 'zod';
-import { ExecutionModeSchema, WorkerProfileIdSchema } from './domain.js';
+import { WorkerProfileIdSchema } from './domain.js';
 
 export const ROUTER_CONFIDENCE_THRESHOLD = 0.72;
+export const retiredTeamCommandMessage = '团队模式已下线。请去掉 /team 后重新发送。';
+
+export function isRetiredTeamCommand(text: string): boolean {
+  return /^\/team(?:@[a-z0-9_]+)?(?=\s|$)/iu.test(text.trimStart());
+}
+
 export const DeliveryIntentSchema = z.enum(['steer', 'append', 'supersede']);
 export type DeliveryIntent = z.infer<typeof DeliveryIntentSchema>;
 
@@ -64,7 +70,7 @@ export const RouterDecisionSchema = z.discriminatedUnion('action', [
     clarifiedGoal: z.string().nullable().default(null),
     workspaceHint: WorkspaceHintSchema.default({ kind: 'none' }),
     workerProfile: WorkerProfileIdSchema.default('general'),
-    executionMode: ExecutionModeSchema.default('standard'),
+    executionMode: z.literal('standard').default('standard'),
     preferredCore: z.string().default('auto'),
     suggestedSkills: z.array(z.string()).max(3).default([]),
     upstreamTaskIds: z.array(z.string()).default([]),

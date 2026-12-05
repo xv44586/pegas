@@ -22,7 +22,7 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 在北极星闭环跑通前，严格禁止引入以下复杂度：
 
-* 不把重型常驻 Agent Team 作为操作系统主干（90% 日常任务走单 Router \+ 隔离 Worker；仅在 M4 把 3–5 人临时 Agent Team 封装为按需挂载的 TeamWorker 黑盒 Run，且不新增数据库表）。  
+* 普通事项通过单 Router 和隔离 Worker 执行。团队模式随 Phase 2 退役。
 * 不做内嵌于主服务的复杂自修改发布平台与独立 Recovery HTTP API。  
 * 不做 7 进程拆分（API/SSE、Inbox Worker、Outbox Dispatcher、Worker Pool、MCP Hub、Credential Proxy、Scheduler、Telegram Bot 全部收口进单一模块化主进程）。  
 * 不做原生 iOS App、邮件双向网关、多 IM 并行适配（手机端首发只做 Telegram）。  
@@ -80,7 +80,7 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 * **收件箱交付文件预览（UI-11）**：通过认证 API 读取成功 Run 的交付正文明确引用的文本文件。可预览的路径限于 Run 工作目录，经真实路径再次校验；Pegas 数据根仅允许传统的顶层报告和当前 Run 的受管 worktree 内文件。接口限 1 MiB，以纯文本响应，禁止读取隐藏文件、越界链接及非普通文件。前端 Markdown 使用 GFM，表格可横向滚动，关闭原始 HTML 和远程图片自动加载。
 
-# **3\. 跨进程 ExecutorAdapter、异构 TeamWorker 与 Local Bridge 协议**
+# **3\. 跨进程 ExecutorAdapter 与 Local Bridge 协议**
 
 Pegas 服务进程管理内置执行器和外部 CLI。Local Bridge 使用 Unix socket 或 Windows 命名管道，本地 Streamable HTTP MCP 是独立的工具入口。
 
@@ -100,11 +100,11 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
    * `builtin` 为默认开箱执行器，内置 10 项基础工具：`read_file`、`write_file`、`edit_file`、`list_dir`、`run_shell`、`web_fetch`、`memory_search`、`memory_save`、`schedule_reminder`、`schedule_followup`。  
    * RunManager 启动外部 CLI Adapter 前先执行 `healthCheck()`，若目标二进制缺失自动回退 `builtin`；子进程必须绑定 `child.on('error')` 与完整 stderr/stdout 采集写入审计日志，并在失败卡片提供一键「改用 builtin 重跑」。  
    * **跨执行器通用断点文件（`progress.md`）**：长任务在 `~/.pegas/artifacts/<task-id>/progress.md` 维护结构化进度（已完成项 / 剩余项 / 关键决策 / 阻塞点），确保崩溃恢复或从 `claude_code` 降级到 `builtin` 时无需依赖不透明的 `executorSessionRef` 也能无缝续跑。  
-4. **Profile-Run-Workspace 三层解耦与 Lead 编排边界**：Worker Run 为用完即焚的瞬时实例（普通任务默认走 `general.md`，禁止 Profile 拼接继承，仅支持单底座 Profile \+ 动态 `SKILL.md` 叠加）；跨领域复杂任务可路由给 `lead.md`（额外授予 `list_profiles` / `spawn_worker` 与 `max_depth: 1`），90% 采用 Subagent 树状委派、10% 按需挂载 TeamWorker；外部 CLI 通过 `~/.pegas/adapters.yaml` 统一注册与 `fallback: builtin` 自动降级，详细规范见独立文档 [Pegas V2 Worker Profile And Mcp Spec (v2.4 2026-11-29).md](https://docs.google.com/document/d/1h1XOWWv78PoS7V3LaWMCi6IGb_r5U1hndOnpNP_dUAU/edit?usp=drivesdk&ouid=100949043288403327152)。用户覆写内置 Profile 或系统 Prompt 时记录所基于的 `base` 版本；后续内置默认模板升级时，未改过的自动跟随，已覆写的在 Web UI 标记 `Default updated` 并展示 diff 供人工选择保留或采用新版。
+4. **Profile-Run-Workspace 三层解耦与 Lead 编排边界**：Worker Run 为用完即焚的瞬时实例（普通任务默认走 `general.md`，禁止 Profile 拼接继承，仅支持单底座 Profile \+ 动态 `SKILL.md` 叠加）；跨领域复杂任务可路由给 `lead.md`（额外授予 `list_profiles` / `spawn_worker` 与 `max_depth: 1`），外部 CLI 通过 `~/.pegas/adapters.yaml` 统一注册与 `fallback: builtin` 自动降级，详细规范见独立文档 [Pegas V2 Worker Profile And Mcp Spec (v2.4 2026-11-29).md](https://docs.google.com/document/d/1h1XOWWv78PoS7V3LaWMCi6IGb_r5U1hndOnpNP_dUAU/edit?usp=drivesdk&ouid=100949043288403327152)。用户覆写内置 Profile 或系统 Prompt 时记录所基于的 `base` 版本；后续内置默认模板升级时，未改过的自动跟随，已覆写的在 Web UI 标记 `Default updated` 并展示 diff 供人工选择保留或采用新版。
 
-## **3.2 Team 模式与团队总线**
+## **3.2 Team 模式退役**
 
-`/team` 和 `executionMode=team` 提供队伍模式入口。`EphemeralTeamBus` 以 Run 目录中的文件记录任务认领和成员消息。跨执行器分派、成员进程树与互审预算仍属于演进目标，详见[专题设计](worker-profile-mcp.md)与 [EX-07](feature-map.md)。
+Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退役。HTTP 入口返回 `team_command_retired`，在写入消息或派发工作前终止。团队总线和 Web 命令提示已删除。现有 Task 和 Run 保留历史模式以兼容旧库和详情读取。新建事项和 Run 使用普通模式。见 [EX-07](tasks/ex-07-retire-team.md)。
 
 # **4\. Memory 物理读写隔离、Context 透视、Token 账本与大模型周边**
 
@@ -192,10 +192,10 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 2. **Scheduler 单事务原子推进**。Scheduler 启动即扫描，此后定时检查已启用的 `auto` 计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未创建事项的事件在消费时再次检查 `auto`。未显式开启的普通计划默认关闭，旧 `observe` 行也按关闭读取。观察日志的接口和运行时读写已退役。
 
    V3 的一次提醒通过当前 Run 提案、L1 参数锁和续跑票据保存。相对时间在提案时换算为绝对时间，绝对时间须带时区。获批的同一份提醒由 SQLite 同事务创建计划、消费票据和保存审计。到期时关闭计划与登记原文 Outbox 共用发生键和事务，不派发 Worker。提示送达应用收件箱，选定 Telegram 时提案锁定收件人，预览、批准和投递均核对原账号。配置切换后仍可从应用收件箱查看。
-3. **Pure Router \+ 双类 Worker \+ 按需 TeamWorker**：  
+3. **Pure Router 与 Worker**：
    * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / direct_reply / create_task / continue_task / manage_meta`。Web 与 Telegram 统一进入 `/v1/messages`；明确 `taskId`/回复目标在 Stage 0 零 Token 直连。`manage_meta` 由 API 显式执行 `/tasks`、`/stop` 等任务管理动作，低置信或两次 JSON/schema 解析失败时向用户展示确认提示且不派发 Worker。审批与预算挂起任务只能通过各自决策卡恢复，普通消息不会创建新 Run。
    * **即时问答**。由消息入口使用 Chat 模型生成回复，读取受限对话历史。V3 在模型调用前持久认领带稳定标识的闲聊请求。Web 主对话通过请求级 SSE 接收脱敏后的增量，到达终态后回读持久反馈。回复与已知用量和对话事件同事务提交。同标识的重发等待当前结果或回读已提交回执。服务重启后若仅有认领记录，同标识回报中断。Telegram 继续使用终态 JSON，报出中断后继续轮询。
-   * **Work Worker & 按需 TeamWorker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。  
+   * **Work Worker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。
 4. **持久化发件箱**由 `AlwaysOnRuntime` 读取待投递记录和更新结果。`AlwaysOnRepository` 管理可投递状态、去重、失败退避和终止。Telegram 投递以通道成功回执为准。Web 的逐条已读属于独立状态，通道跨端对账仍是扩展范围。
 5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。
 6. **V5 对话读取与实时订阅（UI-12）**。全局时间线和 `GET /v1/tasks/:id/events` 以 `before` 与 `beforeId` 续页。前端按任务订阅实时输出，重连时用分页回补此前已知位置之后的事件。Migration 011 在 `runs` 与 `timeline_events` 上新增可空 `turn_id` 供聚焦视图归组，旧数据兼容空值。任务归档通过 `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at` 字段，执行状态、审批与 Outbox 各自保持原有生命周期。
@@ -263,7 +263,7 @@ pegas/
 │   ├── domain/            # Router、记忆、任务巡检和风控
 │   ├── executor/          # Run 管理、资源隔离和各执行器适配器
 │   ├── llm/               # 脱敏和用量账本
-│   ├── mcp/               # MCP Hub 与 Team Bus
+│   ├── mcp/               # MCP Hub 与 V3 外部工具
 │   ├── scheduler/         # 计划、定时和异步消息的持久执行
 │   └── storage/           # SQLite 事务、迁移与 Repository
 ├── web/src/               # React 工作台、事件订阅和 V5 视图

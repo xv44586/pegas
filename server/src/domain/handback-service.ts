@@ -7,7 +7,7 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { HttpError } from './errors.js';
-import { runStage0Router } from './router.js';
+import { rejectRetiredTeamCommand, runStage0Router } from './router.js';
 import type { SettingsService } from './settings-service.js';
 
 export interface HandbackResult {
@@ -46,6 +46,7 @@ export async function executeWorkerHandback(
   if (fromWorker && (sourceTask?.activeRunId !== sourceRunId || sourceTask.status !== 'running')) {
     throw new HttpError(409, 'run_changed', 'Worker handback is bound to the current running task.');
   }
+  rejectRetiredTeamCommand(input.message);
   const candidateRunId = sourceRunId ?? sourceTask?.activeRunId ?? null;
   const persistedRunId =
     sourceTask && candidateRunId && deps.tasks.listRunsByTask(sourceTask.id).some((r) => r.id === candidateRunId)
@@ -156,7 +157,7 @@ export async function executeWorkerHandback(
       clarifiedGoal: `[Handback from ${input.taskId}: ${input.reason}]\n${input.message}`,
       workspaceMode: { kind: 'none' },
       workerProfile,
-      executionMode: stage0.decision?.action === 'create_task' ? stage0.decision.executionMode : 'standard',
+      executionMode: 'standard',
       executorId: execId,
       status: 'running',
       mergedAt: null,

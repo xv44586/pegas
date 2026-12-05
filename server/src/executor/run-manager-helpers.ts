@@ -246,7 +246,7 @@ export function recordRunProgressNote(ops: OpsRepository, sse: SseHub, taskId: s
 export function recordRunFailure(tasks: TaskRepository, ops: OpsRepository, sse: SseHub, task: Task, runId: string, executorId: string, error: string): void {
   const taskId = task.id;
   const recorded = tasks.markRunFailed(runId, error, {
-    taskId, executorId, executionMode: task.executionMode ?? 'standard', expectedActiveRunId: task.activeRunId,
+    taskId, executorId, executionMode: 'standard', expectedActiveRunId: task.activeRunId,
   });
   if (!recorded) return;
   ops.appendAudit({ taskId, runId, entryType: 'run_failed', summary: error.slice(0, 300), detail: { error } });

@@ -39,7 +39,6 @@ const SLASH_COMMANDS = [
   { token: '/tasks', desc: '查看当前后台任务状态' },
   { token: '/waiting', desc: '查看待审批、待续跑、定时与待发队列' },
   { token: '/stop', desc: '中止当前活跃任务' },
-  { token: '/team', desc: '拉起临时 Agent Team 黑盒协同' },
 ];
 
 export const ComposerBar: React.FC<ComposerBarProps> = ({
@@ -102,11 +101,10 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       return items.length > 0 ? { trigger, items } : null;
     }
     const items = SLASH_COMMANDS
-      .filter((c) => !routingV3 || c.token !== '/team')
       .filter((c) => c.token.slice(1).includes(q))
       .map((c) => ({ value: c.token, label: c.token, sub: c.desc }));
     return items.length > 0 ? { trigger, items } : null;
-  }, [draft, projects, tasks, routingV3]);
+  }, [draft, projects, tasks]);
 
   const applyCompletion = (val: string) => {
     draftVersion.current++;

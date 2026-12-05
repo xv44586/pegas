@@ -67,34 +67,3 @@ export async function handleMcpHubHttp(
 
   sendJsonRpc(res, id, undefined, { code: -32601, message: `Unsupported MCP method: ${String(rpc.method ?? '')}` });
 }
-
-export async function handleTeamBusHttp(
-  req: IncomingMessage,
-  res: ServerResponse,
-  body: unknown,
-  teamBus: { listTools: () => unknown[]; invokeTool: (name: string, args: Record<string, unknown>) => { ok: boolean; data?: unknown; error?: string } },
-): Promise<void> {
-  if (req.method !== 'POST') {
-    sendJsonRpc(res, null, undefined, { code: -32600, message: 'Streamable HTTP MCP requires POST.' });
-    return;
-  }
-  const rpc = (body ?? {}) as JsonRpcRequest;
-  const id = rpc.id ?? null;
-
-  if (rpc.method === 'tools/list') {
-    sendJsonRpc(res, id, { tools: teamBus.listTools() });
-    return;
-  }
-  if (rpc.method === 'tools/call') {
-    const params = rpc.params ?? {};
-    const name = String(params.name ?? '');
-    const args = (params.arguments ?? {}) as Record<string, unknown>;
-    const result = teamBus.invokeTool(name, args);
-    sendJsonRpc(res, id, {
-      content: [{ type: 'text', text: JSON.stringify(result) }],
-      isError: !result.ok,
-    });
-    return;
-  }
-  sendJsonRpc(res, id, undefined, { code: -32601, message: `Unsupported Team Bus method: ${String(rpc.method ?? '')}` });
-}

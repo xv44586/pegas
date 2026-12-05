@@ -74,7 +74,7 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
         triggerInstruction,
       });
       tasks.insertRun({
-        id: nextRunId, taskId: task.id, turnId: previous.turnId ?? previous.id, executorId: task.executorId, executionMode: task.executionMode,
+        id: nextRunId, taskId: task.id, turnId: previous.turnId ?? previous.id, executorId: task.executorId, executionMode: 'standard',
         status: 'queued', parentRunId: previous.id, triggerKind: 'resume_child', triggerInstruction,
         pgid: null, leaseExpiresAt: null, branchName: previous.branchName,
         worktreePath: previous.worktreePath, worktreeCleanedAt: null, executorSessionRef: null,
