@@ -6,7 +6,7 @@ export function sendBrowserSetup(home: string, capability: string, action: 'open
 }
 
 export async function sendEmergencyControl(home: string, capability: string, action: 'stop' | 'resume' | 'status') {
-  const result = await requestDesktopControl(home, capability, `/bridge/emergency/${action}`, 5_000) as { phase?: string; message?: string } | null;
+  const result = await requestDesktopControl(home, capability, `/bridge/emergency/${action}`, action === 'resume' ? 20_000 : 5_000) as { phase?: string; message?: string } | null;
   if (!result?.phase || !result.message) throw new Error('无法确认 Pegas 的急停状态。');
   return { phase: result.phase, message: result.message };
 }

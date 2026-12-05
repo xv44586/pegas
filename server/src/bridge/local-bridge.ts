@@ -72,7 +72,7 @@ export class LocalBridgeServer {
   #handlers: LocalBridgeHandlers = {};
   #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry; currentRegistry?: () => ExternalMcpRegistry };
   #browserSetup?: { digest: Buffer; run: (action: BrowserSetupAction) => Promise<void> };
-  #emergencyControl?: { digest: Buffer; run: (action: EmergencyAction) => unknown };
+  #emergencyControl?: { digest: Buffer; run: (action: EmergencyAction, signal: AbortSignal) => unknown };
   #toolsPaused = false;
   constructor(
     private readonly socketPath: string,
@@ -101,7 +101,7 @@ export class LocalBridgeServer {
     this.#browserSetup = { digest: capabilityDigest(key), run };
   }
 
-  setEmergencyControl(key: string, run: (action: EmergencyAction) => unknown) {
+  setEmergencyControl(key: string, run: (action: EmergencyAction, signal: AbortSignal) => unknown) {
     this.#emergencyControl = { digest: capabilityDigest(key), run };
   }
 
@@ -243,7 +243,9 @@ export class LocalBridgeServer {
           : req.url === '/bridge/emergency/status' ? 'status' : undefined;
         if (req.method === 'POST' && emergencyAction) {
           const control = requireDesktopControl(this.#emergencyControl, req.headers['x-pegas-browser-setup']);
-          const state = await control.run(emergencyAction);
+          const connection = new AbortController();
+          res.once('close', () => { if (!res.writableEnded) connection.abort(); });
+          const state = await control.run(emergencyAction, connection.signal);
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state));
           return;
         }

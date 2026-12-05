@@ -127,7 +127,8 @@ async function startService(
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
-  const savedEmergency = config.piRpcBinary ? restoreEmergencyStop(ops, tasks) : null;
+  const cua = config.piRpcBinary ? new CuaService(ops) : undefined;
+  const savedEmergency = cua ? restoreEmergencyStop(ops, tasks, cua.processGroups()) : null;
   const alwaysOn = new AlwaysOnRepository(tx);
   const feedbackRepo = new FeedbackRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
@@ -149,7 +150,7 @@ async function startService(
     const registry = loadExternalMcpRegistry(config.homeDir);
     const runtime = new PlaywrightRuntime(config.homeDir);
     const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
-    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, new CuaService(ops)), registry, () => loadExternalMcpRegistry(config.homeDir));
+    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, cua), registry, () => loadExternalMcpRegistry(config.homeDir));
     if (browserSetupKey && profile.supported) {
       let opening: AbortController | undefined;
       bridge.setBrowserSetup(browserSetupKey, async action => {
@@ -346,13 +347,12 @@ async function startService(
   const emergencyStop = config.piRpcBinary ? new EmergencyStop({ ops, tasks, sse, config, runs: runManager, bridge,
     restoreQueue: () => { recoverQueuedRuns(); alwaysOnRuntime.wake(); } }) : undefined;
   if (emergencyStop && browserSetupKey) {
-    bridge.setEmergencyControl(browserSetupKey, async action => {
+    bridge.setEmergencyControl(browserSetupKey, (action, signal) => {
       if (action === 'status') return emergencyStop.status();
       if (action === 'stop') return emergencyStop.stop();
-      if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
-      await emergencyStop.recheckFromDesktop();
-      if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
-      return emergencyStop.resumeFromDesktop();
+      return emergencyStop.resumeWhenVerifiedFromDesktop(signal, () => {
+        if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
+      });
     });
   }
 

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,12 +13,16 @@ import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js'
 import { loadConfig } from '../server/src/config.js';
 import { EmergencyStop, readEmergencyStop, restoreEmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { processGroupExists } from '../server/src/executor/process-group.js';
 import { projectCommandTicketKey } from '../server/src/executor/project-command-approval.js';
 import { recordWorkerApproval } from '../server/src/executor/run-approval.js';
 import { WorkerSlotScheduler } from '../server/src/executor/slot-scheduler.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { cuaActionKey } from '../server/src/mcp/cua-receipt.js';
-import { cuaLeaseKey } from '../server/src/mcp/cua-service.js';
+import { CuaDaemon, cuaControl } from '../server/src/mcp/cua-daemon.js';
+import { CuaService, cuaLeaseKey } from '../server/src/mcp/cua-service.js';
+import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
+import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
 import { queueParkedResume } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -65,6 +69,104 @@ async function fixture() {
 }
 
 describe('AO-10 emergency stop', () => {
+  it.skipIf(process.platform !== 'darwin' || !process.env.PEGAS_TEST_CUA_APP)(
+    'recovers an authenticated signed orphan through desktop recheck and keeps the queue paused until resume', async () => {
+      const { db, home, b, deps } = await fixture();
+      const directory = await mkdtemp('/tmp/pegas-cua-');
+      const app = await realpath(process.env.PEGAS_TEST_CUA_APP!);
+      const driver = new CuaDaemon(directory, app);
+      const formerServer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const serverExit = once(formerServer, 'exit');
+      let proxy: Awaited<ReturnType<CuaDaemon['start']>> | undefined;
+      try {
+        await once(formerServer, 'spawn');
+        const record = { token: 'orphan-test-lease', runId: 'prior-cua', serverPid: formerServer.pid!,
+          directory, group: 0, manifestHash: '', proxy: 0 };
+        proxy = await driver.start('com.apple.calculator', false, AbortSignal.timeout(4500),
+          (group, manifestHash) => {
+            Object.assign(record, { group, manifestHash });
+            deps.ops.setKv(cuaLeaseKey, record);
+          }, pid => {
+            record.proxy = pid;
+            deps.ops.setKv(cuaLeaseKey, record);
+          });
+        await proxy.start();
+        await proxy.close();
+        const cua = new CuaService(deps.ops, true, dir => new CuaDaemon(dir, app));
+        deps.bridge.setExternalMcp(new ExternalMcpManager(undefined, undefined, cua), parseExternalMcpRegistry('{}'));
+        expect(restoreEmergencyStop(deps.ops, deps.tasks, cua.processGroups())?.phase).toBe('stop_failed');
+        const emergency = new EmergencyStop(deps);
+        const desktopKey = 'signed-orphan-desktop-fixture';
+        deps.bridge.setEmergencyControl(desktopKey, (action, signal) => {
+          if (action === 'status') return emergency.status();
+          if (action === 'stop') return emergency.stop();
+          return emergency.resumeWhenVerifiedFromDesktop(signal, () => {});
+        });
+        await deps.bridge.start();
+        await expect(sendEmergencyControl(home, desktopKey, 'resume')).rejects.toThrow('未完成核验');
+        expect(processGroupExists(record.group)).toBe(true);
+        formerServer.kill('SIGTERM');
+        await serverExit;
+
+        deps.ops.setKv(cuaLeaseKey, { ...record, manifestHash: '0'.repeat(64) });
+        await expect(sendEmergencyControl(home, desktopKey, 'resume')).rejects.toThrow('未完成核验');
+        expect(processGroupExists(record.group)).toBe(true);
+        expect(deps.restoreQueue).not.toHaveBeenCalled();
+        deps.ops.setKv(cuaLeaseKey, record);
+        await expect(sendEmergencyControl(home, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
+        expect(processGroupExists(record.group)).toBe(true);
+        await cuaControl(driver.socket, 'revoke_authorization', AbortSignal.timeout(1500), { all: true });
+        await Promise.all([emergency.recheckFromDesktop(), emergency.recheckFromDesktop()]);
+        expect(processGroupExists(record.group)).toBe(false);
+        expect(processGroupExists(record.proxy)).toBe(false);
+        expect(deps.ops.getKv(cuaLeaseKey)).toBeNull();
+        expect(emergency.status().phase).toBe('stopped');
+        expect(deps.bridge.toolsPaused).toBe(true);
+        expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+        expect(deps.restoreQueue).not.toHaveBeenCalled();
+        const saved = await sendEmergencyControl(home, desktopKey, 'resume');
+        const replay = await sendEmergencyControl(home, desktopKey, 'resume');
+        expect(saved.phase).toBe('running');
+        expect(replay.phase).toBe('running');
+        expect(deps.restoreQueue).toHaveBeenCalledOnce();
+      } finally {
+        if (formerServer.exitCode === null && formerServer.signalCode === null) formerServer.kill('SIGTERM');
+        await serverExit;
+        try { await Promise.all([driver.stop(), proxy?.close(), deps.bridge.close()]); } finally {
+          db.close();
+          await rm(directory, { recursive: true, force: true });
+        }
+      }
+    }, 15_000);
+
+  it.skipIf(process.platform === 'win32')('pauses startup with an orphaned tool and no surviving Worker', async () => {
+    const { db, b, deps } = await fixture();
+    const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const ended = once(tool, 'exit');
+    try {
+      await once(tool, 'spawn');
+      expect(restoreEmergencyStop(deps.ops, deps.tasks, [tool.pid])).toMatchObject({
+        phase: 'stop_failed', affected: [], groupProof: { groups: [tool.pid], complete: true, toolGroupsComplete: true },
+      });
+      const emergency = new EmergencyStop(deps);
+      expect(deps.bridge.toolsPaused).toBe(true);
+      await expect(emergency.recheckFromDesktop()).rejects.toThrow('未完成核验');
+      expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+      expect(deps.restoreQueue).not.toHaveBeenCalled();
+      tool.kill('SIGTERM');
+      await ended;
+      await emergency.recheckFromDesktop();
+      expect(emergency.status().phase).toBe('stopped');
+      expect(deps.restoreQueue).not.toHaveBeenCalled();
+      expect(emergency.resumeFromDesktop().phase).toBe('running');
+      expect(deps.restoreQueue).toHaveBeenCalledOnce();
+    } finally {
+      tool.kill('SIGTERM');
+      await ended;
+      db.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('holds startup dispatch until a saved process group is proven gone', async () => {
     const { db, a, b, deps } = await fixture();
     const previous = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
@@ -204,6 +306,30 @@ describe('AO-10 emergency stop', () => {
         expect(restarted.stop('web-command').phase).toBe('running');
         expect(deps.restoreQueue).toHaveBeenCalledOnce();
       } finally { restartDb.close(); }
+    } finally { db.close(); }
+  });
+
+  it.each(['desktop disconnected', 'newer stop'] as const)('keeps the queue paused when recovery is superseded (%s)', async cause => {
+    const { deps, db } = await fixture();
+    deps.runs.pauseForEmergencyStop.mockReturnValue([]);
+    deps.runs.stopEmergencyRuns.mockRejectedValue(new Error('Fixture requires desktop verification.'));
+    try {
+      const first = new EmergencyStop(deps);
+      first.stop();
+      await first.whenIdle();
+      const restarted = new EmergencyStop(deps);
+      const verification = Promise.withResolvers<void>();
+      vi.spyOn(deps.bridge, 'confirmStoppedForRecovery').mockReturnValue(verification.promise);
+      const connection = new AbortController();
+      const resume = restarted.resumeWhenVerifiedFromDesktop(connection.signal, () => {});
+      const refused = expect(resume).rejects.toThrow(cause === 'desktop disconnected' ? /desktop disconnected/ : /新的急停指令/);
+      if (cause === 'desktop disconnected') connection.abort(new Error(cause));
+      else restarted.stop();
+      verification.resolve();
+      await refused;
+      expect(restarted.status().phase).toBe('stopped');
+      expect(deps.bridge.toolsPaused).toBe(true);
+      expect(deps.restoreQueue).not.toHaveBeenCalled();
     } finally { db.close(); }
   });
 

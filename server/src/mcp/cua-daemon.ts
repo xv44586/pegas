@@ -1,6 +1,7 @@
 import { execFile, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -114,8 +115,7 @@ export class CuaDaemon {
   get pid() { return this.#pid; }
   get pgid() { return this.#launcher?.pid; }
 
-  async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, daemonStarted: (pgid: number) => void,
-    proxyStarted: (pgid: number) => void) {
+  async #verifyExecutable(signal: AbortSignal) {
     if (await realpath(this.appPath) !== this.appPath || await realpath(this.#executable) !== this.#executable) {
       throw new Error('CuaDriver application path does not match.');
     }
@@ -123,11 +123,17 @@ export class CuaDaemon {
     if ((await command(this.#executable, ['--version'], signal)).trim() !== `cua-driver ${requiredVersion}`) {
       throw new Error('Unsupported CuaDriver version.');
     }
+  }
+
+  async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, daemonStarted: (pgid: number, manifestHash: string) => void,
+    proxyStarted: (pgid: number) => void) {
+    await this.#verifyExecutable(signal);
     const path = join(dirname(this.socket), 'manifest.yaml');
     const manifest = JSON.stringify({ version: 3, expires_after: '2h', idle_timeout: '10m',
       allow: { tools: ['list_windows', 'get_window_state', 'check_permissions', ...(allowButtons ? ['click'] : [])] },
       resources: { apps: [{ bundle_id: bundleId, launch: false, windows: 'all' }], desktop: { display: false } },
     });
+    const hash = createHash('sha256').update('cua-driver-capability-manifest-v3\0').update(manifest).digest('hex');
     await writeFile(path, manifest, { flag: 'wx', mode: 0o600 });
     signal.throwIfAborted();
     const launcher = startGatedCua(this.#executable, ['serve',
@@ -136,7 +142,7 @@ export class CuaDaemon {
     ], { env: { ...env, HOME: dirname(this.socket), XDG_CONFIG_HOME: dirname(this.socket) } }, ['ignore', 'ignore', 'ignore']);
     this.#launcher = launcher.child;
     this.#launcher.on('error', () => { this.#spawnFailed = true; });
-    launcher.release(daemonStarted);
+    launcher.release(pgid => daemonStarted(pgid, hash));
     let fromFile: number | undefined;
     for (let i = 0; i < 32; i++) {
       signal.throwIfAborted();
@@ -149,15 +155,10 @@ export class CuaDaemon {
       }
       await delay(85, undefined, { signal });
     }
-    if (!fromFile) throw new Error('CuaDriver did not publish its socket and PID.');
-    const peer = identity.parse(await cuaControl(this.socket, 'metadata', signal));
-    if (peer.pid !== fromFile || !await this.#isDriver(peer.pid)) throw new Error('CuaDriver process identity could not be verified.');
-    this.#pid = peer.pid;
-    const policy = configuration.parse(await cuaControl(this.socket, 'authorization_status', signal));
-    const hash = createHash('sha256').update('cua-driver-capability-manifest-v3\0').update(manifest).digest('hex');
-    if (policy.capability_manifest.sha256 !== hash) {
-      throw new Error('CuaDriver is not running the authorized manifest.');
-    }
+    const group = this.pgid;
+    if (!fromFile || !group) throw new Error('CuaDriver did not publish its socket and PID.');
+    await this.#verifyPeer(group, fromFile, hash, signal);
+    this.#pid = fromFile;
     return new ManagedMcpStdio(this.#executable, ['mcp', '--embedded', '--socket', this.socket], { cua: true, beforeLaunch: proxyStarted });
   }
 
@@ -166,10 +167,55 @@ export class CuaDaemon {
     return /^[1-9]\d{0,9}$/.test(value) ? Number(value) : undefined;
   }
 
-  async #isDriver(pid: number) {
+  async #verifyPeer(group: number, pid: number, manifestHash: string, signal: AbortSignal) {
+    const peer = identity.parse(await cuaControl(this.socket, 'metadata', signal));
+    if (peer.pid !== pid || !await this.#isDriver(pid, group, signal)) throw new Error('CuaDriver process identity could not be verified.');
+    const policy = configuration.parse(await cuaControl(this.socket, 'authorization_status', signal));
+    if (policy.capability_manifest.sha256 !== manifestHash) {
+      throw new Error('CuaDriver is not running the authorized manifest.');
+    }
+  }
+
+  async recoverPrevious(group: number, manifestHash: string, assertOldOwner: () => void) {
+    if (!processGroupExists(group)) return;
+    const directory = dirname(this.socket);
+    if (!/^\/tmp\/pegas-cua-[a-zA-Z0-9]{6}$/.test(directory) || !/^[a-f0-9]{64}$/.test(manifestHash)) {
+      throw new Error('CuaDriver recovery record is invalid.');
+    }
+    const uid = process.getuid?.();
+    const ownerDirectory = lstatSync(directory);
+    const endpoint = lstatSync(this.socket);
+    const pidFile = lstatSync(this.#pidFile);
+    if (uid === undefined || !ownerDirectory.isDirectory() || ownerDirectory.uid !== uid || (ownerDirectory.mode & 0o077)
+        || !endpoint.isSocket() || endpoint.uid !== uid || !pidFile.isFile() || pidFile.uid !== uid || pidFile.size > 32) {
+      throw new Error('CuaDriver recovery requires a private directory and socket.');
+    }
+    const requireOwner = () => {
+      assertOldOwner();
+      const current = lstatSync(this.socket);
+      if (!current.isSocket() || current.uid !== uid || current.dev !== endpoint.dev || current.ino !== endpoint.ino) {
+        throw new Error('CuaDriver recovery socket identity changed.');
+      }
+    };
+    const signal = AbortSignal.timeout(5_000);
+    await this.#verifyExecutable(signal);
+    const pid = await this.#readPid();
+    if (!pid) throw new Error('CuaDriver recovery PID is invalid.');
+    requireOwner();
+    await this.#verifyPeer(group, pid, manifestHash, signal);
+    await this.#shutdown(group, pid, requireOwner);
+    assertOldOwner();
+    const currentDirectory = await lstat(directory);
+    if (currentDirectory.isDirectory() && currentDirectory.uid === uid
+        && currentDirectory.dev === ownerDirectory.dev && currentDirectory.ino === ownerDirectory.ino) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  async #isDriver(pid: number, group: number, signal?: AbortSignal) {
     try {
-      const output = await command('/bin/ps', ['-p', String(pid), '-o', 'pgid=,comm=']);
-      return output.trim().replace(/\s+/, ' ') === `${this.pgid} ${this.#executable}`;
+      const output = await command('/bin/ps', ['-p', String(pid), '-o', 'pgid=,comm='], signal);
+      return output.trim().replace(/\s+/, ' ') === `${group} ${this.#executable}`;
     }
     catch { return false; }
   }
@@ -190,15 +236,23 @@ export class CuaDaemon {
     if (!pid) {
       throw new Error('The CuaDriver process identity is unknown.');
     }
+    await this.#shutdown(group, pid);
+  }
+
+  async #shutdown(group: number, pid: number, requireOwner = () => {}) {
     if (cuaPidExists(pid)) {
-      if (!await this.#isDriver(pid)) throw new Error('The CuaDriver process identity changed.');
+      if (!await this.#isDriver(pid, group)) throw new Error('The CuaDriver process identity changed.');
+      requireOwner();
       const timeout = AbortSignal.timeout(2_000);
       await cuaControl(this.socket, 'revoke_authorization', timeout, { all: true }).catch(() => {
         // The isolated daemon must still shut down and its process group must be gone.
       });
-      await cuaControl(this.socket, 'shutdown_if_pid', AbortSignal.timeout(1_500), { expected_pid: pid }).catch(error => {
-        if (cuaPidExists(pid)) throw error;
-      });
+      if (cuaPidExists(pid)) {
+        requireOwner();
+        await cuaControl(this.socket, 'shutdown_if_pid', AbortSignal.timeout(1_500), { expected_pid: pid }).catch(error => {
+          if (cuaPidExists(pid)) throw error;
+        });
+      }
     }
     for (let i = 0; i < 20 && (cuaPidExists(pid) || processGroupExists(group)); i++) await delay(75);
     if (cuaPidExists(pid) || processGroupExists(group)) throw new Error('CuaDriver has not exited.');

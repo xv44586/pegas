@@ -38,7 +38,7 @@ export function readEmergencyStop(ops: OpsRepository) {
   return ops.getKv<StopState>(stateKey);
 }
 
-export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository): StopState | null {
+export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository, toolGroups: Array<number | undefined> = []): StopState | null {
   const saved = readEmergencyStop(ops);
   if (saved || process.platform === 'win32') return saved;
   const affected = tasks.listWorkerExitCandidates().flatMap(({ id, pgid, taskId }) => {
@@ -47,10 +47,12 @@ export function restoreEmergencyStop(ops: OpsRepository, tasks: TaskRepository):
     noteWorkspaceStopped(ops, id);
     return [];
   });
-  if (affected.length === 0) return null;
+  if (affected.length === 0 && toolGroups.length === 0) return null;
+  const toolGroupsComplete = toolGroups.every(validProcessGroup);
+  const groups = [...new Set([...affected.map(({ pgid }) => pgid), ...toolGroups.filter(validProcessGroup)])];
   // A database PID can identify a group to check, but does not authorize signalling it after restart.
   const state: StopState = { id: randomUUID(), phase: 'stop_failed', affected,
-    groupProof: { groups: [...new Set(affected.map(({ pgid }) => pgid))], complete: true } };
+    groupProof: { groups, complete: toolGroupsComplete, toolGroupsComplete } };
   ops.setKv(stateKey, state);
   return state;
 }
@@ -59,6 +61,7 @@ export class EmergencyStop {
   #state: StopState | null;
   #pending?: Promise<void>;
   #restartUnverified: boolean;
+  #stopRevision = 0;
 
   constructor(private readonly deps: Dependencies) {
     this.#state = readEmergencyStop(deps.ops);
@@ -86,6 +89,7 @@ export class EmergencyStop {
   stop(messageKey?: string) {
     const receiptKey = messageKey ? 'ops.emergency_stop.receipt.' + createHash('sha256').update(messageKey).digest('hex') : undefined;
     if (receiptKey && this.deps.ops.getKv(receiptKey)) return this.status();
+    this.#stopRevision++;
     let stateToStop: StopState | undefined;
     if (this.#state?.phase !== 'stopped' && !this.#pending && !this.#restartUnverified) {
       this.deps.bridge.pauseForEmergencyStop();
@@ -113,6 +117,17 @@ export class EmergencyStop {
     return this.status();
   }
 
+  async resumeWhenVerifiedFromDesktop(signal: AbortSignal, assertAvailable: () => void) {
+    const revision = this.#stopRevision;
+    signal.throwIfAborted();
+    assertAvailable();
+    await this.recheckFromDesktop();
+    signal.throwIfAborted();
+    assertAvailable();
+    if (revision !== this.#stopRevision) throw new HttpError(409, 'resume_superseded', '已收到新的急停指令，队列保持暂停。');
+    return this.resumeFromDesktop();
+  }
+
   resumeFromDesktop() {
     if (!this.#state) return this.status();
     if (this.#state.phase !== 'stopped') throw new HttpError(409, 'stop_unconfirmed', this.status().message);
@@ -128,10 +143,13 @@ export class EmergencyStop {
     const state = this.#state;
     if (state?.phase !== 'stop_failed' || this.#pending) return;
     const groups = this.#recoveryGroups(state);
-    if (!groups || groups.some(pid => processGroupExists(pid))) {
+    if (!groups) throw new HttpError(409, 'stop_unconfirmed', this.status().message);
+    try {
+      await this.deps.bridge.confirmStoppedForRecovery();
+    } catch {
       throw new HttpError(409, 'stop_unconfirmed', this.status().message);
     }
-    await this.deps.bridge.confirmStoppedForRecovery();
+    if (groups.some(pid => processGroupExists(pid))) throw new HttpError(409, 'stop_unconfirmed', this.status().message);
     await confirmProjectChecksStopped(this.deps.config, this.deps.ops);
     if (this.#state === state) this.#finishStop({ ...state, groupProof: { ...state.groupProof, groups, complete: true } });
   }

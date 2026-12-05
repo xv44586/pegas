@@ -15,9 +15,12 @@ import { toolStartupMs, waitForToolOperation } from './tool-operation.js';
 export const cuaLeaseKey = 'cua.desktop.lease';
 const idleMs = 600_000;
 type ProcessMember = 'none' | number;
-type LeaseRecord = { token: string; runId: string; serverPid: number; group?: ProcessMember; proxy: ProcessMember | 'starting' };
+type LeaseRecord = {
+  token: string; runId: string; serverPid: number; group?: ProcessMember; proxy: ProcessMember | 'starting';
+  directory?: string; manifestHash?: string;
+};
 type Snapshot = { pid: number; windowId: number; buttons: Set<string>; revision?: number };
-type Driver = Pick<CuaDaemon, 'start' | 'stop' | 'pid' | 'pgid'>;
+type Driver = Pick<CuaDaemon, 'start' | 'stop' | 'pid' | 'pgid'> & Partial<Pick<CuaDaemon, 'recoverPrevious'>>;
 interface Lease extends LeaseRecord {
   group: ProcessMember;
   proxy: ProcessMember;
@@ -68,6 +71,7 @@ export function cuaDesktopOccupied(ops: OpsRepository): boolean {
 
 export class CuaService {
   #lease?: Lease;
+  #recovering?: Promise<void>;
   readonly #appsByRun = new Map<string, string>();
 
   constructor(private readonly ops: OpsRepository, private readonly supported = process.platform === 'darwin',
@@ -99,7 +103,7 @@ export class CuaService {
       driver = this.createDriver(directory);
       this.ops.inTransaction(() => {
         if (!stopped(this.ops.getKv<LeaseRecord>(cuaLeaseKey))) throw new CuaBusy('CuaDriver is already owned.');
-        this.ops.setKv(cuaLeaseKey, { token, runId, serverPid: process.pid, group: 'none', proxy: 'none' });
+        this.ops.setKv(cuaLeaseKey, { token, runId, serverPid: process.pid, directory, group: 'none', proxy: 'none' });
       });
     } catch (error) {
       rmSync(directory, { recursive: true, force: true });
@@ -115,24 +119,26 @@ export class CuaService {
     return lease;
   }
 
-  #recordProcesses(lease: Lease, group: ProcessMember, proxy: ProcessMember) {
+  #recordProcesses(lease: Lease, group: ProcessMember, proxy: ProcessMember, manifestHash: string | undefined) {
     this.ops.inTransaction(() => {
       if (this.ops.getKv<LeaseRecord>(cuaLeaseKey)?.token !== lease.token) throw new Error('CuaDriver lease changed.');
-      this.ops.setKv(cuaLeaseKey, { token: lease.token, runId: lease.runId, serverPid: process.pid, group, proxy });
+      this.ops.setKv(cuaLeaseKey, { token: lease.token, runId: lease.runId, serverPid: process.pid,
+        directory: lease.directory, group, proxy, manifestHash });
     });
     lease.group = group;
     lease.proxy = proxy;
+    lease.manifestHash = manifestHash;
   }
 
   async #open(lease: Lease, allowButtons: boolean, signal: AbortSignal, live: () => void) {
     const startup = AbortSignal.any([signal, lease.abort.signal]);
-    const record = (group: ProcessMember, proxy: ProcessMember) => {
+    const record = (group: ProcessMember, proxy: ProcessMember, manifestHash: string | undefined) => {
       startup.throwIfAborted();
       live();
-      this.#recordProcesses(lease, group, proxy);
+      this.#recordProcesses(lease, group, proxy, manifestHash);
     };
     const transport = await lease.driver.start(lease.bundleId, allowButtons, startup,
-      group => record(group, 'none'), proxy => record(lease.group, proxy));
+      (group, hash) => record(group, 'none', hash), proxy => record(lease.group, proxy, lease.manifestHash));
     lease.transport = transport;
     startup.throwIfAborted();
     live();
@@ -258,9 +264,36 @@ export class CuaService {
     if (this.#lease?.runId === runId) return this.#retire(this.#lease);
   }
 
+  recoverOrphan() {
+    this.#recovering ??= this.#recoverOrphan().finally(() => { this.#recovering = undefined; });
+    return this.#recovering;
+  }
+
+  async #recoverOrphan() {
+    const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
+    if (!this.supported || this.#lease || !previous || !usablePid(previous.serverPid) || cuaPidExists(previous.serverPid)
+        || typeof previous.group !== 'number' || !usablePid(previous.group) || !processGroupExists(previous.group)) return;
+    if (!previous.directory || !previous.manifestHash) throw new Error('CuaDriver has no authenticated recovery record.');
+    const assertOldOwner = () => {
+      const current = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
+      if (this.#lease || cuaPidExists(previous.serverPid) || current?.token !== previous.token
+          || current.group !== previous.group || current.proxy !== previous.proxy || current.serverPid !== previous.serverPid
+          || current.directory !== previous.directory || current.manifestHash !== previous.manifestHash) {
+        throw new Error('CuaDriver recovery lease changed.');
+      }
+    };
+    const previousDriver = this.createDriver(previous.directory);
+    if (!previousDriver.recoverPrevious) throw new Error('CuaDriver recovery is unavailable.');
+    await previousDriver.recoverPrevious(previous.group, previous.manifestHash, assertOldOwner);
+  }
+
   async stopForEmergency() {
     if (this.#lease) await this.#retire(this.#lease);
-    if (!stopped(this.ops.getKv<LeaseRecord>(cuaLeaseKey))) throw new Error('CuaDriver has an unconfirmed owner.');
+    this.ops.inTransaction(() => {
+      const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
+      if (!stopped(previous)) throw new Error('CuaDriver has an unconfirmed owner.');
+      if (previous) this.ops.deleteKv(cuaLeaseKey);
+    });
   }
 
   #retire(lease: Lease) {

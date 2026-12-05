@@ -183,6 +183,8 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
   * AO-10 候选在 macOS 隔离数据目录验证实际 Pi 和 Chromium 完成停机，SQLite 保留待运行队列并跨重启暂停，本机桌面凭据恢复后仅启动一次。见 [AO-10](tasks/ao-10-v3-emergency-stop.md)。
 
+  * AO-10 用签名 CuaDriver 复现服务退出后 daemon 仍活动。重启暂停队列，复核拒绝不匹配的 manifest。正确记录可经桌面恢复关闭旧 daemon，两个组退出后才重新派发。见 [旧驱动恢复](tasks/ao-10-v3-cua-orphan-recovery.md)。
+
   * GW-07 在隔离目录验证官方 CuaDriver daemon 与 MCP 代理的进程组退出。测试覆盖关闭失败时保留 SQLite 租约、确认退出后释放，以及动作待核对记录跨重启保留并在事项失败信息中呈现。需在真实动作期间用系统快捷键复验并记录最后一次动作。见 [GW-07](tasks/gw-07-v3-cua-driver.md#候选证据)。
 
   * 验证日期：

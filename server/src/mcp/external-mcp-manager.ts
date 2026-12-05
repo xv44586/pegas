@@ -78,6 +78,7 @@ export class ExternalMcpManager {
   }
 
   async confirmStoppedForRecovery() {
+    if (this.#paused) await this.cua?.recoverOrphan();
     if (this.processGroups().some(pid => !pid || processGroupExists(pid))) throw new Error('There may still be a live external process.');
     await this.browserProfile?.confirmStoppedForRecovery();
     await this.cua?.stopForEmergency();
