@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { replaceBuildDirectory } from '../../scripts/build-output.mjs';
 import { stageMigrations } from '../../scripts/migration-artifacts.mjs';
+import { stageCuaRuntime } from './stage-cua-runtime.mjs';
 import { stagePiRuntime } from './stage-pi-runtime.mjs';
 
 const serverDir = fileURLToPath(new URL('../../server/', import.meta.url));
@@ -52,5 +53,8 @@ if (process.argv[2]) {
   });
   if (process.platform === 'darwin' || process.platform === 'win32') {
     await stagePiRuntime(fileURLToPath(new URL('../dist/pi-runtime', import.meta.url)));
+  }
+  if (process.platform === 'darwin') {
+    await stageCuaRuntime(fileURLToPath(new URL('../release/.cua-runtime', import.meta.url)));
   }
 }

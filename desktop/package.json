@@ -53,6 +53,17 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
+      "extraFiles": [{
+        "from": "release/.cua-runtime",
+        "to": "Helpers",
+        "filter": ["CuaDriver.app/**/*"]
+      }],
+      "extraResources": [{
+        "from": "release/.cua-runtime",
+        "to": "licenses/cua-driver",
+        "filter": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+      }],
+      "signIgnore": ["/Contents/Helpers/CuaDriver\\.app($|/)"],
       "target": [
         "dmg"
       ]

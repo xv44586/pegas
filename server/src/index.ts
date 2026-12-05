@@ -39,6 +39,7 @@ import { ExternalMcpManager } from './mcp/external-mcp-manager.js';
 import { PlaywrightRuntime } from './mcp/playwright-runtime.js';
 import { BrowserProfileBusy, PlaywrightProfile } from './mcp/playwright-profile.js';
 import { CuaService } from './mcp/cua-service.js';
+import { CuaDaemon } from './mcp/cua-daemon.js';
 import { cuaNeedsReview, cuaReviewMessage } from './mcp/cua-receipt.js';
 import { HttpError } from './domain/errors.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
@@ -101,14 +102,16 @@ async function main(): Promise<void> {
   }
   const config = loadConfig({ ...process.env, PEGAS_V3_PI_RPC: '1' });
   const browserSetupKey = process.env.PEGAS_DESKTOP_BROWSER_SETUP;
+  const desktopCuaApp = process.platform === 'darwin' ? process.env.PEGAS_DESKTOP_CUA_APP : undefined;
   delete process.env.PEGAS_DESKTOP_BROWSER_SETUP;
+  delete process.env.PEGAS_DESKTOP_CUA_APP;
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir);
   await bridge.start();
   let db: TransactionManager | undefined;
   try {
     const release = getReleaseState(config.homeDir);
     db = new TransactionManager(config.dbPath);
-    await startService(config, db, bridge, release, browserSetupKey);
+    await startService(config, db, bridge, release, browserSetupKey, desktopCuaApp);
   } catch (err) {
     await bridge.close();
     db?.close();
@@ -118,14 +121,14 @@ async function main(): Promise<void> {
 
 async function startService(
   config: ReturnType<typeof loadConfig>, tx: TransactionManager, bridge: LocalBridgeServer,
-  release: ReturnType<typeof getReleaseState>, browserSetupKey?: string,
+  release: ReturnType<typeof getReleaseState>, browserSetupKey?: string, desktopCuaApp?: string,
 ): Promise<void> {
   const masker = new PrivacyMasker();
   const projects = new ProjectRepository(tx, 'pi');
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
-  const cua = new CuaService(ops);
+  const cua = new CuaService(ops, undefined, directory => new CuaDaemon(directory, desktopCuaApp));
   const savedEmergency = restoreEmergencyStop(ops, tasks, cua.processGroups());
   const alwaysOn = new AlwaysOnRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CuaSetupStatus } from '@pegas/contracts';
+import { CUA_DRIVER_VERSION, type CuaSetupStatus } from '@pegas/contracts';
 import type { PegasDesktopBridge } from '../../api/client.js';
 
-const driverVersion = '0.67.0';
-const driverArchive = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${driverVersion}/cua-driver-rs-${driverVersion}-darwin-universal.tar.gz`;
-
 const statusText: Record<CuaSetupStatus['state'], string> = {
-  missing: '尚未安装独立版 CuaDriver。',
+  missing: '找不到 CuaDriver。请检查 Pegas 的安装。',
   untrusted: '无法验证 CuaDriver 的签名。',
-  incompatible: `当前 Pegas 仅支持 CuaDriver ${driverVersion}。`,
+  incompatible: `当前 Pegas 仅支持 CuaDriver ${CUA_DRIVER_VERSION}。`,
   unreachable: '暂时无法检查 CuaDriver。请重试。',
   unknown: '暂时无法确认 CuaDriver 的系统权限。',
   missing_permissions: '请在 macOS 系统设置中开启所缺的权限。',
@@ -67,7 +64,6 @@ export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
   }, [refresh]);
 
   const showGuide = status && 'version' in status;
-  const showInstall = status?.state === 'missing' || status?.state === 'incompatible' || status?.state === 'untrusted';
 
   return (
     <section className="studio-well p-4 space-y-3">
@@ -90,16 +86,9 @@ export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
       {guideFailed && (
         <p role="alert" className="t-sm" style={{ color: 'var(--err)' }}>暂时无法打开授权引导。请重试。</p>
       )}
-      {showInstall && (
-        <p className="t-sm" style={{ color: 'var(--ink-2)' }}>解压后，将 CuaDriver.app 移到「应用程序」。</p>
-      )}
       <div className="flex flex-wrap gap-2">
         {showGuide && (
           <button type="button" className="btn-sec px-3 py-1.5 t-sm" onClick={() => { void openGuide(); }}>打开授权引导</button>
-        )}
-        {showInstall && (
-          <a className="btn-sec px-3 py-1.5 t-sm" href={driverArchive}
-            target="_blank" rel="noreferrer">下载 CuaDriver {driverVersion}</a>
         )}
         <button type="button" className="btn-sec px-3 py-1.5 t-sm" aria-disabled={checking}
           onClick={() => { if (!checking) void refresh(); }}>重新检查权限</button>
