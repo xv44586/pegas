@@ -8,7 +8,9 @@ import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAtt
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { approvedFollowUpTaskKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
-import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
+import { createWorkerMemoryTools } from '../bridge/worker-memory-tools.js';
+import type { MemoryService } from '../domain/memory-service.js';
+import type { BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
 import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
@@ -22,7 +24,7 @@ import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { isUnchangedProjectTree, readLocalGit } from './controlled-git.js';
 import { directoryIdentity, getCandidateSource, matchesSource, protectedProjectRoot, selectedPath, type WorkspaceSource } from './run-workspace-source.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
-import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
+import { parseWorkerBudgetProgress, reserveToolStep, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
 import { projectCommandControl } from './project-command-approval.js';
 import { parkWorkerClarification } from './worker-clarification.js';
@@ -296,13 +298,6 @@ export function noteWorkspaceStopped(ops: OpsRepository, runId: string | null | 
   if (binding && !binding.stopped) ops.setKv(key, { ...binding, stopped: true });
 }
 
-function reserveToolStep(ops: OpsRepository, budget: WorkerStepBudget, limits: BudgetLimits): void {
-  const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
-  const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
-  if (!verdict.ok) throw new HttpError(429, 'workspace_tool_budget', verdict.message);
-  budget.steps += 1;
-}
-
 export function createWorkspaceToolScope(params: {
   authorizeToolWorkspace: () => string;
   initialPolicy: ApprovalPolicy;
@@ -332,6 +327,7 @@ export function createWorkspaceToolScope(params: {
 
 export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace & { project: Project | null };
+  memoryService?: MemoryService; projects: ProjectRepository;
   task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
   canReadImages: () => boolean; readTelegram?: () => StoredTelegramSettings | undefined;
   publishProgress: (text: string) => void;
@@ -432,7 +428,11 @@ export async function prepareWorkspaceControls(params: {
       parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop, '该 Skill 将用于后续事项。');
     },
   } : undefined;
-  const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canWrite,
+  const memory = config.piRpcBinary && params.memoryService ? createWorkerMemoryTools({
+    memory: params.memoryService, ops, tasks: params.approvals.ledger.tasks, projects: params.projects, task, runId, canPropose: canWrite,
+    readTelegram: params.readTelegram,
+  }) : undefined;
+  const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, memory, reminders: skills && { canDraft: canWrite,
     park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.readTelegram?.()) } };
   const skillRuntime = skills && {
     files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),

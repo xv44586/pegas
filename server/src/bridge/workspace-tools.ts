@@ -8,6 +8,7 @@ import { dirname, join, sep } from 'node:path';
 import { BridgeHandbackInputSchema, ReminderProposalSchema, WorkerFollowUpProposalSchema,
   type BridgeHandbackInput, type ReminderProposal, type WorkerFollowUpProposal } from '@pegas/contracts';
 import { z } from 'zod';
+import { workerMemoryToolSchema, type WorkerMemoryTools } from './worker-memory-tools.js';
 import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
@@ -29,6 +30,7 @@ const editArgs = z.object({
   oldText: z.string().min(1).max(MAX_EDIT_CHARS), newText: z.string().max(MAX_EDIT_CHARS),
 }).strict();
 const toolSchema = z.discriminatedUnion('tool', [
+  workerMemoryToolSchema,
   z.object({ callId, tool: z.literal('list_dir'), args: z.object({ path: pathSchema, root: rootAlias }).strict() }).strict(),
   z.object({ callId, tool: z.literal('read_file'), args: z.object({
     path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
@@ -58,6 +60,7 @@ export interface WorkspaceToolScope {
   parkEdit?: (operation: WorkspaceEdit) => void;
   requiresReview?: () => boolean;
   abortPark?: () => void;
+  memory?: WorkerMemoryTools;
   reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal | WorkerFollowUpProposal) => void };
   handback?: (input: BridgeHandbackInput) => { eventId: string };
   reserve: () => void;
@@ -337,22 +340,28 @@ export class WorkspaceToolSession {
     const skillCall = input.tool === 'read' || input.tool === 'propose_skill';
     const reminderCall = input.tool === 'pegas_schedule_followup';
     const handbackCall = input.tool === 'pegas_ask_clarification';
+    const memoryCall = input.tool === 'pegas_memory';
+    const memoryProposal = memoryCall && input.args.operation === 'propose_memory';
+    const memoryRead = memoryCall && !memoryProposal;
     const authorize = () => workspaceTarget(this.scope, 'root' in input.args ? input.args.root : undefined);
-    const scope = skillCall || reminderCall || handbackCall ? undefined : authorize();
+    const scope = skillCall || reminderCall || handbackCall || memoryCall ? undefined : authorize();
     const requestDigest = digest(JSON.stringify(input));
     const previous = this.#calls.get(input.callId);
-    if (previous) {
-      if (previous.digest !== requestDigest) throw new HttpError(409, 'workspace_call_changed', 'Tool call ID already used with different input.');
-      const stillWritable = reminderCall ? this.scope.reminders?.canDraft() : input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
+    if (previous && previous.digest !== requestDigest) {
+      throw new HttpError(409, 'workspace_call_changed', 'Tool call ID already used with different input.');
+    }
+    if (previous && !memoryRead) {
+      const stillWritable = memoryProposal ? this.scope.memory?.canPropose()
+        : reminderCall ? this.scope.reminders?.canDraft() : input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
         : input.tool !== 'edit_file' || scope?.canEdit;
       if (stillWritable) return previous.result;
       return { ok: false, error: 'workspace_read_only', message: 'This Run is read-only.' };
     }
-    this.scope.reserve();
+    if (!previous) this.scope.reserve();
 
     let result: ToolResult;
     const args = input.args;
-    const path = input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : 'name' in args ? args.name : '')
+    const path = memoryCall ? input.args.operation : input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : 'name' in args ? args.name : '')
       .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
@@ -360,6 +369,11 @@ export class WorkspaceToolSession {
         if (!this.scope.handback) throw new HttpError(403, 'handback_unavailable', '当前轮无法退回插话。');
         result = { ok: true, data: this.scope.handback(input.args) };
         outputPreview = '跟进已退回主对话。';
+      } else if (memoryCall) {
+        if (!this.scope.memory) throw new HttpError(403, 'memory_tools_unavailable', 'This Run has no memory access.');
+        result = { ok: true, data: this.scope.memory.run(input) };
+        outputPreview = input.args.operation === 'propose_memory' ? '已提交待确认的记忆。'
+          : input.args.operation === 'search_tasks' ? '已检索同项目交付摘要。' : '已检索已生效的记忆。';
       } else if (reminderCall) {
         const reminders = this.scope.reminders;
         if (!reminders?.canDraft()) throw new HttpError(403, 'reminder_write_unavailable', '当前权限不允许申请提醒。');

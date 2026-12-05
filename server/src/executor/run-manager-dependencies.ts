@@ -2,6 +2,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import type { ContextAssembler } from '../domain/context-assembler.js';
+import type { MemoryService } from '../domain/memory-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
@@ -22,6 +23,7 @@ export interface RunManagerDependencies {
     settings?: SettingsService;
     alwaysOn?: AlwaysOnRepository;
     profiles?: RoleProfileLoader;
+    memoryService?: MemoryService;
   };
   runtime: {
     config: PegasConfig;

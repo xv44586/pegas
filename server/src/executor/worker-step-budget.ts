@@ -1,4 +1,7 @@
 import { BudgetProgressSchema, type BudgetProgress } from '@pegas/contracts';
+import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
+import { HttpError } from '../domain/errors.js';
+import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 
 export function parseWorkerBudgetProgress(text: string, reportOnly = false): BudgetProgress | null {
@@ -78,4 +81,11 @@ export class WorkerStepBudget {
     const recent = this.#observations.slice(-3).map((entry) => `汇报后的工具证据：${entry}`);
     return { completed: [...this.report.completed.slice(0, 12 - recent.length), ...recent], remaining: this.report.remaining };
   }
+}
+
+export function reserveToolStep(ops: OpsRepository, budget: WorkerStepBudget, limits: BudgetLimits): void {
+  const dailyUsd = ops.dailySpendUsd(new Date(Date.now() - 86_400_000).toISOString());
+  const verdict = checkBudget(limits, { runUsd: budget.spentUsd, runToolSteps: budget.steps, dailyUsd });
+  if (!verdict.ok) throw new HttpError(429, 'workspace_tool_budget', verdict.message);
+  budget.steps += 1;
 }

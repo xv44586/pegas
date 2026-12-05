@@ -95,7 +95,10 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
       await writeFile(location, skill.text, { mode: 0o600, flag: 'wx' });
       skill.location = location;
     }
-    if (tools.length > 0) await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile, RESPONSE_TIMEOUT_MS), { mode: 0o600, flag: 'wx' });
+    if (tools.length > 0) {
+      const memory = request.memoryTools && { ...request.memoryTools, canPropose: request.approvalPolicy !== 'read_only' && request.memoryTools.canPropose };
+      await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile, RESPONSE_TIMEOUT_MS, memory), { mode: 0o600, flag: 'wx' });
+    }
     if (request.steeringEvidence) await writeFile(steeringFile, buildPiSteeringExtension(steeringReady), { mode: 0o600, flag: 'wx' });
   } catch {
     await rm(agentDir, { recursive: true, force: true });
@@ -375,7 +378,9 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
                 ? request.externalMcpReceipt?.(finished.toolCallId)
                 : finished.toolName === 'read' || finished.toolName === 'propose_skill' || finished.toolName === 'pegas_schedule_followup'
                     || finished.toolName === 'pegas_ask_clarification'
-                  ? request.skills?.receipt(finished.toolCallId) : request.workspaceToolReceipt?.(finished.toolCallId);
+                  ? request.skills?.receipt(finished.toolCallId)
+                  : finished.toolName === 'pegas_memory'
+                    ? request.memoryTools?.receipt(finished.toolCallId) : request.workspaceToolReceipt?.(finished.toolCallId);
             if (receipt && receipt.toolName !== finished.toolName) throw new Error('The workspace tool result does not match its receipt.');
             const ok = receipt?.ok === true;
             yield {

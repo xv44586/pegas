@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 import { listPendingFollowUpRows, updateTimelineEventMetadataRow } from './task-followup-repo.js';
+import { queryCompletedTaskSummaries, type CompletedTaskSummary, type TelegramHistoryScope } from './task-history-queries.js';
 import { queryTaskArtifacts } from './task-artifact-reads.js';
 import { HttpError } from '../../domain/errors.js';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
@@ -65,6 +66,10 @@ export class TaskRepository {
       return rows.map(mapTask);
     }
     return [];
+  }
+
+  listCompletedTaskSummaries(projectId: string, query: string, limit: number, viewer: TelegramHistoryScope | null): CompletedTaskSummary[] {
+    return queryCompletedTaskSummaries(this.tx, projectId, query, limit, viewer);
   }
 
   listActiveTasks(): Task[] {

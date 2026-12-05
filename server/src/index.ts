@@ -276,7 +276,7 @@ async function startService(
   const watchdog = new TaskWatchdog({ tasks, sse, masker, alwaysOn, ops });
 
   const runManager = new RunManager({
-    stores: { projects, tasks, ops, settings, alwaysOn, profiles },
+    stores: { projects, tasks, ops, settings, alwaysOn, profiles, memoryService },
     runtime: { config, executors, contextAssembler, bridge },
     workspace: { ports, worktrees },
     control: {

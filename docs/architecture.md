@@ -138,9 +138,9 @@ Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退�
 
 ## **4.2 防竞态、防漂移、Tombstone 与 Past Messages 防重复播报**
 
-HTTP 显式记忆写入、历史候选的确认、删除与记忆文件刷新继续经过记忆服务。确认前重新检查凭据和污染。Pi 读取当轮冻结的记忆，原 builtin 的 `memory_save` 入口已退役。
+Pi 通过 Local Bridge 按需搜寻已生效、未过期的个人及当前项目记忆。已完成的同项目事项只返回脱敏的交付摘要。Telegram 来源的 Run 按已核验的当前账号筛选事项，再计入返回条数。召回外部观察或历史交付前，服务端记录事项污点。新提议经 MemoryService 保存为候选，用户可在「记忆与项目」按范围核对来源和正文，再通过鉴权 API 确认。候选不参与检索或 pinned.md 渲染。确认后的外部观察仅按需检索，保持来源标记，检索时记录污点。
 
-1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，历史 `candidate` 仍可通过记忆管理入口确认。
+1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，候选经记忆管理入口确认。
 2. **来源分级与防污染**：`memories` 表记录 `source_type`（`user_explicit` / `external_obs` / `model_inferred`）与 `source_event_ids`（防 Recall Feedback Loop）；`external_obs` 绝不自动升格为偏好或指令；入库前经确定性安全扫描拦截注入文本与密钥片段。  
 3. **Tombstone 墓碑防复活**：删除记忆同步写 `status='deleted'`、`content='[DELETED]'`、`deleted_at` 并清除 FTS5、重渲染 `pinned.md`；任何异步 `candidate` 落库前在同事务内校验 `content_hash` / `source_event_ids` 未命中 Tombstone。  
 4. **Past Messages 防重复播报（v2.3 新增）**：定时任务或 `follow_up` 唤醒的 Run 启动时，从 `outbox_messages` 拉取最近 `status = 'sent'` 的 `summary_text` 摘要列表（`PastMessageDigestSchema`）注入上下文，避免后台巡检反复提醒已经告知过用户的事项。  
