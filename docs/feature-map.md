@@ -50,7 +50,7 @@
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `MEM-01` | L1 `manual.md`（人写只读）+ L2 `pinned.md`（原子重渲染） | `Hardened` | `server/src/domain/memory-service.ts` 使用 `fs.rename` 原子替换 | `test/memory-and-fts.test.ts` | 设置页支持直接预览/编辑 `manual.md` |
-| `MEM-02` | 来源分级（`user_explicit` / `external_obs` / `model_inferred`）、安全扫描与候选去噪 | `Partial` | `MemoryService` 校验 HTTP 写入和历史候选的确认。候选服务保留敏感信息扫描、来源限制、运行态噪音过滤和重复检测。删除会刷新相应记忆文件。 | `test/mem-02-memory-ingress.test.ts` | Pi 目前从快照读取记忆。旧 Worker 候选写入入口已退役。 |
+| `MEM-02` | Pi 按需回忆与候选记忆确认 | `Usable` | 当前 Run 经 Local Bridge 检索已生效的个人及本项目记忆、同项目交付摘要。候选来源由服务端登记并校验。用户在「记忆与项目」确认后启用。外部观察按需召回，交给模型前持久化事项污点。 | [任务单](tasks/mem-02-v3-worker-memory.md)、`test/mem-02-v3-worker-memory.test.ts`、`test/mem-02-memory-ingress.test.ts` | 用日常项目和模型验证召回质量。 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
 | `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
 | `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Usable` | `006_memory_expiry.sql`、`parseMemoryUntil`、`MemoryRepository.archiveExpired` + 双重时间门禁、`MemoryService.sweepExpiredAndRefresh`、`SingleProcessScheduler` / 启动清扫、`/v1/memories` 写入、确认与读取已接线 | `test/memory-and-fts.test.ts`、`test/storage-and-migrations.test.ts` | Web 设置页补充时效记忆日期选择器与 `archived` 历史视图切换 |

@@ -170,7 +170,7 @@ export class RunManager {
       };
       const llmBinding = resolveExecutorLlmBinding(this.stores.settings);
       const { approvalPolicy, workspaceTools, skillRuntime, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
-        config: this.runtime.config, ops: this.stores.ops, bridge: this.runtime.bridge, workspace, task, runId, budget, attachments,
+        memoryService: this.stores.memoryService, projects: this.stores.projects, config: this.runtime.config, ops: this.stores.ops, bridge: this.runtime.bridge, workspace, task, runId, budget, attachments,
         canReadImages: () => imageBindingCurrent(this.stores.settings, llmBinding), readTelegram: () => this.stores.settings?.getTelegramStored(),
         readPolicy: () => this.stores.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
@@ -182,9 +182,11 @@ export class RunManager {
         this.#cleanupRunState(task.id, runId);
         return;
       }
+      const workspaceReceipt = (callId: string) => this.runtime.bridge?.getWorkspaceToolReceipt(runId, callId);
       const toolScope = {
         approvalPolicy, skills: skillRuntime, canAskClarification: Boolean(askClarification),
-        workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId: string) => this.runtime.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
+        workspaceToolReceipt: workspace.authorizeToolWorkspace ? workspaceReceipt : undefined,
+        memoryTools: workspaceTools?.memory && { canPropose: workspaceTools.memory.canPropose(), hasProject: task.projectId !== null, receipt: workspaceReceipt },
         externalMcpReceipt: externalMcp ? (callId: string) => this.runtime.bridge?.getExternalMcpReceipt(runId, callId) : undefined,
         attachmentToolReceipt: attachmentTools ? (callId: string) => this.runtime.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
       };

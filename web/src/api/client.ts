@@ -339,6 +339,9 @@ export const pegasApi = {
     apiFetch<{ item: MemoryItem }>('/v1/memories', {
       method: 'POST', body: JSON.stringify({ content, scope, projectId, ...(until ? { until } : {}) }),
     }),
+  confirmMemory: (id: string) => apiFetch<{ item: MemoryItem }>(`/v1/memories/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST', body: JSON.stringify({}),
+  }),
   deleteMemory: (id: string) => apiFetch<{ ok: boolean }>(`/v1/memories/${id}`, { method: 'DELETE' }),
   getLiveReport: () => apiFetch<{ generatedAt: string; activeCount: number; pendingApprovalCount: number; activeTasks: Task[]; recentTasks: Task[]; pendingApprovals: PendingApprovalItem[] }>('/v1/report'),
   getBriefing: () => apiFetch<{ briefing: DailyBriefingPayload }>('/v1/briefing'),

@@ -257,21 +257,20 @@ export class MemoryRepository {
           ORDER BY bm25(memories_fts) ASC
           LIMIT ?
         `)
-        .all(q, nowIso, projectId ?? '', limit) as Array<Record<string, unknown>>;
+        .all(`"${q.replaceAll('"', '""')}"`, nowIso, projectId ?? '', limit) as Array<Record<string, unknown>>;
       if (rows.length > 0) return rows.map(mapMemory);
     }
-    const like = `%${q}%`;
     const fallback = this.tx.db
       .prepare(`
         SELECT * FROM memories
         WHERE status = 'active'
           AND (expires_at IS NULL OR expires_at > ?)
           AND (scope = 'user' OR project_id = ?)
-          AND (content LIKE ? OR keywords LIKE ?)
+          AND (instr(lower(content), lower(?)) > 0 OR instr(lower(keywords), lower(?)) > 0)
         ORDER BY updated_at DESC
         LIMIT ?
       `)
-      .all(nowIso, projectId ?? '', like, like, limit) as Array<Record<string, unknown>>;
+      .all(nowIso, projectId ?? '', q, q, limit) as Array<Record<string, unknown>>;
     return fallback.map(mapMemory);
   }
 }

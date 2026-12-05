@@ -202,22 +202,31 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       const runId = task.activeRunId!;
       tasks.insertTask(task);
       tasks.writeAheadQueuedRun(task, runId);
-      const file = bridge.issueCapability(runId, null, task.id, { requireLiveRun: true });
+      const memory = vi.fn(() => ({ items: [] }));
+      const file = bridge.issueCapability(runId, null, task.id, {
+        requireLiveRun: true,
+        workspaceTools: { authorize: () => { throw new Error('Memory does not authorize files.'); }, reserve: () => undefined,
+          memory: { run: memory, canPropose: () => false } },
+      });
       const { secret } = JSON.parse(readFileSync(file, 'utf8'));
-      const search = (path: string) => unixRequest(socketPath, 'POST', `/bridge/${path}`, secret, {});
-      expect((await search('search-memory')).status).toBe(409);
+      const search = (operation: string) => unixRequest(socketPath, 'POST', '/bridge/workspace', secret, {
+        tool: 'pegas_memory', callId: operation, args: { operation, ...(operation === 'search_memory' ? { query: 'fixture' } : {}) },
+      });
+      expect((await search('search_memory')).status).toBe(409);
       expect(tasks.claimQueuedRun(task.id, runId)).toBe(true);
-      expect((await search('search-memory')).status).toBe(200);
-      expect((await search('search-tasks')).status).toBe(200);
+      expect((await search('search_memory')).status).toBe(200);
+      expect((await search('search_tasks')).status).toBe(200);
+      expect((await unixRequest(socketPath, 'POST', '/bridge/search-memory', secret, {})).status).toBe(403);
 
       tasks.finishRun(runId, 'waiting_approval', null, null);
-      expect((await search('search-memory')).status).toBe(409);
+      expect((await search('search_memory')).status).toBe(409);
       tasks.updateTaskStatus(task.id, 'waiting_approval', runId);
-      expect((await search('search-tasks')).status).toBe(409);
+      expect((await search('search_tasks')).status).toBe(409);
       tasks.updateTaskStatus(task.id, 'running', 'run-replacement');
-      expect((await search('search-memory')).status).toBe(409);
+      expect((await search('search_memory')).status).toBe(409);
       bridge.revokeCapability(runId);
-      expect((await search('search-tasks')).status).toBe(401);
+      expect((await search('search_tasks')).status).toBe(401);
+      expect(memory).toHaveBeenCalledTimes(2);
     } finally {
       await bridge.close();
       tx.close();

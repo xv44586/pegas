@@ -376,7 +376,7 @@ export class LocalBridgeServer {
           res.end(JSON.stringify(result));
           return;
         }
-        if (cap.requireLiveRun && (parsedUrl.pathname === '/bridge/handback' || parsedUrl.pathname === '/bridge/schedule-followup')) {
+        if (cap.requireLiveRun && ['/bridge/handback', '/bridge/schedule-followup', '/bridge/search-memory', '/bridge/search-tasks'].includes(parsedUrl.pathname)) {
           throw new HttpError(403, 'candidate_operation_unavailable', 'This operation requires a separate Pegas control.');
         }
 

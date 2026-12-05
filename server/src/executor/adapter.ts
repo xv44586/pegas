@@ -55,6 +55,7 @@ export interface ExecutionRequest {
   attachmentToolReceipt?: (callId: string) => AttachmentToolReceipt | undefined;
   externalMcpReceipt?: (callId: string) => ExternalMcpReceipt | undefined;
   resumeExternalWrite?: (signal: AbortSignal) => Promise<ConfirmedExternalWrite>;
+  memoryTools?: { canPropose: boolean; hasProject: boolean; receipt: (callId: string) => WorkspaceToolReceipt | undefined };
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
   skills?: { files: SkillSnapshot[]; allowProposals: boolean; receipt: (callId: string) => WorkspaceToolReceipt | undefined };
   workspaceAliases?: string[];

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { BookOpen, FolderGit2, Clock, Trash2, Plus } from 'lucide-react';
 import type { MemoryItem, Project } from '@pegas/contracts';
 import { pegasApi } from '../api/client.js';
@@ -7,11 +7,34 @@ import { ProjectCard } from '../components/studio/ProjectCard.js';
 export interface KnowledgePageProps {
   projects: Project[];
   onRefresh: () => void;
+  onOpenTask: (taskId: string) => void;
 }
 
-export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefresh }) => {
+const memoryStatuses = [
+  ['active', '已生效'], ['candidate', '待确认'], ['archived', '已过期'],
+] as const;
+type MemoryStatus = typeof memoryStatuses[number][0];
+const memorySources: Record<MemoryItem['sourceType'], string> = {
+  user_explicit: '用户录入',
+  model_inferred: '助手提议',
+  external_obs: '来自外部内容',
+};
+const emptyMemoryText: Record<MemoryStatus, string> = {
+  active: '暂无已生效记忆',
+  candidate: '暂无待确认的记忆',
+  archived: '暂无已过期的记忆',
+};
+
+export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefresh, onOpenTask }) => {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
-  const [memStatus, setMemStatus] = useState<'active' | 'archived'>('active');
+  const [memStatus, setMemStatus] = useState<MemoryStatus>('active');
+  const [memoryProject, setMemoryProject] = useState('');
+  const [memoryRevision, refreshMemories] = useState(0);
+  const [memoryLoading, setMemoryLoading] = useState(true);
+  const [memoryError, setMemoryError] = useState('');
+  const [confirmingMemory, setConfirmingMemory] = useState<string | null>(null);
+  const pendingFilter = useRef<HTMLButtonElement>(null);
+  const memoryScopeId = useId();
   const [newMem, setNewMem] = useState('');
   const [newUntil, setNewUntil] = useState('');
   const [memNotice, setMemNotice] = useState('');
@@ -19,30 +42,71 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
   const [projPath, setProjPath] = useState('');
   const [projNotice, setProjNotice] = useState('');
 
-  const loadMemories = (status: 'active' | 'archived') => {
-    pegasApi
-      .listMemories({ status })
-      .then((r) => setMemories(r.items ?? []))
-      .catch(() => setMemories([]));
+  const projectScope = projects.find((project) => project.id === memoryProject && !project.archivedAt)?.id;
+  useEffect(() => {
+    let current = true;
+    setMemoryLoading(true);
+    setMemoryError('');
+    pegasApi.listMemories({ status: memStatus, projectId: projectScope })
+      .then((result) => { if (current) setMemories(result.items); })
+      .catch((error) => {
+        if (current) {
+          setMemories([]);
+          setMemoryError(error instanceof Error ? error.message : '无法读取记忆。');
+        }
+      })
+      .finally(() => { if (current) setMemoryLoading(false); });
+    return () => { current = false; };
+  }, [memStatus, projectScope, memoryRevision]);
+
+  const selectMemoryStatus = (status: MemoryStatus) => {
+    if (status === memStatus) return;
+    setMemoryLoading(true);
+    setMemNotice('');
+    setMemStatus(status);
   };
 
-  useEffect(() => {
-    loadMemories(memStatus);
-  }, [memStatus]);
+  const handleConfirmMemory = async (memory: MemoryItem, button: HTMLButtonElement) => {
+    if (confirmingMemory) return;
+    setConfirmingMemory(memory.id);
+    setMemoryError('');
+    setMemNotice('');
+    try {
+      const result = await pegasApi.confirmMemory(memory.id);
+      setMemNotice(result.item.tier === 'archive' ? '记忆已生效，可按需检索。' : '记忆已生效，将进入后续事项的上下文。');
+      if (document.activeElement === button) pendingFilter.current?.focus();
+      refreshMemories((revision) => revision + 1);
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : '暂时无法确认记忆。');
+    } finally {
+      setConfirmingMemory(null);
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    setMemoryError('');
+    setMemNotice('');
+    try {
+      await pegasApi.deleteMemory(id);
+      refreshMemories((revision) => revision + 1);
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : '暂时无法移除记忆。');
+    }
+  };
 
   const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMem.trim()) return;
     setMemNotice('');
+    setMemoryError('');
     try {
-      await pegasApi.addMemory(newMem.trim(), 'user', undefined, newUntil.trim() || undefined);
+      await pegasApi.addMemory(newMem.trim(), projectScope ? 'project' : 'user', projectScope, newUntil.trim() || undefined);
       setNewMem('');
       setNewUntil('');
-      setMemNotice('已原子同步至 pinned.md');
-      setMemStatus('active');
-      loadMemories('active');
+      setMemNotice('记忆已生效。');
+      refreshMemories((revision) => revision + 1);
     } catch (err) {
-      setMemNotice(err instanceof Error ? err.message : '添加失败');
+      setMemoryError(err instanceof Error ? err.message : '暂时无法添加记忆。');
     }
   };
 
@@ -83,15 +147,17 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <BookOpen size={17} strokeWidth={1.6} style={{ color: 'var(--brand)' }} />
-              <span className="t-body font-semibold" style={{ color: 'var(--ink)' }}>常驻与时效记忆（pinned.md）</span>
+              <h2 className="t-body font-semibold m-0" style={{ color: 'var(--ink)' }}>记忆</h2>
             </div>
             <div className="inline-flex rounded-full p-0.5" style={{ background: 'var(--bg-soft)' }}>
-              {([['active', '活跃生效'], ['archived', '已过期归档']] as const).map(([id, label]) => (
+              {memoryStatuses.map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setMemStatus(id)}
-                  className="px-3 py-1 rounded-full t-sm tr-fast"
+                  onClick={() => selectMemoryStatus(id)}
+                  aria-pressed={memStatus === id}
+                  ref={id === 'candidate' ? pendingFilter : undefined}
+                  className="min-h-8 px-3 py-1 rounded-full t-sm tr-fast"
                   style={
                     memStatus === id
                       ? { background: 'var(--bg-surface)', color: 'var(--ink)', fontWeight: 500, boxShadow: 'var(--shadow-btn-secondary)' }
@@ -104,7 +170,27 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
             </div>
           </div>
 
-          <form onSubmit={(e) => void handleAddMemory(e)} className="flex flex-wrap gap-2">
+          <label htmlFor={memoryScopeId} className="inline-flex items-center gap-2 t-sm">
+            <span>应用范围</span>
+            <select
+              id={memoryScopeId}
+              className="min-h-8 rounded-md border px-2"
+              style={{ background: 'var(--bg-surface)', color: 'var(--ink)' }}
+              value={projectScope ?? ''}
+              onChange={(event) => {
+                setMemoryLoading(true);
+                setMemNotice('');
+                setMemoryProject(event.target.value);
+              }}
+            >
+              <option value="">个人</option>
+              {projects.filter((project) => !project.archivedAt).map((project) => (
+                <option key={project.id} value={project.id}>{project.name}</option>
+              ))}
+            </select>
+          </label>
+
+          {memStatus === 'active' && <form onSubmit={(e) => void handleAddMemory(e)} className="flex flex-wrap gap-2">
             <input
               value={newMem}
               onChange={(e) => setNewMem(e.target.value)}
@@ -125,17 +211,26 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
               <Plus size={14} strokeWidth={1.8} />
               <span>添加记忆</span>
             </button>
-          </form>
+          </form>}
 
-          {memNotice && <div className="t-sm" style={{ color: 'var(--ok)' }}>{memNotice}</div>}
+          <div role="status" className="t-sm" style={{ color: memoryError ? 'var(--danger)' : 'var(--ink-2)' }}>
+            {memoryError || memNotice}
+          </div>
 
-          <div className="divide-y rounded-[14px] border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            {memories.map((m) => (
+          <div aria-busy={memoryLoading} className="divide-y rounded-[14px] border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
+            {!memoryLoading && memories.map((m) => (
               <div key={m.id} className="px-4 py-3 flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
-                  <div className="t-body" style={{ color: 'var(--ink)' }}>{m.content}</div>
+                  <div id={`memory-content-${m.id}`} className="t-body break-words whitespace-pre-wrap" style={{ color: 'var(--ink)' }}>{m.content}</div>
                   <div className="flex flex-wrap items-center gap-2 t-sm" style={{ color: 'var(--ink-3)' }}>
-                    <span className="t-mono">[{m.category}]</span>
+                    <span>{m.scope === 'user' ? '个人' : projects.find((p) => p.id === m.projectId)?.name ?? '项目'}</span>
+                    <span>{memorySources[m.sourceType]}</span>
+                    {m.sourceTaskId && (
+                      <button type="button" className="min-h-6 underline underline-offset-2"
+                        onClick={() => onOpenTask(m.sourceTaskId!)}>
+                        来源事项
+                      </button>
+                    )}
                     {m.expiresAt && (
                       <span className="inline-flex items-center gap-1 t-num" style={{ color: memStatus === 'archived' ? 'var(--ink-3)' : 'var(--warn)' }}>
                         <Clock size={12} strokeWidth={1.6} />
@@ -145,11 +240,27 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
                     {m.archivedAt && <span className="t-num">归档于 {m.archivedAt.slice(0, 10)}</span>}
                   </div>
                 </div>
+                {memStatus === 'candidate' && (
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className="t-sm" id={`memory-effect-${m.id}`} style={{ color: 'var(--ink-3)' }}>
+                      {m.tier === 'archive' ? '确认后可按需检索' : '确认后用于后续事项'}
+                    </span>
+                    <button
+                      type="button"
+                      aria-describedby={`memory-content-${m.id} memory-effect-${m.id}`}
+                      aria-disabled={confirmingMemory !== null}
+                      onClick={(event) => void handleConfirmMemory(m, event.currentTarget)}
+                      className="btn-ink min-h-8 px-3 py-1 t-sm aria-disabled:opacity-50"
+                    >
+                      {confirmingMemory === m.id ? '正在确认' : '确认并启用'}
+                    </button>
+                  </div>
+                )}
                 {memStatus === 'active' && (
                   <button
                     type="button"
                     aria-label="移除记忆"
-                    onClick={() => void pegasApi.deleteMemory(m.id).then(() => loadMemories('active'))}
+                    onClick={() => void handleDeleteMemory(m.id)}
                     className="p-1.5 rounded-full hover-soft shrink-0"
                     style={{ color: 'var(--ink-3)' }}
                   >
@@ -158,9 +269,9 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
                 )}
               </div>
             ))}
-            {memories.length === 0 && (
+            {(memoryLoading || memories.length === 0) && !memoryError && (
               <div className="px-4 py-8 text-center t-sm" style={{ color: 'var(--ink-3)' }}>
-                {memStatus === 'active' ? '暂无常驻记忆' : '暂无已过期归档的时效记忆'}
+                {memoryLoading ? '正在读取记忆' : emptyMemoryText[memStatus]}
               </div>
             )}
           </div>

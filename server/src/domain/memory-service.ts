@@ -112,6 +112,10 @@ export class MemoryService {
     private readonly projectsDir: string,
   ) {}
 
+  searchActive(query: string, projectId: string | null, limit: number): MemoryItem[] {
+    return this.repo.searchActive(query, projectId, limit);
+  }
+
   proposeCandidate(
     item: MemoryItemInput & { until?: string },
   ): { accepted: boolean; reason?: string; expiresAt?: string | null } {

@@ -323,7 +323,7 @@ export const App: React.FC = () => {
                 onRefresh={refresh}
               />
             )}
-            {!focusedTaskId && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
+            {!focusedTaskId && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} onOpenTask={navigate} />}
           </Suspense>
         </main>
       </div>

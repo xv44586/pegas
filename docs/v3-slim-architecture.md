@@ -184,9 +184,7 @@ Phase 0 用 Pi 1.7.0 验证了 `executionMode: "sequential"` 的受控工具。�
 ```
 
 Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun()` 校验）收口全部 Worker 回调端点：
-- `POST /bridge/search-memory` / `POST /bridge/propose-memory`：记忆检索与候选提案；
-- `POST /bridge/search-tasks`：同项目历史任务检索；
-- `POST /bridge/workspace`：候选 Git 事项的 `list_dir`、`read_file` 和 `edit_file`。编辑需要在当前 Run 读取同一文件版本，调用 ID 在本 Run 内去重。
+- `POST /bridge/workspace`。同一入口绑定当前 Run 的预算、调用 ID 和回执。候选 Git 事项可调用 `list_dir`、`read_file` 和 `edit_file`，编辑需要在当前 Run 读取同一文件版本。记忆工具返回生效的个人及当前项目记忆和同项目已完成交付摘要。候选写入后需经用户在「记忆与项目」确认，确认前不可召回。外部事实仅在确认后按需检索，参与召回时登记污点。
 - `POST /bridge/attachment`：按当前 Run 的附件 ID 分页读取至多 1 MiB 的 UTF-8 文本，或读取至多 3 MiB、每边至多 4096 像素的 PNG／JPEG。只读描述符、文件与目录身份和摘要须匹配上传收据。图片仅发给在模型设置中明确授权的当前 OpenAI Chat 模型，并在读取前记录事项污点。含图片的 Pi Run 使用内存会话。续跑或重试从已授权附件重建输入。PDF 和 Office 正文沿对应能力验收。
 - `POST /bridge/schedule-followup`：延迟跟进调度；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
@@ -202,7 +200,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - **`agent_end`** 上报摘要候选。服务端校验当前 Run 后保存，进入同一进度投影路径。
 
 向 Pi 注册 **5 组经 Local Bridge 通信的工具**。候选 Pi 的原生 MCP、扩展自动发现和其他独立工具入口由 Pegas 控制。需要服务端鉴权的 MCP 一律通过 Bridge 注册的入口，避免同一工具由两处配置并执行。
-1. `pegas_memory_search` / `pegas_memory_propose`
+1. `pegas_memory`，内含 `search_memory`、`search_tasks` 和 `propose_memory` 操作
 2. `pegas_ask_clarification`（调 `/bridge/ask-clarification` 后主动退出让位）
 3. `pegas_schedule_followup`
 4. `find_tools`（代理 `/bridge/mcp/find-tools`）
