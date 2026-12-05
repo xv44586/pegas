@@ -64,9 +64,9 @@ export async function executeMessageContinuation(
 
   // 2. Merged task or explicit spawn_followup_task -> create derived task linked via upstreamTaskIds
   if (subAction === 'spawn_followup_task' || Boolean(target.mergedAt)) {
-    const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
+    const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'pi';
     const available = deps.executors.listIds();
-    const execId = available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : (available[0] ?? 'mock'));
+    const execId = available.includes(configuredExec) ? configuredExec : (available[0] ?? 'mock');
     const newTaskId = `task-${randomUUID().slice(0, 8)}`;
     const newRunId = `run-${randomUUID().slice(0, 8)}`;
     const suppliedDir = extractExistingDirFromText(rawText);

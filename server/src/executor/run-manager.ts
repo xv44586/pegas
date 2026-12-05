@@ -151,7 +151,7 @@ export class RunManager {
     const { runId } = flight;
     let allocated: { api: number; web: number; release: () => void } | null = null;
     let sleepAcquired = false;
-    let execId = task.executorId;
+    const execId = task.executorId;
     try {
       if (runOpts?.durableQueue) {
         const claimed = claimDurableRun(this.ops, this.tasks, task.id, runId, runOpts.triggerKind);
@@ -168,10 +168,6 @@ export class RunManager {
       if (this.#cancelledRuns.has(runId)) {
         this.#cleanupRunState(task.id, runId);
         return;
-      }
-      if (adapter && adapter.id !== execId) {
-        execId = adapter.id;
-        this.tasks.updateTaskExecutor(task.id, execId);
       }
       const workspace = await prepareRunWorkspace({
         task, runId, runOpts, tasks: this.tasks, projects: this.projects, ops: this.ops, worktrees: this.worktrees,
@@ -208,10 +204,17 @@ export class RunManager {
         this.#cleanupRunState(task.id, runId);
         return;
       }
+      const toolScope = {
+        approvalPolicy, skills: skillRuntime, canAskClarification: Boolean(askClarification),
+        workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId: string) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
+        externalMcpReceipt: externalMcp ? (callId: string) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined,
+        attachmentToolReceipt: attachmentTools ? (callId: string) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
+      };
       const assembled = commandWorker ? undefined : assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
         contextAssembler: this.contextAssembler, profiles: this.profiles, task, runId, project, attachments,
         instruction: editOutcome ? [instruction, editOutcome].filter(Boolean).join('\n\n') : instruction,
-        resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction, attachmentCatalog: attachmentTools?.catalog });
+        resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction,
+        attachmentCatalog: attachmentTools?.catalog, piToolScope: adapter?.id === 'pi' ? toolScope : undefined });
       const executorStateDir = resolveExecutorStateDir(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId, task.projectId);
       if (!commandWorker) mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = (!commandWorker && this.bridge?.issueCapability(runId, task.projectId, task.id,
@@ -220,11 +223,8 @@ export class RunManager {
       const now = new Date().toISOString();
       const worker = commandWorker ?? await adapter!.startRun({
         runId, taskId: task.id, workerProfile: task.workerProfile,
-        workingDirectory: workDir, executorStateDir, llmBinding,
-        steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
-        approvalPolicy, skills: skillRuntime, workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
-        externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined, resumeExternalWrite: externalMcp?.resumeWrite,
-        attachmentToolReceipt: attachmentTools ? (callId) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
+        workingDirectory: workDir, executorStateDir, llmBinding, ...toolScope,
+        steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), resumeExternalWrite: externalMcp?.resumeWrite,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },

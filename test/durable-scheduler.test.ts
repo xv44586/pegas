@@ -14,7 +14,7 @@ import type { ExecutorEvent } from '../server/src/executor/adapter.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
-import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
+import { nextCronRun, normalizeScheduleInstant } from '../server/src/scheduler/schedule-time.js';
 import { ScheduledRunDispatcher, isQueuedScheduledRun } from '../server/src/scheduler/scheduled-runs.js';
 import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
 import { TransactionManager } from '../server/src/storage/db.js';
@@ -163,23 +163,25 @@ describe('durable SQLite schedules', () => {
     }
   });
 
-  it('normalizes ISO one-shots and computes a first occurrence for cron at tool creation', async () => {
+  it('normalizes ISO one-shots and advances recurring schedules across daylight saving', async () => {
     const f = fixture();
-    vi.useFakeTimers({ now: new Date(justBefore), toFake: ['Date'] });
     try {
-      const ctx = { cwd: f.dir, taskId: null, projectId: null, tx: f.tx };
-      const oneShot = await executeBuiltinTool('schedule_reminder', { title: 'Once', cronOrRunAt: '2026-03-07T09:00:00-05:00' }, ctx);
-      const periodic = await executeBuiltinTool('schedule_reminder', { title: 'Weekly', cronOrRunAt: '0 9 * * 6', timezone: 'America/New_York' }, ctx);
-      const bad = await executeBuiltinTool('schedule_reminder', { title: 'Bad', cronOrRunAt: '99 9 * * *' }, ctx);
-      expect(oneShot.ok && periodic.ok).toBe(true);
-      expect(bad.ok).toBe(false);
+      const instant = normalizeScheduleInstant('2026-03-07T09:00:00-05:00');
+      const cron = '0 9 * * 6';
+      const timezone = 'America/New_York';
+      expect(instant).toBe(due);
+      expect(() => nextCronRun('99 9 * * *', justBefore, timezone)).toThrow();
+      f.ops.createSchedule({ kind: ReminderScheduleKind, title: 'Once', cronOrRunAt: instant!, nextRunAt: instant!, dispatchMode: 'auto' });
+      f.ops.createSchedule({
+        kind: 'schedule', title: 'Weekly', cronOrRunAt: cron, nextRunAt: nextCronRun(cron, justBefore, timezone),
+        dispatchMode: 'auto', payload: { timezone },
+      });
       expect(f.ops.listSchedules().map((row) => row.nextRunAt)).toEqual([due, due]);
       await f.scheduler.tick(late);
       const rows = f.ops.listSchedules();
       expect(rows.find((row) => row.title === 'Once')?.enabled).toBe(false);
       expect(rows.find((row) => row.title === 'Weekly')?.nextRunAt).toBe('2026-03-14T13:00:00.000Z');
     } finally {
-      vi.useRealTimers();
       f.close();
     }
   });

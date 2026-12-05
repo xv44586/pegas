@@ -19,7 +19,6 @@ import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import { readProgressCheckpoint, writeProgressCheckpoint } from '../server/src/domain/progress-checkpoint.js';
 import { SearchAndUsageService } from '../server/src/domain/search-and-usage.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
-import { BuiltinAgentAdapter } from '../server/src/executor/adapters/builtin-agent-adapter.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -410,7 +409,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
     }
   });
 
-  it('wires BuiltinAgentAdapter taskAndHistory and logs RunManager circuit trips', async () => {
+  it('logs RunManager circuit trips from structured approval events', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-r2fix-'));
     try {
       const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v23-tok', PEGAS_PORT: '0' });
@@ -418,8 +417,6 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
       const masker = new PrivacyMasker();
       const projects = new ProjectRepository(tx);
       const tasks = new TaskRepository(tx, masker);
-      const memories = new MemoryRepository(tx, masker);
-      const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
       const ops = new OpsRepository(tx);
       const settings = new SettingsService(ops);
       const alwaysOn = new AlwaysOnRepository(tx);
@@ -432,39 +429,6 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
         config, projects, tasks, ops, executors, sse, contextAssembler,
         undefined, undefined, undefined, settings, undefined, alwaysOn, profiles,
       );
-
-      // P1-1: BuiltinAgentAdapter injects sections.taskAndHistory (progress.md + Past Messages) into LLM user message
-      const capturedUserPrompts: string[] = [];
-      const fakeSettings = {
-        getActiveProvider: () => ({ profile: { name: 'mock', apiKey: 'k', baseUrl: 'http://127.0.0.1' }, model: 'm' }),
-        getStored: () => ({ approvalPolicy: 'ask' as const, defaultExecutor: 'builtin', providers: [], activeChatProviderId: '', chatModel: '' }),
-        completeChatWithFallback: async (msgs: Array<{ role: string; content: string }>) => {
-          capturedUserPrompts.push(msgs.find((m) => m.role === 'user')?.content ?? '');
-          return { content: JSON.stringify({ final: 'done' }), provider: 'mock', model: 'm', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, estimatedCostUsd: 0 };
-        },
-      } as unknown as SettingsService;
-
-      const builtin = new BuiltinAgentAdapter(fakeSettings, memories, tx, memoryService, alwaysOn);
-      const handle = await builtin.startRun({
-        runId: 'run-hist-1', taskId: 'task-hist-1', workingDirectory: tmp,
-        approvalPolicy: 'ask', allocatedPorts: { api: 0, web: 0 }, capabilityFilePath: tmp,
-        resumeSessionRef: null, allowedConnectionIds: [], managedToolsPath: tmp,
-        budgetLimits: { maxUsd: 1, maxToolSteps: 5 },
-        context: {
-          userPreferences: '', projectSummary: null, nativeInstructionHints: [], secondaryReadOnlyPaths: [],
-          taskBrief: 'raw brief', attachments: [], upstreamDeliveries: [],
-          tokenBreakdown: { systemPrompt: 0, manualAndPinned: 0, toolsAndMcp: 0, taskAndHistory: 0, toolResults: 0, userPreferences: 0, projectSummary: 0, taskBrief: 0, upstreamDeliveries: 0, total: 0, windowSize: 128000, compactAtTokens: 108800, cacheHitRatio: 0, source: 'estimated' },
-          sections: {
-            systemPrompt: 'Role Profile: coding',
-            manualAndPinned: '',
-            toolsAndMcp: '',
-            taskAndHistory: '## User Task Input\nraw brief\n\n## Previous Progress Checkpoint (progress.md)\nstep-done\n\n## Past Messages (Already Sent — Do Not Repeat)\nmsg-1',
-          },
-        },
-      });
-      for await (const _ev of handle.events()) { /* drain */ }
-      expect(capturedUserPrompts[0]).toContain('Previous Progress Checkpoint (progress.md)');
-      expect(capturedUserPrompts[0]).toContain('Past Messages (Already Sent');
 
       // P0-2: RunManager logs auto_guard_circuit when approval_needed has circuitTripped: true (even without Chinese '熔断' text)
       const cgAdapter: ExecutorAdapter = {

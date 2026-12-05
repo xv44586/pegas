@@ -437,9 +437,9 @@ export async function handlePostMessage(
   }
 
   if (shouldCreateTask) {
-    const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'builtin';
+    const configuredExec = deps.settings?.getStored().defaultExecutor ?? 'pi';
     const available = deps.executors.listIds();
-    const execId = available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : (available[0] ?? 'mock'));
+    const execId = available.includes(configuredExec) ? configuredExec : (available[0] ?? 'mock');
     const taskId = `task-${randomUUID().slice(0, 8)}`;
     const runId = `run-${randomUUID().slice(0, 8)}`;
     if (!routedProjectId) {

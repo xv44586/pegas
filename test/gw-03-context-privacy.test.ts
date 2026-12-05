@@ -18,7 +18,6 @@ import { SettingsService } from '../server/src/domain/settings-service.js';
 import { buildCliTaskPrompt } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
 import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
-import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
@@ -369,6 +368,8 @@ describe('P0 ContextAssembler outbound in-memory masking', () => {
     expect(context.sections.manualAndPinned).not.toContain(googleKey);
     expect(context.sections.manualAndPinned).not.toContain(awsSts);
     expect(context.sections.taskAndHistory).not.toContain(telegramToken);
+    expect(context.sections.toolsAndMcp).toBe('');
+    expect(context.tokenBreakdown.toolsAndMcp).toBe(0);
 
     // Disk snapshot must also be masked
     const snapText = readFileSync(snapshotPath, 'utf-8');

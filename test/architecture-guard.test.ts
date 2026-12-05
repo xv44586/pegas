@@ -50,6 +50,11 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(readFileSync('web/src/components/ComposerBar.tsx', 'utf-8')).not.toContain("token: '/team'");
   });
 
+  it('keeps the retired builtin executor and tool loop out of production', () => {
+    const retired = ['builtin-agent-adapter.ts', 'builtin-guard-helper.ts', 'builtin-tools.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {

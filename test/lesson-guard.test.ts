@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RouterDecisionSchema } from '../packages/contracts/src/index.js';
 import { STATIC_ROUTER_PROMPT } from '../server/src/domain/router-service.js';
-import { sanitizeDeliverySummary } from '../server/src/executor/adapters/builtin-agent-adapter.js';
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -81,14 +80,6 @@ describe('LESSONS.md Automated Lint & Regression Guardrails', () => {
     expect(cfg.compilerOptions?.moduleResolution).toBe('Bundler');
     expect(cfg.compilerOptions?.types).toContain('vite/client');
     expect(existsSync('web/src/vite-env.d.ts')).toBe(true);
-  });
-
-  it('LESSON-09: sanitizeDeliverySummary strips leaked tool JSON and <system> logs from chat delivery', () => {
-    const dirty = '结论：已检查完成。{"thought":"check","tool":"run_shell","args":{"command":"ls"}}\n\n<system>Tool run_shell result:\nCREATE TABLE lessons</system>\n\n最终建议：保持精简。';
-    const clean = sanitizeDeliverySummary(dirty);
-    expect(clean).not.toContain('"tool":"run_shell"');
-    expect(clean).not.toContain('<system>');
-    expect(clean).toContain('结论：已检查完成');
   });
 
   it('enforces canonical repository governance & design docs in lowercase kebab-case without duplicates or in-repo research dumps', () => {

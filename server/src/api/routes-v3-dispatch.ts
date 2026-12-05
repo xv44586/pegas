@@ -40,9 +40,9 @@ interface BoundClarification {
 }
 
 export function configuredExecutor(deps: Pick<ServerDeps, 'settings' | 'executors'>): string {
-  const configured = deps.settings?.getStored().defaultExecutor ?? 'builtin';
+  const configured = deps.settings?.getStored().defaultExecutor ?? 'pi';
   const available = deps.executors.listIds();
-  return available.includes(configured) ? configured : (available.includes('builtin') ? 'builtin' : available[0] ?? 'mock');
+  return available.includes(configured) ? configured : (available[0] ?? 'mock');
 }
 
 function insertEvent(deps: ServerDeps, event: TimelineEvent): void {

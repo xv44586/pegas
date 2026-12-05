@@ -137,7 +137,7 @@ export class SettingsService {
       activeRouterProviderId: defaultProv.id,
       routerModel: legacy.routerModel ?? defaultProv.defaultModel,
       fallbackProviderId: null,
-      defaultExecutor: this.defaultExecutorOverride ?? legacy.defaultExecutor ?? 'builtin',
+      defaultExecutor: this.defaultExecutorOverride ?? legacy.defaultExecutor ?? 'pi',
       approvalPolicy: 'ask',
     };
   }
