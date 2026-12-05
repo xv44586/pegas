@@ -3,12 +3,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Task } from '../packages/contracts/src/index.js';
 import { handleEditMessage } from '../server/src/api/routes-message-edit.js';
 import { handleExtendedRoutes } from '../server/src/api/routes-tasks.js';
 import type { ServerDeps } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
 import type { ExecutionRequest, ExecutorEvent } from '../server/src/executor/adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -72,6 +74,89 @@ function makeEnv() {
 }
 
 describe('UI-09 Run lineage tree and user message edit-and-resend', () => {
+  it('requires a new instruction for V3 rework and binds retries to the failed Run policy', async () => {
+    const { tx, tasks, ops, deps, runManager } = makeEnv();
+    try {
+      deps.config.piRpcBinary = 'pi';
+      const settings = deps.settings = new SettingsService(ops, {});
+      settings.update({ approvalPolicy: 'workspace_auto' });
+      vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
+      const id = 'task-retry-policy';
+      const failed = 'run-retry-failed';
+      const previous = 'run-retry-base';
+      const now = new Date().toISOString();
+      const task: Task = {
+        id, title: 'Read a test summary', intent: 'Read the summary', clarifiedGoal: null,
+        projectId: null, workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+        executorId: 'pi', status: 'failed', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+        activeRunId: failed, createdAt: now, updatedAt: now,
+      };
+      tasks.insertTask(task);
+      tasks.writeAheadQueuedRun(task, previous);
+      tasks.finishRun(previous, 'succeeded', 'Previous delivery', null);
+      tasks.writeAheadQueuedRun(task, failed, { parentRunId: previous });
+      tasks.finishRun(failed, 'failed', null, 'Read failed');
+      tasks.updateTaskStatus(id, 'failed', failed);
+      ops.setKv(`run.workspace_policy.${previous}`, 'workspace_auto');
+      ops.setKv(`run.workspace_policy.${failed}`, 'read_only');
+      const reopen = async (mock: ReturnType<typeof createMockRes>, body: object) => handleExtendedRoutes(
+        { method: 'POST' } as IncomingMessage, mock.res, new URL(`http://localhost/v1/tasks/${id}/reopen`),
+        deps, async () => ({ expectedFailedRunId: failed, ...body }),
+      );
+      for (const mode of ['unrecognized', 'rework_child']) {
+        await expect(reopen(createMockRes(), { mode })).rejects.toMatchObject({ statusCode: 400 });
+        expect(tasks.getTask(id)?.activeRunId).toBe(failed);
+      }
+      const retry = createMockRes();
+      await reopen(retry, { mode: 'retry_sibling', baseRunId: previous });
+      expect(ops.getKv(`run.workspace_policy.${retry.result().json.runId}`)).toBe('read_only');
+    } finally {
+      tx.close();
+    }
+  });
+
+  it('keeps a V3 edit read-only while the superseded Run is stopping', async () => {
+    const { tx, tasks, ops, deps, runManager } = makeEnv();
+    const stopped = Promise.withResolvers<void>();
+    try {
+      deps.config.piRpcBinary = 'pi';
+      const settings = deps.settings = new SettingsService(ops, {});
+      settings.update({ approvalPolicy: 'read_only' });
+      const cancelling = Promise.withResolvers<void>();
+      vi.spyOn(runManager, 'cancel').mockImplementation(async () => {
+        cancelling.resolve();
+        await stopped.promise;
+      });
+      const start = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
+      const now = new Date().toISOString();
+      tasks.insertTask({
+        id: 'task-edit-policy', title: 'Read a test summary', intent: 'Read the summary', clarifiedGoal: null,
+        projectId: null, workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+        executorId: 'pi', status: 'running', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+        activeRunId: 'run-edit-policy', createdAt: now, updatedAt: now,
+      });
+      tasks.insertTimelineEvent({
+        id: 'event-edit-policy', taskId: 'task-edit-policy', runId: null, sourceChannel: 'web',
+        externalMessageId: null, kind: 'user_message', content: 'Read the summary',
+        steerConsumedByRunId: null, metadata: { taskOrigin: true }, createdAt: now,
+      });
+      const mock = createMockRes();
+      const edit = handleEditMessage({} as IncomingMessage, mock.res, deps,
+        async () => ({ text: 'Read the revised test summary' }), 'event-edit-policy');
+      await cancelling.promise;
+      settings.update({ approvalPolicy: 'workspace_auto' });
+      stopped.resolve();
+      await edit;
+      const { runId } = mock.result().json;
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-edit-policy' }), runId, undefined, undefined,
+        'human', expect.objectContaining({ triggerKind: 'edit_origin' }));
+      expect(ops.getKv(`run.workspace_policy.${runId}`)).toBe('read_only');
+    } finally {
+      stopped.resolve();
+      tx.close();
+    }
+  });
+
   it('records sibling retry and child rework lineage on task reopen', async () => {
     const { tx, tasks, deps } = makeEnv();
     try {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { bindRunWorkspacePolicy } from '../domain/workspace-policy.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { composeChatReply, recordAssistantReply } from './routes-message-replies.js';
 import { assertTaskTransitionAllowed } from '../domain/task-transition.js';
@@ -66,6 +67,7 @@ export async function handleEditMessage(
   // Case B & C: Message bound to a Task
   const task = deps.tasks.getTask(original.taskId);
   if (!task) throw new HttpError(404, 'not_found', '关联的任务不存在。');
+  const requestedPolicy = deps.config.piRpcBinary ? deps.settings?.getStored().approvalPolicy ?? 'ask' : undefined;
 
   // Case C: Merged task -> spawn a derived follow-up Task instead of mutating merged history
   if (task.mergedAt) {
@@ -81,6 +83,7 @@ export async function handleEditMessage(
     };
     deps.tx.run(() => {
       deps.tasks.insertTask(derived);
+      if (requestedPolicy && deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId, requestedPolicy);
       deps.tasks.insertTimelineEvent({
         id: newEventId, taskId: newTaskId, runId: null, sourceChannel: original.sourceChannel,
         externalMessageId: null, kind: 'user_message', content: text, steerConsumedByRunId: null,
@@ -109,6 +112,7 @@ export async function handleEditMessage(
   const newRunId = `run-${randomUUID().slice(0, 8)}`;
   deps.tx.run(() => {
     if (deps.config.piRpcBinary) assertTaskUnaccepted(deps.tasks.getTask(task.id));
+    if (requestedPolicy && deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId, requestedPolicy);
     deps.tasks.markTimelineEventSuperseded(original.id, newEventId);
     deps.tasks.updateTaskGoal(task.id, text);
     deps.tasks.incrementReopened(task.id, newRunId);

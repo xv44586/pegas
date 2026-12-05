@@ -23,6 +23,18 @@ export interface TaskReopenInput {
   baseRunId?: string;
 }
 
+export function v3ReopenTrigger(body: TaskReopenInput): NonNullable<TaskReopenInput['mode']> {
+  if (!body || typeof body !== 'object' || (body.instruction !== undefined && typeof body.instruction !== 'string')
+      || (body.mode !== undefined && body.mode !== 'retry_sibling' && body.mode !== 'rework_child')) {
+    throw new HttpError(400, 'invalid_reopen', '请选择重试或补充指令后继续。');
+  }
+  const hasInstruction = Boolean(body.instruction?.trim());
+  if (!hasInstruction && body.mode === 'rework_child') {
+    throw new HttpError(400, 'invalid_reopen', '请补充新指令后继续，或重试当前轮次。');
+  }
+  return body.mode ?? (hasInstruction ? 'rework_child' : 'retry_sibling');
+}
+
 const hasImageInput = (input: RunInput | null | undefined) =>
   input?.attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image') === true;
 

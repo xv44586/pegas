@@ -12,7 +12,7 @@ import { bindRunWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
-import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, type TaskReopenInput } from './routes-message-followups.js';
+import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, v3ReopenTrigger, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { readCuaAction } from '../mcp/cua-receipt.js';
 import { externalWriteReviewKey, externalWriteReviewMessage, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
@@ -280,6 +280,7 @@ export async function handleExtendedRoutes(
     if (action === 'reopen') {
       if (deps.config.piRpcBinary && deps.ops?.getKv(externalWriteReviewKey(taskId))) throw new HttpError(409, 'external_write_unknown', externalWriteReviewMessage);
       const body = (await readJson(req)) as TaskReopenInput;
+      const triggerKind = deps.config.piRpcBinary ? v3ReopenTrigger(body) : body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const isFailedRetry = body.expectedFailedRunId !== undefined;
       if (isFailedRetry && !body.expectedFailedRunId) {
@@ -292,7 +293,6 @@ export async function handleExtendedRoutes(
       if (body.requireRoutedReplay) {
         throw new HttpError(409, 'retry_inputs_unavailable', '原指令无法直接复用。请在事项内补充指令后继续。');
       }
-      const triggerKind = body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
       const { prevTask, nextTask, parentRunId } = deps.tx.run(() => {
         const claim = deps.tasks.claimTaskReopen(taskId, newRunId, {
           executorId: body.executorId, expectedActiveRunId: expectedRunId, requireFailed: isFailedRetry,
@@ -303,7 +303,7 @@ export async function handleExtendedRoutes(
           ?? priorRuns.find((run) => run.id === claim.prevTask.activeRunId) ?? priorRuns[0] ?? null;
         if (deps.config.piRpcBinary && deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId,
           deps.settings?.getStored().approvalPolicy ?? 'ask',
-          triggerKind === 'retry_sibling' ? runWorkspacePolicy(deps.ops, baseRun?.id) : null);
+          triggerKind === 'retry_sibling' ? runWorkspacePolicy(deps.ops, isFailedRetry ? expectedRunId : baseRun?.id) : null);
         return { ...claim, parentRunId: triggerKind === 'rework_child' ? baseRun?.id ?? null : baseRun?.parentRunId ?? null };
       });
       if ((prevTask.status === 'running' || prevTask.status === 'queued') && deps.runManager) {
