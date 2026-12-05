@@ -123,11 +123,12 @@ function stageContinue(
   const boundAccount = message.source === 'telegram' && deps.ops && telegramTaskAccount(deps.ops, target.id);
   if (boundAccount) {
     const telegram = deps.settings?.getTelegramStored();
+    const owner = String(Number(telegram?.allowedUserId));
     const source = message.externalMessageId ?? bound?.origin.externalMessageId;
-    if (source?.startsWith(`tg:${telegram?.allowedUserId}:${boundAccount}:`) !== true) {
+    if (source?.startsWith(`tg:${owner}:${boundAccount}:`) !== true) {
       throw new HttpError(409, 'telegram_photo_task_account_changed', '这件事项的手机来源已变更，请新建事项或在桌面继续。');
     }
-    requireCurrentTelegramPhoto(deps, telegram?.allowedUserId, source);
+    requireCurrentTelegramPhoto(deps, owner, source);
   }
   const readback = !message.attachments.length && (message.readbackScope ?? taskReadbackScope(message.rawText, [target.title]));
   if (readback) {

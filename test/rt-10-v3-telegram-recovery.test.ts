@@ -159,13 +159,20 @@ it.skipIf(!pi)('resumes only the original real Worker from a Telegram notice who
   });
   try {
     const gatewayPort = await listen(gateway);
-    new SettingsService(ops, {}).updateTelegram({ enabled: true, allowedUserId: String(owner),
+    new SettingsService(ops, {}).updateTelegram({ enabled: true, allowedUserId: '0' + owner,
       botToken: 'fixture:' + randomUUID(), apiBaseUrl: 'http://127.0.0.1:' + gatewayPort,
       notifyApproval: true, notifyDelivery: false, notifyBriefing: false });
     await boot(gatewayPort);
     const b = await createTask(requestB);
     await detached(b.id);
-    await wait('B Telegram notification', () => received.find(row => row.text.includes(questionB)));
+    const noticeB = await wait('B Telegram notification', () => received.find(row => row.text.includes(questionB)));
+    await wait('canonical owner ID in the successful notification binding', () => {
+      const stored = tx.db.prepare(
+        "SELECT external_message_id AS externalId FROM outbox_messages WHERE task_id = ? AND kind = 'clarification_question'",
+      ).get(b.id);
+      return typeof stored?.externalId === 'string' && stored.externalId.startsWith(`tg:${owner}:`)
+        && stored.externalId.endsWith(':' + noticeB.messageId) ? true : undefined;
+    });
     const route = await request('/v1/messages', { mode: 'auto', text: '请帮忙继续处理未指出的事项。', clientMessageId: randomUUID() });
     const { clarificationId } = await route.json() as { clarificationId: string };
     expect(clarificationId).toBeTruthy();

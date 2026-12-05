@@ -384,7 +384,7 @@ async function startService(
             ? await tgApprovalButtons.sendNotice(msg.summaryText, approvalId, urgent)
             : await channel.sendText(text, { urgent });
           if (messageId !== undefined) {
-            const externalId = config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId, channel.account) : String(messageId);
+            const externalId = config.piRpcBinary ? scopedTelegramMessage(Number(tgCfg.allowedUserId), messageId, channel.account) : String(messageId);
             if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);
             return { externalId };
           }
