@@ -9,6 +9,7 @@ import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from 
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
 import { buildTaskTurns } from '../web/src/components/studio/turn-aggregator.js';
 import { extractFileDiffLines, TurnArtifactDisclosure } from '../web/src/components/studio/TurnArtifactDisclosure.js';
+import { UserMessageBubble } from '../web/src/components/studio/UserMessageBubble.js';
 import { buildConversationFeed, deliveryReceiptText, getFeedItemKey, shouldShowSteerReceipt } from '../web/src/components/studio/conversation-feed.js';
 import type { TaskArtifactPayload, TaskDetailPayload } from '../web/src/api/client.js';
 
@@ -29,6 +30,25 @@ function delivery(runId: string, content: string, createdAt: string): TimelineEv
 }
 
 describe('V3 conversation delivery receipts', () => {
+  it('keeps historical revisions navigable without an edit or resend action', () => {
+    const previous: TimelineEvent = {
+      id: 'original', kind: 'user_message', taskId: null, runId: null,
+      content: '原来发送的消息', sourceChannel: 'web', externalMessageId: null, steerConsumedByRunId: null,
+      createdAt: '2026-12-04T12:00:00Z', metadata: { supersededByEventId: 'revision' },
+    };
+    const revision: TimelineEvent = { ...previous, id: 'revision', content: '当时修订后的消息',
+      createdAt: '2026-12-04T12:01:00Z', metadata: { editGroupId: previous.id, editVersion: 2 } };
+    const model = buildConversationFeed([previous, revision], [], true);
+    expect(model.feed).toEqual([{ kind: 'event', at: revision.createdAt, ev: revision }]);
+    const versions = model.userVersionsByGroup.get(previous.id)!;
+    expect(versions.map((event) => event.content)).toEqual([previous.content, revision.content]);
+    const markup = renderToStaticMarkup(createElement(UserMessageBubble, { versions, onRefresh: () => undefined }));
+    expect(markup).toContain(revision.content);
+    expect(markup).toContain('aria-label="上一版本"');
+    expect(markup).not.toContain('编辑并重发');
+    expect(markup).not.toContain('保存并重发');
+  });
+
   it.each(['accepted', 'applied', 'unknown'] as const)('keeps a %s steering receipt next to the same task delivery', (v3SteerStatus) => {
     const reply = delivery('run-one', '检查完成', '2026-12-04T12:01:00Z');
     const instruction = {

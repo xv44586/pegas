@@ -30,7 +30,6 @@ import { handlePostMessage } from './routes-messages.js';
 import { handleRoutingAnswer } from './routes-v3-answer.js';
 import { confirmApprovalRedirect } from './routes-approval-redirect.js';
 import { answerWorkerClarification } from './routes-worker-clarification.js';
-import { handleEditMessage } from './routes-message-edit.js';
 import { handleExtendedRoutes } from './routes-tasks.js';
 import type { SseHub } from './sse-hub.js';
 
@@ -305,13 +304,6 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       const workerClarification = /^\/v1\/messages\/worker-clarifications\/([^/]+)\/resolve$/.exec(url.pathname);
       if (req.method === 'POST' && workerClarification?.[1]) {
         answerWorkerClarification(req, res, deps, decodeRouteParam(workerClarification[1], 'clarificationId'), await readJson(req));
-        return;
-      }
-
-      const editMsgMatch = /^\/v1\/messages\/([^/]+)\/edit$/.exec(url.pathname);
-      if (req.method === 'POST' && editMsgMatch?.[1]) {
-        const eventId = decodeRouteParam(editMsgMatch[1], 'messageId');
-        await handleEditMessage(req, res, deps, readJson, eventId);
         return;
       }
 

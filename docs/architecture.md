@@ -61,7 +61,7 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 - Run 有独立的排队、运行、等待审批与终止状态。SQLite 条件更新认领新轮次，旧 Run 的晚到事件不能发布当前交付。普通失败保留失败记录，用户可以在对应轮次重试。
 - 阻塞动作挂起前保存断点与会话信息，释放 Worker 槽位。审批和预算决策支持续跑时，写入新的 `resume_child` Run 和持久参数。只有当前挂起轮次能接受相应的决策。
-- 编辑重发、重试、返工和审批续跑用 Run 谱系区分。已验收事项的衍生需求可生成关联新事项。`mergedAt` 是应用验收标记，核验 Git 合并需要真实仓库信息。
+- 重试、返工和审批续跑通过 Run 谱系区分。已发送消息保持只读，已有历史版本仍可回查。已验收事项从新指令派生关联事项。`mergedAt` 是应用验收标记，核验 Git 合并需要真实仓库信息。
 - V3 的重名和目标冲突进入来源绑定的路由澄清。只读意图随原消息持久化，在确认归属后读取现有事项。显式执行仍以当前 Run 为准。聊天中的验收确认引导用户打开应用的交付验收入口。
 - 项目归属纠偏复用现有路由和项目改绑。运行中变更物理工作区的完整用户路径仍待验证，见 [UI-12](ui-ux-v5-unified-thread-architecture.md)。
 - V3 候选的验收绑定事项详情所显示的成功交付 Run。SQLite 同一事务确认当前轮次、交付事件和待执行跟进，再保存首次 `mergedAt`。验收独立于 Git 合并。验收后原事项保留供回查，新执行要求创建关联的后续事项。
@@ -156,7 +156,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 * **四协议统一接入（`openai-chat` / `openai-responses` / `anthropic` / `gemini`）**：支持一键接入本机 [Magpie](https://github.com/yetone/magpie) 网关（`127.0.0.1:3425`）、自动 URL 归一化、实时拉取 `/models`、草稿直测连通性、`models.dev` 元数据快照、**5 分钟前缀缓存粘性**与按错误类型分级冷却；**严禁凭本地估算把 502/超时改写成 `context_length_exceeded`**。  
 * **Context Inspector 五段拆解**：`context-snapshot.json` 展示 `systemPrompt / manualAndPinned / toolsAndMcp / taskAndHistory / toolResults` 五段占用、`fillRatio`、`cacheHitRatio`，严格标注 `counted` vs `estimated`，且解耦模型真实窗口与 `compactAtTokens`。  
 * **生产级 Token 与成本账本**：`usage_records` 增量拆分 `uncached_input / output / reasoning / cache_read / cache_write_5m / cache_write_1h`，记录 `asked_model / served_model`、`ttft_ms / duration_ms`、`is_estimated`；支持长上下文阶梯定价，**无单价记 `NULL` 并标注"含 N 次未定价调用"，绝不伪装成 `$0.00`**。  
-* **出站脱敏（`PrivacyMasker` 与 `SessionPrivacyRedactor`）**。Worker 组装和降级上下文、冻结快照、实际 CLI 初始提示、实时插话、审批备注、模型调用与 Telegram 出站各自在边界应用脱敏。主对话的 Router 摘要和模型历史先脱敏再按长度裁剪。发送与编辑后的重答共用聊天入口，模型失败以 Pegas 自有提示写入回执。交付沿用本地权威记录，面向通知的摘要和正文按通道处理。占位符保留在调用所需的上下文，出站文本不会依赖自动还原。相关实现与限制见 [Feature Map 的 GW-03](feature-map.md)。
+* **出站脱敏（`PrivacyMasker` 与 `SessionPrivacyRedactor`）**。Worker 组装和降级上下文、冻结快照、实际 CLI 初始提示、实时插话、审批备注、模型调用与 Telegram 出站各自在边界应用脱敏。主对话的 Router 摘要和模型历史先脱敏再按长度裁剪。模型失败以 Pegas 自有提示写入回执。交付沿用本地权威记录，面向通知的摘要和正文按通道处理。占位符保留在调用所需的上下文，出站文本不会依赖自动还原。相关实现与限制见 [Feature Map 的 GW-03](feature-map.md)。
 
 * **工具步数预算与费用熔断**。Worker 默认每轮可发起 200 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
 
