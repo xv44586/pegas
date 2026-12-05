@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ContextBreakdown, PastMessageDigest, Project, Task } from '@pegas/contracts';
 import type { AssembledContext } from '../executor/adapter.js';
-import { BUILTIN_TOOLS_PROMPT } from '../executor/builtin-tools.js';
 import type { PrivacyMasker } from './privacy-masker.js';
 import type { LoadedRoleProfile } from './profile-loader.js';
 
@@ -79,16 +78,15 @@ export class ContextAssembler {
       ? [
           params.profile.systemPrompt,
           `Role Profile: ${params.profile.meta.id} (maxSteps=${params.profile.meta.maxSteps}, maxDepth=${params.profile.meta.maxDepth})`,
-          params.profile.meta.allowedTools.length > 0 ? `Allowed Tools: ${params.profile.meta.allowedTools.join(', ')}` : '',
         ].filter(Boolean).join('\n')
       : [
-          'You are Pegas Work Worker with isolated local workspace and read-only Memory MCP access.',
+          'You are a Pegas Worker.',
           `Worker Profile: ${params.task.workerProfile}`,
           'Follow user manual.md rules first, execute tools cleanly, and return a concise Markdown final summary.',
         ].join('\n');
 
     const systemPromptText = this.masker.mask(params.systemPromptText ?? profileHeader);
-    const toolsAndMcpText = this.masker.mask(params.toolsAndMcpText ?? BUILTIN_TOOLS_PROMPT);
+    const toolsAndMcpText = this.masker.mask(params.toolsAndMcpText ?? '');
     const manualAndPinnedText = this.masker.mask([
       userPreferences ? `## User Memory (manual.md + pinned.md)\n${userPreferences}` : '',
       projectSummary ? `## Project Context & Memory\n${projectSummary}` : '',

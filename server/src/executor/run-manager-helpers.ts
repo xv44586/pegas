@@ -29,13 +29,14 @@ import type { SettingsService } from '../domain/settings-service.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { AssembledContext, ExecutorEvent, ExecutorLlmBinding } from './adapter.js';
+import { describePiRunTools, piRunTools, type PiToolScope } from './adapters/pi-workspace-extension.js';
 import type { ExecutorRegistry } from './registry.js';
 
 export async function selectRunExecutor(registry: ExecutorRegistry, id: string, requireHealthy: boolean) {
   const adapter = registry.get(id);
   const health = await adapter.healthCheck().catch(() => ({ ok: false, detail: 'healthcheck error' }));
   if (requireHealthy && !health.ok) throw new Error(health.detail ?? 'V3 Pi RPC is unavailable.');
-  return !health.ok && registry.listIds().includes('builtin') ? registry.get('builtin') : adapter;
+  return adapter;
 }
 
 export function expandHome(raw: string): string {
@@ -170,7 +171,7 @@ export function assembleRunContext(params: {
   config: PegasConfig; ops: OpsRepository; tasks: TaskRepository; alwaysOn?: AlwaysOnRepository;
   contextAssembler?: ContextAssembler; profiles?: RoleProfileLoader;
   task: Task; runId: string; project: Project | null; attachments?: UploadedAttachment[];
-  instruction?: string; resumeFromRunId?: string; budgetInstruction: string; attachmentCatalog?: AssembledContext['attachmentCatalog'];
+  instruction?: string; resumeFromRunId?: string; budgetInstruction: string; attachmentCatalog?: AssembledContext['attachmentCatalog']; piToolScope?: PiToolScope;
 }) {
   const { config, ops, tasks, alwaysOn, contextAssembler, profiles, task, runId, project, attachments, instruction, resumeFromRunId, budgetInstruction } = params;
   const input = config.piRpcBinary ? ops.getKv<RunInput>(runInputKey(runId)) : null;
@@ -189,6 +190,7 @@ export function assembleRunContext(params: {
   }
   return contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments: exposedAttachments,
     attachmentCatalog: params.attachmentCatalog, upstreamDeliveries,
+    toolsAndMcpText: params.piToolScope && describePiRunTools(piRunTools(params.piToolScope)),
     progressMarkdown: parkedRunProgress(tasks, task.id, resumeFromRunId) ?? readProgressCheckpoint(config.artifactsDir, task.id),
     profile: profiles?.load(effectiveTask.workerProfile),
     pastMessages: alwaysOn?.listPastMessageDigests(15, task.id),

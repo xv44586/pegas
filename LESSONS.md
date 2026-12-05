@@ -9,7 +9,7 @@
 
 ## LESSON-02: `child_process.spawn()` 漏绑 `error` 监听与漏读 `stderr`
 - **现象**：本机缺少 `pi` 等 CLI 时抛出 `Unhandled 'error' event (ENOENT)` 直接杀掉整个主进程；`dsh` 退出码 1 时因未采集 `stderr`，UI 只看到 `exited with code 1` 且审计为空。
-- **规范**：所有 `spawn()` 调用必须在同文件绑定 `.on('error', ...)`，采集 `stderr` 写入审计日志与失败详情；`RunManager` 在启动外部 CLI 前先 `healthCheck()`，缺失自动回退 `builtin`。
+- **规范**：所有 `spawn()` 调用必须在同文件绑定 `.on('error', ...)`，采集 `stderr` 写入审计日志与失败详情。`RunManager` 在启动 Pi 前检查可用性，检查失败时向当前 Run 报告失败。
 - **自动化门禁**：`test/lesson-guard.test.ts` 静态扫描 `server/src/` 所有含 `spawn(` 的文件，强制要求存在 `.on('error'`。
 
 ## LESSON-03: `RouterDecisionSchema` 必填字段缺默认值导致 Stage 1 静默回退
@@ -41,10 +41,10 @@
 - **规范**：业务单文件 ≤ 500 行；`packages/contracts`、`server/src/domain`、`web/src` 与 `adapter.ts` 禁止泄漏具体执行器名；禁止在 `storage/db.ts` 外裸写 `BEGIN IMMEDIATE`。
 - **自动化门禁**：`test/architecture-guard.test.ts` 每次 `pnpm check` 自动执行全仓扫描。
 
-## LESSON-09: 最终交付卡片严禁泄露原始工具调用 JSON 与 `<system>` 日志
-- **现象**：模型在最终回复中夹带 `{"thought":...,"tool":"run_shell","args":{...}}` 或 `<system>Tool run_shell result:` 时，直接原样展示在对话页交付卡片里，严重干扰阅读。
-- **规范**：`BuiltinAgentAdapter` 必须经 `sanitizeDeliverySummary()` 清洗所有中间工具 JSON 与 `<system>` 原始回显，对话页只展示精简结论，完整工具明细收口在「Run 工具调用轨迹」与「Context 快照」。
-- **自动化门禁**：`test/lesson-guard.test.ts` 验证 `sanitizeDeliverySummary()` 彻底剥离泄露的工具 JSON 与 `<system>` 块。
+## LESSON-09: 最终交付只取助手正文
+- **现象**：旧执行器的工具调用 JSON 和系统日志曾出现在对话交付卡，掩盖实际结果。
+- **规范**：Pi 按 RPC 消息的结构提取助手正文。忽略独立的思考、工具调用和原始工具结果。工具轨迹使用 Pegas 生成的回执。助手正文中的结构化产物随交付保留。
+- **自动化门禁**：`test/pi-rpc-probe.test.ts` 验证工具轨迹使用已授权读文件的回执，交付正文保留 JSON，事件投影排除结构化思考、工具参数和原始工具结果。
 
 ## LESSON-10: 外部 CLI 必须采用「共享二进制 + `~/.pegas/executors/` 私有态 + 标准协议路由」
 - **现象**：直接调用本机 `dsh`/`pi` 时吃宿主全局配置与环境变量导致配置割裂；而为本地网关（如 Magpie）新造自定义 provider/插件名（如 `pegas-gateway`）又会在 `dsh` 中触发 `NO_ADAPTER`。

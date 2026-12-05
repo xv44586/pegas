@@ -85,9 +85,8 @@ mcpServers: [pegas_memory]
 你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。`,
 };
 
-const DEFAULT_ADAPTERS_YAML = `# Pegas v2.5 Adapter Registry
-default: auto
-fallback: builtin
+const DEFAULT_ADAPTERS_YAML = `# Pegas executor
+default: pi
 `;
 
 function sha256(text: string): string {

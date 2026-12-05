@@ -96,7 +96,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
    - `GET /bridge/poll-steer`、`POST /bridge/schedule-followup` 和 `POST /bridge/handback` 校验目标事项及当前 Run。审批入口由执行器事件和服务端审批 API 承接。
 2. **凭据边界**。Run 的临时 capability 文件携带范围有限的 Bridge 凭据，Run 结束时撤销。外部 CLI 的模型绑定可注入本轮配置的 provider 凭据。通道范围、凭据传递和主机级隔离应按实际执行器和配置核验，参见第 7.3 节。
 3. **Pi RPC 执行契约**。生产服务仅注册 Pi，设置中报告可用性及版本错误。RunManager 在派发前检查健康状态，无法启动时记录失败，供用户处理后重试。Run 的原始会话只有在归属仍匹配时才能继续。长事项的已完成项、剩余工作、决定和阻塞保存在事项的 `progress.md`，供无原会话时读取。待运行任务、定时派发与重启恢复沿用同一个 V3 权威入口。
-4. **Profile-Run-Workspace 三层解耦与 Lead 编排边界**：Worker Run 为用完即焚的瞬时实例（普通任务默认走 `general.md`，禁止 Profile 拼接继承，仅支持单底座 Profile \+ 动态 `SKILL.md` 叠加）；跨领域复杂任务可路由给 `lead.md`（额外授予 `list_profiles` / `spawn_worker` 与 `max_depth: 1`），外部 CLI 通过 `~/.pegas/adapters.yaml` 统一注册与 `fallback: builtin` 自动降级，详细规范见独立文档 [Pegas V2 Worker Profile And Mcp Spec (v2.4 2026-11-29).md](https://docs.google.com/document/d/1h1XOWWv78PoS7V3LaWMCi6IGb_r5U1hndOnpNP_dUAU/edit?usp=drivesdk&ouid=100949043288403327152)。内置角色记录默认模板的 `base` 版本。未修改的角色随新版自动更新，用户覆写保留。
+4. **Profile、Run 与工作区边界**。Worker Run 是独立实例。普通事项使用单一角色标识，技能按当前 Run 授权加载。Pi 工具注册表由当前 Run 的 Local Bridge 能力生成。Worker 提示与 Context 快照使用同一工具清单。Pi 可用性检查失败时，记录本轮失败以供用户处理。历史角色定义已保存的内容继续可读。
 
 角色文件位于 `~/.pegas/profiles/<角色 ID>.md`，可直接编辑。使用 API Token 鉴权后，`GET /v1/profiles` 可查看版本与行级差异，`PUT /v1/profiles/:id` 可保存覆写，`POST /v1/profiles/:id/resolve-default` 可提交 `keep_user` 或 `adopt_default`。
 
@@ -111,7 +111,7 @@ Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退�
 ```
 ~/.pegas/
 ├── pegas.sqlite                  # 权威状态库（WAL、迁移 001–012、FTS5）
-├── adapters.yaml                 # 可选 WorkerAdapter 注册配置
+├── adapters.yaml                 # 历史兼容文件，生产执行器在启动时注册
 ├── run-bridge.sock               # macOS / Linux Local Bridge（Windows 使用命名管道）
 ├── chat-workspace/               # 独立聊天工作目录
 ├── memory/
@@ -134,13 +134,13 @@ Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退�
 
 ## **4.2 防竞态、防漂移、Tombstone 与 Past Messages 防重复播报**
 
-HTTP 显式记忆写入与 Worker 候选提议共用凭据和污染检查。Worker 的 `memory_save` 统一经候选服务入库，用户确认后生效。候选服务不可用时结束写入并返回明确错误。确认、删除与记忆文件刷新沿既有服务路径完成。
+HTTP 显式记忆写入、历史候选的确认、删除与记忆文件刷新继续经过记忆服务。确认前重新检查凭据和污染。Pi 读取当轮冻结的记忆，原 builtin 的 `memory_save` 入口已退役。
 
-1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，模型经记忆服务提出 `candidate`，用户可通过现有记忆管理入口确认。
+1. **物理读写隔离**：`manual.md` 人写系统只读、`pinned.md` SQLite 单向全量重渲染 \+ `fs.rename` 原子替换；Worker 启动一次性冻结快照（Frozen Snapshot）保 KV-Cache，历史 `candidate` 仍可通过记忆管理入口确认。
 2. **来源分级与防污染**：`memories` 表记录 `source_type`（`user_explicit` / `external_obs` / `model_inferred`）与 `source_event_ids`（防 Recall Feedback Loop）；`external_obs` 绝不自动升格为偏好或指令；入库前经确定性安全扫描拦截注入文本与密钥片段。  
 3. **Tombstone 墓碑防复活**：删除记忆同步写 `status='deleted'`、`content='[DELETED]'`、`deleted_at` 并清除 FTS5、重渲染 `pinned.md`；任何异步 `candidate` 落库前在同事务内校验 `content_hash` / `source_event_ids` 未命中 Tombstone。  
 4. **Past Messages 防重复播报（v2.3 新增）**：定时任务或 `follow_up` 唤醒的 Run 启动时，从 `outbox_messages` 拉取最近 `status = 'sent'` 的 `summary_text` 摘要列表（`PastMessageDigestSchema`）注入上下文，避免后台巡检反复提醒已经告知过用户的事项。  
-5. **时效记忆与过期自动归档（`MEM-05` 规格增补）**：`memories` 表经增量迁移 `006_memory_expiry.sql` 增加可空列 `expires_at` / `archived_at`（默认 `NULL` 永不过期），`memory_save` 支持可选 `until`（`YYYY-MM-DD` 或 ISO-8601）；到达截止时间后由 `SingleProcessScheduler` 与启动自检原子转入 `status = 'archived'`、移出 `memories_fts` 并原子重渲染受影响 `pinned.md`（同时查询链路叠加 `expires_at` 双重过滤），**不写 Tombstone** 保留原文可读且不阻断后续重建（详单见 `docs/tasks/mem-05-memory-until-auto-archive.md`）。
+5. **时效记忆与过期自动归档（`MEM-05` 规格增补）**：`memories` 表经增量迁移 `006_memory_expiry.sql` 增加可空列 `expires_at` / `archived_at`（默认 `NULL` 永不过期），记忆 API 支持可选 `until`（`YYYY-MM-DD` 或 ISO-8601）；到达截止时间后由 `SingleProcessScheduler` 与启动自检原子转入 `status = 'archived'`、移出 `memories_fts` 并原子重渲染受影响 `pinned.md`（同时查询链路叠加 `expires_at` 双重过滤），**不写 Tombstone** 保留原文可读且不阻断后续重建（详单见 `docs/tasks/mem-05-memory-until-auto-archive.md`）。
 
 ## **4.3 大模型四协议接入、Context Inspector、Token 账本与正则脱敏（吸收 yetone/magpie）**
 
@@ -195,7 +195,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
    * **即时问答**。由消息入口使用 Chat 模型生成回复，读取受限对话历史。V3 在模型调用前持久认领带稳定标识的闲聊请求。Web 主对话通过请求级 SSE 接收脱敏后的增量，到达终态后回读持久反馈。回复与已知用量和对话事件同事务提交。对话渲染用 `replyToEventId` 排正已加载、同毫秒且倒置的问答；时间线分页仍按创建时间与 ID。同标识的重发等待当前结果或回读已提交回执。服务重启后若仅有认领记录，同标识回报中断。Telegram 继续使用终态 JSON，报出中断后继续轮询。
    * **Work Worker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。
 4. **持久化发件箱**由 `AlwaysOnRuntime` 读取待投递记录和更新结果。`AlwaysOnRepository` 管理可投递状态、去重、失败退避和终止。Telegram 投递以通道成功回执为准。Web 的逐条已读属于独立状态，通道跨端对账仍是扩展范围。
-5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。
+5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。Pi 从结构化 RPC 消息提取助手正文，工具轨迹使用 Pegas 回执。
 6. **V5 对话读取与实时订阅（UI-12）**。全局时间线和 `GET /v1/tasks/:id/events` 以 `before` 与 `beforeId` 续页。前端按任务订阅实时输出，重连时用分页回补此前已知位置之后的事件。Migration 011 在 `runs` 与 `timeline_events` 上新增可空 `turn_id` 供聚焦视图归组，旧数据兼容空值。任务归档通过 `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at` 字段，执行状态、审批与 Outbox 各自保持原有生命周期。
 
 ## **7.2 崩溃恢复、防休眠与 Telegram 移动体验**

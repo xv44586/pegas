@@ -217,6 +217,10 @@ describe('RT-06 attachment reads bound to a V3 Run', () => {
       const receipt = worker.attachmentToolReceipt?.('own-file');
       expect(receipt).toMatchObject({ toolName: 'read_attachment', argsPreview: a.id, ok: true });
       const snapshot = readFileSync(tasks.getRun(first.runId)!.contextSnapshotPath!, 'utf8');
+      const inventory: string = JSON.parse(snapshot).sections.toolsAndMcp;
+      expect(inventory).toBe(worker.context.sections?.toolsAndMcp);
+      expect(inventory).toMatch(/^Registered Pegas tools: [a-z_, ]*read_attachment\.$/);
+      expect(inventory).not.toMatch(/read_file|edit_file|memory_save|schedule_followup/);
       for (const privateValue of [contentA, contentB, a.path, b.path]) {
         expect(snapshot).not.toContain(privateValue);
         expect(JSON.stringify(receipt)).not.toContain(privateValue);

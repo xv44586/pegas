@@ -138,11 +138,11 @@ export async function executeWorkerHandback(
   if (!requiresConfirmation && shouldCreateTask) {
     const newTaskId = `task-${randomUUID().slice(0, 8)}`;
     const newRunId = `run-${randomUUID().slice(0, 8)}`;
-    const configuredExec = deps.settings?.getStored().defaultExecutor || 'builtin';
+    const configuredExec = deps.settings?.getStored().defaultExecutor || 'pi';
     const available = deps.executors?.listIds() ?? [];
     const execId = available.length === 0
       ? configuredExec
-      : (available.includes(configuredExec) ? configuredExec : (available.includes('builtin') ? 'builtin' : available[0]!));
+      : (available.includes(configuredExec) ? configuredExec : available[0]!);
     const workerProfile =
       stage0.decision?.action === 'create_task'
         ? stage0.decision.workerProfile

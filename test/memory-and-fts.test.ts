@@ -12,7 +12,6 @@ import { HttpError } from '../server/src/domain/errors.js';
 import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
-import { executeBuiltinTool } from '../server/src/executor/builtin-tools.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
 import { TransactionManager } from '../server/src/storage/db.js';
@@ -299,7 +298,7 @@ describe('MEM-05: Timed Memories (until / expires_at) & Auto-Archive', () => {
     tx.close();
   });
 
-  it('wires SingleProcessScheduler.tick(), builtin memory_save tool, and HTTP /v1/memories endpoints', async () => {
+  it('wires candidate expiry, SingleProcessScheduler.tick(), and HTTP /v1/memories endpoints', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-v2-mem-wire-'));
     dirs.push(dir);
     const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'test-token', PEGAS_PORT: '0' });
@@ -313,22 +312,18 @@ describe('MEM-05: Timed Memories (until / expires_at) & Auto-Archive', () => {
     const briefing = new BriefingService(projects, tasks, memories, ops);
     const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, undefined, memoryService);
 
-    // Builtin tool memory_save rejects invalid until and accepts valid until
-    const badTool = await executeBuiltinTool(
-      'memory_save',
-      { content: '临时测试网关', category: 'fact', until: '2026-02-31' },
-      { cwd: dir, taskId: null, projectId: null, memories, memoryService, tx },
-    );
-    expect(badTool.ok).toBe(false);
-    expect(memories.searchActive('临时测试网关', null)).toEqual([]);
+    const now = '2026-12-05T01:00:00.000Z';
+    const base = {
+      scope: 'user' as const, projectId: null, tier: 'pinned' as const, category: 'fact' as const,
+      keywords: '', sourceType: 'model_inferred' as const, status: 'candidate' as const,
+      sourceTaskId: null, supersededBy: null, lastRecalledAt: null, createdAt: now, updatedAt: now,
+    };
+    const bad = memoryService.proposeCandidate({ ...base, id: 'bad-date', content: '临时测试网关', until: '2026-02-31' });
+    expect(bad.accepted).toBe(false);
+    expect(memories.listByStatus('user', null, 'candidate')).toEqual([]);
 
-    const goodTool = await executeBuiltinTool(
-      'memory_save',
-      { content: '临时切用测试网关', category: 'fact', until: '2026-12-06' },
-      { cwd: dir, taskId: null, projectId: null, memories, memoryService, tx },
-    );
-    expect(goodTool.ok).toBe(true);
-    expect(goodTool.output).toContain('[until 2026-12-06]');
+    const good = memoryService.proposeCandidate({ ...base, id: 'good-date', content: '临时切用测试网关', until: '2026-12-06' });
+    expect(good).toMatchObject({ accepted: true, expiresAt: '2026-12-06T23:59:59.999Z' });
     const candidate = memories.listByStatus('user', null, 'candidate')[0]!;
     expect(memoryService.confirmCandidate(candidate.id).ok).toBe(true);
 

@@ -7,7 +7,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { BuiltinAgentAdapter } from '../server/src/executor/adapters/builtin-agent-adapter.js';
+import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { drainQueuedFollowUps } from '../server/src/executor/run-followups.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -37,7 +37,7 @@ function setupLiveServer({ holdContinuations = false } = {}) {
   const ops = new OpsRepository(tx);
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
-  executors.register(new BuiltinAgentAdapter());
+  executors.register(new MockExecutorAdapter());
   const runManager = new RunManager(cfg, projects, tasks, ops, executors, sse);
   if (holdContinuations) {
     const startRun = runManager.startRun.bind(runManager);

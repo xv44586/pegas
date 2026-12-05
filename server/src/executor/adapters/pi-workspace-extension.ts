@@ -1,3 +1,4 @@
+import type { ExecutionRequest } from '../adapter.js';
 import type { ExternalMcpToolName } from '../../mcp/external-mcp-run.js';
 import type { WorkspaceToolName } from '../../bridge/workspace-tools.js';
 import { MAX_ATTACHMENT_IMAGE_BYTES } from '../../domain/attachment-image.js';
@@ -89,6 +90,25 @@ const definitions = {
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
   return readOnly ? ['list_dir', 'read_file'] : ['list_dir', 'read_file', 'edit_file'];
+}
+
+export type PiToolScope = Pick<ExecutionRequest, 'workspaceToolReceipt' | 'approvalPolicy' | 'skills'
+  | 'canAskClarification' | 'externalMcpReceipt' | 'attachmentToolReceipt'>;
+
+export function piRunTools(scope: PiToolScope): BridgeToolName[] {
+  const readOnly = scope.approvalPolicy === 'read_only';
+  const tools: BridgeToolName[] = scope.workspaceToolReceipt ? piWorkspaceTools(readOnly) : [];
+  if (scope.skills?.files.length) tools.push('read');
+  if (scope.skills?.allowProposals && !readOnly) tools.push('propose_skill');
+  if (scope.canAskClarification && !readOnly) tools.push('propose_reminder');
+  if (scope.externalMcpReceipt) tools.push('find_tools', 'call_tool');
+  if (scope.canAskClarification) tools.push('pegas_ask_clarification');
+  if (scope.attachmentToolReceipt) tools.push('read_attachment');
+  return tools;
+}
+
+export function describePiRunTools(tools: BridgeToolName[]): string {
+  return tools.length ? `Registered Pegas tools: ${tools.join(', ')}.` : '';
 }
 
 export function buildPiWorkspaceExtension(names: BridgeToolName[], readyFile: string, runTimeoutMs: number): string {

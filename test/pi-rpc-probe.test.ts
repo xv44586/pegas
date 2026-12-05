@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,6 +8,8 @@ import type { ExecutionRequest } from '../server/src/executor/adapter.js';
 import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
 import { resolvePiOpenAiChatBaseUrl } from '../server/src/executor/adapters/pi-model.js';
 import { readRpcLines } from '../server/src/executor/adapters/pi-rpc-lines.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { selectRunExecutor } from '../server/src/executor/run-manager-helpers.js';
 
 async function collectLines(chunks: Buffer[]): Promise<string[]> {
   const lines: string[] = [];
@@ -51,7 +53,16 @@ describe('Pi model probe', () => {
 });
 
 describe('Pi workspace tool projection', () => {
-  it.skipIf(process.platform === 'win32').each([true, false])('requires extension readiness before prompt, ready=%s', async (ready) => {
+  it('does not substitute the retired builtin fallback for an unavailable executor', async () => {
+    const registry = new ExecutorRegistry();
+    const startRun = vi.fn();
+    registry.register({ id: 'builtin', startRun, healthCheck: async () => ({ ok: true }) });
+    registry.register({ id: 'pi', startRun, healthCheck: async () => ({ ok: false, detail: 'Pi fixture unavailable' }) });
+    expect(await selectRunExecutor(registry, 'pi', false)).toBe(registry.get('pi'));
+    await expect(selectRunExecutor(registry, 'pi', true)).rejects.toThrow('Pi fixture unavailable');
+  });
+
+  it.skipIf(process.platform === 'win32').each([true, false])('requires readiness and projects only delivery text (LESSON-09), ready=%s', async (ready) => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-tool-projection-'));
     const cli = join(dir, 'pi-fixture.cjs');
     const promptFlag = join(dir, 'was-prompted');
@@ -70,11 +81,15 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     } });
   }
   if (cmd.type === 'prompt') {
-    writeFileSync(${JSON.stringify(promptFlag)}, 'yes');
+    writeFileSync(${JSON.stringify(promptFlag)}, cmd.message);
     send({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
     send({ type: 'tool_execution_start', toolCallId: 'one', toolName: 'read_file', args: { rawFixture: 'raw fixture text' } });
     send({ type: 'tool_execution_end', toolCallId: 'one', toolName: 'read_file', result: { content: [{ text: 'raw fixture text' }] } });
-    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Fixture complete.' }] } });
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [
+      { type: 'thinking', thinking: 'internal fixture thought', text: 'internal fixture thought' },
+      { type: 'toolCall', name: 'read_file', arguments: { path: 'raw assistant tool argument' }, text: 'raw assistant tool argument' },
+      { type: 'text', text: 'Fixture complete. {"rowCount":3}' },
+    ] } });
     send({ type: 'agent_settled', aborted: false });
   }
 });
@@ -85,7 +100,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const handle = await adapter.startRun({
         runId: 'run-one', taskId: 'task-one', workingDirectory: dir, executorStateDir: dir, approvalPolicy: 'read_only',
         llmBinding: { protocol: 'openai-chat', providerName: 'fixture', baseUrl: 'http://127.0.0.1:4312', apiKey: '', model: 'fixture' },
-        context: { sections: { systemPrompt: '', manualAndPinned: '', toolsAndMcp: '', taskAndHistory: 'Fixture task.' } } as ExecutionRequest['context'],
+        context: { sections: { systemPrompt: '', manualAndPinned: '', toolsAndMcp: '', taskAndHistory: 'Fixture task.\n\nPrevious Progress Checkpoint: checked.\nPast Messages: already sent.' } } as ExecutionRequest['context'],
         capabilityFilePath: join(dir, 'unused.candidate.cap'), allocatedPorts: { api: 0, web: 0 }, resumeSessionRef: null,
         allowedConnectionIds: [], managedToolsPath: dir, budgetLimits: { maxUsd: 1, maxToolSteps: 1 },
         workspaceToolReceipt: (id) => id === 'one' ? { toolName: 'read_file', argsPreview: 'fixture.txt', ok: true, outputPreview: 'Read fixture.txt.' } : undefined,
@@ -104,9 +119,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       }
       expect(existsSync(promptFlag)).toBe(ready);
       if (ready) {
+        const prompt = readFileSync(promptFlag, 'utf8');
+        expect(prompt).toContain('Registered Pegas tools: list_dir, read_file.');
+        expect(prompt).toContain('Previous Progress Checkpoint: checked.');
+        expect(prompt).toContain('Past Messages: already sent.');
         expect(events.map((event) => event.type)).toEqual(['session_bound', 'tool_start', 'tool_end', 'completed']);
         expect(events[2]).toMatchObject({ ok: true, outputPreview: 'Read fixture.txt.' });
-        expect(JSON.stringify(events)).not.toContain('raw fixture text');
+        expect(events[3]).toMatchObject({ summary: 'Fixture complete. {"rowCount":3}' });
+        const projected = JSON.stringify(events);
+        for (const privateText of ['raw fixture text', 'internal fixture thought', 'raw assistant tool argument']) {
+          expect(projected).not.toContain(privateText);
+        }
       } else {
         expect(events.map((event) => event.type)).toEqual(['failed']);
       }
