@@ -7,6 +7,7 @@ import { HttpError } from '../domain/errors.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { carryQueuedSteering, queuedAppendsForTurn, sanitizeSteerText, steerDigest } from '../domain/steering-evidence.js';
+import { restrictWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { rememberQueuedStart, recoverQueuedStart } from '../scheduler/queued-start.js';
 import { queueRoutedFollowUpRetry, recoverRoutedRun, routedFollowUpKey, routedRunPrefix } from '../scheduler/routed-message-runs.js';
@@ -49,7 +50,8 @@ export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, task
     || (body.baseRunId && body.baseRunId !== body.expectedFailedRunId)) return false;
   if (!runManager) throw new HttpError(503, 'worker_unavailable', 'Worker 管理器暂不可用。');
   const failedRunId = body.expectedFailedRunId;
-  const routed = queueRoutedFollowUpRetry({ config, tasks, ops }, taskId, failedRunId, `${routedRunPrefix}${randomUUID()}`, body.executorId);
+  const policy = deps.settings?.getStored().approvalPolicy ?? 'ask';
+  const routed = queueRoutedFollowUpRetry({ config, tasks, ops, policy }, taskId, failedRunId, `${routedRunPrefix}${randomUUID()}`, body.executorId);
   const retry = routed ?? ops.inTransaction(() => {
     const input = storedRetryInput(deps, failedRunId);
     if (!input) return null;
@@ -63,7 +65,8 @@ export function handleStoredRunRetry(deps: ServerDeps, res: ServerResponse, task
     const instruction = failed.triggerInstruction ?? undefined;
     ops.setKv(runInputKey(runId), { ...input, attachments } satisfies RunInput);
     rememberQueuedStart(ops, tasks, task, runId, { instruction, attachments, priority: 'human',
-      options: { triggerKind: 'retry_sibling', parentRunId: failed.parentRunId, triggerInstruction: instruction } });
+      options: { triggerKind: 'retry_sibling', parentRunId: failed.parentRunId, triggerInstruction: instruction } },
+    restrictWorkspacePolicy(policy, runWorkspacePolicy(ops, failedRunId)));
     carryQueuedSteering(tasks, { taskId, runId: failedRunId }, runId);
     return { task, run: tasks.getRun(runId)! };
   });

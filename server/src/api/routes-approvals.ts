@@ -142,7 +142,8 @@ export async function handleApprovalRoutes(
           : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
         if (externalWrite) resumeNote = decision === 'approved' ? 'Pegas 将按绑定的请求执行外部操作，收到回执后继续本事项。'
           : `用户拒绝了外部操作。理由：${note}\n请按理由继续原事项。`;
-        resumed = queueParkedResume({ tasks, ops }, task, parentRun, {
+        const policy = deps.config.piRpcBinary ? deps.settings?.getStored().approvalPolicy ?? 'ask' : undefined;
+        resumed = queueParkedResume({ tasks, ops, policy }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);

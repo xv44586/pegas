@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EventInboxRecord, Run, Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import { bindRunWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -18,6 +19,7 @@ export class InboxMessageRuns {
     private readonly runs: Pick<RunManager, 'startRun'>,
     private readonly sse: SseHub,
     private readonly defaultExecutor: () => string,
+    private readonly workspacePolicy?: () => ApprovalPolicy,
   ) {}
 
   async dispatch(event: EventInboxRecord): Promise<void> {
@@ -42,6 +44,7 @@ export class InboxMessageRuns {
       };
       this.tasks.insertTask(created);
       this.tasks.writeAheadQueuedRun(created, runId);
+      if (this.workspacePolicy) bindRunWorkspacePolicy(this.ops, runId, this.workspacePolicy());
       this.tasks.insertTimelineEvent({
         id: originId, taskId, runId, sourceChannel: event.sourceChannel === 'telegram' ? 'telegram' : 'web',
         externalMessageId: event.dedupeKey, kind: 'user_message', content: prompt,

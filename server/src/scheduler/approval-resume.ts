@@ -4,6 +4,7 @@ import type { Run, Task } from '@pegas/contracts';
 import { resolveUploadedAttachments, type UploadedAttachment } from '../api/upload-and-telegram.js';
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
+import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import type { RunManager } from '../executor/run-manager.js';
 import { projectCommandTicketKey } from '../executor/project-command-approval.js';
 import { workspaceEditTicketKey } from '../executor/workspace-approval.js';
@@ -38,7 +39,7 @@ export function hasContinuationInput(input: RunInput | null): input is RunInput 
 export const runInputKey = (runId: string) => `run.input.${runId}`;
 
 export function queueParkedResume(
-  { tasks, ops }: Stores, task: Task, parent: Run,
+  { tasks, ops, policy }: Stores & { policy?: ApprovalPolicy }, task: Task, parent: Run,
   payload: Pick<ResumePayload, 'grantedDirs' | 'triggerInstruction'> & { kind: 'approval' | 'approval_redirect' | 'worker_clarification'; resumeNote: string }, input?: RunInput,
 ): { task: Task; run: Run } {
   const clarification = payload.kind === 'worker_clarification';
@@ -63,6 +64,7 @@ export function queueParkedResume(
   tasks.incrementReopened(task.id, run.id);
   tasks.updateTaskStatus(task.id, 'queued', run.id);
   tasks.insertRun(run);
+  if (policy) bindRunWorkspacePolicy(ops, run.id, policy, runWorkspacePolicy(ops, parent.id));
   return { task: tasks.getTask(task.id)!, run };
 }
 

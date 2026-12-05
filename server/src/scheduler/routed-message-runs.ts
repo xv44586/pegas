@@ -3,6 +3,7 @@ import { resolveUploadedAttachments, type UploadedAttachment } from '../api/uplo
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
 import { carryQueuedSteering } from '../domain/steering-evidence.js';
+import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -25,7 +26,7 @@ function followUpAttachments(config: PegasConfig, tasks: TaskRepository, ops: Op
 }
 
 export function queueRoutedFollowUpRetry(
-  { config, tasks, ops }: { config: PegasConfig; tasks: TaskRepository; ops: OpsRepository },
+  { config, tasks, ops, policy }: { config: PegasConfig; tasks: TaskRepository; ops: OpsRepository; policy: ApprovalPolicy },
   taskId: string, failedRunId: string, runId: string, executorId?: string,
 ) {
   const followUps = ops.getKv<RoutedFollowUps>(routedFollowUpKey(failedRunId));
@@ -38,6 +39,7 @@ export function queueRoutedFollowUpRetry(
       executorId, expectedActiveRunId: failedRunId, requireFailed: true, requireUnaccepted: true, targetStatus: 'queued',
     });
     tasks.writeAheadQueuedRun(nextTask, runId, { parentRunId: failed.parentRunId, triggerKind: 'retry_sibling', triggerInstruction: failed.triggerInstruction });
+    bindRunWorkspacePolicy(ops, runId, policy, runWorkspacePolicy(ops, failedRunId));
     ops.setKv(routedFollowUpKey(runId), followUps);
     carryQueuedSteering(tasks, { taskId, runId: failedRunId }, runId);
     return { task: nextTask, run: tasks.getRun(runId)! };

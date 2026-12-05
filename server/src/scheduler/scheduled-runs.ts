@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EventInboxRecord, Run, Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
+import { bindRunWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
@@ -20,6 +21,7 @@ export class ScheduledRunDispatcher {
     private readonly runManager: Pick<RunManager, 'startRun'>,
     private readonly sse: SseHub,
     private readonly defaultExecutor: () => string,
+    private readonly workspacePolicy?: () => ApprovalPolicy,
   ) {}
 
   async dispatch(event: EventInboxRecord): Promise<void> {
@@ -81,6 +83,7 @@ export class ScheduledRunDispatcher {
         executorSessionRef: null, contextSnapshotPath: null, summary: null, errorMessage: null,
         startedAt: null, finishedAt: null, createdAt: now,
       });
+      if (this.workspacePolicy) bindRunWorkspacePolicy(this.ops, runId, this.workspacePolicy());
       const originId = `origin:${runId}`;
       this.tasks.insertTimelineEvent({
         id: originId, taskId, runId, sourceChannel: 'scheduler', externalMessageId: event.dedupeKey,

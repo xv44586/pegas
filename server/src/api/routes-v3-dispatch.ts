@@ -4,6 +4,7 @@ import { HttpError } from '../domain/errors.js';
 import { bindTelegramPhotoTask, telegramPhotoTaskAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { changesApprovalDirection, resolveContinueTransition, taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
+import { bindRunWorkspacePolicy, restrictWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import { recoverRoutedRun, routedRunPrefix } from '../scheduler/routed-message-runs.js';
 import { stageApprovalRedirect } from './routes-approval-redirect.js';
 import { dispatchRoutedSteer } from './routes-message-followups.js';
@@ -27,6 +28,7 @@ export interface V3DispatchMessage {
   attachments: UploadedAttachment[];
   intent: DeliveryIntent;
   trace: RouterTrace;
+  workspacePolicy?: ApprovalPolicy;
   request?: RequestKey;
 }
 
@@ -101,6 +103,7 @@ function queueNewRun(
   deps.tasks.writeAheadQueuedRun(task, newRunId, newTask ? undefined : {
     parentRunId: target!.activeRunId, triggerKind: 'rework_child', triggerInstruction: message.text,
   });
+  if (deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId, deps.settings?.getStored().approvalPolicy ?? 'ask', message.workspacePolicy);
   const originEventId = recordOrigin(deps, message, task.id, newRunId, {
     taskOrigin: Boolean(newTask), routedTo: choice.kind === 'create' ? 'task' : 'continue_task',
     ...(supersede ? { routedSupersede: true } : {}),
@@ -147,7 +150,8 @@ function stageContinue(
   });
   if (transition === 'confirm_approval_redirect') {
     const proposed = stageApprovalRedirect(deps, target, message.source, message.account,
-      (runId) => recordOrigin(deps, message, target.id, null, { routedTo: 'approval_redirect', approvalRedirectForRunId: runId }, bound));
+      (runId) => recordOrigin(deps, message, target.id, null, { routedTo: 'approval_redirect', approvalRedirectForRunId: runId,
+        workspacePolicy: restrictWorkspacePolicy(deps.settings?.getStored().approvalPolicy ?? 'ask', message.workspacePolicy) }, bound));
     return { statusCode: 200, body: { route: 'task', task: target, reply: proposed.reply, continued: false,
       originEventId: proposed.originEventId, replyEventId: proposed.id, approvalRedirectId: proposed.id, routerTrace: message.trace } };
   }
@@ -158,6 +162,7 @@ function stageContinue(
     const followUpMode = transition === 'steer_running' ? 'steer' : 'append';
     const originEventId = recordOrigin(deps, message, target.id, null, {
       followUpMode, followUpStatus: 'queued', followUpInstruction: message.text, queuedForAfterRunId: target.activeRunId,
+      workspacePolicy: restrictWorkspacePolicy(deps.settings?.getStored().approvalPolicy ?? 'ask', message.workspacePolicy),
       ...(followUpMode === 'steer' ? { v3SteerStatus: 'dispatching' } : {}),
     }, bound);
     const body: Reply = { route: 'task', task: target, reply: null, continued: true, originEventId, followUpMode, routerTrace: message.trace,

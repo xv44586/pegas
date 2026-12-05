@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { restrictWorkspacePolicy } from '../domain/workspace-policy.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Run, Task } from '@pegas/contracts';
 import { z } from 'zod';
@@ -91,7 +92,8 @@ export function confirmApprovalRedirect(req: IncomingMessage, res: ServerRespons
     const attachments = collectAttachments(deps, parent, (origin.metadata.attachments ?? []) as UploadedAttachment[]);
     if (!ops.expireApproval(approval.id, '用户确认放弃本次申请并按新指令继续。')) throw closed();
     if (isProjectCommandApproval(approval.id)) skipAdditionalProjectChecks(ops, parent.turnId ?? parent.id);
-    const resumed = queueParkedResume({ ops, tasks }, task, parent, {
+    const policy = restrictWorkspacePolicy(deps.settings?.getStored().approvalPolicy ?? 'ask', origin.metadata.workspacePolicy);
+    const resumed = queueParkedResume({ ops, tasks, policy }, task, parent, {
       kind: 'approval_redirect', triggerInstruction: origin.content,
       resumeNote: '用户已放弃上一轮待批准的操作。请按当前目标继续，任何需要审批的操作须重新申请。',
     }, { ...ops.getKv<RunInput>(runInputKey(parent.id)), attachments, redirectedGoal: origin.content });

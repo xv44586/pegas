@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BudgetDecisionSchema, BudgetPauseSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { bindRunWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
 import { formatBudgetProgress } from '../executor/worker-step-budget.js';
 import { dispatchQueuedResume, hasContinuationInput, resumePayloadKey, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import type { ServerDeps } from './server.js';
@@ -79,6 +80,8 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
         worktreePath: previous.worktreePath, worktreeCleanedAt: null, executorSessionRef: null,
         contextSnapshotPath: null, summary: null, errorMessage: null, startedAt: null, finishedAt: null, createdAt: now,
       });
+      if (deps.config.piRpcBinary) bindRunWorkspacePolicy(ops, nextRunId, deps.settings?.getStored().approvalPolicy ?? 'ask',
+        runWorkspacePolicy(ops, previous.id));
     }
     ops.resolveApproval(id, 'approved', JSON.stringify(choice), nextRunId);
     ops.appendAudit({ taskId: task.id, runId: previous.id, entryType: 'tool_budget_resolved', summary: choice.action, detail: { ...choice, nextRunId } });

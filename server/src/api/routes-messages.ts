@@ -52,6 +52,7 @@ export async function handlePostMessage(
     attachments?: UploadedAttachment[];
   };
   const candidate = Boolean(deps.config.piRpcBinary);
+  const workspacePolicy = candidate ? (deps.settings?.getStored().approvalPolicy ?? 'ask') : undefined;
   const intent = DeliveryIntentSchema.safeParse(candidate ? (body.deliveryIntent ?? 'steer') : 'steer');
   if (!intent.success) throw new HttpError(400, 'invalid_delivery_intent', '请选择实时插话、排队或中止重跑。');
   const sourceChannel = candidate ? routingSource(req, deps, body.sourceChannel) : (body.sourceChannel ?? 'web');
@@ -108,7 +109,6 @@ export async function handlePostMessage(
     });
     if (broadcast) deps.sse.broadcast({ type: 'timeline_updated', eventId: event.id, taskId: event.taskId });
   };
-
   const loadRoutingSnapshot = () => loadMessageRoutingSnapshot(deps, [body.taskId, body.replyToTaskId]);
 
   let { priorEvents, activeProjects, candidateTasks, recentMsgs } = loadRoutingSnapshot();
@@ -131,7 +131,7 @@ export async function handlePostMessage(
     const receipt = openRoutingClarification(deps, {
       taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
       steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '',
-        explicitProjectId, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
+        explicitProjectId, workspacePolicy, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
     }, reply, routerTrace, clarificationRequest, { intent: intent.data, account, readbackScope });
     sendRoutingReceipt(res, receipt);
   };
@@ -149,7 +149,7 @@ export async function handlePostMessage(
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace, readbackScope?: TaskReadbackScope) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
       source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
-      request: clarificationRequest, clientMessageId, readbackScope,
+      request: clarificationRequest, clientMessageId, readbackScope, workspacePolicy,
     }, () => ({ selection, telegramPhotoAccount: requireCurrentPhoto() })));
   };
   const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace, readbackScope?: TaskReadbackScope) => candidate

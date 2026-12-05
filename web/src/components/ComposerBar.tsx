@@ -235,7 +235,10 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         )}
         {openRuntimeMenu && <ComposerRuntimeMenu
           routingV3={routingV3} executors={executors} defaultExecutor={defaultExecutor} approvalPolicy={approvalPolicy}
-          onSelectExecutor={(id) => void onQuickSetting({ defaultExecutor: id }).then(() => flashNotice(`已切至 ${id}`))}
+          onSelectExecutor={(id) => {
+            void onQuickSetting({ defaultExecutor: id }).then(() => flashNotice(`已切至 ${id}`))
+              .catch(() => flashNotice('执行器未切换，请重试。'));
+          }}
           onSelectPolicy={(id, label) => void selectPolicy(id, label)}
         />}
 

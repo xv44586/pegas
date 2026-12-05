@@ -244,6 +244,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   });
 
   const handleQuickSetting = async (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => {
+    if (updatingSettingsRef.current) throw new Error('另一项设置正在保存。');
     updatingSettingsRef.current = true;
     settingsSeqRef.current++;
     try {

@@ -137,6 +137,53 @@ function putTask(tasks: TaskRepository, id: string, status: Task['status'], titl
 }
 
 describe('V3 route selection through the production messages endpoint', () => {
+  it('keeps the requested workspace policy when an accepted task or append waits in the queue', async () => {
+    await withRouterFixture(async ({ send, model, prompts, tasks, projects, ops, config, setModelSettings }) => {
+      const routerDecision = Promise.withResolvers<object>();
+      model(() => routerDecision.promise);
+      expect((await setModelSettings({ approvalPolicy: 'read_only' })).status).toBe(200);
+      const request = send({ text: '整理本轮测试结果', clientMessageId: 'queue-policy' });
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      expect((await setModelSettings({ approvalPolicy: 'workspace_auto' })).status).toBe(200);
+      routerDecision.resolve({ action: 'create_task', projectId: null, title: '整理测试结果', goal: '只读分析', confidence: 0.98 });
+      const response = await request;
+      expect(response.status).toBe(201);
+      const task = (await response.json()).task as Task;
+      const runId = task.activeRunId!;
+      expect(ops.getKv(`run.workspace_policy.${runId}`)).toBe('read_only');
+
+      expect((await setModelSettings({ approvalPolicy: 'ask' })).status).toBe(200);
+      const append = await send({ text: '补充核对通过的用例', taskId: task.id, expectedRunId: runId, deliveryIntent: 'append' });
+      expect(append.status).toBe(200);
+      const appendOrigin = tasks.getTimelineEventById((await append.json()).originEventId);
+      expect(appendOrigin?.metadata.workspacePolicy).toBe('ask');
+      expect((await setModelSettings({ approvalPolicy: 'workspace_auto' })).status).toBe(200);
+
+      const settings = new SettingsService(ops, {});
+      tasks.updateTaskExecutor(task.id, 'pi');
+      const registry = new ExecutorRegistry();
+      const effective = new Map<string, unknown>();
+      registry.register({ id: 'pi', async healthCheck() { return { ok: true }; }, async startRun(req) {
+        effective.set(req.runId, req.approvalPolicy);
+        return { pgid: 1, async cancel() {}, async steer() {}, async resolveApproval() {},
+          async *events() { yield { type: 'completed', summary: 'Inspected fixture.' } as const; } };
+      } });
+      const manager = new RunManager(config, projects, tasks, ops, registry, new SseHub(), undefined, undefined, undefined, undefined, settings);
+      await recoverRoutedRun(config, tasks, manager, tasks.getRun(runId)!, ops);
+      const second = await vi.waitFor(() => {
+        const latest = tasks.getTask(task.id);
+        const activeRunId = latest?.activeRunId;
+        expect(activeRunId).toBeTruthy();
+        expect(activeRunId).not.toBe(runId);
+        expect(tasks.getRun(activeRunId!)?.status, JSON.stringify(tasks.listRunsByTask(task.id).map(run => run.errorMessage))).toBe('succeeded');
+        expect(manager.activeCount()).toBe(0);
+        return activeRunId!;
+      });
+      expect(Object.fromEntries(effective)).toEqual({ [runId]: 'read_only', [second]: 'ask' });
+      expect(ops.getKv(`run.workspace_policy.${second}`)).toBe('ask');
+    });
+  });
+
   it('keeps one automatic routing queue across model settings changes', async () => {
     await withRouterFixture(async ({ send, model, prompts, tasks, tx, setModelSettings }) => {
       const decision = Promise.withResolvers<object>();

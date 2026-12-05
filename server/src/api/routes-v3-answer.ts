@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { restrictWorkspacePolicy } from '../domain/workspace-policy.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DeliveryIntentSchema, RoutingClarificationChoiceSchema } from '@pegas/contracts';
 import { z } from 'zod';
@@ -70,6 +71,7 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
   };
   const receipt = await dispatchV3Message(deps, {
     source, account, text: origin.content, rawText, attachments, intent: state.intent, trace, request, readbackScope: readbackScope ?? undefined,
+    workspacePolicy: restrictWorkspacePolicy(deps.settings?.getStored().approvalPolicy ?? 'ask', origin.metadata.workspacePolicy),
   }, () => {
     const pending = lookupPending();
     const telegramPhotoAccount = source === 'telegram' && attachments.some(({ originalName }) => attachmentFormat(originalName) === 'image')

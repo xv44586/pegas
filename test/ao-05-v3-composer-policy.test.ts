@@ -58,6 +58,7 @@ it.skipIf(!executablePath)('waits for confirmed permissions before sending the c
       await chooseReadOnly();
       await vi.waitFor(() => expect(saves).toHaveLength(1));
       expect(saves[0]?.approvalPolicy).toBe('read_only');
+      await send.evaluate(button => button.closest('form')?.requestSubmit());
       await input.press('Enter');
       expect(await send.isDisabled()).toBe(true);
       expect(await input.inputValue()).toBe('保留这条草稿');

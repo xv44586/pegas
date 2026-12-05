@@ -132,7 +132,9 @@ describe('V3 applied steering and queued continuation', () => {
       });
       addInstruction(tasks, 'task-a', 'run-parent', 'ev-not-sent');
       addInstruction(tasks, 'task-a', 'run-parent', 'ev-unconfirmed', { v3SteerStatus: 'requesting' });
-      addInstruction(tasks, 'task-a', 'run-parent', 'ev-appended', { followUpMode: 'append', v3SteerStatus: null, attachments: [attachment] });
+      addInstruction(tasks, 'task-a', 'run-parent', 'ev-appended', {
+        followUpMode: 'append', v3SteerStatus: null, attachments: [attachment], workspacePolicy: 'read_only',
+      });
       finishSteering(ledger, { taskId: 'task-a', runId: 'run-parent' }, ['ev-not-sent', 'ev-unconfirmed']);
       tx.db.exec("UPDATE tasks SET status = 'completed'; UPDATE runs SET status = 'succeeded';");
       const manager = new RunManager(config, new ProjectRepository(tx), tasks, ops, new ExecutorRegistry(), sse);
@@ -144,7 +146,9 @@ describe('V3 applied steering and queued continuation', () => {
       expect(queued).toMatchObject([{ status: 'queued', parentRunId: 'run-parent', triggerInstruction: `${instruction}\n\n${instruction}` }]);
       const afterRestart = openFixture(config.homeDir);
       try {
+        const retryContext = { ...afterRestart, policy: 'workspace_auto' as const };
         const run = afterRestart.tasks.getRun(queued[0]!.id)!;
+        expect(afterRestart.ops.getKv(`run.workspace_policy.${run.id}`)).toBe('read_only');
         const startRun = vi.fn(async () => {});
         await recoverRoutedRun(config, afterRestart.tasks, { startRun, cancel: vi.fn() }, run, afterRestart.ops);
         expect(startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'task-a' }), run.id,
@@ -155,9 +159,10 @@ describe('V3 applied steering and queued continuation', () => {
         }
         expect(afterRestart.tasks.getTimelineEventById('ev-unconfirmed')).toMatchObject({ steerConsumedByRunId: null, metadata: { v3SteerStatus: 'unknown' } });
         afterRestart.tasks.markRunFailed(run.id, 'Fixture stopped after sending the queued instructions.');
-        const firstRetry = queueRoutedFollowUpRetry(afterRestart, 'task-a', run.id, 'run-routed-retry-one')!;
+        const firstRetry = queueRoutedFollowUpRetry(retryContext, 'task-a', run.id, 'run-routed-retry-one')!;
         afterRestart.tasks.markRunFailed(firstRetry.run.id, 'Fixture stopped again.');
-        const retry = queueRoutedFollowUpRetry(afterRestart, 'task-a', firstRetry.run.id, 'run-routed-retry-two')!;
+        const retry = queueRoutedFollowUpRetry(retryContext, 'task-a', firstRetry.run.id, 'run-routed-retry-two')!;
+        expect(afterRestart.ops.getKv(`run.workspace_policy.${retry.run.id}`)).toBe('read_only');
         await recoverRoutedRun(config, afterRestart.tasks, { startRun, cancel: vi.fn() }, retry.run, afterRestart.ops);
         expect(startRun).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'task-a' }), retry.run.id,
           run.triggerInstruction, [expect.objectContaining({ id: attachment.id, path: realpathSync(attachment.path) })], 'human',
@@ -165,7 +170,7 @@ describe('V3 applied steering and queued continuation', () => {
         expect(afterRestart.tasks.getTimelineEventById('ev-appended')?.steerConsumedByRunId).toBe(run.id);
         afterRestart.tasks.markRunFailed(retry.run.id, 'Fixture will no longer have its attachment.');
         rmSync(attachment.path);
-        expect(() => queueRoutedFollowUpRetry(afterRestart, 'task-a', retry.run.id, 'run-routed-missing-attachment')).toThrow('附件已失效');
+        expect(() => queueRoutedFollowUpRetry(retryContext, 'task-a', retry.run.id, 'run-routed-missing-attachment')).toThrow('附件已失效');
         expect(afterRestart.tasks.getTask('task-a')).toMatchObject({ activeRunId: retry.run.id, status: 'failed' });
       } finally {
         afterRestart.tx.close();

@@ -86,13 +86,13 @@ export class RunManager {
     this.#cancelledRuns.delete(runId);
     if (releaseSlot) this.#slots.release(taskId, runId);
   }
-
   async startRun(task: Task, runId: string, instruction?: string, attachments?: UploadedAttachment[], priority: RunPriority = 'human', runOpts?: RunOptions): Promise<void> {
+    const policy = this.settings?.getStored().approvalPolicy ?? 'ask';
     if (this.config.piRpcBinary && runOpts?.resumeFromRunId && !await waitForParkedWorker(this.#approvalDeps(), task.id, runId, runOpts.resumeFromRunId,
       () => this.#slots.stopped)) return;
     const acquired = await this.#flights.withTaskGate(task.id, async () => {
       const queuedOptions = { ...runOpts, durableQueue: true };
-      const remember = () => rememberQueuedStart(this.ops, this.tasks, task, runId, { instruction, attachments, priority, options: queuedOptions });
+      const remember = () => rememberQueuedStart(this.ops, this.tasks, task, runId, { instruction, attachments, priority, options: queuedOptions }, policy);
       if (this.#slots.stopped) {
         if (this.config.piRpcBinary && !runOpts?.durableQueue && this.tasks.getTask(task.id)?.activeRunId === runId) remember();
         return false;
@@ -291,7 +291,7 @@ export class RunManager {
     return {
       tasks: this.tasks, ops: this.ops, sse: this.sse, config: this.config, requireUnaccepted: Boolean(this.config.piRpcBinary),
       cancelTask: this.cancel.bind(this),
-      startRun: this.startRun.bind(this),
+      startRun: this.startRun.bind(this), readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask' as const,
     };
   }
   supersedeAndRerun(taskId: string, instruction: string, followUpEventIds: string[] = [], expectedActiveRunId?: string | null, attachments?: UploadedAttachment[]) {

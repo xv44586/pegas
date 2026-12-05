@@ -4,6 +4,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import { queuedAppendsForTurn, sanitizeSteerText } from '../domain/steering-evidence.js';
+import { bindRunWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import { SessionPrivacyRedactor } from '../llm/privacy-redact.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { UploadedAttachment } from '../api/upload-and-telegram.js';
@@ -54,6 +55,7 @@ export interface FollowUpRunDeps {
     opts?: { expectedRunId?: string | null; skipTaskStatusUpdate?: boolean },
   ) => Promise<void>;
   requireUnaccepted?: boolean;
+  readPolicy?: () => ApprovalPolicy;
   startRun: (
     task: Task,
     runId: string,
@@ -73,8 +75,11 @@ export async function supersedeAndRerunTask(
   attachments?: UploadedAttachment[],
 ): Promise<{ task: Task; runId: string } | null> {
   const nextRunId = `run-${randomUUID().slice(0, 8)}`;
-  const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, nextRunId, {
-    expectedActiveRunId, requireUnaccepted: deps.requireUnaccepted,
+  const { prevTask, nextTask } = deps.ops.inTransaction(() => {
+    const claim = deps.tasks.claimTaskReopen(taskId, nextRunId, { expectedActiveRunId, requireUnaccepted: deps.requireUnaccepted });
+    if (deps.requireUnaccepted) bindRunWorkspacePolicy(deps.ops, nextRunId, deps.readPolicy?.() ?? 'ask',
+      ...followUpEventIds.map(id => deps.tasks.getTimelineEventById(id)?.metadata.workspacePolicy));
+    return claim;
   });
   const prevRunId = prevTask.activeRunId;
   if (prevTask.status === 'running' || prevTask.status === 'queued') {
@@ -160,6 +165,7 @@ function queueFollowUpRun(deps: FollowUpRunDeps, taskId: string, finishedRunId: 
   });
   if (deps.requireUnaccepted) {
     deps.tasks.writeAheadQueuedRun(nextTask, runId, { parentRunId: finishedRunId, triggerKind: 'rework_child', triggerInstruction: effectiveInstr });
+    bindRunWorkspacePolicy(deps.ops, runId, deps.readPolicy?.() ?? 'ask', ...pending.map(ev => ev.metadata.workspacePolicy));
     deps.tasks.markFollowUpsConsumed(eventIds, runId);
     deps.ops.setKv(routedFollowUpKey(runId), { originalRunId: runId, eventIds } satisfies RoutedFollowUps);
   }

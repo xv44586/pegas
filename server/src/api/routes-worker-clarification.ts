@@ -54,7 +54,8 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
       body.attachments.some((ref) => ref.id === id) && attachmentFormat(originalName) === 'image')) {
       bindTelegramPhotoTask(ops, task.id, requireCurrentTelegramPhoto(deps, body.telegramChatId, body.clientMessageId));
     }
-    const resumed = queueParkedResume({ tasks, ops }, task, run, {
+    const policy = deps.settings?.getStored().approvalPolicy ?? 'ask';
+    const resumed = queueParkedResume({ tasks, ops, policy }, task, run, {
       kind: 'worker_clarification', resumeNote: '已收到澄清答复。请根据用户确认的内容继续同一事项。', triggerInstruction: body.text,
     }, { ...previousInput, attachments, clarifications: [...(previousInput?.clarifications ?? []), { question: question.event.content, answer: body.text }] });
     const answerEventId = `ev-${randomUUID()}`;

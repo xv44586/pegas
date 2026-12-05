@@ -310,9 +310,9 @@ async function startService(
     onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
   });
-
-  const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
-  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin');
+  const queuedWorkspacePolicy = config.piRpcBinary ? () => settings.getStored().approvalPolicy ?? 'ask' as const : undefined;
+  const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin', queuedWorkspacePolicy);
+  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin', queuedWorkspacePolicy);
   let recoveredQueuedRuns = false;
   const recoverQueuedRuns = () => {
     if (emergencyStop?.paused || (recoveredQueuedRuns && !config.piRpcBinary)) return;

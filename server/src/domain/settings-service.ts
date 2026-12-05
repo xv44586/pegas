@@ -3,6 +3,8 @@ import { ChatStreamRedactor } from '../llm/chat-stream-redactor.js';
 import { ChatStreamRejected } from '../llm/provider-chat-stream.js';
 import { calculateTieredCostUsd } from '../llm/usage-ledger.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
+import { isApprovalPolicy, type ApprovalPolicy } from './workspace-policy.js';
+export type { ApprovalPolicy } from './workspace-policy.js';
 import {
   assertSafeProviderUrl,
   resolveProviderEndpoint,
@@ -30,13 +32,6 @@ export interface StoredProviderProfile {
 export interface PublicProviderProfile extends Omit<StoredProviderProfile, 'apiKey'> {
   hasApiKey: boolean;
   apiKeyMasked: string;
-}
-
-const approvalPolicies = ['read_only', 'ask', 'workspace_auto'] as const;
-export type ApprovalPolicy = typeof approvalPolicies[number];
-
-function isApprovalPolicy(value: unknown): value is ApprovalPolicy {
-  return approvalPolicies.some(policy => policy === value);
 }
 
 export interface StoredTelegramSettings {

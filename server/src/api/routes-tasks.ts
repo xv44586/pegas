@@ -8,6 +8,7 @@ import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { assertTaskTransitionAllowed, TERMINAL_TASK_STATUSES } from '../domain/task-transition.js';
 import { currentWorkerQuestion } from '../executor/worker-clarification.js';
 import { HttpError } from '../domain/errors.js';
+import { bindRunWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
@@ -126,7 +127,6 @@ export async function handleExtendedRoutes(
 
   if (await handleProjectArtifactRoute(req, res, url, deps.tasks, readJson)) return true;
 
-  // POST /v1/tasks/:id/followups/:eventId (cancel | supersede_now | switch_to_append)
   const followUpAction = /^\/v1\/tasks\/([^/]+)\/followups\/([^/]+)$/.exec(path);
   if (method === 'POST' && followUpAction?.[1] && followUpAction[2]) {
     const taskId = decodeRouteParam(followUpAction[1], 'taskId');
@@ -184,7 +184,6 @@ export async function handleExtendedRoutes(
 
   if (await handleCuaReview(req, res, path, deps, readJson)) return true;
 
-  // POST /v1/tasks/:id/:action (steer | cancel | reopen | merge)
   const taskAction = /^\/v1\/tasks\/([^/]+)\/(steer|cancel|reopen|merge)$/.exec(path);
   if (method === 'POST' && taskAction?.[1] && taskAction[2]) {
     const taskId = decodeRouteParam(taskAction[1], 'taskId');
@@ -223,6 +222,7 @@ export async function handleExtendedRoutes(
             metadata: {
               routedTo: 'continue_task', followUpMode: mode, followUpStatus: 'queued',
               ...(candidate && mode === 'steer' ? { v3SteerStatus: 'dispatching' } : {}),
+              ...(candidate ? { workspacePolicy: deps.settings?.getStored().approvalPolicy ?? 'ask' } : {}),
               followUpInstruction: instruction, queuedForAfterRunId: latest.activeRunId,
             },
             createdAt: new Date().toISOString(),
@@ -292,18 +292,20 @@ export async function handleExtendedRoutes(
       if (body.requireRoutedReplay) {
         throw new HttpError(409, 'retry_inputs_unavailable', '原指令无法直接复用。请在事项内补充指令后继续。');
       }
-      const { prevTask, nextTask } = deps.tasks.claimTaskReopen(taskId, newRunId, {
-        executorId: body.executorId,
-        expectedActiveRunId: expectedRunId,
-        requireFailed: isFailedRetry, requireUnaccepted: Boolean(deps.config.piRpcBinary),
-      });
-      const priorRuns = deps.tasks.listRunsByTask(taskId);
-      const baseRun = (body.baseRunId ? priorRuns.find((r) => r.id === body.baseRunId) : null)
-        ?? priorRuns.find((r) => r.id === prevTask.activeRunId)
-        ?? priorRuns[0]
-        ?? null;
       const triggerKind = body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
-      const parentRunId = triggerKind === 'rework_child' ? (baseRun?.id ?? null) : (baseRun?.parentRunId ?? null);
+      const { prevTask, nextTask, parentRunId } = deps.tx.run(() => {
+        const claim = deps.tasks.claimTaskReopen(taskId, newRunId, {
+          executorId: body.executorId, expectedActiveRunId: expectedRunId, requireFailed: isFailedRetry,
+          requireUnaccepted: Boolean(deps.config.piRpcBinary),
+        });
+        const priorRuns = deps.tasks.listRunsByTask(taskId);
+        const baseRun = (body.baseRunId ? priorRuns.find((run) => run.id === body.baseRunId) : null)
+          ?? priorRuns.find((run) => run.id === claim.prevTask.activeRunId) ?? priorRuns[0] ?? null;
+        if (deps.config.piRpcBinary && deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId,
+          deps.settings?.getStored().approvalPolicy ?? 'ask',
+          triggerKind === 'retry_sibling' ? runWorkspacePolicy(deps.ops, baseRun?.id) : null);
+        return { ...claim, parentRunId: triggerKind === 'rework_child' ? baseRun?.id ?? null : baseRun?.parentRunId ?? null };
+      });
       if ((prevTask.status === 'running' || prevTask.status === 'queued') && deps.runManager) {
         await deps.runManager.cancel(taskId, 'superseded', { expectedRunId: prevTask.activeRunId, skipTaskStatusUpdate: true });
         if (!deps.tasks.updateTaskStatusIfActiveRun(taskId, 'running', newRunId)) {
@@ -346,7 +348,6 @@ export async function handleExtendedRoutes(
 
   if (await handleApprovalRoutes(req, res, path, deps, readJson)) return true;
 
-  // Memories: GET /v1/memories, POST /v1/memories, POST /v1/memories/:id/confirm, DELETE /v1/memories/:id
   if (method === 'GET' && path === '/v1/memories' && deps.memories) {
     const projectId = url.searchParams.get('projectId');
     const scope = projectId ? 'project' : 'user';
@@ -484,7 +485,6 @@ export async function handleExtendedRoutes(
     return true;
   }
 
-  // DELETE /v1/projects/:id (archive)
   const projDel = /^\/v1\/projects\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && projDel?.[1]) {
     const projId = decodeRouteParam(projDel[1], 'projectId');
