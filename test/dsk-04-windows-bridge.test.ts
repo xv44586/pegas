@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createModelServer, get } from 'node:http';
@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { configureLocalPiEnvironment } from '../desktop/src/packaged-pi-runtime.js';
 import { getBridgeAddress } from '../server/src/bridge/transport.js';
 import { loadConfig } from '../server/src/config.js';
 
@@ -70,8 +71,8 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
     const appDir = join(process.cwd(), 'desktop', 'release', 'win-unpacked');
     const prefix = `http://127.0.0.1:${port}`;
     const token = 'desktop-smoke-token';
-    const resources = join(appDir, 'resources');
-    const piEntry = join(resources, 'runtime', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+    const resourcesPath = join(appDir, 'resources');
+    const executable = join(appDir, 'Pegas.exe');
     const answer = 'Reply from bundled Windows Pi.';
     const modelName = 'gpt-4o-mini';
     let modelRequests = 0;
@@ -99,18 +100,19 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
       await once(model, 'listening');
       modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
     }
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOME: home, PEGAS_PORT: String(port),
       PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: token, PEGAS_TELEGRAM_BOT_TOKEN: '',
-      PEGAS_TELEGRAM_ALLOWED_USER_ID: '', PEGAS_V3_PI_RPC: mode === 'pi' ? '1' : undefined,
-      PEGAS_V3_PI_ENTRY: mode === 'pi' ? piEntry : undefined, PEGAS_V3_PI_BIN: undefined,
+      PEGAS_TELEGRAM_ALLOWED_USER_ID: '', PEGAS_V3_PI_RPC: mode === 'legacy' ? '0' : undefined,
+      pegas_v3_pi_rpc: mode === 'pi' ? '1' : undefined,
+      PEGAS_V3_PI_BIN: undefined,
       PEGAS_LLM_BASE_URL: modelBaseUrl, PEGAS_LLM_API_KEY: mode === 'pi' ? 'local-model-fixture' : undefined,
       PEGAS_LLM_MODEL: modelName, NODE_PATH: undefined, NODE_OPTIONS: undefined,
     };
-    const entry = join(resources, 'server', 'dist', 'index.mjs');
+    const entry = join(resourcesPath, 'server', 'dist', 'index.mjs');
     const children: Array<{ stop: () => Promise<void> }> = [];
     function start(backendPort: string) {
-      const child = spawn(join(appDir, 'Pegas.exe'), [entry], {
+      const child = spawn(executable, [entry], {
         cwd: appDir, env: { ...env, PEGAS_PORT: backendPort }, windowsHide: true,
       });
       const done = once(child, 'close');
@@ -123,6 +125,11 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
       return { done, readStderr: () => stderr };
     }
     try {
+      const nodeVersion = mode === 'pi' ? execFileSync(executable, ['-p', 'process.versions.node'], {
+        encoding: 'utf8', env: { ELECTRON_RUN_AS_NODE: '1' }, timeout: 5_000, windowsHide: true,
+      }).trim() : undefined;
+      configureLocalPiEnvironment(env, { packaged: true, resourcesPath, executable, nodeVersion });
+      expect(Boolean(env.PEGAS_V3_PI_ENTRY)).toBe(mode === 'pi');
       const owner = start(String(port));
       await vi.waitFor(async () => {
         expect(await (await fetch(prefix + '/healthz')).json()).toMatchObject({ schemaVersion: expect.any(Number) });

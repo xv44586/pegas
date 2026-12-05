@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DesktopActivity } from '@pegas/contracts';
 import { approvalTaskUrl, cancelApprovalNavigation, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
-import { requirePackagedPi } from './packaged-pi-runtime.js';
+import { configureLocalPiEnvironment } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
 import { formatTrayActivity, startTrayActivity } from './tray-activity.js';
@@ -287,14 +287,7 @@ function bootstrap(): void {
     }
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
     env.PEGAS_DESKTOP_BROWSER_SETUP = browserSetupKey;
-    delete env.PEGAS_V3_PI_ENTRY;
-    if (app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32') && env.PEGAS_V3_PI_RPC === '1') {
-      if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
-      env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath);
-      delete env.PEGAS_V3_PI_BIN;
-      delete env.NODE_OPTIONS;
-      delete env.NODE_PATH;
-    }
+    configureLocalPiEnvironment(env, { packaged: app.isPackaged, resourcesPath });
     serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));
     serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
