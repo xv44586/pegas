@@ -158,25 +158,25 @@ export class CuaService {
   #waitForLease(runId: string, signal: AbortSignal, acquire: () => ObservationLease): Promise<ObservationLease> {
     signal.throwIfAborted();
     if (this.#waiting.has(runId)) throw new CuaBusy('This Run is already waiting for the desktop.');
-    const result = Promise.withResolvers<ObservationLease>();
-    const remove = () => {
-      signal.removeEventListener('abort', cancelled);
-      this.#waiting.delete(runId);
-    };
-    const cancelled = () => {
-      remove();
-      result.reject(new CuaBusy('The desktop request was cancelled.'));
-    };
-    this.#waiting.set(runId, {
-      cancel: cancelled,
-      grant: () => {
+    return new Promise<ObservationLease>((resolve, reject) => {
+      const remove = () => {
+        signal.removeEventListener('abort', cancelled);
+        this.#waiting.delete(runId);
+      };
+      const cancelled = () => {
         remove();
-        try { result.resolve(acquire()); }
-        catch (error) { result.reject(error); }
-      },
+        reject(new CuaBusy('The desktop request was cancelled.'));
+      };
+      this.#waiting.set(runId, {
+        cancel: cancelled,
+        grant: () => {
+          remove();
+          try { resolve(acquire()); }
+          catch (error) { reject(error); }
+        },
+      });
+      signal.addEventListener('abort', cancelled, { once: true });
     });
-    signal.addEventListener('abort', cancelled, { once: true });
-    return result.promise;
   }
 
   #grantNext() {

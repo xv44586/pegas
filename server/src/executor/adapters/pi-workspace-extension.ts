@@ -106,7 +106,7 @@ function invokeBridgeTool(tool, callId, args, signal) {
   const asksQuestion = tool === 'pegas_ask_clarification';
   const mcpRoute = tool === 'find_tools' ? '/bridge/mcp/find-tools'
     : tool === 'call_tool' ? '/bridge/mcp/call-tool' : null;
-  const canWaitForDesktop = tool === 'call_tool' && args.name === 'pegas-cua__observe_window';
+  const canWaitForDesktop = tool === 'call_tool' && args?.name === 'pegas-cua__observe_window';
   const payload = JSON.stringify(asksQuestion ? args : { tool, callId, args });
   const maxResponse = tool === 'read_attachment' ? ${4 * Math.ceil(MAX_ATTACHMENT_IMAGE_BYTES / 3) + 4096} : 256 * 1024;
   return new Promise((resolve, reject) => {
