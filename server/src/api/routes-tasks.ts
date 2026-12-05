@@ -74,29 +74,27 @@ export async function handleExtendedRoutes(
     });
     const eventPage = deps.tasks.listTaskEventsPage(task.id, 100);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        task,
-        acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
-        currentDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'current') : undefined,
-        previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
-        retryRunId,
-        cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
-        externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
-        externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
-        approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
-        runs,
-        events: eventPage.events,
-        pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),
-        hasMoreEvents: eventPage.hasMore,
-        oldestEventAt: eventPage.oldestAt,
-        oldestEventId: eventPage.oldestId,
-        artifacts,
-        audit: deps.tasks.listAuditByTask(task.id, 100).map(row => row.entryType === 'mcp_write_applied' && row.runId !== task.activeRunId
-          ? { ...row, externalWriteReceipt: writeReceipt(row.runId) } : row),
-        contextSnapshot,
-      }),
-    );
+    res.end(JSON.stringify({
+      task,
+      acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
+      currentDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'current') : undefined,
+      previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
+      retryRunId,
+      cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
+      externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
+      externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
+      approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
+      runs,
+      events: eventPage.events,
+      pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),
+      hasMoreEvents: eventPage.hasMore,
+      oldestEventAt: eventPage.oldestAt,
+      oldestEventId: eventPage.oldestId,
+      artifacts,
+      audit: deps.tasks.listAuditByTask(task.id, 100).map(row => row.entryType === 'mcp_write_applied' && row.runId !== task.activeRunId
+        ? { ...row, externalWriteReceipt: writeReceipt(row.runId) } : row),
+      contextSnapshot,
+    }));
     return true;
   }
 
