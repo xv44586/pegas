@@ -25,7 +25,7 @@ export function useUnlistedTask(taskId: string | null, tasks: Task[], taskVersio
     }
 
     const controller = new AbortController();
-    void pegasApi.getTaskDetail(taskId, controller.signal)
+    void pegasApi.getTaskFocus(taskId, controller.signal)
       .then((detail) => {
         if (controller.signal.aborted) return;
         if (detail.task.id !== taskId) {

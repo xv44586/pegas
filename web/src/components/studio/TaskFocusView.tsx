@@ -7,7 +7,8 @@ import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
-import { CumulativeFilesDrawer, readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
+import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
+import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
 import { TaskDeliverySelection, useTaskDelivery } from './TaskDeliverySelection.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 import { WorkerClarificationCard } from './WorkerClarificationCard.js';
@@ -106,7 +107,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const taskApproval = selectFocusApproval(displayedTask, approvals, routingV3);
   const selection = useTaskDelivery(task.id, selectedDelivery?.id);
   const refreshDetail = useCallback((isCancelled?: () => boolean) =>
-    pegasApi.getTaskDetail(task.id)
+    pegasApi.getTaskFocus(task.id)
       .then((res) => {
         if (isCancelled?.()) return;
         setDetailUnavailable(res.task.id !== task.id);
@@ -154,7 +155,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     () => buildTaskTurns(displayedTask, activeDetail, liveSlice.activity, liveSlice.tools),
     [displayedTask, activeDetail, liveSlice.activity, liveSlice.tools],
   );
-  const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
+  const cumulativeFiles = useMemo(() => routingV3 ? [] : collectCumulativeFiles(activeDetail?.artifacts ?? []),
+    [activeDetail?.artifacts, routingV3]);
+  const changesRevision = routingV3 && drawerOpen
+    ? JSON.stringify(activeDetail?.artifacts.map(({ id, createdAt }) => [id, createdAt]))
+    : undefined;
   const { isRunning, needsAnswer, headline, deliveryId, deliveryLabel, currentTurnIndex } =
     readFocusRunSummary(displayedTask, activeDetail, turns, taskApproval, routingV3);
   const recentStart = Math.max(0, turns.length - FOCUS_HISTORY_PAGE_SIZE);
@@ -203,7 +208,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           )}
           <button type="button" onClick={() => setDrawerOpen((v) => !v)} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs" aria-expanded={drawerOpen}>
             <FileDiff size={13} strokeWidth={1.7} />
-            <span>累计改动 ({cumulativeFiles.length})</span>
+            <span>累计改动{!routingV3 && ` (${cumulativeFiles.length})`}</span>
           </button>
           {onOpenArchive && (
             <button type="button" onClick={() => onOpenArchive(task)} title="查看冻结上下文、审计日志、Run 谱系与项目产物登记" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs">
@@ -222,7 +227,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           </button>
         </div>
       </div>
-      {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} onClose={() => setDrawerOpen(false)} />}
+      {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined}
+        revision={changesRevision} onClose={() => setDrawerOpen(false)} />}
       <div className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
         <div className="max-w-[740px] mx-auto space-y-6">
           <TaskFocusStatusBanner
@@ -289,6 +295,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               {visibleTurns.map((turn) => (
                 <FocusTurnCard
                   key={turn.id}
+                  taskId={task.id}
                   turn={turn}
                   approvalHistory={activeDetail?.approvalHistory}
                   displayedResultRunId={selection.delivery?.runId}

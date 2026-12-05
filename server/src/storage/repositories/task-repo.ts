@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 import { listPendingFollowUpRows, updateTimelineEventMetadataRow } from './task-followup-repo.js';
+import { queryTaskArtifacts } from './task-artifact-reads.js';
 import { HttpError } from '../../domain/errors.js';
 import type { PrivacyMasker } from '../../domain/privacy-masker.js';
 
@@ -339,15 +340,7 @@ export class TaskRepository {
   }
 
   listArtifactsByTask(taskId: string): ArtifactRow[] {
-    const rows = this.tx.db
-      .prepare('SELECT id, task_id, run_id, kind, title, file_path, mime_type, created_at, project_json FROM artifacts WHERE task_id = ? ORDER BY created_at DESC')
-      .all(taskId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id), taskId: String(r.task_id), runId: r.run_id ? String(r.run_id) : null,
-      kind: String(r.kind) as ArtifactKind, title: String(r.title), filePath: String(r.file_path),
-      mimeType: String(r.mime_type), createdAt: String(r.created_at),
-      ...(typeof r.project_json === 'string' ? { project: JSON.parse(r.project_json) as ProjectArtifactMetadata } : {}),
-    }));
+    return queryTaskArtifacts(this.tx, taskId, false);
   }
 
   listAuditByTask(taskId: string, limit = 100): AuditEntryRow[] {

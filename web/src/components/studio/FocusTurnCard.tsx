@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, ChevronRight, Cpu, Loader2, Send } from 'lucide-react';
 import type { ResolvedApproval } from '@pegas/contracts';
+import { hasDiffPreview } from '../../api/task-types.js';
 import { MarkdownView } from '../MarkdownView.js';
 import { formatDurationChinese } from './run-activity-grouping.js';
 import { LiveActivityStream } from './RunActivityStream.js';
@@ -15,6 +16,7 @@ const followUpLabels: Record<string, string> = {
 };
 
 export interface FocusTurnCardProps {
+  taskId?: string;
   turn: ThreadTurn;
   approvalHistory?: ResolvedApproval[];
   displayedResultRunId?: string | null;
@@ -31,6 +33,7 @@ function formatTime(iso: string): string {
 
 export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
   turn, approvalHistory, liveDelta, displayedResultRunId, activeRunId, collapseRunningProcess,
+  taskId,
 }) => {
   const [processOpen, setProcessOpen] = useState(false);
   const isRunning = turn.status === 'running';
@@ -41,7 +44,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
   const shownFailure = activeRunId && turn.primaryRun?.id === activeRunId;
   const decisions = approvalHistory?.filter((approval) => turn.runs.some((run) => run.id === approval.runId)) ?? [];
   const artifacts = turn.artifacts.filter((artifact) => !(displayedResultRunId && artifact.runId === displayedResultRunId)
-    && !(activeRunId && artifact.runId === activeRunId && artifact.kind === 'diff' && artifact.diff));
+    && !(activeRunId && artifact.runId === activeRunId && hasDiffPreview(artifact)));
   const triggerLabel = durationLabel
     ? `${durationLabel}${stepCount > 0 ? ` · ${stepCount} 步过程` : ''}`
     : stepCount > 0
@@ -151,7 +154,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
         )}
 
         {/* Per-Turn Artifacts / Diffs (L0 -> L1 -> L2) */}
-        <TurnArtifactDisclosure artifacts={artifacts} />
+        <TurnArtifactDisclosure taskId={taskId} artifacts={artifacts} />
 
         {decisions.length > 0 && (
           <ul aria-label="本轮审批记录" className="space-y-1.5 text-[var(--ink-2)]">

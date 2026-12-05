@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApiError, pegasApi, type TaskDetailPayload } from '../../api/client.js';
+import { hasDiffPreview } from '../../api/task-types.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 import type { ThreadTurn } from './turn-aggregator.js';
@@ -48,7 +49,7 @@ export function TaskDeliverySelection({ selection, detail, activeRunId, turns, o
   const turn = delivery?.runId && turns.find((item) => item.runs.some((run) => run.id === delivery.runId));
   const artifacts = delivery?.runId
     ? (detail?.artifacts ?? []).filter((artifact) => artifact.runId === delivery.runId
-        && (delivery.runId !== activeRunId || artifact.kind !== 'diff' || !artifact.diff))
+        && (delivery.runId !== activeRunId || !hasDiffPreview(artifact)))
     : [];
   const label = turn ? `第 ${turn.index} 轮交付` : '交付结果';
   const previewEventId = delivery?.runId && delivery.runId === activeRunId
@@ -63,7 +64,7 @@ export function TaskDeliverySelection({ selection, detail, activeRunId, turns, o
       {delivery ? (
         <>
           <InboxDeliveryContent key={previewEventId ?? 'stored-report'} text={delivery.content} eventId={previewEventId} />
-          <TurnArtifactDisclosure artifacts={artifacts} />
+          <TurnArtifactDisclosure taskId={delivery.taskId ?? undefined} artifacts={artifacts} />
         </>
       ) : (
         <p role="status" className="t-sm text-[var(--ink-2)]">

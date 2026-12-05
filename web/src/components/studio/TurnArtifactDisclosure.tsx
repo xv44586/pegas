@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, FileDiff } from 'lucide-react';
-import type { TaskArtifactPayload } from '../../api/client.js';
+import { ApiError, pegasApi, type TaskArtifactDiffPayload, type TaskArtifactPayload } from '../../api/client.js';
 
 export interface TurnArtifactDisclosureProps {
+  taskId?: string;
   artifacts: TaskArtifactPayload[];
   diffLabel?: string;
 }
@@ -39,55 +40,174 @@ export function extractFileDiffLines(lines: string[], filePath: string): string[
   return matched ? matched.body : null;
 }
 
-export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ artifacts, diffLabel }) => {
-  const [listOpen, setListOpen] = useState(false);
-  const [openKeys, setOpenKeys] = useState<Record<string, boolean>>({});
+interface ArtifactFilesProps {
+  artifact: TaskArtifactPayload;
+  openFirst: boolean;
+  openKeys: Record<string, boolean>;
+  toggleKey: (key: string, wasOpen: boolean) => void;
+}
 
-  if (artifacts.length === 0) return null;
+function DeferredArtifactFiles({ taskId, artifact, ...props }: ArtifactFilesProps & { taskId: string }) {
+  const { id, createdAt } = artifact;
+  const [attempt, setAttempt] = useState(0);
+  const [preview, setPreview] = useState<{ revision: string; diff: TaskArtifactDiffPayload } | null>(null);
+  const [failure, setFailure] = useState<{ revision: string; missing: boolean } | null>(null);
 
-  const toggleKey = (key: string) => {
-    setOpenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    void pegasApi.getTaskDiff(taskId, id, controller.signal)
+      .then((reply) => {
+        if (controller.signal.aborted) return;
+        if (reply.id !== id) throw new Error('Unexpected artifact ID.');
+        setPreview({ revision: createdAt, diff: reply.diff });
+        setFailure(null);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setFailure({ revision: createdAt, missing: error instanceof ApiError && error.status === 404 });
+        }
+      });
+    return () => controller.abort();
+  }, [taskId, id, createdAt, attempt]);
 
-  const fileEntries = artifacts.flatMap((art) => {
-    if (art.kind === 'diff' && art.diff?.files && art.diff.files.length > 0) {
-      const allLines = art.diff.lines ?? [];
-      return art.diff.files.map((file, idx) => ({
-        key: `${art.id}:${idx}`,
-        label: file.path,
-        add: file.add,
-        del: file.del,
-        meta: art.diff?.branch || 'diff',
-        truncatedArtifact: Boolean(art.diff?.truncated),
-        lines: extractFileDiffLines(allLines, file.path),
-      }));
-    }
-    return [{
+  const currentFailure = failure?.revision === createdAt ? failure : null;
+  const status = currentFailure?.missing ? '该产物的 Diff 预览已不可用。'
+    : currentFailure ? '暂时无法加载 Diff。' : preview ? '正在更新 Diff…' : '正在加载 Diff…';
+  return (
+    <>
+      {preview && <ArtifactFiles {...props} artifact={{ ...artifact, diff: preview.diff }} />}
+      {preview?.revision !== createdAt && (
+        <div className="space-y-1 px-3 py-2 t-xs">
+          <p role="status">{status}{preview && currentFailure ? '当前显示上一份快照。' : ''}</p>
+          {currentFailure && !currentFailure.missing && <button type="button" className="btn-sec px-2 py-1" onClick={() => {
+            setFailure(null);
+            setAttempt((value) => value + 1);
+          }}>重试 Diff</button>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: ArtifactFilesProps) {
+  const diffFiles = art.kind === 'diff' ? art.diff?.files : undefined;
+  const fileEntries = diffFiles?.length
+    ? diffFiles.map((file) => ({
+      key: `${art.id}:${file.path}`,
+      label: file.path,
+      add: file.add,
+      del: file.del,
+      meta: art.diff?.branch || 'diff',
+    }))
+    : [{
       key: art.id,
       label: art.diff?.ownedSnapshot ? art.title : art.filePath || art.title,
       add: 0,
       del: 0,
       meta: art.kind,
-      truncatedArtifact: Boolean(art.diff?.truncated),
-      lines: art.diff?.lines ?? [],
     }];
-  });
+  return (
+    <>
+      {art.diffDeferred && art.diff?.ownedSnapshot && art.diff.truncated && (
+        <p className="m-0 px-3 py-1.5 t-xs" style={{ color: 'var(--ink-2)' }}>
+          Diff 预览不完整，可在本地工作区查看其余改动。
+        </p>
+      )}
+      {fileEntries.map((entry, index) => {
+        const isOpen = openKeys[entry.key] ?? (openFirst && index === 0);
+        const allLines = art.diff?.lines ?? [];
+        const lines = isOpen && diffFiles?.length ? extractFileDiffLines(allLines, entry.label) : allLines;
+        const visibleLines = lines?.slice(0, MAX_VISIBLE_DIFF_LINES) ?? null;
+        const truncatedCount = Math.max(0, (lines?.length ?? 0) - MAX_VISIBLE_DIFF_LINES);
+        return (
+          <div key={entry.key}>
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => toggleKey(entry.key, isOpen)}
+              className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left t-xs t-mono hover-soft tr-fast"
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <FileCode2 size={13} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} className="shrink-0" />
+                <span className="truncate" style={{ color: 'var(--ink)' }}>{entry.label}</span>
+              </span>
+              <span className="flex items-center gap-2 shrink-0" style={{ color: 'var(--ink-3)' }}>
+                {(entry.add > 0 || entry.del > 0) && (
+                  <span className="inline-flex items-center gap-1 t-num">
+                    {entry.add > 0 && <span style={{ color: 'var(--ok)' }}>+{entry.add}</span>}
+                    {entry.del > 0 && <span style={{ color: 'var(--danger)' }}>-{entry.del}</span>}
+                  </span>
+                )}
+                <span>{entry.meta}</span>
+                {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
+              </span>
+            </button>
+            {isOpen && (
+              <div
+                className="py-2 px-3 t-xs t-mono overflow-x-auto max-h-64 overflow-y-auto clean-scroll border-t space-y-0.5"
+                style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', borderColor: 'var(--border)' }}
+              >
+                {visibleLines === null ? (
+                  <div style={{ color: 'var(--warn)' }}>
+                    该文件的补丁预览不可用{art.diff?.truncated ? '（超出前 400 行预览截断范围）' : ''}，请前往完整档案或本地分支查看净改动。
+                  </div>
+                ) : visibleLines.length > 0 ? (
+                  <>
+                    {visibleLines.map((line, i) => {
+                      const isAdd = line.startsWith('+');
+                      const isDel = line.startsWith('-');
+                      return (
+                        <div
+                          key={`${entry.key}:l:${i}`}
+                          style={{
+                            background: isAdd ? 'rgba(18,161,80,0.16)' : isDel ? 'rgba(229,72,77,0.16)' : 'transparent',
+                            color: isAdd ? '#86EFAC' : isDel ? '#FCA5A5' : 'var(--code-fg)',
+                          }}
+                        >
+                          {line}
+                        </div>
+                      );
+                    })}
+                    {truncatedCount > 0 && (
+                      <div className="pt-1" style={{ color: 'var(--ink-3)' }}>
+                        … 已截断其余 {truncatedCount} 行（共 {lines?.length} 行）
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ color: 'var(--ink-3)' }}>产物路径：{entry.label}</div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
-  const hasIncompleteSnapshot = artifacts.some((art) => art.diff?.ownedSnapshot && art.diff.truncated);
-  const previewNames = fileEntries.slice(0, 3).map((f) => f.label.split('/').pop() || f.label).join(' · ');
-  const toggleList = () => {
-    if (!listOpen && diffLabel && fileEntries[0]) {
-      setOpenKeys((prev) => ({ ...prev, [fileEntries[0]!.key]: true }));
-    }
-    setListOpen(!listOpen);
+export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ taskId, artifacts, diffLabel }) => {
+  const [listOpen, setListOpen] = useState(false);
+  const [openKeys, setOpenKeys] = useState<Record<string, boolean>>({});
+
+  if (artifacts.length === 0) return null;
+
+  const toggleKey = (key: string, wasOpen: boolean) => {
+    setOpenKeys((prev) => ({ ...prev, [key]: !wasOpen }));
   };
+  const hasDeferred = artifacts.some((artifact) => artifact.diffDeferred && !artifact.diff);
+  const previewLabels = artifacts.flatMap((artifact) => artifact.diff?.files.length
+    ? artifact.diff.files.map((file) => file.path)
+    : [artifact.diffDeferred || artifact.diff?.ownedSnapshot ? artifact.title : artifact.filePath || artifact.title]);
+  const hasIncompleteSnapshot = artifacts.some((artifact) => artifact.diff?.ownedSnapshot && artifact.diff.truncated);
+  const previewNames = previewLabels.slice(0, 3).map((label) => label.split('/').pop() || label).join(' · ');
 
   return (
     <div className="rounded-[12px] border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
       {/* L0: Collapsed summary row */}
       <button
         type="button"
-        onClick={toggleList}
+        onClick={() => setListOpen((open) => !open)}
         className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left t-xs hover-soft tr-fast"
         style={{ background: 'var(--bg-soft)' }}
         aria-expanded={listOpen}
@@ -95,7 +215,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
         <span className="flex items-center gap-1.5 min-w-0">
           <FileDiff size={13} strokeWidth={1.7} style={{ color: 'var(--brand)' }} className="shrink-0" />
           <span className="font-semibold shrink-0" style={{ color: 'var(--ink)' }}>
-            {diffLabel ?? `${fileEntries.length} 项改动与产物`}
+            {diffLabel ?? (hasDeferred ? '查看改动与产物' : `${previewLabels.length} 项改动与产物`)}
           </span>
           <span className="truncate t-mono" style={{ color: 'var(--ink-3)' }}>{previewNames}</span>
         </span>
@@ -110,74 +230,19 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
         </p>
       )}
 
-      {/* L1: File list -> L2: Colorized per-file diff hunk */}
       {listOpen && (
         <div className="divide-y border-t" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
-          {fileEntries.map((entry) => {
-            const isOpen = Boolean(openKeys[entry.key]);
-            const visibleLines = entry.lines ? entry.lines.slice(0, MAX_VISIBLE_DIFF_LINES) : null;
-            const truncatedCount = entry.lines ? Math.max(0, entry.lines.length - MAX_VISIBLE_DIFF_LINES) : 0;
-            return (
-              <div key={entry.key}>
-                <button
-                  type="button"
-                  onClick={() => toggleKey(entry.key)}
-                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left t-xs t-mono hover-soft tr-fast"
-                >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <FileCode2 size={13} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} className="shrink-0" />
-                    <span className="truncate" style={{ color: 'var(--ink)' }}>{entry.label}</span>
-                  </span>
-                  <span className="flex items-center gap-2 shrink-0" style={{ color: 'var(--ink-3)' }}>
-                    {(entry.add > 0 || entry.del > 0) && (
-                      <span className="inline-flex items-center gap-1 t-num">
-                        {entry.add > 0 && <span style={{ color: 'var(--ok)' }}>+{entry.add}</span>}
-                        {entry.del > 0 && <span style={{ color: 'var(--danger)' }}>-{entry.del}</span>}
-                      </span>
-                    )}
-                    <span>{entry.meta}</span>
-                    {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
-                  </span>
-                </button>
-                {isOpen && (
-                  <div
-                    className="py-2 px-3 t-xs t-mono overflow-x-auto max-h-64 overflow-y-auto clean-scroll border-t space-y-0.5"
-                    style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', borderColor: 'var(--border)' }}
-                  >
-                    {visibleLines === null ? (
-                      <div style={{ color: 'var(--warn)' }}>
-                        该文件的补丁预览不可用{entry.truncatedArtifact ? '（超出前 400 行预览截断范围）' : ''}，请前往完整档案或本地分支查看净改动。
-                      </div>
-                    ) : visibleLines.length > 0 ? (
-                      <>
-                        {visibleLines.map((line, i) => {
-                          const isAdd = line.startsWith('+');
-                          const isDel = line.startsWith('-');
-                          return (
-                            <div
-                              key={`${entry.key}:l:${i}`}
-                              style={{
-                                background: isAdd ? 'rgba(18,161,80,0.16)' : isDel ? 'rgba(229,72,77,0.16)' : 'transparent',
-                                color: isAdd ? '#86EFAC' : isDel ? '#FCA5A5' : 'var(--code-fg)',
-                              }}
-                            >
-                              {line}
-                            </div>
-                          );
-                        })}
-                        {truncatedCount > 0 && (
-                          <div className="pt-1" style={{ color: 'var(--ink-3)' }}>
-                            … 已截断其余 {truncatedCount} 行（共 {entry.lines!.length} 行）
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <div style={{ color: 'var(--ink-3)' }}>产物路径：{entry.label}</div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
+          {artifacts.map((artifact, index) => {
+            const props = {
+              artifact,
+              openFirst: Boolean(diffLabel) && index === 0,
+              openKeys,
+              toggleKey,
+            };
+            const key = JSON.stringify([taskId, artifact.id]);
+            return artifact.diffDeferred && !artifact.diff && taskId
+              ? <DeferredArtifactFiles key={key} taskId={taskId} {...props} />
+              : <ArtifactFiles key={key} {...props} />;
           })}
         </div>
       )}

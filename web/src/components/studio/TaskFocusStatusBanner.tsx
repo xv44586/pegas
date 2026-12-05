@@ -7,7 +7,7 @@ import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
-import type { CumulativeFileItem, ThreadTurn } from './turn-aggregator.js';
+import type { ThreadTurn } from './turn-aggregator.js';
 
 const STATUS_META: Record<Task['status'], { label: string; color: string; bg: string; owner: string }> = {
   running: { label: '进行中', color: 'var(--brand)', bg: 'var(--brand-soft)', owner: 'Pegas 执行中' },
@@ -57,45 +57,6 @@ export function readFocusRunSummary(
   return { isRunning, needsAnswer, headline, deliveryId: currentDeliveryId ?? previousDelivery?.id ?? null,
     deliveryLabel, currentTurnIndex: routingV3 ? activeTurn?.index : undefined };
 }
-
-export interface CumulativeFilesDrawerProps {
-  files: CumulativeFileItem[];
-  onClose: () => void;
-}
-
-export const CumulativeFilesDrawer: React.FC<CumulativeFilesDrawerProps> = ({ files, onClose }) => (
-  <div
-    className="shrink-0 border-b px-4 sm:px-6 py-3 max-h-56 overflow-y-auto clean-scroll"
-    style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)' }}
-  >
-    <div className="max-w-[740px] mx-auto space-y-2">
-      <div className="flex items-center justify-between t-xs" style={{ color: 'var(--ink-3)' }}>
-        <span>按各轮捕获的产物与 Diff 汇总（非 Git 分支实时净差）</span>
-        <button type="button" onClick={onClose} className="hover:underline">收起</button>
-      </div>
-      {files.length === 0 ? (
-        <div className="t-xs py-1" style={{ color: 'var(--ink-3)' }}>暂无记录到的文件改动或产物。</div>
-      ) : (
-        <div className="space-y-1">
-          {files.map((f) => (
-            <div
-              key={JSON.stringify([f.workspace, f.path])}
-              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] t-xs t-mono"
-              style={{ background: 'var(--bg-surface)', color: 'var(--ink)' }}
-            >
-              <span className="truncate">{f.path}</span>
-              <span className="flex items-center gap-2 shrink-0 t-num" style={{ color: 'var(--ink-3)' }}>
-                {f.add > 0 && <span style={{ color: 'var(--ok)' }}>+{f.add}</span>}
-                {f.del > 0 && <span style={{ color: 'var(--danger)' }}>-{f.del}</span>}
-                {f.branch && <span>{f.branch}</span>}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  </div>
-);
 
 export interface TaskFocusStatusBannerProps {
   task: Task;

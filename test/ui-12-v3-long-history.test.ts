@@ -63,6 +63,12 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
     mkdirSync(config.artifactsDir, { recursive: true });
     const diff = join(config.artifactsDir, 'proof.diff');
     writeFileSync(diff, 'diff --git a/second-round.txt b/second-round.txt\n--- a/second-round.txt\n+++ b/second-round.txt\n@@ -1 +1 @@\n-旧配送\n+第二轮补丁\n');
+    const activeDiff = join(config.artifactsDir, 'current.diff');
+    const writeActiveDiff = (line: string) => writeFileSync(activeDiff,
+      `diff --git a/current.txt b/current.txt\n--- a/current.txt\n+++ b/current.txt\n@@ -1 +1 @@\n-旧配送规则\n+${line}\n`);
+    writeActiveDiff('本轮补丁');
+    const currentArtifact = { id: 'run-24-proof', taskId: task.id, runId: 'run-24', kind: 'diff', title: '本轮改动',
+      filePath: activeDiff, mimeType: 'text/x-diff', createdAt: at(24) } as const;
     const approval = { id: 'review-24', taskId: task.id, runId: 'run-24', actionKind: 'human_intervention',
       summary: '请确认第 24 轮配送变更', payloadPreview: '', status: 'pending', createdAt: at(300) } as const;
     tx.run(() => {
@@ -71,6 +77,7 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
       tasks.insertTimelineEvent(oldReport);
       tasks.insertArtifact({ id: 'run-2-proof', taskId: task.id, runId: 'run-2', kind: 'diff', title: '第二轮改动',
         filePath: diff, mimeType: 'text/x-diff', createdAt: oldReport.createdAt });
+      tasks.insertArtifact(currentArtifact);
       ops.createApproval(approval);
       recordApprovalLock(ops, approval.id, approval);
       for (let index = 0; index < 110; index += 1) {
@@ -91,7 +98,14 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
       try {
         const page = await chrome.newPage({ viewport: { width: 900, height: 640 } });
         const errors: string[] = [];
+        const requests: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
+        page.on('request', (request) => {
+          const url = new URL(request.url());
+          if (url.pathname.startsWith(`/v1/tasks/${task.id}`)) requests.push(url.pathname + url.search);
+        });
+        const oldDiffRoute = '**/diffs/run-2-proof';
+        await page.route(oldDiffRoute, (route) => route.fulfill({ status: 503 }));
         await page.addInitScript((value) => localStorage.setItem('pegas_api_token', value), token);
         page.setDefaultTimeout(6000);
         const focus = `${web.resolvedUrls!.local[0]}?task=${task.id}`;
@@ -102,9 +116,34 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
         expect(approvalBounds && approvalBounds.y + approvalBounds.height).toBeLessThan(640);
         const report = page.getByRole('region', { name: '第 2 轮交付' });
         await report.getByText(oldReport.content).waitFor();
-        await report.getByRole('button', { name: /项改动与产物/ }).click();
+        expect(requests).toContain(`/v1/tasks/${task.id}?view=focus`);
+        expect(requests).not.toContain(`/v1/tasks/${task.id}`);
+        expect(requests.some((path) => path.includes('/diffs/') || path.endsWith('/changes'))).toBe(false);
+
+        await report.getByRole('button', { name: /查看改动与产物/ }).press('Enter');
+        await report.getByText('暂时无法加载 Diff。', { exact: true }).waitFor();
+        await page.unroute(oldDiffRoute);
+        await report.getByRole('button', { name: '重试 Diff', exact: true }).click();
         await report.getByRole('button', { name: /^second-round\.txt/ }).click();
         await report.getByText('+第二轮补丁', { exact: true }).waitFor();
+        const oldDiffReads = requests.filter((path) => path.includes('/diffs/'));
+        expect(oldDiffReads.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(oldDiffReads)).toEqual(new Set([`/v1/tasks/${task.id}/diffs/run-2-proof`]));
+
+        const currentResult = page.getByRole('region', { name: '事项结果' });
+        await currentResult.getByRole('button', { name: /^查看本轮 Diff/ }).click();
+        await currentResult.getByText('+本轮补丁', { exact: true }).waitFor();
+        expect(await currentResult.getByText('+第二轮补丁', { exact: true }).count()).toBe(0);
+        const currentDiffReads = () => requests.filter((path) => path.endsWith('/diffs/run-24-proof')).length;
+        const initialCurrentDiffReads = currentDiffReads();
+        expect(initialCurrentDiffReads).toBeGreaterThan(0);
+
+        await page.getByRole('button', { name: '累计改动', exact: true }).click();
+        const changes = page.getByRole('region', { name: '累计改动' });
+        await changes.getByText('second-round.txt', { exact: true }).waitFor();
+        await changes.getByText('current.txt', { exact: true }).waitFor();
+        expect(requests.filter((path) => path.endsWith('/changes')).length).toBeGreaterThan(0);
+        await changes.getByRole('button', { name: '收起', exact: true }).click();
 
         const instruction = (number: number) => page.getByText(`轮次指令 ${number}。`, { exact: true });
         await instruction(17).waitFor();
@@ -116,9 +155,17 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
         expect(await instruction(8).count()).toBe(0);
 
         await vi.waitFor(() => expect(sse.clientCount).toBeGreaterThan(0));
+        const currentFile = currentResult.getByRole('button', { name: /^current\.txt/ });
+        await currentFile.focus();
         tasks.insertRun(run(25));
+        writeActiveDiff('当前快照已更新');
+        tasks.insertArtifact({ ...currentArtifact, createdAt: at(301) });
         sse.broadcast({ type: 'timeline_updated', eventId: 'history-refreshed', taskId: task.id });
         await instruction(25).waitFor();
+        await currentResult.getByText('+当前快照已更新', { exact: true }).waitFor();
+        expect(await currentFile.evaluate((file) => file === document.activeElement)).toBe(true);
+        expect(currentDiffReads()).toBeGreaterThan(initialCurrentDiffReads);
+        expect(requests.filter((path) => path.endsWith('/diffs/run-2-proof'))).toHaveLength(oldDiffReads.length);
         expect(await instruction(9).count()).toBe(1);
         await history.press('Enter');
         const expanded = page.getByRole('button', { name: '已显示全部轮次' });

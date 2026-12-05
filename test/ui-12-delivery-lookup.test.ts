@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,12 +48,21 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
   };
 
   try {
+    mkdirSync(config.artifactsDir, { recursive: true });
+    const diffPath = join(config.artifactsDir, 'fixture.diff');
+    writeFileSync(diffPath, 'diff --git a/check.txt b/check.txt\n--- a/check.txt\n+++ b/check.txt\n@@ -1 +1 @@\n-old\n+archived snapshot\n');
     tx.run(() => {
       tasks.insertTask(task);
       tasks.insertTask({ ...task, id: 'other-task' });
       tasks.insertRun(run);
       tasks.insertRun({ ...run, id: 'partial-run', status: 'waiting_approval' });
       tasks.insertRun({ ...run, id: 'other-run', taskId: 'other-task' });
+      const artifact = { id: 'recorded-diff', taskId: task.id, runId: run.id, kind: 'diff', title: '冻结补丁',
+        filePath: diffPath, createdAt: first, mimeType: 'text/x-diff' } as const;
+      tasks.insertArtifact(artifact);
+      tasks.insertArtifact({ ...artifact, id: 'other-diff', taskId: 'other-task', runId: 'other-run' });
+      tasks.insertArtifact({ ...artifact, id: 'unrelated-run-diff', runId: 'other-run' });
+      tasks.insertArtifact({ ...artifact, id: 'other-kind', kind: 'file' });
       tasks.insertTimelineEvent(delivery);
       tasks.insertTimelineEvent({ ...delivery, id: 'partial-delivery', runId: 'partial-run', metadata: { partial: true } });
       tasks.updateTaskStatus(task.id, 'waiting_approval', 'partial-run');
@@ -87,6 +96,33 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
     const current = await (await fetch(`${base}/${task.id}`, { headers })).json();
     expect(current.events.some((event: TimelineEvent) => event.id === delivery.id)).toBe(false);
     expect(current.previousDelivery).toEqual({ id: delivery.id, runId: run.id });
+    expect(current.artifacts.find((artifact: { id: string }) => artifact.id === 'recorded-diff')).toMatchObject({
+      diff: { lines: expect.arrayContaining(['+archived snapshot']) },
+    });
+    const focused = await (await fetch(`${base}/${task.id}?view=focus`, { headers })).json();
+    expect(focused.previousDelivery).toEqual(current.previousDelivery);
+    const focusedDiff = focused.artifacts.find((artifact: { id: string }) => artifact.id === 'recorded-diff');
+    expect(focusedDiff).toMatchObject({ runId: run.id, diffDeferred: true });
+    expect(focusedDiff.diff).toBeUndefined();
+    expect(focused.artifacts.some((artifact: { id: string }) => artifact.id === 'unrelated-run-diff')).toBe(false);
+    const diffUrl = (id: string) => `${base}/${task.id}/diffs/${id}`;
+    expect((await fetch(diffUrl('recorded-diff'))).status).toBe(401);
+    const parsedDiff = await fetch(diffUrl('recorded-diff'), { headers });
+    expect(parsedDiff.status).toBe(200);
+    expect(parsedDiff.headers.get('cache-control')).toBe('no-store');
+    expect(await parsedDiff.json()).toMatchObject({
+      id: 'recorded-diff', diff: { lines: expect.arrayContaining(['+archived snapshot']) },
+    });
+    for (const id of ['other-diff', 'unrelated-run-diff', 'other-kind', 'missing']) {
+      expect((await fetch(diffUrl(id), { headers })).status).toBe(404);
+    }
+    const changes = await fetch(`${base}/${task.id}/changes`, { headers });
+    expect(changes.status).toBe(200);
+    const { artifacts } = await changes.json();
+    expect(artifacts.some((artifact: { id: string }) => artifact.id === 'unrelated-run-diff')).toBe(false);
+    expect(artifacts.find((artifact: { id: string }) => artifact.id === 'recorded-diff')).toMatchObject({
+      diff: { files: [{ path: 'check.txt', add: 1, del: 1 }], lines: [] },
+    });
     expect(current.approvalHistory).toEqual([{
       id: 'former-approval', runId: run.id, summary: '修改工作区文件', status: 'rejected',
       resolvedAt: expect.any(String),

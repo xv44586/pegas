@@ -21,7 +21,12 @@ export interface TaskArtifactPayload {
   mimeType: string;
   createdAt: string;
   diff?: TaskArtifactDiffPayload;
+  diffDeferred?: true;
   project?: ProjectArtifactMetadata;
+}
+
+export function hasDiffPreview(artifact: TaskArtifactPayload): boolean {
+  return artifact.kind === 'diff' && Boolean(artifact.diff || artifact.diffDeferred);
 }
 
 export interface ExternalWriteReceipt { runId: string; tool: string; result: string }

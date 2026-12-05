@@ -1,23 +1,19 @@
 import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MemoryCategorySchema, MemoryStatusSchema, parseMemoryUntil, type Task } from '@pegas/contracts';
 import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { assertTaskTransitionAllowed, TERMINAL_TASK_STATUSES } from '../domain/task-transition.js';
-import { currentWorkerQuestion } from '../executor/worker-clarification.js';
 import { HttpError } from '../domain/errors.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
-import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
-import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, v3ReopenTrigger, type TaskReopenInput } from './routes-message-followups.js';
+import { dispatchRoutedSteer, handleStoredRunRetry, v3ReopenTrigger, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
-import { readCuaAction } from '../mcp/cua-receipt.js';
-import { externalWriteReviewKey, externalWriteReviewMessage, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
+import { externalWriteReviewKey, externalWriteReviewMessage } from '../mcp/external-write-approval.js';
 import { handleCuaReview } from './routes-cua-review.js';
-import { queryTaskDelivery } from '../storage/repositories/task-timeline-queries.js';
+import { handleTaskReadRoutes } from './routes-task-read.js';
 import type { ServerDeps } from './server.js';
 export { assertTaskTransitionAllowed } from '../domain/task-transition.js';
 
@@ -49,54 +45,7 @@ export async function handleExtendedRoutes(
     return true;
   }
 
-  const taskDetail = /^\/v1\/tasks\/([^/]+)$/.exec(path);
-  if (method === 'GET' && taskDetail?.[1]) {
-    const taskId = decodeRouteParam(taskDetail[1], 'taskId');
-    const task = deps.tasks.getTask(taskId);
-    if (!task) throw new HttpError(404, 'not_found', 'Task not found.');
-    const runs = deps.tasks.listRunsByTask(task.id);
-    const retryRunId = task.status === 'failed' && task.activeRunId && canRetryStoredRun(deps, task.activeRunId) ? task.activeRunId : null;
-    const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
-    const writeReceipt = (runId: string) => deps.config.piRpcBinary ? readExternalWriteReceipt(deps.ops, runId) : undefined;
-    let contextSnapshot: unknown = null;
-    const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
-    if (latestSnapPath && existsSync(latestSnapPath)) {
-      try {
-        contextSnapshot = JSON.parse(readFileSync(latestSnapPath, 'utf-8'));
-      } catch {
-        contextSnapshot = null;
-      }
-    }
-    const artifacts = deps.tasks.listArtifactsByTask(task.id).map((artifact) => {
-      if (artifact.kind !== 'diff') return artifact;
-      const diff = readParsedDiffArtifact(artifact.filePath, deps.config.artifactsDir);
-      return diff ? { ...artifact, diff } : artifact;
-    });
-    const eventPage = deps.tasks.listTaskEventsPage(task.id, 100);
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({
-      task,
-      acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
-      currentDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'current') : undefined,
-      previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
-      retryRunId,
-      cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
-      externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
-      externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
-      approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
-      runs,
-      events: eventPage.events,
-      pendingWorkerQuestion: currentWorkerQuestion(deps.tasks, task),
-      hasMoreEvents: eventPage.hasMore,
-      oldestEventAt: eventPage.oldestAt,
-      oldestEventId: eventPage.oldestId,
-      artifacts,
-      audit: deps.tasks.listAuditByTask(task.id, 100).map(row => row.entryType === 'mcp_write_applied' && row.runId !== task.activeRunId
-        ? { ...row, externalWriteReceipt: writeReceipt(row.runId) } : row),
-      contextSnapshot,
-    }));
-    return true;
-  }
+  if (handleTaskReadRoutes(method, url, res, deps)) return true;
 
   const taskEventsRoute = /^\/v1\/tasks\/([^/]+)\/events$/.exec(path);
   if (method === 'GET' && taskEventsRoute?.[1]) {

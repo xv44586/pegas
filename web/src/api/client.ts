@@ -20,7 +20,7 @@ import type {
 import { ApiError } from './api-error.js';
 import type { MessageRoutingOptions, RoutedMessageReceipt, UploadedAttachment } from './message-types.js';
 
-import type { TaskArtifactPayload, TaskDeliveryPayload, TaskDetailPayload } from './task-types.js';
+import type { TaskArtifactDiffPayload, TaskArtifactPayload, TaskDeliveryPayload, TaskDetailPayload } from './task-types.js';
 
 export { ApiError } from './api-error.js';
 export type { UploadedAttachment } from './message-types.js';
@@ -276,6 +276,13 @@ export const pegasApi = {
     apiFetch<TaskDeliveryPayload>(
       `/v1/tasks/${encodeURIComponent(taskId)}/deliveries/${encodeURIComponent(eventId)}`, { signal }),
   getTaskDetail: (id: string, signal?: AbortSignal) => apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}`, { signal }),
+  getTaskFocus: (id: string, signal?: AbortSignal) =>
+    apiFetch<TaskDetailPayload>(`/v1/tasks/${encodeURIComponent(id)}?view=focus`, { signal }),
+  getTaskDiff: (taskId: string, artifactId: string, signal: AbortSignal) =>
+    apiFetch<{ id: string; diff: TaskArtifactDiffPayload }>(
+      `/v1/tasks/${encodeURIComponent(taskId)}/diffs/${encodeURIComponent(artifactId)}`, { signal }),
+  getTaskChanges: (taskId: string, signal: AbortSignal) =>
+    apiFetch<{ artifacts: TaskArtifactPayload[] }>(`/v1/tasks/${encodeURIComponent(taskId)}/changes`, { signal }),
   listTaskEvents: (id: string, opts?: { limit?: number; before?: string; beforeId?: string }) => {
     const qs = new URLSearchParams();
     if (opts?.limit) qs.set('limit', String(opts.limit));

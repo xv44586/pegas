@@ -1,11 +1,11 @@
 import type { TaskDetailPayload } from '../../api/client.js';
-import type { ExternalWriteReceipt } from '../../api/task-types.js';
+import { hasDiffPreview, type ExternalWriteReceipt } from '../../api/task-types.js';
 import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 
 export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: string | null) {
   if (!detail || !runId) return null;
   const check = detail.audit.find((row) => row.entryType === 'project_check' && row.runId === runId);
-  const diffs = detail.artifacts.filter((artifact) => artifact.runId === runId && artifact.kind === 'diff' && artifact.diff);
+  const diffs = detail.artifacts.filter((artifact) => artifact.runId === runId && hasDiffPreview(artifact));
   if (!check && diffs.length === 0) return null;
 
   let output = '';
@@ -61,7 +61,7 @@ export function CurrentRunResult({ detail, runId, headline, deliveryLabel = '查
           </pre>
         </details>
       )}
-      {result && result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
+      {result && detail && result.diffs.length > 0 && <TurnArtifactDisclosure taskId={detail.task.id} artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
       {externalWrite && <ExternalWriteReceiptDisclosure receipt={externalWrite} />}
       {onOpenDelivery && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={onOpenDelivery}>{deliveryLabel}</button>}
     </section>

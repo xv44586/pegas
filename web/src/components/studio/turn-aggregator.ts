@@ -39,7 +39,6 @@ export interface CumulativeFileItem {
   branch?: string;
   baseRef?: string;
   artifactTitle: string;
-  lines: string[];
 }
 
 function extractLiveCallId(id: string, runId: string): string | null {
@@ -370,14 +369,14 @@ export function collectCumulativeFiles(artifacts: TaskArtifactPayload[]): Cumula
         byPath.set(JSON.stringify([workspace, file.path]), {
           workspace, path: file.path, add: file.add, del: file.del,
           branch: art.diff.branch, baseRef: art.diff.baseRef,
-          artifactTitle: art.title, lines: art.diff.lines ?? [],
+          artifactTitle: art.title,
         });
       }
     } else if (art.filePath) {
       byPath.set(JSON.stringify([workspace, art.filePath]), {
         workspace, path: art.filePath, add: 0, del: 0,
         branch: art.diff?.branch, baseRef: art.diff?.baseRef,
-        artifactTitle: art.title, lines: art.diff?.lines ?? [],
+        artifactTitle: art.title,
       });
     }
   }
