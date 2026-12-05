@@ -15,7 +15,7 @@ import type { HttpError } from '../server/src/domain/errors.js';
 import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
-import { buildCliTaskPrompt } from '../server/src/executor/adapters/cli-subprocess-adapter.js';
+import { buildPiTaskPrompt } from '../server/src/executor/adapters/pi-rpc-input.js';
 import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -215,7 +215,7 @@ it('masks newly covered credential formats at live outbound boundaries', () => {
       attachments: [{ path: '/tmp/managed-fixture.txt', originalName: fixture, mimeType: 'text/plain' }],
     });
     expect(context.userPreferences).toContain('[REDACTED_PRIVATE_KEY]');
-    const prompt = buildCliTaskPrompt(context);
+    const prompt = buildPiTaskPrompt(context);
     expect(prompt).not.toContain(fixture);
     expect(prompt).toContain('/tmp/managed-fixture.txt');
   } finally {

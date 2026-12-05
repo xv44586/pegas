@@ -76,13 +76,13 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 用户消息、进度、失败与交付类型由 [TimelineEventKindSchema](../packages/contracts/src/domain.ts) 定义。审批动作、附件方向和产物类型使用同一文件的 Zod 契约。文件和产物载荷留在受管目录，时间线保存归属与展示所需的引用。
 
-* **项目引用（`project`）**：Worker 可发出 `artifact_produced`，或者在交付正文末附上 `pegas-project-artifacts` JSON 数组，便于只支持文本交付的 CLI 接入。RunManager 只核验本轮工作目录或显式授权目录内的真实 Git 根目录，并在成功交付事务中登记。任务完成后，认证用户可经 `POST /v1/tasks/:id/artifacts/project` 补登记本机 Git 根目录。卡片显示目录和登记时核验的分支、提交及来源；历史登记的提交按补登记时点记录。项目引用只读取 Git 元数据，与自动 Diff、工作区绑定和写权限独立。SQLite `010_project_artifacts.sql` 用可空 `project_json` 保存元数据，原有记录仍可读。
+* **项目引用（`project`）**：Pi Worker 在交付正文末附上 `pegas-project-artifacts` JSON 数组。RunManager 只核验本轮工作目录或显式授权目录内的真实 Git 根目录，并在成功交付事务中登记。任务完成后，认证用户可经 `POST /v1/tasks/:id/artifacts/project` 补登记本机 Git 根目录。卡片显示目录和登记时核验的分支、提交及来源。历史登记的提交按补登记时点记录。项目引用只读取 Git 元数据，与自动 Diff、工作区绑定和写权限独立。SQLite 用可空 `project_json` 保存元数据，原有记录仍可读。
 
 * **收件箱交付文件预览（UI-11）**：通过认证 API 读取成功 Run 的交付正文明确引用的文本文件。可预览的路径限于 Run 工作目录，经真实路径再次校验；Pegas 数据根仅允许传统的顶层报告和当前 Run 的受管 worktree 内文件。接口限 1 MiB，以纯文本响应，禁止读取隐藏文件、越界链接及非普通文件。前端 Markdown 使用 GFM，表格可横向滚动，关闭原始 HTML 和远程图片自动加载。
 
 # **3\. 跨进程 ExecutorAdapter 与 Local Bridge 协议**
 
-Pegas 服务进程管理内置执行器和外部 CLI。Local Bridge 使用 Unix socket 或 Windows 命名管道，本地 Streamable HTTP MCP 是独立的工具入口。
+Pegas 服务进程只使用独立 Pi RPC 子进程执行事项。Local Bridge 使用 Unix socket 或 Windows 命名管道，本地 Streamable HTTP MCP 是独立的工具入口。
 
 ## **3.1 跨进程边界协议**
 
@@ -94,9 +94,11 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
    - V3 接收事项或排队指令时持久化权限上限。启动时与当前预设取更严格的一档，原指令重试和审批续跑继承原轮上限。设置接口拒绝未知档位，历史无效值按只读处理。输入框等待服务端确认档位后才允许发送。
    - V3 在创建 worktree 前校验主目录与 Git 公共目录实际归属。主目录和附加目录共用系统、凭据和 Pegas 数据目录边界。禁止选用与服务端数据目录重叠的项目源。服务端签发的受管 worktree 继续由当前 Run 持有。文件工具与 EX-08 检查副本共同过滤受保护路径，包含 macOS `Library/Keychains`。
    - `GET /bridge/poll-steer`、`POST /bridge/schedule-followup` 和 `POST /bridge/handback` 校验目标事项及当前 Run。审批入口由执行器事件和服务端审批 API 承接。
-2. **凭据边界**。Run 的临时 capability 文件携带范围有限的 Bridge 凭据，Run 结束时撤销。外部 CLI 的模型绑定可注入本轮配置的 provider 凭据。通道范围、凭据传递和主机级隔离应按实际执行器和配置核验，参见第 7.3 节。
+2. **凭据边界**。Run 使用范围有限的 Bridge 凭据，Run 结束时撤销。Pi RPC 按本轮模型绑定注入 provider 凭据，参见第 7.3 节。
 3. **Pi RPC 执行契约**。生产服务仅注册 Pi，设置中报告可用性及版本错误。RunManager 在派发前检查健康状态，无法启动时记录失败，供用户处理后重试。Run 的原始会话只有在归属仍匹配时才能继续。长事项的已完成项、剩余工作、决定和阻塞保存在事项的 `progress.md`，供无原会话时读取。待运行任务、定时派发与重启恢复沿用同一个 V3 权威入口。
 4. **Profile、Run 与工作区边界**。Worker Run 是独立实例。普通事项使用单一角色标识，技能按当前 Run 授权加载。Pi 工具注册表由当前 Run 的 Local Bridge 能力生成。Worker 提示与 Context 快照使用同一工具清单。Pi 可用性检查失败时，记录本轮失败以供用户处理。历史角色定义已保存的内容继续可读。
+
+DSH、Claude Code、Codex、旧 Pi JSON 及其共享 CLI 启动器已退役。Pi RPC 继续使用受管的启动 PATH、私有会话和任务提示构建。见 [EX-06](tasks/ex-06-retire-cli-adapters.md)。
 
 角色文件位于 `~/.pegas/profiles/<角色 ID>.md`，可直接编辑。使用 API Token 鉴权后，`GET /v1/profiles` 可查看版本与行级差异，`PUT /v1/profiles/:id` 可保存覆写，`POST /v1/profiles/:id/resolve-default` 可提交 `keep_user` 或 `adopt_default`。
 

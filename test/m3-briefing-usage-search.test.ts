@@ -6,9 +6,6 @@ import { BriefingService } from '../server/src/domain/briefing-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { PureRouterService } from '../server/src/domain/router-service.js';
 import { SearchAndUsageService } from '../server/src/domain/search-and-usage.js';
-import { createDshAdapter } from '../server/src/executor/adapters/dsh-adapter.js';
-import { createPiAdapter } from '../server/src/executor/adapters/pi-adapter.js';
-import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -20,7 +17,7 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-describe('M3 Briefing, Multi-Dim Token Usage, Global Search & Dual Adapters', () => {
+describe('M3 Briefing, Multi-Dim Token Usage & Global Search', () => {
   it('aggregates usage across project/model/source/executor dimensions and searches FTS5 globally', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-v2-m3-'));
     dirs.push(dir);
@@ -123,12 +120,6 @@ describe('M3 Briefing, Multi-Dim Token Usage, Global Search & Dual Adapters', ()
     const briefing = new BriefingService(projects, tasks, memories, ops).buildDailyBriefing();
     expect(briefing.byProject).toHaveLength(1);
     expect(briefing.yesterdaySpendUsd).toBeGreaterThan(0);
-
-    // Dual adapter registration (dsh + pi) through unified registry
-    const reg = new ExecutorRegistry();
-    reg.register(createDshAdapter());
-    reg.register(createPiAdapter());
-    expect(reg.listIds()).toEqual(['dsh', 'pi']);
 
     tx.close();
   });
