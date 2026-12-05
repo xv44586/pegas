@@ -327,7 +327,7 @@ Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导�
 
 正式打包从新目录生成后端和当前迁移，再替换 `desktop/dist/server-runtime`。调用方显式指定暂存目录时，迁移子目录完整替换，目录里的其他调用方文件可继续使用。
 
-macOS 安装候选使用 Electron 内置 Node 24。构建阶段校验 Pi 发布清单、依赖与许可证，并将 Pi 暂存进 `resources/runtime/pi/`。本地 V3 候选启动前校验 Node 和 Pi 版本。服务使用同一个 Electron 可执行文件以 Node 模式运行包内 Pi CLI，扩展由既有 Pi RPC 适配器按 Run 生成。开发启动可显式指定 Pi，远程桌面从部署端执行。
+macOS 与 Windows 安装候选使用 Electron 内置 Node 24。构建阶段校验 Pi 发布清单、依赖与许可证，并将 Pi 暂存进 `resources/runtime/pi/`。本地 V3 候选启动前校验 Node 和 Pi 版本。服务使用同一个 Electron 可执行文件以 Node 模式运行包内 Pi CLI，扩展由既有 Pi RPC 适配器按 Run 生成。开发启动可显式指定 Pi，远程桌面从部署端执行。
 
 Setup Doctor 由本机 macOS Electron 主进程执行。它检查独立 CuaDriver 的固定安装路径、签名、版本和权限报告，权限只采信对应驱动进程的身份。授权引导由受信且在前台的桌面主窗口发起，从系统设置返回时重新读取。远程桌面与 Web 不提供本机授权接口。
 

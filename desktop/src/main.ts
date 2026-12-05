@@ -288,7 +288,7 @@ function bootstrap(): void {
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
     env.PEGAS_DESKTOP_BROWSER_SETUP = browserSetupKey;
     delete env.PEGAS_V3_PI_ENTRY;
-    if (app.isPackaged && process.platform === 'darwin' && env.PEGAS_V3_PI_RPC === '1') {
+    if (app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32') && env.PEGAS_V3_PI_RPC === '1') {
       if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
       env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath);
       delete env.PEGAS_V3_PI_BIN;

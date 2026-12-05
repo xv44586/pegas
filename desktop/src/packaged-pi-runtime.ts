@@ -26,6 +26,7 @@ export function requirePackagedPi(resourcesPath: string, nodeVersion = process.v
       encoding: 'utf8',
       env: { ELECTRON_RUN_AS_NODE: '1' },
       timeout: 5_000,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch {

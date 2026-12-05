@@ -45,16 +45,14 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "dist/pi-runtime",
+        "to": "runtime/pi"
       }
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "extraResources": [
-        {
-          "from": "dist/pi-runtime",
-          "to": "runtime/pi"
-        }
-      ],
       "target": [
         "dmg"
       ]

@@ -1,13 +1,20 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { get } from 'node:http';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer as createModelServer, get } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { getBridgeAddress } from '../server/src/bridge/transport.js';
 import { loadConfig } from '../server/src/config.js';
+
+it('stages the same Pi resource for both desktop package targets', () => {
+  const manifest = JSON.parse(readFileSync('desktop/package.json', 'utf8')) as {
+    build: { extraResources: Array<{ from: string; to: string }> };
+  };
+  expect(manifest.build.extraResources).toContainEqual({ from: 'dist/pi-runtime', to: 'runtime/pi' });
+});
 
 it('derives one named pipe per Windows data directory and keeps the Unix socket address', () => {
   const home = mkdtempSync(join(tmpdir(), 'p-bridge-'));
@@ -53,58 +60,112 @@ it.skipIf(process.platform === 'win32')('reuses only the correct short alias and
   }
 });
 
-it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE === '1')('starts the packaged desktop backend and protects its data directory', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'p-desktop-'));
-  const leases = createServer().listen(0, '127.0.0.1');
-  await once(leases, 'listening');
-  const { port } = leases.address() as AddressInfo;
-  await new Promise<void>((done) => leases.close(() => done()));
-  const appDir = join(process.cwd(), 'desktop', 'release', 'win-unpacked');
-  const prefix = `http://127.0.0.1:${port}`;
-  const token = 'desktop-smoke-token';
-  const env = {
-    ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOME: home, PEGAS_PORT: String(port),
-    PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: token, PEGAS_TELEGRAM_BOT_TOKEN: '',
-    PEGAS_TELEGRAM_ALLOWED_USER_ID: '',
-  };
-  const entry = join(appDir, 'resources', 'server', 'dist', 'index.mjs');
-  const children: Array<{ stop: () => Promise<void> }> = [];
-  function start(backendPort: string) {
-    const child = spawn(join(appDir, 'Pegas.exe'), [entry], {
-      cwd: appDir, env: { ...env, PEGAS_PORT: backendPort }, windowsHide: true,
+it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE === '1')
+  .each(['legacy', 'pi'] as const)('starts the packaged Windows backend in %s mode and protects its data directory', async (mode) => {
+    const home = mkdtempSync(join(tmpdir(), 'p-desktop-'));
+    const leases = createServer().listen(0, '127.0.0.1');
+    await once(leases, 'listening');
+    const { port } = leases.address() as AddressInfo;
+    await new Promise<void>((done) => leases.close(() => done()));
+    const appDir = join(process.cwd(), 'desktop', 'release', 'win-unpacked');
+    const prefix = `http://127.0.0.1:${port}`;
+    const token = 'desktop-smoke-token';
+    const resources = join(appDir, 'resources');
+    const piEntry = join(resources, 'runtime', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+    const answer = 'Reply from bundled Windows Pi.';
+    const modelName = 'gpt-4o-mini';
+    let modelRequests = 0;
+    const model = createModelServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+        res.writeHead(404).end();
+        return;
+      }
+      req.resume();
+      modelRequests++;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const choice of [
+        { delta: { role: 'assistant' }, finish_reason: null },
+        { delta: { content: answer }, finish_reason: null },
+        { delta: {}, finish_reason: 'stop' },
+      ]) {
+        res.write(`data: ${JSON.stringify({ id: 'windows-pi-fixture', object: 'chat.completion.chunk',
+          created: 1, model: modelName, choices: [{ index: 0, ...choice }] })}\n\n`);
+      }
+      res.end('data: [DONE]\n\n');
     });
-    const done = once(child, 'close');
-    let stderr = '';
-    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
-    children.push({ async stop() {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await done;
-    } });
-    return { done, readStderr: () => stderr };
-  }
-  try {
-    const owner = start(String(port));
-    await vi.waitFor(async () => {
-      expect(await (await fetch(prefix + '/healthz')).json()).toMatchObject({ schemaVersion: expect.any(Number) });
-    }, { timeout: 10_000 });
-    expect((await fetch(prefix + '/v1/settings')).status).toBe(401);
-    const authenticated = () => fetch(prefix + '/v1/settings', { headers: { authorization: `Bearer ${token}` } });
-    expect((await authenticated()).status).toBe(200);
-    const socketPath = loadConfig(env).bridgeSocketPath;
-    const actualStatus = await new Promise<number | undefined>((resolve, reject) => {
-      const request = get({ socketPath, path: '/bridge/poll-steer', timeout: 2000 }, (response) => {
-        response.resume();
-        resolve(response.statusCode);
+    let modelBaseUrl: string | undefined;
+    if (mode === 'pi') {
+      model.listen(0, '127.0.0.1');
+      await once(model, 'listening');
+      modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+    }
+    const env = {
+      ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOME: home, PEGAS_PORT: String(port),
+      PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: token, PEGAS_TELEGRAM_BOT_TOKEN: '',
+      PEGAS_TELEGRAM_ALLOWED_USER_ID: '', PEGAS_V3_PI_RPC: mode === 'pi' ? '1' : undefined,
+      PEGAS_V3_PI_ENTRY: mode === 'pi' ? piEntry : undefined, PEGAS_V3_PI_BIN: undefined,
+      PEGAS_LLM_BASE_URL: modelBaseUrl, PEGAS_LLM_API_KEY: mode === 'pi' ? 'local-model-fixture' : undefined,
+      PEGAS_LLM_MODEL: modelName, NODE_PATH: undefined, NODE_OPTIONS: undefined,
+    };
+    const entry = join(resources, 'server', 'dist', 'index.mjs');
+    const children: Array<{ stop: () => Promise<void> }> = [];
+    function start(backendPort: string) {
+      const child = spawn(join(appDir, 'Pegas.exe'), [entry], {
+        cwd: appDir, env: { ...env, PEGAS_PORT: backendPort }, windowsHide: true,
       });
-      request.on('error', reject).on('timeout', () => request.destroy(new Error('Bridge response timed out.')));
-    });
-    expect(actualStatus).toBe(401);
-    const contender = start('0');
-    expect((await Promise.race([contender.done, owner.done]))[0]).toBe(1);
-    expect(contender.readStderr()).toContain('EADDRINUSE');
-    expect((await authenticated()).status).toBe(200);
-  } finally {
-    await Promise.allSettled(children.map((child) => child.stop()));
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
-  }
-}, 20_000);
+      const done = once(child, 'close');
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+      children.push({ async stop() {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await done;
+      } });
+      return { done, readStderr: () => stderr };
+    }
+    try {
+      const owner = start(String(port));
+      await vi.waitFor(async () => {
+        expect(await (await fetch(prefix + '/healthz')).json()).toMatchObject({ schemaVersion: expect.any(Number) });
+      }, { timeout: 10_000 });
+      expect((await fetch(prefix + '/v1/settings')).status).toBe(401);
+      const authenticated = () => fetch(prefix + '/v1/settings', { headers: { authorization: `Bearer ${token}` } });
+      const settings = await authenticated();
+      expect(settings.status).toBe(200);
+      const runtime = await settings.json();
+      expect(runtime.routingV3).toBe(mode === 'pi');
+      if (mode === 'pi') {
+        expect(runtime).toMatchObject({ settings: { defaultExecutor: 'pi' }, executors: [{ id: 'pi', ok: true }] });
+        const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+        const response = await fetch(prefix + '/v1/messages', { method: 'POST', headers,
+          body: JSON.stringify({ mode: 'task', text: 'Return the local test reply.' }) });
+        expect(response.status).toBe(201);
+        const { task } = await response.json() as { task: { id: string } };
+        await vi.waitFor(async () => {
+          const detail = await fetch(prefix + '/v1/tasks/' + encodeURIComponent(task.id), { headers });
+          expect(await detail.json(), owner.readStderr()).toMatchObject({
+            task: { status: 'completed', executorId: 'pi' },
+            runs: [{ status: 'succeeded', summary: expect.stringContaining(answer) }],
+          });
+        }, { timeout: 12_000 });
+        expect(modelRequests).toBe(1);
+      }
+      const socketPath = loadConfig(env).bridgeSocketPath;
+      const actualStatus = await new Promise<number | undefined>((resolve, reject) => {
+        const request = get({ socketPath, path: '/bridge/poll-steer', timeout: 2000 }, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        });
+        request.on('error', reject).on('timeout', () => request.destroy(new Error('Bridge response timed out.')));
+      });
+      expect(actualStatus).toBe(401);
+      const contender = start('0');
+      expect((await Promise.race([contender.done, owner.done]))[0]).toBe(1);
+      expect(contender.readStderr()).toContain('EADDRINUSE');
+      expect((await authenticated()).status).toBe(200);
+    } finally {
+      await Promise.allSettled(children.map((child) => child.stop()));
+      model.closeAllConnections();
+      if (model.listening) await new Promise<void>((done) => model.close(() => done()));
+      rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 35_000);
