@@ -33,8 +33,14 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
 
   it('keeps retired observe auditing out of the scheduler and API', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((file) => file.endsWith('.ts'));
-    const retired = /\b(?:FROM|INTO|UPDATE)\s+["`[]?observe_audit_logs\b|ObserveAuditLog|\/v1\/ops\/observe-logs/i;
-    expect(files.filter((file) => retired.test(readFileSync(file, 'utf-8')))).toEqual([]);
+    const retired = /observe_audit_logs|ObserveAuditLog|\/v1\/ops\/observe-logs/;
+    const lineageInspector = join('server', 'src', 'storage', 'db.ts');
+    const violations = files.filter((file) => {
+      const content = readFileSync(file, 'utf-8');
+      const runtime = file === lineageInspector ? content.replace("tables.has('observe_audit_logs')", '') : content;
+      return retired.test(runtime);
+    });
+    expect(violations).toEqual([]);
   });
 
   it('keeps the retired Desk implementation out of production source', () => {
