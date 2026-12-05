@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { Task } from '@pegas/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
+import { routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { saveUploadedAttachment } from '../server/src/api/upload-and-telegram.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
@@ -175,6 +176,53 @@ describe('RT-10 Worker clarification', () => {
       expect(replies).toEqual(['已收到答复，Pegas 将继续这件事项。', '这项澄清已处理或已失效，请查看事项当前状态。']);
       expect(started).toHaveBeenCalledTimes(1);
       expect(tasks.findTimelineEventByExternalMessage('telegram', 'tg:42:1')?.taskId).toBe(a.taskId);
+    });
+  });
+
+  it('replays an undelivered Team-prefixed answer previously accepted on its Telegram card', async () => {
+    await withFixture(async ({ api, config, tasks, tx, ops, alwaysOn, ingress, seed, started }) => {
+      const question = seed('old-team-answer');
+      await ask(config, question);
+      const notice = alwaysOn.listPendingOutbox().find(row => row.timelineEventId === question.id)!;
+      const replyToExternalMessageId = `tg:${owner}:${ownerAccount}:99`;
+      expect(alwaysOn.markOutboxSent(notice.id, replyToExternalMessageId)).toBe(true);
+      const clientMessageId = `tg:${owner}:${ownerAccount}:101`;
+      const answer = { ...response, clientMessageId, replyToExternalMessageId, attachments: [],
+        sourceChannel: 'telegram', telegramChatId: String(owner) };
+      const initial = await api(answerPath(question.id), answer, true);
+      expect(initial.status).toBe(200);
+      const accepted = await initial.json() as { resumedRunId: string; originEventId: string };
+
+      const text = '/team 输出 JSON。';
+      const previous = routingClarificationKey(`telegram:${owner}`, clientMessageId, {
+        workerClarificationId: question.id, text, attachments: [],
+      })!;
+      const state = readWorkerClarification(tasks.getTimelineEventById(question.id))!;
+      ops.setKv(previous.key, { fingerprint: previous.fingerprint });
+      tasks.updateTimelineEventMetadata(question.id, { workerClarification: {
+        reason: state.reason, originEventId: state.originEventId, projectId: state.projectId, workspaceDigest: state.workspaceDigest,
+        resolution: { ...state.resolution!, fingerprint: previous.fingerprint },
+      } });
+      tx.db.prepare('UPDATE timeline_events SET content = ? WHERE id = ?').run(text, accepted.originEventId);
+
+      const replay = await api(answerPath(question.id), { ...answer, text }, true);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject(accepted);
+      const replies: string[] = [];
+      const telegram = (id: number) => routeTelegramUpdate({ config, tasks, ops, alwaysOn, ingressToken: ingress,
+        telegramOwnerId: owner, isCurrentTelegram: () => true }, {
+        account: ownerAccount, async sendText(reply) { replies.push(reply); return 200 + replies.length; },
+      }, { update_id: id, message: {
+        message_id: id, text, chat: { id: owner, type: 'private' }, from: { id: owner },
+        reply_to_message: { message_id: 99 },
+      } });
+      await telegram(101);
+      await telegram(101);
+      await telegram(102);
+      expect(replies).toEqual(['已收到答复，Pegas 将继续这件事项。', expect.stringContaining('团队模式已下线')]);
+      expect(started).toHaveBeenCalledOnce();
+      expect(tasks.listRunsByTask(question.taskId)).toHaveLength(2);
+      expect(ops.getKv(previous.key)).toEqual({ fingerprint: previous.fingerprint });
     });
   });
 

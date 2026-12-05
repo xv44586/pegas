@@ -49,6 +49,7 @@ export async function routeTelegramUpdate(
   const isPhotoAuthorized = () => Boolean(account && deps.telegramOwnerId === message.chat.id && deps.isCurrentTelegram?.());
   if (photo && (!Number.isSafeInteger(message.message_id) || message.message_id <= 0 || !isPhotoAuthorized() || !bot.receivePhoto)) return;
   const text = caption || '请查看我发送的图片，提取其中的关键信息。';
+  const retiredTeam = isRetiredTeamCommand(text);
   const command = candidate && !photo ? parseStage0Command(text) : undefined;
   const external = (id: number) => candidate ? scopedTelegramMessage(message.chat.id, id, account) : String(id);
   const legacyMessage = scopedTelegramMessage(message.chat.id, message.message_id);
@@ -76,7 +77,7 @@ export async function routeTelegramUpdate(
       if (sendKey) ops.setKv(sendKey, sentMessageId);
     });
   };
-  if (isRetiredTeamCommand(text)) return sendResult({ route: 'chat', reply: retiredTeamCommandMessage });
+  if (retiredTeam && !candidate) return sendResult({ route: 'chat', reply: retiredTeamCommandMessage });
   if (command?.command === 'stop_all') {
     if (message.chat.id !== deps.telegramOwnerId) return;
     const account = `telegram:${message.chat.id}`;
@@ -86,7 +87,7 @@ export async function routeTelegramUpdate(
     const reply = current && current !== result.body.reply ? `这条急停指令已处理。${current}` : result.body.reply;
     return sendResult({ ...result.body, reply }, true);
   }
-  if (deps.emergencyStop?.paused && command?.command !== 'list_tasks' && command?.command !== 'list_waiting') {
+  if (!retiredTeam && deps.emergencyStop?.paused && command?.command !== 'list_tasks' && command?.command !== 'list_waiting') {
     await bot.sendText(deps.emergencyStop.status().message);
     return;
   }
@@ -106,8 +107,8 @@ export async function routeTelegramUpdate(
   };
   const replyRef = findReply(id => tasks.findTimelineEventByExternalMessage('telegram', id))?.value;
   const replyEvent = replyRef ? tasks.getTimelineEventById(replyRef.id) : null;
-  const promptId = candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.routingClarification ? replyEvent.id : null;
-  const redirectId = candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.approvalRedirect ? replyEvent.id : null;
+  const promptId = !retiredTeam && candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.routingClarification ? replyEvent.id : null;
+  const redirectId = !retiredTeam && candidate && replyEvent?.kind === 'assistant_reply' && replyEvent.metadata.approvalRedirect ? replyEvent.id : null;
   const reviewRef = candidate ? findReply(id => ops.getKv<TelegramApprovalReview>(telegramApprovalReviewKey(id))) : undefined;
   const review = reviewRef?.value;
   const approval = review ?? (candidate ? findReply(id => alwaysOn.findApprovalNotification(id))?.value : undefined);
@@ -125,7 +126,7 @@ export async function routeTelegramUpdate(
     const sent = await bot.sendText(reply);
     if (sendKey) ops.setKv(sendKey, sent);
   };
-  if (workerNotice && !workerPrompt) return acknowledge('无法核对这条澄清通知。请在桌面打开原事项答复。');
+  if (!retiredTeam && workerNotice && !workerPrompt) return acknowledge('无法核对这条澄清通知。请在桌面打开原事项答复。');
   if (promptId && (photo || !choice)) {
     return acknowledge(clarificationHint(readOnlyPrompt));
   }
@@ -182,9 +183,15 @@ export async function routeTelegramUpdate(
   const attachments = [];
   if (photo && bot.receivePhoto) {
     try {
-      attachments.push(await bot.receivePhoto(photo, message.message_id, isPhotoAuthorized));
+      const attachment = await bot.receivePhoto(photo, message.message_id, isPhotoAuthorized, { cachedOnly: retiredTeam });
+      if (!attachment) return sendResult({ route: 'chat', reply: retiredTeamCommandMessage });
+      attachments.push(attachment);
     } catch (error) {
       if (!isPhotoAuthorized()) return;
+      if (retiredTeam && error instanceof HttpError && error.code === 'message_id_conflict') {
+        await bot.sendText(error.message);
+        return;
+      }
       if (error instanceof HttpError) return acknowledge(error.message);
       throw error;
     }
@@ -206,7 +213,13 @@ export async function routeTelegramUpdate(
     await response.json();
     return acknowledge(`已批准这次${telegramApprovalSubject(approval?.approvalId)}，Pegas 将继续处理。`);
   }
-  const imageStatus = photo && deps.canReadImages?.() === false
+  const result = await readTelegramRoutingResult(response);
+  // A changed fingerprint must not mark the original accepted update as delivered.
+  if (retiredTeam && response.status === 409 && result.reply) {
+    await bot.sendText(result.reply);
+    return;
+  }
+  const imageStatus = response.status !== 410 && photo && deps.canReadImages?.() === false
     ? '\n图片已保存。请在桌面为当前模型启用读图，再重试事项。' : '';
-  return sendResult(await readTelegramRoutingResult(response), false, imageStatus);
+  return sendResult(result, false, imageStatus);
 }

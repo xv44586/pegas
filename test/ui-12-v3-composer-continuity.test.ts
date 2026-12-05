@@ -15,7 +15,7 @@ const task: Task = {
 const successor: Task = { ...task, id: 'task-followup', title: '后续核对事项', activeRunId: 'run-followup' };
 
 async function withComposer(
-  scenario: boolean | 'successor' | 'running-conversation' | 'legacy-conversation',
+  scenario: boolean | 'successor' | 'running-conversation' | 'legacy-conversation' | 'legacy-archive',
   test: (fixture: {
     page: import('../server/node_modules/playwright').Page;
     browser: import('../server/node_modules/playwright').BrowserContext;
@@ -24,7 +24,7 @@ async function withComposer(
     deliver(): Promise<void>;
   }) => Promise<void>,
 ) {
-  const focused = scenario === true || scenario === 'successor';
+  const focused = scenario === true || scenario === 'successor' || scenario === 'legacy-archive';
   const { chromium } = createRequire(new URL('../server/package.json', import.meta.url))('playwright') as typeof import('../server/node_modules/playwright');
   const vitePackage = createRequire(new URL('package.json', webRoot)).resolve('vite/package.json');
   const { createServer } = await import(new URL('dist/node/index.js', pathToFileURL(vitePackage)).href) as typeof import('../web/node_modules/vite');
@@ -53,13 +53,13 @@ async function withComposer(
         const request = route.request();
         const path = new URL(request.url()).pathname;
         const reply = (json: object) => route.fulfill({ json });
-        if (path === '/v1/settings') return reply({ routingV3: scenario !== 'legacy-conversation', executors: [],
+        if (path === '/v1/settings') return reply({ routingV3: scenario !== 'legacy-conversation' && scenario !== 'legacy-archive', executors: [],
           settings: { approvalPolicy: 'ask', hasApiKey: true, defaultExecutor: 'pi' } });
         if (path === '/v1/timeline') return reply({ events });
         if (path === '/v1/tasks/' + task.id) return reply({ task: opened, events: [], runs: [], artifacts: [], audit: [] });
         if (path === '/v1/tasks/' + successor.id) return reply({ task: successor, events: [], runs: [], artifacts: [], audit: [] });
+        if (request.method() === 'POST') requests.push(request.postDataJSON());
         if (path === '/v1/messages' && request.method() === 'POST') {
-          requests.push(request.postDataJSON());
           if (focused) await hold.promise;
           return reply(focused ? { route: 'task', task: scenario === 'successor' ? successor : task, queued: true }
             : { route: 'chat', reply: '已收到。' });
@@ -143,6 +143,19 @@ it.skipIf(!executablePath)('keeps the retired Team command editable in a focused
     await input.fill('/team 检查交付');
     await input.press('Enter');
     await page.getByRole('status').filter({ hasText: '团队模式已下线' }).waitFor();
+    expect(await input.inputValue()).toBe('/team 检查交付');
+    expect(requests).toEqual([]);
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('keeps the retired Team command editable in the legacy archive composer', async () => {
+  await withComposer('legacy-archive', async ({ page, requests }) => {
+    await page.getByRole('button', { name: '完整档案' }).click();
+    const archive = page.getByRole('dialog', { name: /单事完整档案/ });
+    const input = archive.getByPlaceholder('针对此任务继续追问或退回修改…');
+    await input.fill('/team 检查交付');
+    await input.press('Enter');
+    await archive.getByRole('status').filter({ hasText: '团队模式已下线' }).waitFor();
     expect(await input.inputValue()).toBe('/team 检查交付');
     expect(requests).toEqual([]);
   });
