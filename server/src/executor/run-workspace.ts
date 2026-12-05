@@ -389,7 +389,7 @@ export function createWorkspaceToolScope(params: {
 export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
   task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
-  canReadImages: () => boolean; telegram?: StoredTelegramSettings;
+  canReadImages: () => boolean; readTelegram?: () => StoredTelegramSettings | undefined;
   publishProgress: (text: string) => void;
   approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
@@ -487,7 +487,7 @@ export async function prepareWorkspaceControls(params: {
     },
   } : undefined;
   const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canDraftSkill,
-    park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.telegram) } };
+    park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.readTelegram?.()) } };
   const skillRuntime = skills && {
     files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),
   };
