@@ -144,7 +144,7 @@ HTTP 显式记忆写入、历史候选的确认、删除与记忆文件刷新继
 2. **来源分级与防污染**：`memories` 表记录 `source_type`（`user_explicit` / `external_obs` / `model_inferred`）与 `source_event_ids`（防 Recall Feedback Loop）；`external_obs` 绝不自动升格为偏好或指令；入库前经确定性安全扫描拦截注入文本与密钥片段。  
 3. **Tombstone 墓碑防复活**：删除记忆同步写 `status='deleted'`、`content='[DELETED]'`、`deleted_at` 并清除 FTS5、重渲染 `pinned.md`；任何异步 `candidate` 落库前在同事务内校验 `content_hash` / `source_event_ids` 未命中 Tombstone。  
 4. **Past Messages 防重复播报（v2.3 新增）**：定时任务或 `follow_up` 唤醒的 Run 启动时，从 `outbox_messages` 拉取最近 `status = 'sent'` 的 `summary_text` 摘要列表（`PastMessageDigestSchema`）注入上下文，避免后台巡检反复提醒已经告知过用户的事项。  
-5. **时效记忆与过期自动归档（`MEM-05` 规格增补）**：`memories` 表经增量迁移 `006_memory_expiry.sql` 增加可空列 `expires_at` / `archived_at`（默认 `NULL` 永不过期），记忆 API 支持可选 `until`（`YYYY-MM-DD` 或 ISO-8601）；到达截止时间后由 `SingleProcessScheduler` 与启动自检原子转入 `status = 'archived'`、移出 `memories_fts` 并原子重渲染受影响 `pinned.md`（同时查询链路叠加 `expires_at` 双重过滤），**不写 Tombstone** 保留原文可读且不阻断后续重建（详单见 `docs/tasks/mem-05-memory-until-auto-archive.md`）。
+5. **时效记忆与过期自动归档（`MEM-05` 规格增补）**：`memories` 表在 V3 初始 schema 中有可空列 `expires_at` / `archived_at`（默认 `NULL` 永不过期），记忆 API 支持可选 `until`（`YYYY-MM-DD` 或 ISO-8601）；到达截止时间后由 `SingleProcessScheduler` 与启动自检原子转入 `status = 'archived'`、移出 `memories_fts` 并原子重渲染受影响 `pinned.md`（同时查询链路叠加 `expires_at` 双重过滤），**不写 Tombstone** 保留原文可读且不阻断后续重建（详单见 `docs/tasks/mem-05-memory-until-auto-archive.md`）。
 
 ## **4.3 大模型四协议接入、Context Inspector、Token 账本与正则脱敏（吸收 yetone/magpie）**
 
@@ -178,7 +178,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 V3 以明确的应用标识区分两代都使用过的 schema 版本 1。普通启动拒绝旧库并提示显式重置。操作者停止服务后可在同一路径执行重置，Local Bridge 和 SQLite 独占保护旧文件处理。V3 首次启动从新库刷新派生的 `pinned.md`，后续启动保留已写入的事项与用量。回归证据见 [SQLite 边界](../test/eng-01-v3-clean-schema.test.ts)和[运行手册](upgrade-and-rollback.md)。
 
-## **6.1 v2.3 常驻原语核心表摘要（完整 DDL 见 `003_always_on_primitives.sql`）**
+## **6.1 常驻原语核心表摘要（完整 DDL 见 `001_v3_initial.sql`）**
 
 * **`event_inbox`**：`id`、`source_channel`、`event_type`（`user_message | approval_reply | timer_fired | webhook_event | system_event`）、`dedupe_key UNIQUE`、`batch_key`（合批键）、`task_id`、`payload_json`、`status`（`pending | processing | done | failed | dead_letter`）、`batch_id`、`available_at`（支持 Telegram \+1500ms 防抖合批与退避重试）、`lease_owner / lease_expires_at`（单消费者租约与崩溃回收）、`attempt_count / max_attempts`。  
 * **`outbox_messages`**：`id`、`target_channel`（`web | telegram | all`）、`priority`（`urgent | normal | digest | silent`）、`kind`、`task_id / run_id / timeline_event_id`、`dedupe_key UNIQUE`、`summary_text`（兼作 Past Messages 防重复播报摘要）、`payload_json`、`status`（`pending | deferred_dnd | sending | sent | suppressed | failed | dead_letter`）、`suppress_reason`（`read_on_other_channel | silent_run | rate_limited | merged_into_digest | task_cancelled`）、`deliver_after`、`external_message_id`（Telegram `message_id` 回绑）。  
