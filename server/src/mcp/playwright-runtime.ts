@@ -132,7 +132,10 @@ export class PlaywrightRuntime {
         // Both owners of the profile use the browser's normal operating-system credential store.
         ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
         javaScriptEnabled: interactive, serviceWorkers: interactive ? 'allow' : 'block', acceptDownloads: false,
-        args: [...options.args, '--disable-background-mode', '--disable-sync'],
+        // Restore session cookies across the handoff. The offline Worker starts with an opaque page
+        // so Chromium cannot also restore a cached site tab before Playwright applies its page policy.
+        args: [...options.args, '--disable-background-mode', '--disable-sync', '--restore-last-session',
+          ...(interactive ? [] : ['--app=data:,'])],
       });
       return { context, cleanup };
     } catch (error) {

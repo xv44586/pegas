@@ -94,7 +94,7 @@ export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<stri
     if (!url || !pages.has(url.href)) throw new Error('Page has not been authorized.');
     if (credentials && url.origin !== origin) throw new Error('A signed-in page cannot redirect to a different origin.');
     assertCurrent?.();
-    const cookie = await credentials?.(url);
+    const cookie = credentials ? await waitForToolOperation(credentials(url), signal) : undefined;
     signal.throwIfAborted();
     const result = await download(url, signal, cookie, assertCurrent);
     if ('body' in result) return result;

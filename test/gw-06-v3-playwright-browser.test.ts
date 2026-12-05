@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalMcpClient, ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
@@ -204,6 +205,25 @@ describe('GW-06 managed browser capability', () => {
     const assertCurrent = () => { if (!allowed) throw new Error('Page grant withdrawn'); };
     await expect(readSignedInPage(context as never, origin, [origin + '/'], signal, assertCurrent)).rejects.toThrow('Page grant withdrawn');
     expect(context.cookies).toHaveBeenCalledOnce();
+    expect(network.get).not.toHaveBeenCalled();
+  });
+
+  it('cancels a signed-in read while the browser is still retrieving credentials', async () => {
+    const abort = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const cookies = Promise.withResolvers<unknown[]>();
+    const context = { cookies: () => { started.resolve(); return cookies.promise; } };
+    const read = readSignedInPage(context as never, origin, [origin + '/'], abort.signal);
+    try {
+      await started.promise;
+      abort.abort(new Error('Read cancelled while retrieving credentials'));
+      await expect(Promise.race([
+        read, delay(100).then(() => { throw new Error('The signed-in read did not settle'); }),
+      ])).rejects.toThrow('Read cancelled while retrieving credentials');
+    } finally {
+      cookies.resolve([{ name: 'session', value: 'late-session', path: '/', expires: -1 }]);
+      await read.catch(() => {});
+    }
     expect(network.get).not.toHaveBeenCalled();
   });
 

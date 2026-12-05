@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { access, mkdtemp, rm, symlink, unlink } from 'node:fs/promises';
+import { access, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sendBrowserSetup } from '../desktop/src/browser-setup.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
@@ -237,4 +239,72 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
       await bridge.close();
     }
   });
+
+  const chromium = process.env.PEGAS_TEST_CHROMIUM;
+  it.skipIf(!chromium)('keeps real Chromium cookies across handoff without restoring the old page in the Worker', async () => {
+    const dir = await home();
+    const browser = join(dir, 'test-chromium');
+    await symlink(resolve(chromium!), browser + '.target');
+    // Keep the opt-in fixture off the user's screen and out of the OS credential store.
+    await writeFile(browser, '#!/bin/sh\nexec "$(readlink "$0.target")" --headless=new --use-mock-keychain --password-store=basic "$@"\n', { mode: 0o700 });
+    const runtime = new PlaywrightRuntime(dir);
+    vi.spyOn(runtime, 'executable').mockResolvedValue(browser);
+    const launch = vi.spyOn(runtime, 'launchProfile');
+    const url = 'https://session-fixture.example.test/';
+    const signal = new AbortController().signal;
+    let visits = 0;
+    const site = createServer((_req, res) => {
+      visits++;
+      res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'public, max-age=600' });
+      res.end('<!doctype html><h1>Previous login tab</h1><script>document.title = "Previous script ran"</script>');
+    }).listen(0, '127.0.0.1');
+    await once(site, 'listening');
+    const first = new PlaywrightProfile(dir, runtime, database(dir));
+    const reopened = new PlaywrightProfile(dir, runtime, database(dir));
+    try {
+      await first.openDesktop();
+      const { context } = await launch.mock.results[0]!.value;
+      const initialPage = context.pages()[0] ?? await context.newPage();
+      await initialPage.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}/`);
+      expect(await initialPage.title()).toBe('Previous script ran');
+      await context.addCookies([
+        { url, name: 'session', value: 'signed-in-fixture', httpOnly: true, secure: true },
+        { url, name: 'preference', value: 'compact', expires: Math.floor(Date.now() / 1000) + 600 },
+      ]);
+      expect(await context.cookies(url)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'session', expires: -1, httpOnly: true }),
+      ]));
+      await first.finishDesktop();
+      expect(first.status()).toBe('idle');
+      await first.close();
+
+      const visitsAfterSignIn = visits;
+      await reopened.use('read', signal, async (context) => {
+        const pages = context.pages();
+        expect(pages.length).toBeGreaterThan(0);
+        expect(pages.every(page => ['data:,', 'about:blank'].includes(page.url()))).toBe(true);
+        expect(await context.cookies(url)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: 'session', expires: -1, httpOnly: true }),
+          expect.objectContaining({ name: 'preference', value: 'compact' }),
+        ]));
+        const fresh = await context.newPage();
+        await Promise.all(pages.map(page => page.close()));
+        await fresh.setContent('<p>Authorized document fixture</p>');
+        expect(await fresh.locator('body').ariaSnapshot()).toContain('Authorized document fixture');
+        await context.clearCookies({ name: 'session' });
+      });
+      await reopened.use('after-sign-out', signal, async (context) => {
+        expect((await context.cookies(url)).map(({ name }) => name)).toEqual(['preference']);
+      });
+      expect(visits).toBe(visitsAfterSignIn);
+      expect(reopened.status()).toBe('idle');
+    } finally {
+      try {
+        await Promise.all([first.close(), reopened.close()]);
+      } finally {
+        site.closeAllConnections();
+        await new Promise<void>((done) => site.close(() => done()));
+      }
+    }
+  }, 20_000);
 });
