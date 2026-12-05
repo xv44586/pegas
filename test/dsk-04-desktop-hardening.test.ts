@@ -230,13 +230,16 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     const fixtureToken = 'desktop-integration';
     const base = `http://127.0.0.1:${port}`;
     const desktopCapability = 'desktop-integration-control';
+    const unix = process.platform !== 'win32';
+    const pi = path.join(root, 'pi');
+    if (unix) writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] || exit 1\nprintf '1.7.0\\n'\n`, { mode: 0o700 });
     const launch = (home: string, apiPort: number) => spawn(process.execPath, [path.join(resources, 'index.mjs')], {
       cwd: root,
       env: { ...process.env, PEGAS_HOME: path.join(root, home), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(apiPort), PEGAS_API_TOKEN: fixtureToken,
-        PEGAS_V3_PI_RPC: '1', PEGAS_DESKTOP_BROWSER_SETUP: desktopCapability, PEGAS_TELEGRAM_BOT_TOKEN: '' },
+        PEGAS_V3_PI_RPC: unix ? '1' : '0', PEGAS_V3_PI_BIN: pi, PEGAS_V3_PI_ENTRY: undefined,
+        PEGAS_DESKTOP_BROWSER_SETUP: desktopCapability, PEGAS_TELEGRAM_BOT_TOKEN: '' },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
-    const unix = process.platform !== 'win32';
     const homeName = unix ? '长'.repeat(40) : 'h';
     const child = launch(homeName, port);
     const exited = once(child, 'exit');
