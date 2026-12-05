@@ -109,8 +109,9 @@ export async function submitPlaywrightForm(context: BrowserContext, form: Regist
   let resolved!: () => void;
   let rejected!: (error: unknown) => void;
   const result = new Promise<void>((resolve, reject) => { resolved = resolve; rejected = reject; });
-  // A route may settle before Playwright returns from click.
-  void result.catch(() => {});
+  void result.catch(() => {
+    // The final await reports this failure. A route can settle before Playwright returns from click.
+  });
   let rendered = false;
   let attempted = false;
   let network: Promise<void> | undefined;
@@ -141,7 +142,9 @@ export async function submitPlaywrightForm(context: BrowserContext, form: Regist
         await route.fulfill({ status: 200, contentType: 'text/plain', body: 'Submitted' });
       } catch {
         rejected(invalid());
-        await route.abort('blockedbyclient').catch(() => {});
+        await route.abort('blockedbyclient').catch(() => {
+          // A closed page has already stopped this browser request.
+        });
       }
     });
     await page.goto(form.page, { waitUntil: 'domcontentloaded', timeout: 4_000 });
@@ -168,6 +171,7 @@ export async function submitPlaywrightForm(context: BrowserContext, form: Regist
   } finally {
     active.removeEventListener('abort', abort);
     submission.abort();
-    await network?.catch(() => {});
+    // The route reports failures through result. Join the HTTPS request before releasing the browser lease.
+    if (network) await Promise.allSettled([network]);
   }
 }

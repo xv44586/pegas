@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,8 +17,10 @@ import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { EmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
+import { piTaskDirectory } from '../server/src/executor/adapters/pi-rpc-session.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
+import { resolveExecutorStateDir } from '../server/src/executor/run-manager-helpers.js';
 import { browserFormForTool, loadExternalMcpRegistry, parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
 import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { taskExternalTaintKey } from '../server/src/mcp/external-mcp-run.js';
@@ -177,7 +179,7 @@ async function withProfile(test: (profile: PlaywrightProfile, fixture: {
 }
 
 const piBinary = process.env.PEGAS_TEST_REAL_PI;
-if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reopened', 'read-only', 'revoked', 'emergency stop'] as const)(
+if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reopened', 'read-only', 'revoked', 'emergency stop', 'model and session changed'] as const)(
   'binds a real Pi approval to native browser submission, %s', async outcome => {
   await withProfile(async (profile, { home, tx, ops, runtime }) => {
     const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
@@ -199,6 +201,8 @@ if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reope
       undefined, undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
     const emergencyStop = new EmergencyStop({ config, ops, tasks, sse, bridge, runs: manager, restoreQueue() {} });
     const prompts: string[] = [];
+    const usedModels: string[] = [];
+    const secondFields = { ...fields, subject: 'Second fixture note' };
     const toolLists: string[][] = [];
     const model = createServer(async (req, res) => {
       const chunks = [];
@@ -206,11 +210,13 @@ if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reope
       const input = JSON.parse(Buffer.concat(chunks).toString());
       const prompt = JSON.stringify(input.messages.at(-1));
       prompts.push(prompt);
+      usedModels.push(input.model);
       toolLists.push((input.tools ?? []).map((definition: { function: { name: string } }) => definition.function.name));
       const resumed = prompt.includes('Pegas completed the approved external operation');
-      const finish = resumed || outcome === 'read-only';
+      const secondRequest = outcome === 'model and session changed' && prompts.length === 2;
+      const finish = (resumed && !secondRequest) || outcome === 'read-only';
       const delta = finish ? { content: 'The browser permission check completed.' } : { tool_calls: [{ index: 0, id: 'fixture_call', type: 'function',
-        function: { name: 'call_tool', arguments: JSON.stringify({ name: tool, arguments: fields }) } }] };
+        function: { name: 'call_tool', arguments: JSON.stringify({ name: tool, arguments: secondRequest ? secondFields : fields }) } }] };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const choice of [{ delta: { role: 'assistant' }, finish_reason: null }, { delta, finish_reason: null },
         { delta: {}, finish_reason: finish ? 'stop' : 'tool_calls' }]) {
@@ -270,6 +276,30 @@ if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reope
       const approvals = await Promise.all([approve(), approve()]);
       expect(approvals.map(response => response.status).sort()).toEqual([200, 409]);
       const { resumedRunId } = await approvals.find(response => response.ok)!.json();
+      if (outcome === 'model and session changed') {
+        const next = await vi.waitFor(async () => {
+          const { approvals: [pending] } = await (await fetch(`${base}/v1/approvals`, { headers })).json();
+          expect(pending?.runId).toBe(resumedRunId);
+          return pending;
+        }, { timeout: 10000 });
+        expect(sent).toHaveLength(1);
+        expect(next.decisionContext.rawDetail).toContain(secondFields.subject);
+        expect(next.taintSource).toEqual({ serverId: 'pegas-browser-profile', tool: 'submit_note' });
+        const sessions = join(piTaskDirectory(resolveExecutorStateDir(config.executorsDir, 'pi', null), taskId), 'sessions');
+        expect((await readdir(sessions)).some(name => name.endsWith('.jsonl'))).toBe(true);
+        await rm(sessions, { recursive: true });
+        settings.update({ model: 'gpt-4.1-mini' });
+        const second = await fetch(`${base}/v1/approvals/${encodeURIComponent(next.id)}/resolve`, {
+          method: 'POST', headers, body: JSON.stringify({ decision: 'approved', expectedPayloadDigest: next.payloadDigest }),
+        });
+        expect(second.status).toBe(200);
+        await waitForStatus('completed');
+        await vi.waitFor(() => expect(manager.hasActiveHandle(taskId)).toBe(false));
+        expect(sent.map(call => new URLSearchParams(call.body).get('subject'))).toEqual([fields.subject, secondFields.subject]);
+        expect(usedModels).toEqual(['gpt-4o-mini', 'gpt-4o-mini', 'gpt-4.1-mini']);
+        expect(ops.getKv(taskExternalTaintKey(taskId))).toEqual(next.taintSource);
+        return;
+      }
       if (outcome === 'emergency stop') {
         await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 8000 });
         emergencyStop.stop();
