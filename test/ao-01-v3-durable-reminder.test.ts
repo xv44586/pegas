@@ -44,6 +44,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
   let requests = 0;
   let routerCalls = 0;
   let telegramPolls = 0;
+  let gatewayPort: number;
   const model = 'reminder-fixture';
   const gateway = createServer(async (request, response) => {
     try {
@@ -75,11 +76,18 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
       expect(body.stream).toBe(true);
       const first = ++requests % 2 === 1;
       if (first) expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain('propose_reminder');
-      else expect(JSON.stringify(body.messages)).toContain('提醒已保存');
+      else {
+        expect(JSON.stringify(body.messages)).toContain('提醒已保存');
+        if (requests === 2) {
+          const previousPolls = telegramPolls;
+          await configureTelegram(gatewayPort, '102');
+          await wait(async () => telegramPolls > previousPolls ? true : undefined);
+        }
+      }
       const delta = first
         ? { role: 'assistant', tool_calls: [{ index: 0, id: 'reminder-proof', type: 'function', function: {
           name: 'propose_reminder', arguments: JSON.stringify({ delaySeconds: 8, text: content, channel: requests === 1 ? 'telegram' : 'inbox' }),
-        } }] } : { role: 'assistant', content: '提醒已保存，届时会出现在收件箱。' };
+        } }] } : { role: 'assistant', content: content + '提醒已保存，届时会出现在收件箱。' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const frame = (value: object, finish_reason: string | null) => response.write('data: ' + JSON.stringify({
         id: 'reminder-proof', object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta: value, finish_reason }],
@@ -108,7 +116,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
   const configureTelegram = async (gatewayPort: number, owner: string) => {
     const result = await fetch(base + '/v1/settings/telegram', {
       method: 'PUT', headers, body: JSON.stringify({ enabled: true, botToken: '123:fixture-token', allowedUserId: owner,
-        apiBaseUrl: 'http://127.0.0.1:' + gatewayPort, notifyApproval: false, notifyDelivery: false }),
+        apiBaseUrl: 'http://127.0.0.1:' + gatewayPort, notifyApproval: false, notifyDelivery: true }),
       signal: AbortSignal.timeout(2_000),
     });
     expect(result.status).toBe(200);
@@ -140,7 +148,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
     expect(status?.[0]).toBe(0);
   };
   try {
-    const gatewayPort = await listen(gateway);
+    gatewayPort = await listen(gateway);
     await boot(gatewayPort);
     await configureTelegram(gatewayPort, '101');
     await wait(async () => telegramPolls > 0 ? true : undefined);
@@ -167,7 +175,13 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
       const detail = await read('/v1/tasks/' + task.id);
       return detail.task.status === 'completed' ? detail : undefined;
     });
-    await configureTelegram(gatewayPort, '102');
+    const receipt = await wait(async () => {
+      const { items } = await read('/v1/inbox');
+      return items.find((row: { kind: string; taskId: string; status: string }) =>
+        row.kind === 'delivery_card' && row.taskId === task.id && row.status === 'sent');
+    });
+    expect(receipt).toMatchObject({ summaryText: expect.stringContaining(content), externalMessageId: expect.stringMatching(/^web-/) });
+    expect(telegramSends).toEqual([]);
     expect(Date.now()).toBeLessThan(Date.parse(at));
     await stop();
     await delay(Math.max(0, Date.parse(at) - Date.now() + 100));
@@ -204,6 +218,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
     const cancel = await request('/v1/messages', { text: '/cancel ' + nextApproval.id, clientMessageId: randomUUID() });
     expect((await cancel.json()).reply).toBe('已取消提醒。');
     expect((await read('/v1/schedules')).schedules.find((row: { id: string }) => row.id === nextApproval.id).enabled).toBe(false);
+    expect(telegramSends).toEqual([]);
     expect(routerCalls).toBe(1);
     expect(requests).toBe(4);
     expect(errors).toEqual([]);

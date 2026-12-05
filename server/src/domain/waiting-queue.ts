@@ -1,5 +1,5 @@
 import { ReminderApprovalPrefix, ReminderScheduleKind, type OutboxMessageRecord, type Task } from '@pegas/contracts';
-import { canReviewReminder, isReminderApproval } from '../executor/reminder-approval.js';
+import { canReviewReminder, isReminderApproval, reminderTicketKey } from '../executor/reminder-approval.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -82,8 +82,11 @@ export function buildWaitingQueue(deps: {
     }));
 
   const outbox = (deps.alwaysOn?.listAllQueuedOutbox(50) ?? []).filter((o) => {
-    if (telegramAccount === undefined || (!o.dedupeKey?.startsWith(`apr:${ReminderApprovalPrefix}`)
-        && !o.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`))) return true;
+    if (telegramAccount === undefined) return true;
+    const reminder = o.dedupeKey?.startsWith(`apr:${ReminderApprovalPrefix}`)
+      || o.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`)
+      || (o.kind === 'delivery_card' && o.runId && ops?.getKv(reminderTicketKey(o.runId)));
+    if (!reminder) return true;
     return typeof telegramAccount === 'string' && o.payload.reminderTelegramAccount === telegramAccount;
   }).map((o) => ({
     id: o.id,

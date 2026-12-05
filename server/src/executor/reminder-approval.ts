@@ -18,6 +18,7 @@ export interface ReminderTicket {
   approvalId: string;
   projectId: string | null;
   telegramAccount: string | null;
+  noticeTelegramAccount: string | null;
 }
 
 function requireFuture(at: string) {
@@ -87,7 +88,8 @@ export function bindReminderTicket(ops: OpsRepository, approval: ApprovalRecord,
     throw new HttpError(409, 'reminder_telegram_account_changed', 'Telegram 私聊已变化，请重新申请或改为收件箱提醒。');
   }
   ops.setKv(reminderTicketKey(runId), { state: 'ready', approvalId: approval.id, projectId: task.projectId,
-    telegramAccount: draft.channel === 'telegram' ? draft.recipient.account : null } satisfies ReminderTicket);
+    telegramAccount: draft.channel === 'telegram' ? draft.recipient.account : null,
+    noticeTelegramAccount: draft.recipient?.account ?? null } satisfies ReminderTicket);
 }
 
 export function applyReminderTicket(ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, mayWrite: () => boolean) {

@@ -1,4 +1,5 @@
 import type { SseHub } from '../api/sse-hub.js';
+import { reminderTicketKey, type ReminderTicket } from '../executor/reminder-approval.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ArtifactRow, TaskRepository } from '../storage/repositories/task-repo.js';
@@ -33,6 +34,7 @@ export function publishWorkerDelivery(
 ): string | null {
   const eventId = `delivery:${runId}`;
   const createdAt = new Date().toISOString();
+  const reminder = ops.getKv<ReminderTicket>(reminderTicketKey(runId));
   const summaryText = ops.inTransaction(() => {
     if (!tasks.completeActiveRun(taskId, runId, markdown, createdAt)) return null;
     for (const artifact of projectArtifacts) tasks.insertArtifact(artifact);
@@ -58,14 +60,16 @@ export function publishWorkerDelivery(
     const outboundMarkdown = masker.mask(markdown);
     const text = `✅ 任务完成 (${outboundTitle})：${outboundMarkdown.slice(0, 200)}`;
     alwaysOn?.enqueueOutbox({
-      targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId, runId, timelineEventId: eventId,
-      dedupeKey: `deliv:${runId}`, summaryText: text, payload: { title: outboundTitle, markdown: outboundMarkdown, actions: [] },
+      targetChannel: reminder && !reminder.noticeTelegramAccount ? 'web' : 'all',
+      priority: 'normal', kind: 'delivery_card', taskId, runId, timelineEventId: eventId,
+      dedupeKey: `deliv:${runId}`, summaryText: text, payload: { title: outboundTitle, markdown: outboundMarkdown, actions: [],
+        reminderTelegramAccount: reminder?.noticeTelegramAccount ?? undefined },
     });
     return text;
   });
   if (summaryText === null) return null;
   sse.broadcast({ type: 'task_updated', taskId, status: 'completed' });
   sse.broadcast({ type: 'timeline_updated', eventId, taskId });
-  if (!alwaysOn) notify?.(summaryText);
+  if (!alwaysOn && !reminder) notify?.(summaryText);
   return createdAt;
 }
