@@ -70,7 +70,8 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
     liveDelta,
     liveness,
   });
-  const workerStatus = task.status === 'queued' ? '排队中' : started ? '执行中' : '启动中';
+  const hasActiveRun = task.status === 'running' && Boolean(task.activeRunId);
+  const workerStatus = task.status === 'queued' ? '排队中' : hasActiveRun ? '执行中' : '启动中';
   const hMeta = healthMeta(liveness?.health);
   const displayTitle = cleanTaskTitle(task.title);
   const dedupedNotes: Array<{ id: string; text: string }> = [];
@@ -122,7 +123,7 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
               <RefreshCw size={12} strokeWidth={1.6} />
             </button>
           )}
-          {onSteer && task.status === 'running' && task.activeRunId && (
+          {onSteer && hasActiveRun && (
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onSteer(); }}

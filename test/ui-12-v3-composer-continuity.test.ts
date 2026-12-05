@@ -95,6 +95,7 @@ async function withComposer(
 
 it.skipIf(!executablePath)('targets a running task without loading its earlier start event', async () => {
   await withComposer('running-conversation', async ({ page, requests }) => {
+    await page.getByTestId('live-run-card').getByText('执行中', { exact: true }).waitFor();
     const focusTask = page.getByRole('button', { name: '插话干预' });
     await focusTask.waitFor();
     const target = page.getByTestId('composer-target-chip');
