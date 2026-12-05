@@ -14,12 +14,10 @@ import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import { buildWaitingQueue } from '../domain/waiting-queue.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
-import type { LocalMcpHub } from '../mcp/mcp-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
-import { handleMcpHubHttp } from './mcp-http.js';
 import { tryHandleInboxRoutes } from './routes-inbox.js';
 import { tryHandleWatchdogRoutes } from './routes-watchdog.js';
 import type { SseHub } from './sse-hub.js';
@@ -27,7 +25,6 @@ import type { SseHub } from './sse-hub.js';
 export interface V23RouteDeps {
   alwaysOn?: AlwaysOnRepository;
   profiles?: RoleProfileLoader;
-  mcpHub?: LocalMcpHub;
   ops?: OpsRepository;
   executors?: ExecutorRegistry;
   runManager?: RunManager;
@@ -45,14 +42,6 @@ export async function tryHandleV23Routes(
   url: URL,
   deps: V23RouteDeps,
 ): Promise<boolean> {
-  // Streamable HTTP MCP Hub: POST /mcp/hub/:runId
-  const mcpMatch = /^\/mcp\/hub\/([^/]+)$/.exec(url.pathname);
-  if (mcpMatch?.[1] && deps.mcpHub) {
-    const body = req.method === 'POST' ? await deps.readJson(req) : null;
-    await handleMcpHubHttp(req, res, mcpMatch[1], body, deps.mcpHub);
-    return true;
-  }
-
   // File-based Role Profiles (~/.pegas/profiles/*.md) with v2.5 base version tracking
   if (req.method === 'GET' && url.pathname === '/v1/profiles' && deps.profiles) {
     res.writeHead(200, { 'content-type': 'application/json' });

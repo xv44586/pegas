@@ -20,7 +20,6 @@ import { SettingsService } from '../server/src/domain/settings-service.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
-import { LocalMcpHub } from '../server/src/mcp/mcp-hub.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
@@ -28,7 +27,7 @@ import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
+describe('Always-On, role profiles and approval recovery', () => {
   it('supports Event Inbox batching, Outbox Past Messages, Follow-up timers, and progress.md checkpoints', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-ao-'));
     try {
@@ -107,7 +106,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
     }
   });
 
-  it('loads 5 file-based Role Profiles and serves Streamable HTTP /mcp/hub/:runId & /v1/profiles', async () => {
+  it('serves 5 file-based Role Profiles and no HTTP MCP Hub in a compatibility startup', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-mcp-'));
     try {
       const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v23-tok', PEGAS_PORT: '0' });
@@ -123,7 +122,6 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
       const searchAndUsage = new SearchAndUsageService(tx);
       const alwaysOn = new AlwaysOnRepository(tx);
       const profiles = new RoleProfileLoader(config.homeDir);
-      const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
       const sse = new SseHub();
       const executors = new ExecutorRegistry();
       executors.register(new MockExecutorAdapter());
@@ -137,7 +135,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
 
       const { server } = createApiServer({
         config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage,
-        executors, runManager, sse, alwaysOn, profiles, mcpHub,
+        executors, runManager, sse, alwaysOn, profiles,
       });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const port = (server.address() as { port: number }).port;
@@ -149,14 +147,16 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
         const profJson = (await profRes.json()) as { profiles: Array<{ id: string }> };
         expect(profJson.profiles).toHaveLength(5);
 
-        const mcpRes = await fetch(`http://127.0.0.1:${port}/mcp/hub/run-test`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-        });
-        expect(mcpRes.status).toBe(200);
-        const mcpJson = (await mcpRes.json()) as { result: { tools: Array<{ name: string }> } };
-        expect(mcpJson.result.tools.some((t) => t.name === 'memory_search')).toBe(true);
+        const capabilities = await fetch(`http://127.0.0.1:${port}/v1/capabilities`, { headers });
+        expect(capabilities.status).toBe(200);
+        expect(await capabilities.json()).toEqual({ items: ops.listCapabilities() });
+
+        const retiredHub = `http://127.0.0.1:${port}/mcp/hub/run-test`;
+        const request = { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) };
+        expect((await fetch(retiredHub, request)).status).toBe(401);
+        const mcpRes = await fetch(retiredHub, { ...request, headers });
+        expect(mcpRes.status).toBe(404);
+        expect(await mcpRes.json()).toEqual({ error: 'not_found', message: 'Endpoint not found.' });
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
         tx.close();
@@ -183,12 +183,11 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
       const alwaysOn = new AlwaysOnRepository(tx);
       const profiles = new RoleProfileLoader(config.homeDir);
       const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
-      const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
       const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
       await bridge.start();
       const sse = new SseHub();
 
-      // 1. Multi-line YAML profile parsing
+      // Multi-line YAML profile parsing
       writeFileSync(
         join(profiles.profilesDir, 'custom_ops.md'),
         '---\nid: custom_ops\ndescription: Custom multiline test\npreferredExecutor: auto\nmaxSteps: 15\nmaxDepth: 0\nallowedTools:\n  - read_file\n  - run_shell\nmcpServers:\n  - pegas_memory\n---\nYou are Custom Ops.\n',
@@ -197,14 +196,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
       const customProf = profiles.load('custom_ops');
       expect(customProf.meta.allowedTools).toEqual(['read_file', 'run_shell']);
 
-      // 2. LocalMcpHub call_tool dispatch
-      mcpHub.registerExternalTools([{ name: 'demo__ping', server: 'demo', description: 'ping', eager: false, inputSchema: {} }]);
-      mcpHub.registerExternalHandler('demo__ping', async (args) => ({ ok: true, content: `pong:${String(args.v ?? '')}` }));
-      const callRes = await mcpHub.invokeTool('run-1', 'call_tool', { name: 'demo__ping', arguments: { v: 'ok' } });
-      expect(callRes.ok).toBe(true);
-      expect(callRes.content).toBe('pong:ok');
-
-      // 3. Scheduler follow_up -> event_inbox -> AlwaysOnRuntime.tick() + one-shot disable
+      // Scheduler follow_up -> event_inbox -> AlwaysOnRuntime.tick() + one-shot disable
       const fup = alwaysOn.scheduleFollowUp({ taskId: null, delaySeconds: 10, prompt: 'Check deploy health', priority: 'normal' });
       const futureIso = new Date(Date.now() + 60_000).toISOString();
       const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, alwaysOn);
@@ -227,7 +219,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
       expect(seenPrompts).toEqual(['Check deploy health']);
       expect(fup.id).toMatch(/^fup-/);
 
-      // 4. Park-and-Resume + Capability lifecycle + ContextAssembler (profile + Past Messages + progress.md)
+      // Park-and-Resume + Capability lifecycle + ContextAssembler (profile + Past Messages + progress.md)
       const capturedRequests: ExecutionRequest[] = [];
       let runCount = 0;
       const parkAdapter: ExecutorAdapter = {
@@ -291,7 +283,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
 
       // True Park-and-Resume: slot released, capability revoked and progress.md written with the completed step
       expect(runManager.activeCount()).toBe(0);
-      expect(capturedRequests[0]?.mcpHubUrl).toContain('/mcp/hub/run-p1');
+      expect(capturedRequests[0]).not.toHaveProperty('mcpHubUrl');
       expect(capturedRequests[0]?.capabilityFilePath).toContain('cap-run-p1.json');
       expect(existsSync(capturedRequests[0]!.capabilityFilePath)).toBe(false);
       const progressMd = readProgressCheckpoint(config.artifactsDir, 'task-park');
@@ -300,10 +292,10 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
       const timelineKinds = tasks.listTimelineEvents(20, 'task-park').map((e) => e.kind);
       expect(timelineKinds).not.toContain('auto_guard_circuit');
 
-      // 5. Approve via HTTP API -> spawns resumed Run injecting progress.md + Past Messages + coding profile
+      // Approve via HTTP API -> spawns resumed Run injecting progress.md + Past Messages + coding profile
       const { server } = createApiServer({
         config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage,
-        executors, runManager, sse, alwaysOn, profiles, mcpHub,
+        executors, runManager, sse, alwaysOn, profiles,
       });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const port = (server.address() as { port: number }).port;

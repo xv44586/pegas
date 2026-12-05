@@ -82,7 +82,7 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 # **3\. 跨进程 ExecutorAdapter 与 Local Bridge 协议**
 
-Pegas 服务进程管理内置执行器和外部 CLI。Local Bridge 使用 Unix socket 或 Windows 命名管道，本地 Streamable HTTP MCP 是独立的工具入口。
+Pegas 服务进程管理执行器。Worker 工具请求经 Local Bridge 鉴权，传输使用 Unix socket 或 Windows 命名管道。已登记的外部 MCP 服务支持 stdio 与 Streamable HTTP 出站连接。
 
 ## **3.1 跨进程边界协议**
 
@@ -156,9 +156,9 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 * **工具步数预算与费用熔断**。Worker 默认每轮可发起 200 次真实工具调用，达到 90% 时请求汇报。触顶时保存已观察到的结果，停止进程并释放槽位，Task 转为 `waiting_continue`。Web 决策支持接受部分结果、缩小范围和追加 1–100 次工具调用，续跑复用上轮工作目录。既有单轮与每日费用阈值继续生效。
 
-# **5. MCP Hub、能力目录与附件**
+# **5. 受管 MCP 工具、能力目录与附件**
 
-- `LocalMcpHub` 提供内置只读记忆等工具与能力目录。已登记的外部工具可通过 `find_tools`、`call_tool` 渐进发现。真实外部 MCP 传输、OAuth 刷新和按服务健康管理见 [ENG-07](engineering-todo.md)。
+- Local Bridge 按当前 Run 的能力凭据提供记忆、同项目事项查询和已登记的外部工具发现与调用。Web 能力列表仍由认证 API `GET /v1/capabilities` 返回。旧入站 `/mcp/hub/:runId` 已退役。见 [GW-04 路由退役](tasks/gw-04-retire-http-mcp-hub.md)。
 - Web 上传入口校验附件并存入受管数据目录。Telegram 通道按配置接收入站内容，语音转写接口见 [asr.ts](../server/src/domain/asr.ts)。文本预览受成功 Run、已引用路径、真实目录和响应大小约束。
 - V3 上传收据保存文件与目录身份及正文摘要。Local Bridge 按当前 Run 和项目校验 `read_attachment` 请求，重新核对规范路径、只读描述符与摘要，按页返回最多 1 MiB 的 UTF-8 附件，或向已开启读图的当前模型提供 PNG 与 JPEG。审批、预算、改方向和澄清的续跑继承已授权附件。独立返工以本轮输入为准。历史上传缺少正文证明时请重新上传。详细边界与验证见 [RT-06](tasks/rt-06-v3-worker-attachment-read.md) 与 [GW-05](tasks/gw-05-v3-image-attachments.md)。
 - V3 通用 MCP 写入通过 Local Bridge 提出审批，绑定当前事项、工具、完整参数和服务登记。在受管续跑中复核权限并认领票据后派发一次。回执与污点同一事务保存。结果不明时从事项详情核对，期间拦截该事项的后续外部写入。见 [GW-04](tasks/gw-04-v3-external-mcp.md#一次性外部写审批)。
@@ -254,7 +254,7 @@ pegas/
 │   ├── domain/            # Router、记忆、任务巡检和风控
 │   ├── executor/          # Run 管理、资源隔离和各执行器适配器
 │   ├── llm/               # 脱敏和用量账本
-│   ├── mcp/               # MCP Hub 与 V3 外部工具
+│   ├── mcp/               # 外部 MCP 工具、连接与回执
 │   ├── scheduler/         # 计划、定时和异步消息的持久执行
 │   └── storage/           # SQLite 事务、迁移与 Repository
 ├── web/src/               # React 工作台、事件订阅和 V5 视图

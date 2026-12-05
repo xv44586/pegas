@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -261,11 +261,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     });
     expect(requestCounts['/unreachable']).toBeUndefined();
     expect(await stdioGroups()).toEqual([]);
+    expect(await readdir(home)).not.toContain('mcp-hub-cards.json');
 
     const headers = { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' };
     for (const path of ['/mcp/hub/call', '/mcp/team']) {
       expect((await fetch(base + path, { method: 'POST' })).status).toBe(401);
-      expect((await fetch(base + path, { method: 'POST', headers })).status).toBe(404);
+      const retired = await fetch(base + path, { method: 'POST', headers });
+      expect(retired.status).toBe(404);
+      expect(await retired.json()).toEqual({ error: 'not_found', message: 'Endpoint not found.' });
     }
     const privateStatus = await new Promise<number | undefined>((resolve, reject) => {
       const req = request({ socketPath: join(home, 'run-bridge.sock'), path: '/bridge/mcp/call-tool', method: 'POST' }, res => {

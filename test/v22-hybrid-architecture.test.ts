@@ -6,10 +6,8 @@ import { MemoryService } from '../server/src/domain/memory-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SessionPrivacyRedactor } from '../server/src/llm/privacy-redact.js';
 import { calculateTieredCostUsd, summarizeHonestCost } from '../server/src/llm/usage-ledger.js';
-import { LocalMcpHub } from '../server/src/mcp/mcp-hub.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
-import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -71,30 +69,5 @@ describe('v2.2 (2026-11-29) Hybrid Architecture Upgrades', () => {
     const summary = summarizeHonestCost([{ costUsd: normal }, { costUsd: unpriced }]);
     expect(summary.unpricedCount).toBe(1);
     expect(summary.displayText).toContain('未定价');
-  });
-
-  it('enforces MCP Hub progressive folding (>10 tools) and 6-recall budget cap', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pegas-v22-mcp-'));
-    dirs.push(dir);
-    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
-    const hub = new LocalMcpHub(dir, new MemoryRepository(tx), new TaskRepository(tx, new PrivacyMasker()));
-    hub.registerExternalTools(
-      Array.from({ length: 12 }, (_, i) => ({
-        name: `github__tool_${i}`, server: 'github', description: `GitHub op ${i}`, eager: false, inputSchema: {},
-      })),
-    );
-    const folded = hub.listToolsForRun({ profile: 'coding', supportsNativeToolSearch: false });
-    expect(folded.some((t) => t.name === 'find_tools')).toBe(true);
-    expect(folded.some((t) => t.name === 'call_tool')).toBe(true);
-
-    const passthrough = hub.listToolsForRun({ profile: 'coding', supportsNativeToolSearch: true });
-    expect(passthrough.some((t) => t.name === 'github__tool_0')).toBe(true);
-    expect(hub.buildCapabilityInstructions().length).toBeLessThanOrEqual(2000);
-
-    for (let i = 0; i < 6; i += 1) {
-      expect((await hub.invokeTool('run-1', 'memory_search', { query: 'test' })).ok).toBe(true);
-    }
-    expect((await hub.invokeTool('run-1', 'memory_search', { query: 'test' })).ok).toBe(false);
-    tx.close();
   });
 });

@@ -61,6 +61,12 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(readFileSync('web/src/components/ComposerBar.tsx', 'utf-8')).not.toContain("token: '/team'");
   });
 
+  it('keeps the retired HTTP MCP Hub out of production', () => {
+    const retired = ['mcp-http.ts', 'mcp-hub.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+    expect(readFileSync('server/src/executor/run-manager.ts', 'utf-8')).not.toContain('mcpHubUrl');
+  });
+
   it('keeps the retired builtin executor and tool loop out of production', () => {
     const retired = ['builtin-agent-adapter.ts', 'builtin-guard-helper.ts', 'builtin-tools.ts'];
     expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
