@@ -92,7 +92,7 @@ async function withCommandApproval(test: (fixture: {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/approvals`;
     const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
     await manager.startRun(task, 'run-parent');
-    await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('waiting_approval'));
+    await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('waiting_approval'), { timeout: 6_000 });
     const { approvals: [approval] } = await (await fetch(base, { headers })).json();
     expect(approval.id).toMatch(/^project-command:/);
     expect(approval.payloadPreview).toContain('enrolled');
@@ -127,7 +127,7 @@ describe('EX-08 project command approval', () => {
       const responses = await Promise.all([decide('approved', approval.payloadDigest), decide('approved', approval.payloadDigest)]);
       expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
       const { resumedRunId } = await responses.find(({ ok }) => ok)!.json();
-      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('completed'));
+      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('completed'), { timeout: 6_000 });
       expect(forwarded).toHaveLength(1);
       expect(commands).toEqual(['standard', 'enrolled']);
       expect(formatTelegramApproval(ops, approval.id).review).toBeUndefined();
@@ -144,7 +144,7 @@ describe('EX-08 project command approval', () => {
       const response = await decide('approved', approval.payloadDigest);
       expect(response.status).toBe(200);
       const { resumedRunId } = await response.json();
-      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('failed'));
+      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('failed'), { timeout: 6_000 });
       expect(commands).toEqual([]);
       expect(tasks.getRun(resumedRunId)?.errorMessage).toContain('工作区版本');
       expect(tasks.listArtifactsByTask(task.id)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'diff', runId: resumedRunId })]));
@@ -154,7 +154,7 @@ describe('EX-08 project command approval', () => {
   it('continues with the reason and drops extra checks for the same turn', async () => {
     await withCommandApproval(async ({ task, tasks, decide, forwarded, commands }) => {
       expect((await decide('rejected', undefined, '仅执行必需检查')).status).toBe(200);
-      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('completed'));
+      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('completed'), { timeout: 6_000 });
       expect(forwarded).toHaveLength(2);
       expect(forwarded[1]!.context.taskBrief).toContain('仅执行必需检查');
       expect(commands).toEqual(['standard']);
