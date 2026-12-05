@@ -4,6 +4,7 @@ import type { CoreView } from '../components/studio/StudioLeftRail.js';
 type TaskLocation = {
   taskId: string | null;
   deliveryId?: string;
+  approvalId?: string;
   view: CoreView;
   previous?: 'task' | 'view' | 'delivery';
 };
@@ -29,18 +30,21 @@ export function readTaskLocation(browser: LocationHistory): TaskLocation {
   const { searchParams } = new URL(browser.location.href);
   const taskId = searchParams.get('task') || null;
   const deliveryId = taskId ? searchParams.get('delivery') || undefined : undefined;
+  const approvalId = taskId && !deliveryId ? searchParams.get('approval') || undefined : undefined;
   const entry = browser.history.state?.pegasTaskLocation;
   return {
     taskId,
     deliveryId,
+    approvalId,
     view: readView(entry?.view),
-    previous: taskId && entry?.taskId === taskId && entry.deliveryId === deliveryId
+    previous: taskId && entry?.taskId === taskId && entry.deliveryId === deliveryId && entry.approvalId === approvalId
       && (entry.previous === 'task' || entry.previous === 'view' || entry.previous === 'delivery')
       ? entry.previous : undefined,
   };
 }
 
 function setTaskParams(params: URLSearchParams, taskId: string | null, deliveryId?: string) {
+  params.delete('approval');
   if (taskId) params.set('task', taskId);
   else params.delete('task');
   if (taskId && deliveryId) params.set('delivery', deliveryId);
@@ -61,7 +65,7 @@ export function writeTaskLocation(
 ) {
   const current = readTaskLocation(browser);
   const nextView = view ?? current.view;
-  if (taskId === current.taskId && nextView === current.view && deliveryId === current.deliveryId) return current;
+  if (taskId === current.taskId && nextView === current.view && deliveryId === current.deliveryId && !current.approvalId) return current;
 
   const url = new URL(browser.location.href);
   setTaskParams(url.searchParams, taskId, deliveryId);

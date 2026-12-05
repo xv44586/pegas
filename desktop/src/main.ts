@@ -141,7 +141,7 @@ interface ElectronApp {
   exit: (exitCode?: number) => void;
   quit: () => void;
   whenReady: () => Promise<void>;
-  on: (event: 'second-instance' | 'activate' | 'window-all-closed' | 'before-quit', listener: () => void) => void;
+  on: (event: 'second-instance' | 'activate' | 'did-become-active' | 'window-all-closed' | 'before-quit', listener: () => void) => void;
 }
 
 interface ElectronIpcMain {
@@ -356,9 +356,9 @@ function bootstrap(): void {
     });
   }
 
-  function showOrCreateWindow(taskId?: string): void {
+  function showOrCreateWindow(taskId?: string, approvalId?: string): void {
     if (isQuitting || !rendererUrl) return;
-    const targetUrl = taskId ? approvalTaskUrl(rendererUrl, taskId) : rendererUrl;
+    const targetUrl = taskId ? approvalTaskUrl(rendererUrl, taskId, approvalId) : rendererUrl;
     if (!isAllowedNavigationUrl(targetUrl, allowedOrigins)) return;
     if (idleDestroyTimer) {
       clearTimeout(idleDestroyTimer);
@@ -584,6 +584,7 @@ function bootstrap(): void {
     setupMenuAndTray();
     showOrCreateWindow();
     powerMonitor.on('resume', () => {
+      approvalNotifications?.retryFailed();
       approvalNotifications?.reconnect();
       appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
@@ -606,6 +607,7 @@ function bootstrap(): void {
   });
 
   app.on('activate', () => showOrCreateWindow());
+  if (process.platform === 'darwin') app.on('did-become-active', () => approvalNotifications?.retryFailed());
   app.on('window-all-closed', () => { /* Keep the tray and approval subscription available. */ });
   app.on('before-quit', () => {
     isQuitting = true;

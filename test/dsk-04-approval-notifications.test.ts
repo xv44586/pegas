@@ -13,6 +13,7 @@ describe('desktop approval notifications', () => {
     const origin = { id: 'approval-original', taskId: 'task-one', summary: '检查文件改动' };
     const later = { id: 'approval-later', taskId: 'task-two', summary: '查看新修改' };
     let approvals = [origin];
+    const resolvedBeforeRecovery = { id: 'approval-resolved', taskId: 'task-three', summary: '已从另一端处理' };
     const streams = new Set<ServerResponse>();
     let unauthenticated = 0;
     let connections = 0;
@@ -69,13 +70,27 @@ describe('desktop approval notifications', () => {
       subscription.reconnect();
       await vi.waitFor(() => expect(snapshots).toBe(6), { timeout: 4_000 });
       expect(notices).toEqual([origin.id, later.id, later.id]);
+      approvals = [origin, later, resolvedBeforeRecovery];
+      for (const stream of streams) stream.write('data: {"type":"approval_requested"}\n\n');
+      await vi.waitFor(() => expect(notices).toEqual([origin.id, later.id, later.id, resolvedBeforeRecovery.id]));
+      failures.get(resolvedBeforeRecovery.id)?.();
+      await vi.waitFor(() => expect(notices).toHaveLength(5), { timeout: 4_000 });
+      failures.get(resolvedBeforeRecovery.id)?.();
+      approvals = [origin, later];
+      subscription.retryFailed();
+      await vi.waitFor(() => expect(notices).toEqual([
+        origin.id, later.id, later.id, resolvedBeforeRecovery.id, resolvedBeforeRecovery.id, later.id,
+      ]), { timeout: 4_000 });
+      subscription.retryFailed();
+      await vi.waitFor(() => expect(snapshots).toBe(9));
+      expect(notices).toHaveLength(6);
       expect(unauthenticated).toBe(0);
     } finally {
       subscription.stop();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  }, 8_000);
+  }, 12_000);
 
   it('shows a notification without opening a window and builds the target on the renderer origin', () => {
     const events = new Map<string, () => void>();
@@ -92,10 +107,11 @@ describe('desktop approval notifications', () => {
     expect(notice.show).toHaveBeenCalledOnce();
     expect(open).not.toHaveBeenCalled();
     events.get('click')?.();
-    expect(open).toHaveBeenCalledWith(taskId);
-    const url = new URL(approvalTaskUrl('http://127.0.0.1:4321/?source=desktop&delivery=old', taskId));
+    expect(open).toHaveBeenCalledWith(taskId, 'approval');
+    const url = new URL(approvalTaskUrl('http://127.0.0.1:4321/?source=desktop&delivery=old', taskId, 'approval+old'));
     expect(url.origin).toBe('http://127.0.0.1:4321');
     expect(url.searchParams.get('task')).toBe(taskId);
+    expect(url.searchParams.get('approval')).toBe('approval+old');
     expect(url.searchParams.get('source')).toBe('desktop');
     expect(url.searchParams.has('delivery')).toBe(false);
     events.get('failed')?.();

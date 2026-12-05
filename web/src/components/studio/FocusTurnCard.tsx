@@ -31,6 +31,18 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
+export function ResolvedApprovalItem({ decision }: { decision: ResolvedApproval }) {
+  return (
+    <li className="flex flex-wrap gap-x-2 break-words t-xs">
+      <span className="font-medium">
+        {decision.status === 'approved' ? '已批准' : decision.status === 'rejected' ? '已拒绝' : '已结束'}
+      </span>
+      <span>{decision.summary}</span>
+      {decision.resolvedAt && <time dateTime={decision.resolvedAt}>{formatTime(decision.resolvedAt)}</time>}
+    </li>
+  );
+}
+
 export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
   turn, approvalHistory, liveDelta, displayedResultRunId, activeRunId, collapseRunningProcess,
   taskId,
@@ -158,15 +170,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
 
         {decisions.length > 0 && (
           <ul aria-label="本轮审批记录" className="space-y-1.5 text-[var(--ink-2)]">
-            {decisions.map((decision) => (
-              <li key={decision.id} className="flex flex-wrap gap-x-2 break-words t-xs">
-                <span className="font-medium">
-                  {decision.status === 'approved' ? '已批准' : decision.status === 'rejected' ? '已拒绝' : '已结束'}
-                </span>
-                <span>{decision.summary}</span>
-                {decision.resolvedAt && <time dateTime={decision.resolvedAt}>{formatTime(decision.resolvedAt)}</time>}
-              </li>
-            ))}
+            {decisions.map((decision) => <ResolvedApprovalItem key={decision.id} decision={decision} />)}
           </ul>
         )}
 

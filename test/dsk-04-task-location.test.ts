@@ -82,4 +82,17 @@ describe('DSK-04 task location', () => {
     browser.go(-1);
     expect(readTaskLocation(browser)).toEqual({ taskId: null, view: 'inbox' });
   });
+
+  it('reads the notification approval on load and restores it after opening a delivery and going back', () => {
+    const browser = browserAt('https://pegas.example/?task=one&approval=old%2Bid#thread', {});
+    expect(readTaskLocation(browser)).toMatchObject({ taskId: 'one', approvalId: 'old+id' });
+    writeTaskLocation(browser, 'one', undefined, { deliveryId: 'delivery-one' });
+    expect(readTaskLocation(browser).deliveryId).toBe('delivery-one');
+    expect(new URL(browser.location.href).searchParams.has('approval')).toBe(false);
+    browser.go(-1);
+    expect(readTaskLocation(browser).approvalId).toBe('old+id');
+    writeTaskLocation(browser, 'one', undefined, { replace: true });
+    expect(browser.location.href).toBe('https://pegas.example/?task=one#thread');
+    expect(readTaskLocation(browserAt('https://pegas.example/?approval=unbound', {})).approvalId).toBeUndefined();
+  });
 });

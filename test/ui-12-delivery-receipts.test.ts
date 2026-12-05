@@ -304,14 +304,18 @@ describe('V3 conversation delivery receipts', () => {
       };
     });
     const noop = () => undefined;
-    const markup = renderToStaticMarkup(createElement(TaskFocusView, {
+    const renderFocus = (selectedApprovalId?: string) => renderToStaticMarkup(createElement(TaskFocusView, {
       task, initialDetail: { task, events: [], runs, artifacts: [], audit: [],
-        previousDelivery: { id: 'older-delivery', runId: 'run-118' } },
+        previousDelivery: { id: 'older-delivery', runId: 'run-118' },
+        approvalHistory: [{ id: 'original-approval', runId: 'run-1', summary: '首轮脚本变更', status: 'approved',
+          resolvedAt: task.createdAt }] },
+      selectedApprovalId,
       projects: [], approvals: [{ id: 'approve-120', taskId: task.id, runId: task.activeRunId!,
         actionKind: 'system_change', summary: '第 120 轮要批准', payloadPreview: '', createdAt: task.updatedAt }],
       archived: false, routingV3: true, backLabel: '返回', onBack: noop, onOpenOtherTask: noop,
       onToggleArchive: noop, onUnarchive: noop, onRefresh: noop, onOpenDelivery: noop,
     }));
+    const markup = renderFocus();
     expect(markup).not.toContain('专属报告 1。');
     expect(markup).not.toContain('专属报告 292。');
     expect(markup).toContain('轮次指令 120。');
@@ -320,6 +324,15 @@ describe('V3 conversation delivery receipts', () => {
     expect(markup).toContain('专属报告 293。');
     expect(markup).toContain('专属报告 300。');
     expect(markup).toContain('查看更早轮次');
+    expect(markup).not.toContain('首轮脚本变更');
+    const reopened = renderFocus('original-approval');
+    expect(reopened).toContain('原通知 · 第 1 轮审批');
+    expect(reopened).toContain('已批准');
+    expect(reopened).toContain('首轮脚本变更');
+    expect(reopened).toContain('第 120 轮要批准');
+    expect(reopened).not.toContain('专属报告 1。');
+    expect(renderFocus('other-task-approval')).toBe(markup);
+    expect(renderFocus('approve-120')).toBe(markup);
   });
 
   it('leaves the approval preview and rejection input collapsed on the initial decision card', () => {

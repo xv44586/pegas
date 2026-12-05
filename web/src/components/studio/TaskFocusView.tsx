@@ -5,7 +5,7 @@ import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../.
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
-import { FocusTurnCard } from './FocusTurnCard.js';
+import { FocusTurnCard, ResolvedApprovalItem } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
@@ -72,6 +72,7 @@ export function resolveTurnLiveDelta(
 export interface TaskFocusViewProps {
   task: Task;
   initialDetail?: TaskDetailPayload;
+  selectedApprovalId?: string;
   selectedDelivery?: { id: string; onClose: () => void };
   projects: Project[];
   approvals: PendingApprovalItem[];
@@ -88,7 +89,7 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, initialDetail, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
+  task, initialDetail, selectedApprovalId, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(initialDetail ?? null);
   const [loading, setLoading] = useState(!initialDetail);
@@ -155,6 +156,10 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     () => buildTaskTurns(displayedTask, activeDetail, liveSlice.activity, liveSlice.tools),
     [displayedTask, activeDetail, liveSlice.activity, liveSlice.tools],
   );
+  const approvalHistory = activeDetail?.approvalHistory;
+  const notifiedApproval = selectedApprovalId ? approvalHistory?.find((decision) => decision.id === selectedApprovalId) : undefined;
+  const notifiedTurn = notifiedApproval && turns.find((turn) => turn.runs.some((run) => run.id === notifiedApproval.runId));
+  const turnApprovalHistory = notifiedApproval ? approvalHistory?.filter((decision) => decision !== notifiedApproval) : approvalHistory;
   const cumulativeFiles = useMemo(() => routingV3 ? [] : collectCumulativeFiles(activeDetail?.artifacts ?? []),
     [activeDetail?.artifacts, routingV3]);
   const changesRevision = routingV3 && drawerOpen
@@ -252,6 +257,16 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={headline} deliveryLabel={deliveryLabel}
             onOpenDelivery={deliveryId && selectedDelivery?.id !== deliveryId
               ? () => onOpenDelivery(task.id, deliveryId) : undefined} />}
+          {notifiedApproval && (
+            <section className="space-y-1.5 rounded-lg border border-[var(--border)] px-3.5 py-2.5 text-[var(--ink-2)]">
+              <h2 className="t-xs font-medium">
+                {notifiedTurn ? `原通知 · 第 ${notifiedTurn.index} 轮审批` : '原通知审批'}
+              </h2>
+              <ul aria-label="原审批决定">
+                <ResolvedApprovalItem decision={notifiedApproval} />
+              </ul>
+            </section>
+          )}
           {selectedDelivery && <TaskDeliverySelection key={selectedDelivery.id} selection={selection}
             detail={activeDetail} activeRunId={displayedTask.activeRunId} turns={turns} onClose={selectedDelivery.onClose} />}
           {loading && !activeDetail ? (
@@ -297,7 +312,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
                   key={turn.id}
                   taskId={task.id}
                   turn={turn}
-                  approvalHistory={activeDetail?.approvalHistory}
+                  approvalHistory={turnApprovalHistory}
                   displayedResultRunId={selection.delivery?.runId}
                   activeRunId={routingV3 ? displayedTask.activeRunId : undefined}
                   collapseRunningProcess={routingV3}

@@ -292,6 +292,7 @@ export const App: React.FC = () => {
                 key={focusedTask.id}
                 task={focusedTask}
                 initialDetail={focusedDetail}
+                selectedApprovalId={location.approvalId}
                 selectedDelivery={location.deliveryId ? { id: location.deliveryId, onClose: () => {
                   closeDelivery();
                   mainRef.current?.focus({ preventScroll: true });

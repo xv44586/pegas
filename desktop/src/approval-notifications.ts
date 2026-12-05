@@ -17,10 +17,12 @@ export interface NativeApprovalNotification {
   show(): void;
 }
 
-export function approvalTaskUrl(rendererUrl: string, taskId: string) {
+export function approvalTaskUrl(rendererUrl: string, taskId: string, approvalId?: string) {
   const url = new URL(rendererUrl);
   url.searchParams.delete('delivery');
   url.searchParams.set('task', taskId);
+  if (approvalId) url.searchParams.set('approval', approvalId);
+  else url.searchParams.delete('approval');
   return url.href;
 }
 
@@ -61,7 +63,7 @@ export async function openApprovalWindow(window: ApprovalWindow, target: string,
 
 export function createApprovalNotifier(
   create: (options: { title: string; body: string }) => NativeApprovalNotification,
-  openTask: (taskId: string) => void,
+  openTask: (taskId: string, approvalId: string) => void,
   onFailure: () => void,
 ) {
   const retained = new Set<NativeApprovalNotification>();
@@ -84,7 +86,7 @@ export function createApprovalNotifier(
         }
       }
       native.on('click', () => {
-        if (retained.delete(native)) openTask(approval.taskId);
+        if (retained.delete(native)) openTask(approval.taskId, approval.id);
       });
       native.on('failed', failed);
       if (process.platform !== 'win32') native.on('close', () => { retained.delete(native); });
@@ -98,7 +100,7 @@ export function createApprovalNotifier(
 function isApprovalNotice(value: unknown): value is ApprovalNotice {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
-  return typeof item.id === 'string' && item.id.length > 0
+  return typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 512
     && typeof item.taskId === 'string' && item.taskId.length > 0 && item.taskId.length <= 512
     && typeof item.summary === 'string';
 }
@@ -186,5 +188,19 @@ export function startDesktopApprovalNotifications(endpoint: Endpoint, notify: (a
     }
   };
   void run();
-  return { stop: () => application.abort(), reconnect: () => connection?.abort() };
+  return {
+    stop: () => application.abort(),
+    reconnect: () => connection?.abort(),
+    retryFailed: () => {
+      let retry = false;
+      for (const attempt of attempts.values()) {
+        if (attempt.failed && attempt.count === 2) {
+          // One new attempt after an OS lifecycle change. Preserve ordinary reconnect deduplication.
+          attempt.count = 1;
+          retry = true;
+        }
+      }
+      if (retry) connection?.abort();
+    },
+  };
 }
