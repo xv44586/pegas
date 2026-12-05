@@ -58,8 +58,8 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
     return (
       <article
         onClick={task ? () => onOpenTask(task) : undefined}
-        className={`pl-3 pr-2.5 py-2 rounded-r-[12px] border-l-2 space-y-1 tr-fast ${task ? 'cursor-pointer hover-soft' : ''}`}
-        style={{ borderColor: 'var(--border)', background: focused ? 'var(--bg-soft)' : 'transparent' }}
+        className={`pl-3.5 pr-2.5 py-2 rounded-[12px] space-y-1 tr-fast ${task ? 'cursor-pointer hover-soft' : ''}`}
+        style={{ background: focused ? 'var(--bg-soft)' : 'transparent' }}
         data-testid="historical-delivery-card"
       >
         <div className="flex items-center justify-between gap-2 t-xs">
@@ -92,11 +92,8 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   return (
     <article
       onClick={task ? () => onOpenTask(task) : undefined}
-      className={`pl-3.5 pr-2 py-2 rounded-r-[14px] border-l-2 space-y-2 tr-fast ${task ? 'cursor-pointer' : ''} ${muted ? 'opacity-70' : ''}`}
-      style={{
-        borderColor: muted ? 'var(--border)' : isBlocked ? 'var(--warn)' : 'var(--ok)',
-        background: focused ? 'var(--bg-soft)' : 'transparent',
-      }}
+      className={`pl-4 pr-2 py-2 rounded-[14px] space-y-2 tr-fast ${task ? 'cursor-pointer' : ''}`}
+      style={{ background: focused ? 'var(--bg-soft)' : 'transparent' }}
       data-testid="delivery-version-card"
     >
       {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
