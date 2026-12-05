@@ -6,7 +6,7 @@ import { bindRunWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace
 import type { RunManager } from '../executor/run-manager.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
-import { approvedFollowUpKey, approvedFollowUpRunKey, followUpWorkspaceMatches, type ApprovedFollowUp } from './approved-followup.js';
+import { approvedFollowUpKey, approvedFollowUpTaskKey, followUpWorkspaceMatches, type ApprovedFollowUp } from './approved-followup.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 
 const scheduledRunPrefix = 'run-timer-';
@@ -85,7 +85,7 @@ export class ScheduledRunDispatcher {
       });
       if (this.workspacePolicy) bindRunWorkspacePolicy(this.ops, runId, this.workspacePolicy(), approval?.policy);
       if (approval) {
-        this.ops.setKv(approvedFollowUpRunKey(runId), approval);
+        this.ops.setKv(approvedFollowUpTaskKey(taskId), approval);
         bindTelegramTaskAccount(this.ops, taskId, approval.telegramAccount ?? 'desktop-only');
       }
       const originId = `origin:${runId}`;
