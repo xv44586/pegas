@@ -84,13 +84,15 @@ export class ExternalMcpRun {
   receipt(id: string) { return this.#calls.get(id)?.receipt; }
 
   #permitted(server: ExternalMcpServer, tool: string, approval: boolean, current?: ExternalMcpRegistry) {
-    if (!approval && server.transport.kind !== 'stdio' && server.transport.kind !== 'streamable_http') return true;
     const registry = current ?? this.currentRegistry();
     const found = registry.servers.get(server.id);
     if (!found || !registry.profiles.get(this.scope.profile)?.has(server.id)) return false;
-    if (approval) return externalMcpServerDigest(found) === externalMcpServerDigest(server) && registeredExternalWrite(found, tool);
-    return found.config.exclusiveResource === server.config.exclusiveResource && JSON.stringify(found.transport) === JSON.stringify(server.transport)
-      && found.config.readTools.includes(tool) && !found.config.writeTools.includes(tool);
+    if (approval) return this.scope.write?.mayWrite() === true && externalMcpServerDigest(found) === externalMcpServerDigest(server)
+      && registeredExternalWrite(found, tool);
+    if (found.config.exclusiveResource !== server.config.exclusiveResource
+        || JSON.stringify(found.transport) !== JSON.stringify(server.transport)) return false;
+    if (found.transport.kind === 'cua' && found.config.writeTools.includes(tool)) return this.scope.mayControlCua?.() === true;
+    return found.config.readTools.includes(tool) && !found.config.writeTools.includes(tool);
   }
 
   close() {
@@ -107,6 +109,24 @@ export class ExternalMcpRun {
     const parsed = input.safeParse(body);
     if (!parsed.success) throw new HttpError(400, 'invalid_external_mcp_input', 'Use the registered external MCP tool name.');
     const { callId, tool, args } = parsed.data;
+    const match = parsed.data.tool === 'call_tool' ? this.#names.get(parsed.data.args.name) : undefined;
+    const server = match && this.registry.servers.get(match.serverId);
+    const toolAvailable = () => !match || !server || this.#permitted(server, match.tool, match.approval);
+    const permissionChanged = '外部工具登记或权限已变化。';
+    const requireToolAccess = () => {
+      live();
+      if (!toolAvailable()) throw new HttpError(409, 'external_mcp_changed', permissionChanged);
+    };
+    const discover = (query: string): Outcome => {
+      const registry = this.currentRegistry();
+      const q = query.toLowerCase();
+      const data = [...this.#names].filter(([name, item]) =>
+        this.#permitted(this.registry.servers.get(item.serverId)!, item.tool, item.approval, registry)
+        && (name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)))
+        .slice(0, 12).map(([name, item]) => ({ name, description: item.description, ...(item.approval ? { requiresApproval: true } : {}),
+          ...(item.fields ? { fields: item.fields } : {}) }));
+      return { ok: true, data };
+    };
     live();
     const fingerprint = JSON.stringify([tool, args]);
     if (fingerprint.length > 64 * 1024) throw new HttpError(413, 'external_mcp_input_too_large', 'External tool arguments exceeded the limit.');
@@ -115,26 +135,17 @@ export class ExternalMcpRun {
       if (previous.fingerprint !== fingerprint) throw new HttpError(409, 'external_mcp_call_changed', 'The tool call already has a different input.');
       const replay = await previous.result;
       live();
-      return replay;
+      if (!toolAvailable()) return failure(permissionChanged);
+      return parsed.data.tool === 'find_tools' ? discover(parsed.data.args.query) : replay;
     }
 
     this.scope.reserve();
     const result = Promise.resolve().then(async (): Promise<Outcome> => {
       live();
-      if (parsed.data.tool === 'find_tools') {
-        const q = parsed.data.args.query.toLowerCase();
-        const registry = this.currentRegistry();
-        const data = [...this.#names].filter(([name, item]) => (!item.approval || this.scope.write?.mayWrite())
-          && this.#permitted(this.registry.servers.get(item.serverId)!, item.tool, item.approval, registry)
-          && (name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)))
-          .slice(0, 12).map(([name, item]) => ({ name, description: item.description, ...(item.approval ? { requiresApproval: true } : {}),
-            ...(item.fields ? { fields: item.fields } : {}) }));
-        return { ok: true, data };
-      }
+      if (!toolAvailable()) return failure(permissionChanged);
+      if (parsed.data.tool === 'find_tools') return discover(parsed.data.args.query);
 
       const requested = parsed.data.args;
-      const match = this.#names.get(requested.name);
-      const server = match && this.registry.servers.get(match.serverId);
       if (!match || !server) return failure('External tool is not authorized for this Run.');
       const signal = AbortSignal.any([this.#abort.signal, connection]);
       if (match.approval) {
@@ -143,11 +154,8 @@ export class ExternalMcpRun {
         const form = browserFormForTool(server, match.tool);
         if (!form) return write.request(server, match.tool, requested.arguments);
         const assertAuthorized = () => {
-          live();
+          requireToolAccess();
           signal.throwIfAborted();
-          if (!write.mayWrite() || !this.#permitted(server, match.tool, true)) {
-            throw new HttpError(409, 'browser_form_changed', '表单登记或权限已变化。请核对后重新发起。');
-          }
         };
         const fields = browserFormArgs(form, requested.arguments);
         assertAuthorized();
@@ -161,13 +169,10 @@ export class ExternalMcpRun {
         this.scope.markTainted({ serverId: server.id, tool: match.tool });
         return write.request(server, match.tool, fields, proof);
       }
-      const requireReadAccess = () => {
-        live();
-        if (!this.#permitted(server, match.tool, false)) throw new HttpError(409, 'external_mcp_changed', '外部工具登记已变化。');
-      };
       const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments,
-        signal, requireReadAccess, this.scope.mayControlCua, this.scope.taskId);
+        signal, requireToolAccess, this.scope.mayControlCua, this.scope.taskId);
       live();
+      if (!toolAvailable()) return failure(permissionChanged);
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
         if (output.state === 'browser_profile_busy') return failure('The Pegas browser profile is busy. Finish the desktop login or wait for its current Run to stop.');

@@ -31,6 +31,42 @@ function registry(pages: string[], profile = 'general') {
 }
 
 describe('GW-06 managed browser capability', () => {
+  it.each(['pegas-playwright', 'pegas-browser-profile'])('retires %s reads and replays when the live registry changes', async serverId => {
+    const key = serverId === 'pegas-playwright' ? 'pages' : 'signedInPages';
+    const configuration = (pages: string[], profile = 'general') => parseExternalMcpRegistry(JSON.stringify({
+      version: 3, playwright: { [key]: pages }, profiles: { [profile]: { mcp: [serverId] } },
+    }));
+    const first = configuration([origin]);
+    let current = first;
+    const manager = new ExternalMcpManager();
+    const scope = { runId: 'browser-registry', profile: 'general', reserve: live, assertRunning: live, markTainted: vi.fn() };
+    const dispatch = vi.spyOn(manager, 'call').mockResolvedValue({ ok: true, content: 'Authorized page' });
+    const run = new ExternalMcpRun(manager, first, scope, () => current);
+    const call = (callId: string) => run.run({
+      callId, tool: 'call_tool', args: { name: `${serverId}__read_page`, arguments: { url: origin } },
+    }, live, signal);
+    const find = (callId: string) => run.run({ callId, tool: 'find_tools', args: { query: 'page' } }, live, signal);
+    try {
+      await expect(call('first')).resolves.toMatchObject({ ok: true });
+      current = configuration([origin + '/other']);
+      await expect(find('changed')).resolves.toEqual({ ok: true, data: [] });
+      await expect(call('first')).resolves.toMatchObject({ ok: false, message: expect.stringContaining('已变化') });
+      await expect(call('removed-page')).resolves.toMatchObject({ ok: false });
+      current = configuration([origin], 'other');
+      await expect(call('removed-profile')).resolves.toMatchObject({ ok: false });
+      expect(dispatch).toHaveBeenCalledOnce();
+      current = first;
+      dispatch.mockImplementationOnce(async () => {
+        current = configuration([]);
+        return { ok: true, content: 'Unreturned observation' };
+      });
+      await expect(call('in-flight')).resolves.toMatchObject({ ok: false });
+      expect(scope.markTainted).toHaveBeenCalledOnce();
+    } finally {
+      await manager.close();
+    }
+  });
+
   it('requires both exact HTTPS pages and an explicit profile grant', async () => {
     const runtime = new PlaywrightRuntime('/missing-pegas-browser-fixture');
     const executable = vi.spyOn(runtime, 'executable').mockRejectedValue(new Error('Not installed'));
@@ -119,11 +155,24 @@ describe('GW-06 managed browser capability', () => {
       receive(Object.assign(new EventEmitter(), { statusCode: 302, headers: { location: target }, destroy: vi.fn() }));
       return new EventEmitter();
     });
-    await expect(fetchPlaywrightPage(original, new Set([original, target]), signal, credential))
+    await expect(fetchPlaywrightPage(original, new Set([original, target]), signal, { credentials: credential }))
       .rejects.toThrow('different origin');
     expect(credential).toHaveBeenCalledOnce();
     expect(network.get).toHaveBeenCalledOnce();
     expect(network.get.mock.calls[0]?.[1].headers.cookie).toBe('session=fixture');
+  });
+
+  it('rechecks a signed-in page grant after DNS and before sending its cookies', async () => {
+    let allowed = true;
+    network.lookup.mockImplementationOnce(async () => {
+      allowed = false;
+      return [{ address: '1.1.1.1', family: 4 }];
+    });
+    const context = { cookies: vi.fn(async () => [{ name: 'fixture', value: 'local-test-cookie', path: '/', expires: -1 }]) };
+    const assertCurrent = () => { if (!allowed) throw new Error('Page grant withdrawn'); };
+    await expect(readSignedInPage(context as never, origin, [origin + '/'], signal, assertCurrent)).rejects.toThrow('Page grant withdrawn');
+    expect(context.cookies).toHaveBeenCalledOnce();
+    expect(network.get).not.toHaveBeenCalled();
   });
 
   it('uses only applicable unpartitioned credentials and removes reflected values from the snapshot', async () => {

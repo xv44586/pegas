@@ -113,6 +113,8 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const tasksSeqRef = useRef(0);
   const approvalsSeqRef = useRef(0);
   const inboxSeqRef = useRef(0);
+  const settingsSeqRef = useRef(0);
+  const updatingSettingsRef = useRef(false);
   const windowEpochRef = useRef(0);
   const loadingOlderRef = useRef(false);
 
@@ -210,14 +212,18 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     refreshApprovalsAndInbox();
     pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
+    const settingsSeq = ++settingsSeqRef.current;
     pegasApi.getSettings().then((r) => {
+      if (settingsSeq !== settingsSeqRef.current || updatingSettingsRef.current) return;
       setSettingsUnavailable(false);
       setHasApiKey(r.settings.hasApiKey);
       setRoutingV3(r.routingV3 === true);
       setDefaultExecutor(r.settings.defaultExecutor);
       setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
       setExecutors(r.executors);
-    }).catch(() => setSettingsUnavailable(true));
+    }).catch(() => {
+      if (settingsSeq === settingsSeqRef.current && !updatingSettingsRef.current) setSettingsUnavailable(true);
+    });
   }, [refreshTasksOnly, refreshTimelineOnly, refreshApprovalsAndInbox]);
 
   useEffect(() => {
@@ -238,9 +244,17 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   });
 
   const handleQuickSetting = async (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => {
-    const res = await pegasApi.updateSettings(patch);
-    setDefaultExecutor(res.settings.defaultExecutor);
-    setApprovalPolicy(res.settings.approvalPolicy ?? 'ask');
+    updatingSettingsRef.current = true;
+    settingsSeqRef.current++;
+    try {
+      const res = await pegasApi.updateSettings(patch);
+      setDefaultExecutor(res.settings.defaultExecutor);
+      setApprovalPolicy(res.settings.approvalPolicy ?? 'ask');
+      if (patch.approvalPolicy && res.settings.approvalPolicy !== patch.approvalPolicy) throw new Error('权限档位未确认。');
+    } finally {
+      settingsSeqRef.current++;
+      updatingSettingsRef.current = false;
+    }
   };
 
   return {

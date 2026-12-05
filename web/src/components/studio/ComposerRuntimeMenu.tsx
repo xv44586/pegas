@@ -8,6 +8,12 @@ const POLICY_OPTIONS: Array<{ id: ApprovalPolicy; label: string; desc: string }>
   { id: 'workspace_auto', label: '工作区自动', desc: '工作区内自动执行（污点外发仍强审）' },
 ];
 
+const V3_POLICY_DESCRIPTIONS: Record<ApprovalPolicy, string> = {
+  read_only: '读取项目与已登记的只读工具，阻止写入',
+  ask: '工作区读写和标准检查可直接运行，额外命令与外部写入需确认',
+  workspace_auto: '自动运行项目已授权的额外检查，外部写入仍需确认',
+};
+
 export function policyLabel(id: ApprovalPolicy): string {
   return POLICY_OPTIONS.find((policy) => policy.id === id)?.label ?? POLICY_OPTIONS[1]!.label;
 }
@@ -77,7 +83,7 @@ export function ComposerRuntimeMenu({ routingV3, executors, defaultExecutor, app
                 <span>{opt.label}</span>
                 {active && <Check size={13} strokeWidth={2} />}
               </div>
-              <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{opt.desc}</div>
+              <div className="t-sm" style={{ color: 'var(--ink-3)' }}>{routingV3 ? V3_POLICY_DESCRIPTIONS[opt.id] : opt.desc}</div>
             </button>
           );
         })}

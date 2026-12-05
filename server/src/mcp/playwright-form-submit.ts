@@ -67,14 +67,17 @@ async function inspectForm(page: Page, html: string, form: RegisteredBrowserForm
 }
 
 async function loadForm(context: BrowserContext, form: RegisteredBrowserForm, fields: Record<string, string>, signal: AbortSignal,
-  sessionKey: string | Buffer) {
+  sessionKey: string | Buffer, assertCurrent?: () => void) {
   await context.route('**/*', route => route.abort('blockedbyclient'));
   const restored = context.pages();
   const page = await context.newPage();
   await Promise.all(restored.map(tab => tab.close()));
+  assertCurrent?.();
   const entryCookie = await scopedBrowserCookies(context, new URL(form.page));
   const actionCookie = await scopedBrowserCookies(context, new URL(form.action));
-  const response = await fetchPlaywrightPage(form.page, new Set([form.page]), signal, async () => entryCookie.header, 0);
+  const response = await fetchPlaywrightPage(form.page, new Set([form.page]), signal, {
+    credentials: async () => entryCookie.header, redirectLimit: 0, assertCurrent,
+  });
   signal.throwIfAborted();
   if (!response.contentType.toLowerCase().startsWith('text/html')) throw invalid();
   const material = await inspectForm(page, response.body.toString('utf8'), form, fields);
@@ -90,17 +93,17 @@ async function loadForm(context: BrowserContext, form: RegisteredBrowserForm, fi
 }
 
 export async function preparePlaywrightForm(context: BrowserContext, form: RegisteredBrowserForm,
-  fields: Record<string, string>, signal: AbortSignal, sessionKey: string | Buffer = transientKey): Promise<BrowserFormProof> {
+  fields: Record<string, string>, signal: AbortSignal, sessionKey: string | Buffer = transientKey, assertCurrent?: () => void): Promise<BrowserFormProof> {
   const active = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-  return (await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey), active)).proof;
+  return (await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey, assertCurrent), active)).proof;
 }
 
 export async function submitPlaywrightForm(context: BrowserContext, form: RegisteredBrowserForm,
   fields: Record<string, string>, approved: BrowserFormProof, signal: AbortSignal,
-  beforeDispatch: () => void, confirmed: (result: string) => void, sessionKey: string | Buffer = transientKey) {
+  beforeDispatch: () => void, confirmed: (result: string) => void, sessionKey: string | Buffer = transientKey, assertCurrent?: () => void) {
   const submission = new AbortController();
   const active = AbortSignal.any([signal, submission.signal, AbortSignal.timeout(14_000)]);
-  const loaded = await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey), active);
+  const loaded = await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey, assertCurrent), active);
   if (loaded.proof.session !== approved.session || loaded.proof.structure !== approved.structure) throw invalid();
   const { page } = loaded;
   const values = form.fields.map(name => [name, fields[name]!] as [string, string]);

@@ -150,7 +150,7 @@ export class ExternalMcpManager {
     const desktopGeneration = profile.desktopGeneration;
     return profile.use(runId, signal, async (context, active) => {
       assertCurrent();
-      return { ...await preparePlaywrightForm(context, form, fields, active, profile.submissionProofKey), desktopGeneration };
+      return { ...await preparePlaywrightForm(context, form, fields, active, profile.submissionProofKey, assertCurrent), desktopGeneration };
     });
   }
 
@@ -167,7 +167,7 @@ export class ExternalMcpManager {
       return submitPlaywrightForm(context, form, fields, proof, active, () => {
         checkSession();
         beforeDispatch();
-      }, confirmed, profile.submissionProofKey);
+      }, confirmed, profile.submissionProofKey, checkSession);
     });
   }
 
@@ -198,7 +198,7 @@ export class ExternalMcpManager {
           assertCurrent();
           const content = await this.browserProfile.use(runId, signal, (context, active) => {
             assertCurrent();
-            return readSignedInPage(context, url.href, pages, active);
+            return readSignedInPage(context, url.href, pages, active, assertCurrent);
           });
           assertCurrent();
           return { ok: true, content };

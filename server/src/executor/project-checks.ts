@@ -112,7 +112,7 @@ interface CheckContext {
   revokeTools: () => void;
   publishProgress: (text: string) => void;
   skipForBudget: (summary: string) => boolean;
-  readOnlyWorkspaceUnchanged?: () => boolean;
+  readOnlyWorkspaceUnchanged?: () => boolean | undefined;
   mayAutoRunAdditional?: () => boolean;
   commandApproval?: ReturnType<typeof projectCommandControl>;
 }
@@ -255,8 +255,9 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
           }
           if (controller.signal.aborted) return;
           if (!project) throw new Error('获批的项目检查配置已失效，请重新运行事项。');
-          if (context.readOnlyWorkspaceUnchanged) {
-            if (!approval?.resuming && context.readOnlyWorkspaceUnchanged()) yield event;
+          const readOnlyWorkspaceUnchanged = context.readOnlyWorkspaceUnchanged?.();
+          if (readOnlyWorkspaceUnchanged !== undefined) {
+            if (!approval?.resuming && readOnlyWorkspaceUnchanged) yield event;
             else yield { type: 'failed', error: '只读权限下无法确认项目改动已检查。已有改动保留在事项 Diff 中。' };
             continue;
           }

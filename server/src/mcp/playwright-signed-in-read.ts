@@ -14,14 +14,18 @@ export async function scopedBrowserCookies(context: BrowserContext, target: URL)
   return { header, cookies };
 }
 
-export async function readSignedInPage(context: BrowserContext, url: string, pages: string[], signal: AbortSignal) {
+export async function readSignedInPage(context: BrowserContext, url: string, pages: string[], signal: AbortSignal, assertCurrent?: () => void) {
   const values = new Set<string>();
-  const response = await fetchPlaywrightPage(url, new Set(pages), AbortSignal.any([signal, AbortSignal.timeout(9_000)]), async (target) => {
-    const { header, cookies } = await scopedBrowserCookies(context, target);
-    for (const { value } of cookies) if (value) values.add(value);
-    return header;
+  const response = await fetchPlaywrightPage(url, new Set(pages), AbortSignal.any([signal, AbortSignal.timeout(9_000)]), {
+    assertCurrent,
+    async credentials(target) {
+      const { header, cookies } = await scopedBrowserCookies(context, target);
+      for (const { value } of cookies) if (value) values.add(value);
+      return header;
+    },
   });
   signal.throwIfAborted();
+  assertCurrent?.();
   await context.route('**/*', route => route.abort('blockedbyclient'));
   const restored = context.pages();
   const page = await context.newPage();

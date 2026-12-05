@@ -70,6 +70,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
   const [notice, setNotice] = useState('');
+  const savingPolicy = useRef(false);
+  const [policySave, setPolicySave] = useState<'saving' | 'failed' | null>(null);
 
   useLayoutEffect(() => {
     const input = textareaRef.current;
@@ -117,6 +119,22 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
     setTimeout(() => setNotice((cur) => (cur === msg ? '' : cur)), 2400);
   };
 
+  const selectPolicy = async (id: ApprovalPolicy, label: string) => {
+    if (savingPolicy.current) return;
+    savingPolicy.current = true;
+    setPolicySave('saving');
+    setOpenRuntimeMenu(false);
+    try {
+      await onQuickSetting({ approvalPolicy: id });
+      setPolicySave(null);
+      flashNotice(`权限档位：${label}`);
+    } catch {
+      setPolicySave('failed');
+    } finally {
+      savingPolicy.current = false;
+    }
+  };
+
   const handleFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
@@ -137,7 +155,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
 
   const triggerSend = (mode?: 'append') => {
     const text = draft.trim();
-    if ((!text && attachments.length === 0) || uploading || composing.current) return;
+    if ((!text && attachments.length === 0) || uploading || composing.current || savingPolicy.current || policySave) return;
     const sentAtts = attachments.map((a) => a.attachment);
     const version = ++draftVersion.current;
     onDraftChange('');
@@ -180,7 +198,9 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
     }
   };
 
-  const canSend = !uploading && (Boolean(draft.trim()) || attachments.length > 0);
+  const canSend = !uploading && policySave === null && (Boolean(draft.trim()) || attachments.length > 0);
+  const policyStatus = policySave === 'saving' ? '正在保存权限档位…'
+    : policySave === 'failed' ? '权限档位保存失败。请重新选择后再发送。' : '';
 
   return (
     <div
@@ -216,10 +236,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         {openRuntimeMenu && <ComposerRuntimeMenu
           routingV3={routingV3} executors={executors} defaultExecutor={defaultExecutor} approvalPolicy={approvalPolicy}
           onSelectExecutor={(id) => void onQuickSetting({ defaultExecutor: id }).then(() => flashNotice(`已切至 ${id}`))}
-          onSelectPolicy={(id, label) => {
-            setOpenRuntimeMenu(false);
-            void onQuickSetting({ approvalPolicy: id }).then(() => flashNotice(`权限档位：${label}`));
-          }}
+          onSelectPolicy={(id, label) => void selectPolicy(id, label)}
         />}
 
         <form
@@ -317,6 +334,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
 
               <button
                 type="button"
+                disabled={policySave === 'saving'}
                 onClick={() => setOpenRuntimeMenu((v) => !v)}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full hover-soft t-sm tr-fast tactile truncate"
                 style={{ color: 'var(--ink-2)' }}
@@ -338,6 +356,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
               <ArrowUp size={16} strokeWidth={2} />
             </button>
           </div>
+          <p role="status" className={policyStatus ? 'px-1 t-sm text-[var(--ink-2)]' : 'sr-only'}>{policyStatus}</p>
           {deliveryNotice && <p role="status" className="px-1 t-sm text-[var(--ink-2)]">{deliveryNotice}</p>}
         </form>
       </div>

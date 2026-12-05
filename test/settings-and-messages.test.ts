@@ -25,6 +25,49 @@ afterEach(() => {
 });
 
 describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, Memories)', () => {
+  it('rejects invalid permission presets and treats stored invalid values as read-only', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-settings-policy-'));
+    dirs.push(home);
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1' });
+    const tx = new TransactionManager(config.dbPath);
+    const ops = new OpsRepository(tx);
+    const settings = new SettingsService(ops, {});
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const { server } = createApiServer({ config, tx, ops, settings, projects, tasks, executors: new ExecutorRegistry(), sse: new SseHub() });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/settings`;
+      const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
+      const read = async () => (await (await fetch(url, { headers })).json()).settings.approvalPolicy;
+      const write = (approvalPolicy: unknown) => fetch(url, { method: 'PUT', headers, body: JSON.stringify({ approvalPolicy }) });
+      expect(await read()).toBe('ask');
+      for (const preset of ['read_only', 'ask', 'workspace_auto', 'read_only']) {
+        const response = await write(preset);
+        expect(response.status).toBe(200);
+        expect((await response.json()).settings.approvalPolicy).toBe(preset);
+      }
+      for (const invalid of ['readonly', '', 1, { mode: 'ask' }, null]) {
+        const response = await write(invalid);
+        expect(response.status).toBe(400);
+        await response.json();
+        expect(await read()).toBe('read_only');
+      }
+      const persisted = tx.db.prepare("SELECT key FROM kv_state WHERE key LIKE 'settings.runtime%'").get() as { key: string };
+      const current = settings.getStored();
+      ops.setKv(persisted.key, { ...current, approvalPolicy: null });
+      expect(await read()).toBe('read_only');
+      expect(settings.getStored().approvalPolicy).toBe('read_only');
+      ops.setKv(persisted.key, { ...current, approvalPolicy: 'unrecognized' });
+      expect(await read()).toBe('read_only');
+      ops.setKv(persisted.key, { ...current, approvalPolicy: undefined });
+      expect(await read()).toBe('ask');
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      tx.close();
+    }
+  });
+
   it('uses the selected provider default in Stage 1 after saving the provider pool', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-router-binding-'));
     dirs.push(home);

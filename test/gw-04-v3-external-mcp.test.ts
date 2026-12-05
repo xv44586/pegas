@@ -87,6 +87,29 @@ async function bind(server: Server) {
 }
 
 describe('GW-04 external MCP', () => {
+  it('retires Calculator controls on a permission change and authorized windows on registry withdrawal', async () => {
+    const registry = (blockedBundleIds: string[] = []) => parseExternalMcpRegistry(JSON.stringify({
+      version: 3, cua: { apps: ['com.apple.calculator'], calculatorButtons: true, blockedBundleIds },
+      profiles: { general: { mcp: ['pegas-cua'] } },
+    }));
+    const first = registry();
+    let current = first;
+    let mayControlCua = true;
+    const mcp = manager();
+    const callCua = vi.spyOn(mcp, 'call').mockResolvedValue({ ok: true, content: 'Calculator observation' });
+    const session = new ExternalMcpRun(mcp, first, { runId: 'cua-registry', profile: 'general', assertRunning: live,
+      reserve: live, markTainted: live, mayControlCua: () => mayControlCua }, () => current);
+    const invoke = (callId: string, tool: string) => session.run({ callId, tool: 'call_tool',
+      args: { name: `pegas-cua__${tool}`, arguments: { bundleId: 'com.apple.calculator' } } }, live, signal);
+    await expect(invoke('press', 'press_calculator_button')).resolves.toMatchObject({ ok: true });
+    mayControlCua = false;
+    await expect(invoke('press', 'press_calculator_button')).resolves.toMatchObject({ ok: false });
+    await expect(invoke('observe', 'observe_window')).resolves.toMatchObject({ ok: true });
+    current = registry(['com.apple.calculator']);
+    await expect(invoke('observe-again', 'observe_window')).resolves.toMatchObject({ ok: false });
+    expect(callCua).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])('returns only explicitly read-only tools without spawning (writeRequiresApproval=%s)', async (writeRequiresApproval) => {
     const home = root();
     const fixture = stdioFixture(home);

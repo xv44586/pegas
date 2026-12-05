@@ -32,7 +32,12 @@ export interface PublicProviderProfile extends Omit<StoredProviderProfile, 'apiK
   apiKeyMasked: string;
 }
 
-export type ApprovalPolicy = 'read_only' | 'ask' | 'workspace_auto';
+const approvalPolicies = ['read_only', 'ask', 'workspace_auto'] as const;
+export type ApprovalPolicy = typeof approvalPolicies[number];
+
+function isApprovalPolicy(value: unknown): value is ApprovalPolicy {
+  return approvalPolicies.some(policy => policy === value);
+}
 
 export interface StoredTelegramSettings {
   enabled: boolean;
@@ -113,7 +118,11 @@ export class SettingsService {
   getStored(): StoredRuntimeSettings {
     const v2 = this.ops.getKv<StoredRuntimeSettings>(KV_KEY);
     if (v2 && Array.isArray(v2.providers) && v2.providers.length > 0) {
-      return this.defaultExecutorOverride ? { ...v2, defaultExecutor: this.defaultExecutorOverride } : v2;
+      return {
+        ...v2,
+        defaultExecutor: this.defaultExecutorOverride ?? v2.defaultExecutor,
+        approvalPolicy: v2.approvalPolicy === undefined ? 'ask' : isApprovalPolicy(v2.approvalPolicy) ? v2.approvalPolicy : 'read_only',
+      };
     }
     const legacy = this.ops.getKv<Record<string, string>>(LEGACY_KV_KEY) ?? {};
     const defaultProv: StoredProviderProfile = {
@@ -182,6 +191,9 @@ export class SettingsService {
     activeRouterProviderId?: string;
     fallbackProviderId?: string | null;
   }): PublicRuntimeSettings {
+    if (patch.approvalPolicy !== undefined && !isApprovalPolicy(patch.approvalPolicy)) {
+      throw new Error('权限档位无效。请选择只读探索、常规审批或工作区自动。');
+    }
     const cur = this.getStored();
     let nextProviders = [...cur.providers];
 

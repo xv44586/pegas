@@ -458,8 +458,11 @@ export async function prepareWorkspaceControls(params: {
   }) : undefined;
   const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
     config, ops, taskId: task.id, runId, projectId: task.projectId,
-    readOnlyWorkspaceUnchanged: approvalPolicy === 'read_only' ? () => !workspace.branchName || Boolean(workspace.baseHead
-      && workspace.authorizeToolWorkspace && isUnchangedProjectTree(workspace.authorizeToolWorkspace, workspace.baseHead)) : undefined,
+    readOnlyWorkspaceUnchanged: () => {
+      if (approvalPolicy !== 'read_only' && readPolicy() !== 'read_only') return;
+      return !workspace.branchName || Boolean(workspace.baseHead
+        && workspace.authorizeToolWorkspace && isUnchangedProjectTree(workspace.authorizeToolWorkspace, workspace.baseHead));
+    },
     authorize: () => {
       const project = scope?.authorize();
       if (!project?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');

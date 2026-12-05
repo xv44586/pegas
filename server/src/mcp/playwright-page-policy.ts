@@ -54,9 +54,10 @@ async function publicTarget(url: URL, signal: AbortSignal) {
   return target;
 }
 
-async function download(url: URL, signal: AbortSignal, cookie?: string): Promise<PageResult> {
+async function download(url: URL, signal: AbortSignal, cookie?: string, assertCurrent?: () => void): Promise<PageResult> {
   const target = await publicTarget(url, signal);
   signal.throwIfAborted();
+  assertCurrent?.();
   // Pass the inspected IP to HTTPS without a second DNS lookup. TLS still verifies url.hostname.
   return new Promise((resolve, reject) => {
     const req = get(url, {
@@ -91,16 +92,19 @@ async function download(url: URL, signal: AbortSignal, cookie?: string): Promise
 }
 
 export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<string>, signal: AbortSignal,
-  credentials?: (url: URL) => Promise<string>, redirectLimit = 3) {
+  { credentials, redirectLimit = 3, assertCurrent }: {
+    credentials?: (url: URL) => Promise<string>; redirectLimit?: number; assertCurrent?: () => void;
+  } = {}) {
   let url = playwrightPageUrl(value);
   const origin = url?.origin;
   for (let redirects = 0; redirects <= redirectLimit; redirects++) {
     signal.throwIfAborted();
     if (!url || !pages.has(url.href)) throw new Error('Page has not been authorized.');
     if (credentials && url.origin !== origin) throw new Error('A signed-in page cannot redirect to a different origin.');
+    assertCurrent?.();
     const cookie = await credentials?.(url);
     signal.throwIfAborted();
-    const result = await download(url, signal, cookie);
+    const result = await download(url, signal, cookie, assertCurrent);
     if ('body' in result) return result;
     url = playwrightPageUrl(new URL(result.location, url).href);
   }

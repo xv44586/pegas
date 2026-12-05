@@ -90,8 +90,11 @@ describe('EX-08 isolated project checks', () => {
     { label: 'inherited read-only', setting: 'ask', inherited: true, changed: null, effective: 'read_only', status: 'completed', checks: 0, deliveries: 1 },
     { label: 'read-only with untracked changes', setting: 'read_only', inherited: false, changed: 'untracked', effective: 'read_only', status: 'failed', checks: 0, deliveries: 0 },
     { label: 'read-only with committed changes', setting: 'read_only', inherited: false, changed: 'committed', effective: 'read_only', status: 'failed', checks: 0, deliveries: 0 },
+    { label: 'downgraded to read-only', setting: 'ask', inherited: false, changed: null, effective: 'ask', status: 'completed', checks: 0, deliveries: 1, downgrade: true },
+    { label: 'downgraded to read-only with changes', setting: 'ask', inherited: false, changed: 'untracked', effective: 'ask', status: 'failed', checks: 0, deliveries: 0, downgrade: true },
     { label: 'writable', setting: 'ask', inherited: false, changed: null, effective: 'ask', status: 'failed', checks: 1, deliveries: 0 },
-  ] as const)('honors $label delivery policy when a project has a check profile', async ({ setting, inherited, changed, effective, status, checks, deliveries }) => {
+  ] as const)('honors $label delivery policy when a project has a check profile', async (scenario) => {
+    const { setting, inherited, changed, effective, status, checks, deliveries } = scenario;
     await usingTemporaryDirectory(async (area) => {
       const config = loadConfig({ PEGAS_HOME: join(area, 'data'), PEGAS_API_TOKEN: 'fixture', PEGAS_V3_PI_RPC: '1' });
       const source = join(area, 'source');
@@ -136,6 +139,7 @@ describe('EX-08 isolated project checks', () => {
               execFileSync('git', ['-C', workingDirectory, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Unverified']);
             }
           }
+          if ('downgrade' in scenario) settings.update({ approvalPolicy: 'read_only' });
           return {
             ...fixtureWorker,
             async *events(): AsyncGenerator<ExecutorEvent> { yield { type: 'completed', summary: 'Inspection complete.' }; },
