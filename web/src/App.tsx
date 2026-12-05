@@ -260,7 +260,6 @@ export const App: React.FC = () => {
               projects={projects}
               approvals={approvals}
               livenessByTask={livenessByTask}
-              archivedTaskIds={archivedTaskIds}
               hasApiKey={hasApiKey}
               routingV3={routingV3}
               defaultExecutor={defaultExecutor}

@@ -7,7 +7,6 @@ import {
   type PendingApprovalItem,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
-import { ActiveTaskDock } from '../components/studio/ActiveTaskDock.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
@@ -23,7 +22,6 @@ export interface ConversationPageProps {
   projects: Project[];
   approvals: PendingApprovalItem[];
   livenessByTask: Record<string, TaskLivenessSnapshot>;
-  archivedTaskIds?: Set<string>;
   hasApiKey: boolean;
   routingV3?: boolean;
   defaultExecutor: string;
@@ -35,8 +33,6 @@ export interface ConversationPageProps {
   onQuickSetting: (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => Promise<void>;
   onRefresh: () => void;
 }
-
-const EMPTY_TASK_ID_SET = new Set<string>();
 
 function formatDayLabel(iso: string): string {
   const ts = Date.parse(iso);
@@ -60,7 +56,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   projects,
   approvals,
   livenessByTask,
-  archivedTaskIds = EMPTY_TASK_ID_SET,
   hasApiKey,
   routingV3 = false,
   defaultExecutor,
@@ -78,7 +73,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const followsReply = useRef(true);
   const {
-    draft, setDraft, composerNotice, targetTask, targetTaskId, steerMode, selectTargetTask,
+    draft, setDraft, composerNotice, targetTask, steerMode, selectTargetTask,
     visibleOptimistic, sendingAny, submitDraft, retryMessage, convertToTask, updateMode, clearTarget,
   } = useConversationSend(tasks, timeline, routingV3, onRefresh, () => { followsReply.current = true; });
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
@@ -222,16 +217,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             composerFocused={composerFocused}
             onFocusTask={onOpenTask}
             onRefresh={onRefresh}
-          />
-          <ActiveTaskDock
-            tasks={tasks}
-            approvals={approvals}
-            livenessByTask={livenessByTask}
-            archivedTaskIds={archivedTaskIds}
-            selectedTaskId={null}
-            targetTaskId={targetTaskId}
-            onOpenTask={onOpenTask}
-            onSelectTarget={selectTargetTask}
           />
         </div>}
 

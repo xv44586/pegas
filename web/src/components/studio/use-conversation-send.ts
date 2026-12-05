@@ -173,7 +173,7 @@ export function useConversationSend(
   };
 
   return {
-    draft, setDraft, composerNotice, targetTask, targetTaskId, steerMode, selectTargetTask, visibleOptimistic, sendingAny,
+    draft, setDraft, composerNotice, targetTask, steerMode, selectTargetTask, visibleOptimistic, sendingAny,
     updateMode: (mode: PendingMessage['steerMode']) => { composerTurn.current++; setSteerMode(mode); },
     clearTarget: () => { composerTurn.current++; setTargetTaskId(null); },
     submitDraft, retryMessage, convertToTask: (text: string) => void sendOptimistic(text, [], 'task', { ignoreTarget: true }),

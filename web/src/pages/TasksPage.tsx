@@ -162,7 +162,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleArchive(t.id)}
-                          title={isArchived ? '恢复到主输入框上方活跃栏' : '归档：仅从活跃栏收起，不影响执行与待拍板'}
+                          title={isArchived ? '移除归档标记' : '加上归档标记，执行与审批继续'}
                           className="px-2.5 py-1.5 btn-sec t-sm inline-flex items-center gap-1"
                         >
                           {isArchived ? <ArchiveRestore size={13} strokeWidth={1.6} /> : <Archive size={13} strokeWidth={1.6} />}

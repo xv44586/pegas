@@ -224,11 +224,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           <button
             type="button"
             onClick={() => onToggleArchive(task.id)}
-            title={archived ? '恢复到主输入框上方活跃栏' : '归档：仅从活跃栏收起，不影响执行和待拍板提醒'}
+            title={archived ? '移除归档标记' : '加上归档标记，执行与审批继续'}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
           >
             {archived ? <ArchiveRestore size={13} strokeWidth={1.7} /> : <Archive size={13} strokeWidth={1.7} />}
-            <span>{archived ? '恢复活跃' : '归档'}</span>
+            <span>{archived ? '恢复' : '归档'}</span>
           </button>
         </div>
       </div>

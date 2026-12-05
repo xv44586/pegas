@@ -22,6 +22,10 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(paths.filter((file) => retired.includes(basename(file)))).toEqual([]);
   });
 
+  it('keeps the retired activity dock out of the V3 conversation', () => {
+    expect(walk('web/src').map((file) => basename(file))).not.toContain('ActiveTaskDock.tsx');
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {

@@ -276,7 +276,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             </span>
             {archived && (
               <span className="t-xs px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
-                已归档（仅隐藏活跃栏）
+                已归档
               </span>
             )}
           </div>

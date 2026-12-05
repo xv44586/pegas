@@ -76,7 +76,7 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `UI-01` | 消息归属、进展与交付的视觉层级 | Partial | `ConversationFeedItem` 与 `ConversationMessageCards` 区分用户消息、路由、进展和交付。阶段汇报与工具轨迹采用中性边框，保留明确状态。 | `test/conversation-feed.test.ts`、[卡片浏览器验收](tasks/ui-12-v280-card-hierarchy.md) | 补齐主要异常、窄屏与键盘路径的端到端视觉回归 |
 | `UI-02` | 权限审批与提醒入口 | Usable | `LiveActionTray`、聚焦现状条、收件箱与后台胶囊共用按 `approvalId` 提交的决策。展示明确影响，旧或失效请求按服务端状态刷新。 | `test/p2-frontend-state.test.ts`、`test/ao-09-approval-lock.test.ts` | 验证真实跨端同时查看和处理同一审批 |
-| `UI-03` | 主对话活动任务与单次定向入口 | Usable | V2 的 `ActiveTaskDock` 位于输入框上方。V3 从事项卡选择插话，仅在选中事项时显示本次发送的定向条。 | `test/p2-frontend-state.test.ts`、[V3 首页](tasks/ui-12-v3-conversation-home.md) | V3 物理移除旧活动条随 Phase 2 验证 |
+| `UI-03` | 主对话活动任务与单次定向入口 | Usable | 从事项卡选择插话，仅在选中事项时显示本次发送的定向条。任务列表负责筛选与归档。 | `test/ui-12-v3-composer-continuity.test.ts`、[旧活动条退役](tasks/ui-03-retire-active-task-dock.md)、[V3 首页](tasks/ui-12-v3-conversation-home.md) | AC-5.1 实体中文输入法与 Telegram 验收 |
 | `UI-04` | 后台胶囊与实时汇报 | Usable | `DynamicCapsule` 汇总连接状态、活跃事项和待处理数量，展开可进入对应事项、处理审批及预算暂停。 | `test/client-notifications-and-watchdog-card.test.ts`、`test/task-watchdog.test.ts` | 补充后台胶囊端到端交互回归 |
 | `UI-05` | 输入框、乐观反馈与 IME 防误触 | Partial | `ComposerBar` 使用多行输入，发送时清空草稿并由 `ConversationPage` 显示乐观消息，失败保留带原始目标的重试入口。主输入框和聚焦输入框处理输入法组合态。 | `test/lesson-guard.test.ts`、`pnpm build` | 补齐真实 IME、附件失败和长线程下的浏览器回归 |
 | `UI-06` | 事项归档与筛选 | Usable | `useArchivedTasks` 和 `POST /v1/tasks/:id/archive` 管理服务端 UI 归档与浏览器旧偏好迁移，任务库提供归档回访。显式恢复优先于旧偏好。 | `test/v5-server-e2e.test.ts`、`test/inbox-and-tasks-alignment.test.ts`、`test/p2-frontend-state.test.ts` | 补充跨端归档同步场景 |
