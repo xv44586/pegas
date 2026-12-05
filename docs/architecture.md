@@ -73,6 +73,8 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 - V3 Worker 澄清从已鉴权的 Local Bridge 进入。SQLite 同时落下当前 Run 的问题、原因、进展摘要和待发通知，将事项置为 `clarifying`。旧进程退出后才释放槽位。主对话、详情和原 Telegram 通知共用问题标识。Telegram 通知发送前保存账号与回执，发送响应丢失时从原私聊通知恢复关联。答复在同一事务写入原问题下的用户消息与唯一续跑。详见 [RT-10 验收](tasks/rt-10-v3-worker-clarification.md)。
 
+- Worker 使用同一个定时工具申请一次提醒或关联后台跟进。跟进批准绑定原事项、项目工作区、指令与时间。到期创建独立关联事项，派发前复验原目录和权限，源交付的外部污点随上下文保留。不同 Telegram 账户无法查看或取消已绑定事项。待触发计划在 `/waiting` 可查询和取消。[延迟跟进](tasks/ao-01-worker-scheduled-followup.md)
+
 ## **2.4 统一事件流、双向附件与产物**
 
 用户消息、进度、失败与交付类型由 [TimelineEventKindSchema](../packages/contracts/src/domain.ts) 定义。审批动作、附件方向和产物类型使用同一文件的 Zod 契约。文件和产物载荷留在受管目录，时间线保存归属与展示所需的引用。

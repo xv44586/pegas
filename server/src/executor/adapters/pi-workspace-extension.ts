@@ -75,17 +75,19 @@ const definitions = {
     },
     required: ['name', 'content'],
   },
-  propose_reminder: {
-    label: 'Propose a timed reminder',
-    description: 'Use when the user asks to be reminded once. Freeze a relative time with delaySeconds, or provide at with an explicit UTC offset. If the time zone is unclear, ask. Use Telegram only when the user requests it. Pegas asks for approval before creating the reminder.',
+  pegas_schedule_followup: {
+    label: 'Propose a scheduled action',
+    description: 'For a one-time reminder provide text and either at or delaySeconds, with Telegram only when requested. For a linked background task provide prompt and delaySeconds. Use exactly one form. Pegas shows the action and time for user approval.',
     properties: {
-      text: { type: 'string', maxLength: 360 },
-      at: { type: 'string', description: 'Absolute ISO 8601 timestamp with UTC offset. Omit if using delaySeconds.' },
-      delaySeconds: { type: 'integer', minimum: 1, maximum: 604800 },
-      channel: { type: 'string', enum: ['inbox', 'telegram'] },
+      prompt: { type: 'string', maxLength: 360, description: 'Instruction for the linked background task.' },
+      text: { type: 'string', maxLength: 360, description: 'Text to send as a reminder.' },
+      at: { type: 'string', description: 'Reminder timestamp with an explicit ISO 8601 offset. Ask if the time zone is unclear.' },
+      delaySeconds: { type: 'integer', minimum: 1, maximum: 604800, description: 'Minimum for a background task is 10 seconds.' },
+      channel: { type: 'string', enum: ['inbox', 'telegram'], description: 'Reminder destination only.' },
     },
-    required: ['text'],
+    required: [],
   },
+
 } satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
@@ -100,7 +102,7 @@ export function piRunTools(scope: PiToolScope): BridgeToolName[] {
   const tools: BridgeToolName[] = scope.workspaceToolReceipt ? piWorkspaceTools(readOnly) : [];
   if (scope.skills?.files.length) tools.push('read');
   if (scope.skills?.allowProposals && !readOnly) tools.push('propose_skill');
-  if (scope.canAskClarification && !readOnly) tools.push('propose_reminder');
+  if (scope.canAskClarification && !readOnly) tools.push('pegas_schedule_followup');
   if (scope.externalMcpReceipt) tools.push('find_tools', 'call_tool');
   if (scope.canAskClarification) tools.push('pegas_ask_clarification');
   if (scope.attachmentToolReceipt) tools.push('read_attachment');

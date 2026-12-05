@@ -188,7 +188,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - `POST /bridge/search-tasks`：同项目历史任务检索；
 - `POST /bridge/workspace`：候选 Git 事项的 `list_dir`、`read_file` 和 `edit_file`。编辑需要在当前 Run 读取同一文件版本，调用 ID 在本 Run 内去重。
 - `POST /bridge/attachment`：按当前 Run 的附件 ID 分页读取至多 1 MiB 的 UTF-8 文本，或读取至多 3 MiB、每边至多 4096 像素的 PNG／JPEG。只读描述符、文件与目录身份和摘要须匹配上传收据。图片仅发给在模型设置中明确授权的当前 OpenAI Chat 模型，并在读取前记录事项污点。含图片的 Pi Run 使用内存会话。续跑或重试从已授权附件重建输入。PDF 和 Office 正文沿对应能力验收。
-- `POST /bridge/schedule-followup`：延迟跟进调度；
+- 延迟跟进经当前 Run 的 `/bridge/workspace` 受控工具发起。审批锁定指令、工作区和触发时间。批准后进入已有持久调度，到期创建关联事项；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；
 - `POST /bridge/mcp/find-tools` 与 `POST /bridge/mcp/call-tool` 按当前 Run 的授权范围访问登记的工具。发现读取本地登记，合法调用由受管 MCP 连接派发，通用外部写入进入一次性审批。
@@ -204,7 +204,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 向 Pi 注册 **5 组经 Local Bridge 通信的工具**。候选 Pi 的原生 MCP、扩展自动发现和其他独立工具入口由 Pegas 控制。需要服务端鉴权的 MCP 一律通过 Bridge 注册的入口，避免同一工具由两处配置并执行。
 1. `pegas_memory_search` / `pegas_memory_propose`
 2. `pegas_ask_clarification`（调 `/bridge/ask-clarification` 后主动退出让位）
-3. `pegas_schedule_followup`
+3. `pegas_schedule_followup` 用同一工具申请到期提醒或关联后台执行，审批卡展示具体动作。
 4. `find_tools`（代理 `/bridge/mcp/find-tools`）
 5. `call_tool`（代理 `/bridge/mcp/call-tool`，受 `tool_call` L1/L2 Hook 与 `resource-lock.ts` 统一管控）
 

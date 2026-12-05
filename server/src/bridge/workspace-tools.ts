@@ -5,7 +5,7 @@ import {
   realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { ReminderProposalSchema, type ReminderProposal } from '@pegas/contracts';
+import { ReminderProposalSchema, WorkerFollowUpProposalSchema, type ReminderProposal, type WorkerFollowUpProposal } from '@pegas/contracts';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
@@ -33,7 +33,7 @@ const toolSchema = z.discriminatedUnion('tool', [
     path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
   }).strict() }).strict(),
   z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
-  z.object({ callId, tool: z.literal('propose_reminder'), args: ReminderProposalSchema }).strict(),
+  z.object({ callId, tool: z.literal('pegas_schedule_followup'), args: z.union([WorkerFollowUpProposalSchema, ReminderProposalSchema]) }).strict(),
   z.object({ callId, tool: z.literal('read'), args: z.object({ path: pathSchema }).strict() }).strict(),
   z.object({ callId, tool: z.literal('propose_skill'), args: z.object({
     name: skillName, content: z.string().min(1).max(skillDraftLimit), expectedVersion: skillVersion.optional(),
@@ -56,7 +56,7 @@ export interface WorkspaceToolScope {
   parkEdit?: (operation: WorkspaceEdit) => void;
   requiresReview?: () => boolean;
   abortPark?: () => void;
-  reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal) => void };
+  reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal | WorkerFollowUpProposal) => void };
   reserve: () => void;
   skills?: {
     home: string;
@@ -332,7 +332,7 @@ export class WorkspaceToolSession {
     if (!parsed.success) throw new HttpError(400, 'workspace_tool_input', 'The workspace tool request is invalid.');
     const input = parsed.data;
     const skillCall = input.tool === 'read' || input.tool === 'propose_skill';
-    const reminderCall = input.tool === 'propose_reminder';
+    const reminderCall = input.tool === 'pegas_schedule_followup';
     const authorize = () => workspaceTarget(this.scope, 'root' in input.args ? input.args.root : undefined);
     const scope = skillCall || reminderCall ? undefined : authorize();
     const requestDigest = digest(JSON.stringify(input));
@@ -355,7 +355,7 @@ export class WorkspaceToolSession {
       if (reminderCall) {
         const reminders = this.scope.reminders;
         if (!reminders?.canDraft()) throw new HttpError(403, 'reminder_write_unavailable', '当前权限不允许申请提醒。');
-        outputPreview = '提醒申请正在等待批准。';
+        outputPreview = 'prompt' in input.args ? '后台跟进申请正在等待批准。' : '提醒申请正在等待批准。';
         result = this.#park(() => reminders.park(input.args), outputPreview);
       } else if (skillCall) {
         result = this.#useSkill(input);

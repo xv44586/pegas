@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { Task } from '@pegas/contracts';
+import { canNotifyTelegramTask, telegramAccountForMessage } from '../channels/telegram/account.js';
 import { resolveUploadedAttachments, type UploadedAttachment } from './upload-and-telegram.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { HttpError } from '../domain/errors.js';
@@ -189,22 +190,28 @@ export async function handleRunningTaskContinue(params: {
   }));
 }
 
+export function routingTaskAccess(deps: Pick<ServerDeps, 'ops' | 'settings'>, telegramMessageId?: string | null) {
+  const account = telegramAccountForMessage(deps.settings?.getTelegramStored(), telegramMessageId);
+  return (taskId: string) => telegramMessageId === undefined || !deps.ops || canNotifyTelegramTask(deps.ops, taskId, account ?? '');
+}
+
 export function loadMessageRoutingSnapshot(
   deps: Pick<ServerDeps, 'tasks' | 'projects'>,
   explicitTaskIds: Array<string | null | undefined>,
+  canViewTask: (taskId: string) => boolean,
 ) {
-  const priorEvents = deps.tasks.listTimelineEvents(14);
+  const priorEvents = deps.tasks.listTimelineEvents(14).filter(event => !event.taskId || canViewTask(event.taskId));
   const activeProjects = deps.projects.listActive();
   const taskMap = new Map<string, Task>();
-  const activeTasks = deps.tasks.listActiveTasks();
+  const activeTasks = deps.tasks.listActiveTasks().filter(task => canViewTask(task.id));
   const activeRank = (status: Task['status']) => status === 'waiting_approval' || status === 'waiting_continue' ? 0 : status === 'running' ? 1 : 2;
   for (const t of activeTasks.sort((a, b) => activeRank(a.status) - activeRank(b.status) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8)) taskMap.set(t.id, t);
   for (const id of explicitTaskIds) {
     const explicit = id ? deps.tasks.getTask(id) : null;
-    if (explicit) taskMap.set(explicit.id, explicit);
+    if (explicit && canViewTask(explicit.id)) taskMap.set(explicit.id, explicit);
   }
   for (const t of deps.tasks.listTasks(20)) {
-    if (!taskMap.has(t.id)) taskMap.set(t.id, t);
+    if (!taskMap.has(t.id) && canViewTask(t.id)) taskMap.set(t.id, t);
   }
   const candidateTasks = Array.from(taskMap.values()).slice(0, 12);
   const redactor = new SessionPrivacyRedactor();

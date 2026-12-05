@@ -30,7 +30,9 @@ export function formatTelegramApproval(ops: OpsRepository, approvalId: string | 
       const draft = ReminderDraftSchema.safeParse(preview);
       if (!draft.success || !account || draft.data.recipient?.account !== account || hasApprovalBidiControls(draft.data.text)) return desktop;
       const channel = draft.data.channel === 'telegram' ? `收件箱和 Telegram 私聊（用户 ${draft.data.recipient.ownerId}）` : '收件箱';
-      text = `提醒内容：${draft.data.text}\n时间：${draft.data.at}\n送达：${channel}\n\n核对后可回复这条消息「批准」。`;
+      text = draft.data.channel === 'task'
+        ? `后台跟进：${draft.data.text}\n时间：${draft.data.at}\n届时会创建一个关联的后台事项。\n\n核对后可回复这条消息「批准」。`
+        : `提醒内容：${draft.data.text}\n时间：${draft.data.at}\n送达：${channel}\n\n核对后可回复这条消息「批准」。`;
     } else if (isProjectCommandApproval(approval.id)) {
       const raw = approval.decisionContext?.rawDetail;
       if (!raw || typeof preview.sourceDigest !== 'string' || hasApprovalBidiControls(raw)) return desktop;

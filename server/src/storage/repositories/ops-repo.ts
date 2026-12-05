@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
-import { ReminderScheduleKind, type ApprovalActionKind, type AutomationDispatchMode, type DecisionContext, type ResolvedApproval } from '@pegas/contracts';
+import { ReminderApprovalPrefix, ReminderScheduleKind, type ApprovalActionKind, type AutomationDispatchMode, type DecisionContext, type ResolvedApproval } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
 // Match the expression indexed by Migration 012 without changing raw occurrence stamps.
@@ -273,10 +273,10 @@ export class OpsRepository {
     const rows = this.tx.db
       .prepare(`SELECT * FROM schedules
         WHERE (? = 0 OR (enabled = 1 AND dispatch_mode = 'auto'))
-          AND (? = 1 OR kind != ? OR json_extract(payload_json, '$.reminderTelegramAccount') = ?)
+          AND (? = 1 OR (kind != ? AND id NOT LIKE ?) OR json_extract(payload_json, '$.reminderTelegramAccount') = ?)
         ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
       .all(Number(options.enabledOnly ?? false), Number(options.telegramAccount === undefined),
-        ReminderScheduleKind, options.telegramAccount ?? null, limit, options.offset ?? 0) as Array<Record<string, unknown>>;
+        ReminderScheduleKind, ReminderApprovalPrefix + '%', options.telegramAccount ?? null, limit, options.offset ?? 0) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       projectId: r.project_id ? String(r.project_id) : null,
