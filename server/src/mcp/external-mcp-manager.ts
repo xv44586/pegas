@@ -229,6 +229,7 @@ export class ExternalMcpManager {
     const key = `${runId}/${server.id}`;
     let connection = this.#connections.get(key);
     let startup = browserStartup;
+    let openedHere = false;
     const assertAdmission = () => {
       if (this.#closed || this.#paused || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) {
         throw new Error('External MCP dispatch is unavailable.');
@@ -255,6 +256,7 @@ export class ExternalMcpManager {
       if (!connection) {
         connection = this.#open(key, runId, server, startup);
         this.#connections.set(key, connection);
+        openedHere = true;
       }
     } catch {
       return { ok: false, state: 'unavailable' };
@@ -267,9 +269,10 @@ export class ExternalMcpManager {
     let sent = false;
     try {
       const requestSignal = AbortSignal.any([signal, client.abort.signal]);
-      await waitForToolOperation(client.ready, requestSignal);
+      const readiness = startup ? AbortSignal.any([requestSignal, startup]) : requestSignal;
+      await waitForToolOperation(client.ready, readiness);
+      readiness.throwIfAborted();
       connected = true;
-      requestSignal.throwIfAborted();
       assertCurrent();
       beforeDispatch?.();
       sent = true;
@@ -286,6 +289,12 @@ export class ExternalMcpManager {
       const content = response.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
       return { ok: true, content: content.slice(0, 12_000) };
     } catch {
+      const shared = !openedHere || client.pending > 1;
+      const rejectedLocally = connected || signal.aborted || (!openedHere && startup?.aborted);
+      if (!sent && shared && rejectedLocally && !client.abort.signal.aborted) {
+        // Local admission failures do not retire a usable connection shared by other requests.
+        return { ok: false, state: 'unavailable' };
+      }
       if (server.transport.kind === 'streamable_http' && !this.#closed && !signal.aborted && (!connected || sent)) {
         this.#retryAfter.set(server.id, Date.now() + 5_000);
       }

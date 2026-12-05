@@ -51,7 +51,7 @@ function registryText(mcpServers: object, mcp: string[]) {
   return JSON.stringify({ version: 3, mcpServers, profiles: { general: { mcp } } });
 }
 
-function stdioFixture(home: string, delayInitialize = 0, exitFirstLaunchAfterCall = false) {
+function stdioFixture(home: string, delayInitialize = 0, exitFirstLaunchAfterCall = false, delayReconnect = delayInitialize) {
   const script = join(home, 'mcp.fixture.cjs');
   const launches = join(home, 'launches');
   const actions = join(home, 'actions');
@@ -73,7 +73,7 @@ rl.createInterface({input: process.stdin}).on('line', (line) => {
     result = {content:[{type:'text',text:'Fixture observation'}]};
   }
   const reply = () => console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
-  if(method === 'initialize')setTimeout(reply, ${delayInitialize});
+  if(method === 'initialize')setTimeout(reply, isFirstLaunch ? ${delayInitialize} : ${delayReconnect});
   else reply();
   if (method === 'tools/call' && isFirstLaunch && ${exitFirstLaunchAfterCall}) setTimeout(() => process.exit(0), 30);
 });
@@ -207,17 +207,19 @@ describe('GW-04 external MCP', () => {
     await vi.waitFor(() => expect(() => process.kill(child,0)).toThrow(), { timeout: 3500 });
   });
 
-  it.each(['reconnect', 'disconnect', 'revoke', 'close Run', 'pause dispatch', 'unconfirmed cleanup', 'startup deadline'] as const)(
+  it.each(['reconnect', 'disconnect', 'revoke', 'close Run', 'pause dispatch', 'unconfirmed cleanup', 'startup deadline', 'shared startup deadline', 'shared startup disconnect', 'shared startup revoke'] as const)(
     'handles a new stdio read while the previous connection is retiring (%s)', async scenario => {
-      const fixture = stdioFixture(root(), 0, true);
-      const registry = parseExternalMcpRegistry(registryText({ fixture: { ...fixture.config, idleTimeoutSec: 600 } }, ['fixture']));
+      const sharedStartup = scenario.startsWith('shared startup');
+      const fixture = stdioFixture(root(), 0, true, sharedStartup ? 1_700 : 0);
+      const config = { ...fixture.config, idleTimeoutSec: 600, readTools: ['read_info', 'read_other'] };
+      const registry = parseExternalMcpRegistry(registryText({ fixture: config }, ['fixture']));
       let currentRegistry = registry;
       const scope = { runId: 'reconnect', profile: 'general', assertRunning: live, reserve: vi.fn(), markTainted: vi.fn() };
       const mcp = manager();
       const session = new ExternalMcpRun(mcp, registry, scope, () => currentRegistry);
       const disconnected = new AbortController();
-      const call = (callId: string, connection = signal) =>
-        session.run({ callId, tool: 'call_tool', args: { name: 'fixture__read_info' } }, live, connection);
+      const call = (callId: string, connection = signal, tool = 'read_info') =>
+        session.run({ callId, tool: 'call_tool', args: { name: `fixture__${tool}` } }, live, connection);
       const childStopped = Promise.withResolvers<void>();
       const finishCleanup = Promise.withResolvers<void>();
       const originalClose = ManagedMcpStdio.prototype.close;
@@ -256,6 +258,36 @@ describe('GW-04 external MCP', () => {
           expect(readFileSync(fixture.actions, 'utf8')).toBe('read_info\nread_info\nread_info\n');
           expect(launches()).toHaveLength(2);
           expect(scope.markTainted).toHaveBeenCalledTimes(3);
+          return;
+        }
+
+        if (sharedStartup) {
+          if (scenario === 'shared startup deadline') await delay(3_500);
+          const fresh = Promise.withResolvers<Awaited<ReturnType<typeof call>>>();
+          let checks = 0;
+          const revokeOnlyEarlier = scenario === 'shared startup revoke';
+          const freshTool = revokeOnlyEarlier ? 'read_other' : 'read_info';
+          const admitFresh = () => {
+            if (!mcp.hasRun(scope.runId)) fresh.resolve(call('fresh', signal, freshTool));
+            else if (++checks < 1000) queueMicrotask(admitFresh);
+            else fresh.reject(new Error('The previous connection did not release its map entry.'));
+          };
+          finishCleanup.resolve();
+          queueMicrotask(admitFresh);
+          if (scenario === 'shared startup disconnect') {
+            await vi.waitFor(() => expect(launches()).toHaveLength(2));
+            disconnected.abort();
+          }
+          if (revokeOnlyEarlier) {
+            await vi.waitFor(() => expect(launches()).toHaveLength(2));
+            currentRegistry = parseExternalMcpRegistry(registryText({ fixture: { ...config, readTools: ['read_other'] } }, ['fixture']));
+          }
+          const [earlier, successor] = await Promise.all([second, fresh.promise]);
+          expect(earlier).toMatchObject({ ok: false, message: expect.stringContaining(revokeOnlyEarlier ? '权限' : 'unavailable') });
+          expect(successor).toMatchObject({ ok: true });
+          expect(launches()).toHaveLength(2);
+          expect(readFileSync(fixture.actions, 'utf8')).toBe(`read_info\n${freshTool}\n`);
+          expect(scope.markTainted).toHaveBeenCalledTimes(2);
           return;
         }
 
