@@ -95,11 +95,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
    - V3 在创建 worktree 前校验主目录与 Git 公共目录实际归属。主目录和附加目录共用系统、凭据和 Pegas 数据目录边界。禁止选用与服务端数据目录重叠的项目源。服务端签发的受管 worktree 继续由当前 Run 持有。文件工具与 EX-08 检查副本共同过滤受保护路径，包含 macOS `Library/Keychains`。
    - `GET /bridge/poll-steer`、`POST /bridge/schedule-followup` 和 `POST /bridge/handback` 校验目标事项及当前 Run。审批入口由执行器事件和服务端审批 API 承接。
 2. **凭据边界**。Run 的临时 capability 文件携带范围有限的 Bridge 凭据，Run 结束时撤销。外部 CLI 的模型绑定可注入本轮配置的 provider 凭据。通道范围、凭据传递和主机级隔离应按实际执行器和配置核验，参见第 7.3 节。
-3. **统一 `ExecutorAdapter` 契约与缺二进制自动降级**：  
-   * `dsh` 成功交付由本轮已提交的助手文本组成，并将终止帧复述的末段去重。流截断时，适配器从该项目的执行器私有目录只读恢复对应会话与本轮文本。终止帧仍负责审批、预算和失败语义。
-   * `builtin` 为默认开箱执行器，内置 10 项基础工具：`read_file`、`write_file`、`edit_file`、`list_dir`、`run_shell`、`web_fetch`、`memory_search`、`memory_save`、`schedule_reminder`、`schedule_followup`。  
-   * RunManager 启动外部 CLI Adapter 前先执行 `healthCheck()`，若目标二进制缺失自动回退 `builtin`；子进程必须绑定 `child.on('error')` 与完整 stderr/stdout 采集写入审计日志，并在失败卡片提供一键「改用 builtin 重跑」。  
-   * **跨执行器通用断点文件（`progress.md`）**：长任务在 `~/.pegas/artifacts/<task-id>/progress.md` 维护结构化进度（已完成项 / 剩余项 / 关键决策 / 阻塞点），确保崩溃恢复或从 `claude_code` 降级到 `builtin` 时无需依赖不透明的 `executorSessionRef` 也能无缝续跑。  
+3. **Pi RPC 执行契约**。生产服务仅注册 Pi，设置中报告可用性及版本错误。RunManager 在派发前检查健康状态，无法启动时记录失败，供用户处理后重试。Run 的原始会话只有在归属仍匹配时才能继续。长事项的已完成项、剩余工作、决定和阻塞保存在事项的 `progress.md`，供无原会话时读取。待运行任务、定时派发与重启恢复沿用同一个 V3 权威入口。
 4. **Profile-Run-Workspace 三层解耦与 Lead 编排边界**：Worker Run 为用完即焚的瞬时实例（普通任务默认走 `general.md`，禁止 Profile 拼接继承，仅支持单底座 Profile \+ 动态 `SKILL.md` 叠加）；跨领域复杂任务可路由给 `lead.md`（额外授予 `list_profiles` / `spawn_worker` 与 `max_depth: 1`），外部 CLI 通过 `~/.pegas/adapters.yaml` 统一注册与 `fallback: builtin` 自动降级，详细规范见独立文档 [Pegas V2 Worker Profile And Mcp Spec (v2.4 2026-11-29).md](https://docs.google.com/document/d/1h1XOWWv78PoS7V3LaWMCi6IGb_r5U1hndOnpNP_dUAU/edit?usp=drivesdk&ouid=100949043288403327152)。内置角色记录默认模板的 `base` 版本。未修改的角色随新版自动更新，用户覆写保留。
 
 角色文件位于 `~/.pegas/profiles/<角色 ID>.md`，可直接编辑。使用 API Token 鉴权后，`GET /v1/profiles` 可查看版本与行级差异，`PUT /v1/profiles/:id` 可保存覆写，`POST /v1/profiles/:id/resolve-default` 可提交 `keep_user` 或 `adopt_default`。

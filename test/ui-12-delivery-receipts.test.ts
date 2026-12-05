@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import type { Run, Task, TimelineEvent } from '@pegas/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { ConversationFeedItem } from '../web/src/components/studio/ConversationFeedItem.js';
+import { TaskDetailWorkspace } from '../web/src/components/studio/TaskDetailWorkspace.js';
 import { DeliveryVersionCard } from '../web/src/components/studio/ConversationMessageCards.js';
 import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
 import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
@@ -30,6 +31,17 @@ function delivery(runId: string, content: string, createdAt: string): TimelineEv
 }
 
 describe('V3 conversation delivery receipts', () => {
+  it('offers ordinary retry in a failed Pi archive without a builtin switch', () => {
+    const task = {
+      id: 'task-archive-pi', title: '归档复验', status: 'failed', executorId: 'pi',
+      projectId: null, workspaceMode: { kind: 'none' }, activeRunId: 'run-failed', updatedAt: '2026-12-04T12:00:00Z',
+    } as Task;
+    const markup = renderToStaticMarkup(createElement(TaskDetailWorkspace, {
+      task, projects: [], showComposer: false, onClose: () => undefined, onRefresh: () => undefined,
+    }));
+    expect(markup).toContain('>重跑<');
+    expect(markup).not.toContain('>builtin<');
+  });
   it('keeps historical revisions navigable without an edit or resend action', () => {
     const previous: TimelineEvent = {
       id: 'original', kind: 'user_message', taskId: null, runId: null,

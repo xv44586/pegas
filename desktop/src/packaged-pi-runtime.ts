@@ -25,8 +25,9 @@ export function configureLocalPiEnvironment(env: NodeJS.ProcessEnv, {
       delete env[key];
     }
   }
+  delete env.PEGAS_V3_PI_RPC;
   delete env.PEGAS_V3_PI_ENTRY;
-  if (!packaged || (platform !== 'darwin' && platform !== 'win32') || env.PEGAS_V3_PI_RPC !== '1') return;
+  if (!packaged || (platform !== 'darwin' && platform !== 'win32')) return;
   if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
   env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath, nodeVersion, executable);
   delete env.PEGAS_V3_PI_BIN;

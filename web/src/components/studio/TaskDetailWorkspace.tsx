@@ -140,7 +140,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     }
   };
 
-  const handleAction = async (kind: 'cancel' | 'reopen' | 'accept' | 'builtin') => {
+  const handleAction = async (kind: 'cancel' | 'reopen' | 'accept') => {
     if (probing) return;
     setProbing(true);
     try {
@@ -148,8 +148,8 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
       else if (kind === 'accept') {
         if (!canAccept) return;
         await pegasApi.acceptTaskDelivery(activeTask.id, acceptanceRunId ?? undefined);
-      } else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
-      setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'accept' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
+      } else await pegasApi.reopenTask(activeTask.id, undefined, undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
+      setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'accept' ? '已标记为已验收' : '已启动新一轮 Run');
       reloadTaskDetail(activeTask.id); onRefresh();
     } catch (err) { setActionMsg(err instanceof Error ? err.message : '操作失败，请重试'); } finally { setProbing(false); }
   };
@@ -236,11 +236,6 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             <button type="button" disabled={probing} onClick={() => void handleAction('reopen')} className="px-2.5 py-1 btn-sec t-xs font-medium inline-flex items-center gap-1">
               <RotateCcw size={12} strokeWidth={1.6} />
               <span>重跑</span>
-            </button>
-          )}
-          {activeTask.status === 'failed' && activeTask.executorId !== 'builtin' && (
-            <button type="button" disabled={probing} onClick={() => void handleAction('builtin')} className="px-2.5 py-1 btn-sec t-xs font-medium">
-              builtin
             </button>
           )}
           {onExpandModal && (

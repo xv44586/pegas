@@ -169,7 +169,7 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
   it.each(['win32', 'darwin'] as const)('requires the bundled Pi for a packaged V3 backend on %s', (platform) => {
     const resourcesPath = createTempDir('pegas-desktop pi-');
     const env: NodeJS.ProcessEnv = {
-      PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: 'global-pi', PEGAS_V3_PI_ENTRY: 'inherited-cli.js',
+      PEGAS_V3_PI_RPC: '0', PEGAS_V3_PI_BIN: 'global-pi', PEGAS_V3_PI_ENTRY: 'inherited-cli.js',
       NODE_PATH: 'inherited-modules', NODE_OPTIONS: 'inherited-options',
     };
     expect(() => configureLocalPiEnvironment(env, { packaged: true, platform })).toThrow('找不到应用安装资源');
@@ -183,12 +183,12 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     writeFileSync(cli, "console.log(process.argv[2] === '--version' && process.env.ELECTRON_RUN_AS_NODE === '1' ? '1.7.0' : 'wrong launch');");
 
     configureLocalPiEnvironment(env, options);
-    expect(env).toEqual({ PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_ENTRY: realpathSync(cli) });
+    expect(env).toEqual({ PEGAS_V3_PI_ENTRY: realpathSync(cli) });
   });
 
-  it('checks the Windows V3 switch and removes conflicting options regardless of variable case', () => {
+  it('removes obsolete mode and conflicting Windows options regardless of variable case', () => {
     const resourcesPath = createTempDir('pegas-win-pi-');
-    const env: NodeJS.ProcessEnv = { pegas_v3_pi_rpc: '1', pegas_v3_pi_entry: 'untrusted.js',
+    const env: NodeJS.ProcessEnv = { pegas_v3_pi_rpc: '0', pegas_v3_pi_entry: 'untrusted.js',
       Pegas_V3_Pi_Bin: 'global-pi', Node_Options: 'inherited-options', node_path: 'inherited-modules', TEMP: resourcesPath };
     const options = { packaged: true, platform: 'win32' as const, resourcesPath };
     expect(() => configureLocalPiEnvironment(env, options)).toThrow('缺少 Pi');
@@ -198,12 +198,11 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     writeFileSync(cli, "console.log('1.7.0');");
     configureLocalPiEnvironment(env, options);
 
-    expect(env).toEqual({ PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_ENTRY: realpathSync(cli), TEMP: resourcesPath });
+    expect(env).toEqual({ PEGAS_V3_PI_ENTRY: realpathSync(cli), TEMP: resourcesPath });
   });
 
   it.each([
     { name: 'an unpackaged V3 build', platform: 'win32', packaged: false, rpc: '1' },
-    { name: 'a legacy package', platform: 'win32', packaged: true, rpc: undefined },
     { name: 'an unsupported package platform', platform: 'linux', packaged: true, rpc: '1' },
   ] as const)('keeps the existing environment defaults for $name', ({ platform, packaged, rpc }) => {
     const env: NodeJS.ProcessEnv = { PEGAS_V3_PI_RPC: rpc, PEGAS_V3_PI_ENTRY: 'inherited-cli.js',
@@ -211,7 +210,7 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
 
     configureLocalPiEnvironment(env, { platform, packaged });
 
-    expect(env).toEqual({ PEGAS_V3_PI_RPC: rpc, PEGAS_V3_PI_BIN: 'global-pi',
+    expect(env).toEqual({ PEGAS_V3_PI_BIN: 'global-pi',
       NODE_PATH: 'inherited-modules', NODE_OPTIONS: 'inherited-options' });
   });
 

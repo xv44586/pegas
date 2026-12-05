@@ -16,7 +16,6 @@ import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { dispatchQueuedResume } from './scheduler/approval-resume.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
 import { OutboxDeliveryError } from './domain/errors.js';
-import { createDefaultAutoGuardClassifier } from './domain/auto-guard.js';
 import { BriefingService } from './domain/briefing-service.js';
 import { ContextAssembler } from './domain/context-assembler.js';
 import { MemoryService } from './domain/memory-service.js';
@@ -26,12 +25,6 @@ import { SearchAndUsageService } from './domain/search-and-usage.js';
 import { SettingsService } from './domain/settings-service.js';
 import { TaskWatchdog } from './domain/task-watchdog.js';
 import { observeSteering } from './domain/steering-evidence.js';
-import { BuiltinAgentAdapter } from './executor/adapters/builtin-agent-adapter.js';
-import { createClaudeCodeAdapter } from './executor/adapters/claude-code-adapter.js';
-import { createCodexAdapter } from './executor/adapters/codex-adapter.js';
-import { createDshAdapter } from './executor/adapters/dsh-adapter.js';
-import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
-import { createPiAdapter } from './executor/adapters/pi-adapter.js';
 import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
 import { recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
@@ -97,7 +90,7 @@ function getReleaseState(homeDir: string): { releaseId: string | null; staged: b
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig();
+  const config = loadConfig({ ...process.env, PEGAS_V3_PI_RPC: '1' });
   const browserSetupKey = process.env.PEGAS_DESKTOP_BROWSER_SETUP;
   delete process.env.PEGAS_DESKTOP_BROWSER_SETUP;
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir);
@@ -123,8 +116,8 @@ async function startService(
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);
-  const cua = config.piRpcBinary ? new CuaService(ops) : undefined;
-  const savedEmergency = cua ? restoreEmergencyStop(ops, tasks, cua.processGroups()) : null;
+  const cua = new CuaService(ops);
+  const savedEmergency = restoreEmergencyStop(ops, tasks, cua.processGroups());
   const alwaysOn = new AlwaysOnRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
   const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
@@ -133,7 +126,7 @@ async function startService(
     console.log(`[pegas-v2] archived ${startupSweep.archivedCount} expired memories on startup.`);
   }
   const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
-  const settings = new SettingsService(ops, process.env, config.piRpcBinary ? 'pi' : undefined);
+  const settings = new SettingsService(ops, process.env, 'pi');
   const briefing = new BriefingService(projects, tasks, memories, ops);
   const searchAndUsage = new SearchAndUsageService(tx);
   const sse = new SseHub();
@@ -141,66 +134,55 @@ async function startService(
   mcpHub.buildCapabilityInstructions();
 
   bridge.setRepositories(memories, tasks);
-  if (config.piRpcBinary) {
-    const registry = loadExternalMcpRegistry(config.homeDir);
-    const runtime = new PlaywrightRuntime(config.homeDir);
-    const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
-    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, cua), registry, () => loadExternalMcpRegistry(config.homeDir));
-    if (browserSetupKey && profile.supported) {
-      let opening: AbortController | undefined;
-      bridge.setBrowserSetup(browserSetupKey, async action => {
-        if (release.staged) throw new HttpError(409, 'staged_browser_setup', '启用候选版本后再打开登录窗口。');
-        if (action === 'open' && opening?.signal.aborted) {
-          throw new HttpError(409, 'browser_install_stopping', '浏览器安装正在停止，请稍后再打开登录窗口。');
-        }
-        try {
-          if (action === 'finish') {
-            opening?.abort();
-            await profile.finishDesktop();
-          } else if (!opening) {
-            const operation = new AbortController();
-            opening = operation;
-            try {
-              await runtime.install(operation.signal);
-              if (!operation.signal.aborted && !bridge.toolsPaused) await profile.openDesktop();
-            } catch (error) {
-              if (!operation.signal.aborted) throw error;
-            } finally {
-              if (opening === operation) opening = undefined;
-            }
+  const registry = loadExternalMcpRegistry(config.homeDir);
+  const runtime = new PlaywrightRuntime(config.homeDir);
+  const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
+  bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, cua), registry, () => loadExternalMcpRegistry(config.homeDir));
+  if (browserSetupKey && profile.supported) {
+    let opening: AbortController | undefined;
+    bridge.setBrowserSetup(browserSetupKey, async action => {
+      if (release.staged) throw new HttpError(409, 'staged_browser_setup', '启用候选版本后再打开登录窗口。');
+      if (action === 'open' && opening?.signal.aborted) {
+        throw new HttpError(409, 'browser_install_stopping', '浏览器安装正在停止，请稍后再打开登录窗口。');
+      }
+      try {
+        if (action === 'finish') {
+          opening?.abort();
+          await profile.finishDesktop();
+        } else if (!opening) {
+          const operation = new AbortController();
+          opening = operation;
+          try {
+            await runtime.install(operation.signal);
+            if (!operation.signal.aborted && !bridge.toolsPaused) await profile.openDesktop();
+          } catch (error) {
+            if (!operation.signal.aborted) throw error;
+          } finally {
+            if (opening === operation) opening = undefined;
           }
-        } catch (error) {
-          if (error instanceof BrowserProfileBusy) {
-            const message = profile.status() === 'recovery_required' ? '尚未确认上一个 Pegas 浏览器已退出。请退出该浏览器后重试。'
-              : '登录资料正在被其他事项使用。请等待该事项结束后重试。';
-            throw new HttpError(409, 'browser_profile_busy', message);
-          }
-          throw new HttpError(503, 'browser_setup_unavailable', '暂时无法打开或关闭 Pegas 浏览器。请检查网络或重启应用后重试。');
         }
-      });
-    }
+      } catch (error) {
+        if (error instanceof BrowserProfileBusy) {
+          const message = profile.status() === 'recovery_required' ? '尚未确认上一个 Pegas 浏览器已退出。请退出该浏览器后重试。'
+            : '登录资料正在被其他事项使用。请等待该事项结束后重试。';
+          throw new HttpError(409, 'browser_profile_busy', message);
+        }
+        throw new HttpError(503, 'browser_setup_unavailable', '暂时无法打开或关闭 Pegas 浏览器。请检查网络或重启应用后重试。');
+      }
+    });
   }
   bridge.setHandlers({ onSteeringEvidence: (body, scope) => observeSteering({ tasks, ops, sse }, scope, body) });
   if (savedEmergency) bridge.pauseForEmergencyStop();
-  if (config.piRpcBinary) recoverRoutedSteers(tx, tasks);
+  recoverRoutedSteers(tx, tasks);
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
 
-  if (config.piRpcBinary) recoverWorkspaceEditRuns(tx, ops, tasks, new Set(savedEmergency?.affected.map(({ runId }) => runId)));
-  const outstandingRuns = tasks.listZombieRuns();
-  const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
-  for (const zombie of outstandingRuns) {
+  recoverWorkspaceEditRuns(tx, ops, tasks, new Set(savedEmergency?.affected.map(({ runId }) => runId)));
+  for (const zombie of tasks.listZombieRuns()) {
     if (isQueuedScheduledRun(zombie) || isQueuedInboxMessageRun(zombie) || isQueuedRoutedRun(zombie)) continue;
     if (zombie.status === 'queued' && zombie.triggerKind === 'resume_child') continue;
-    if (config.piRpcBinary && zombie.status === 'queued' && ops.getKv(queuedStartKey(zombie.id))) continue;
+    if (zombie.status === 'queued' && ops.getKv(queuedStartKey(zombie.id))) continue;
     if (savedEmergency && (zombie.status === 'queued' || (savedEmergency.phase !== 'stopped' && savedEmergency.affected.some(({ runId }) => runId === zombie.id)))) continue;
-    if (!config.piRpcBinary && zombie.pgid && zombie.pgid !== process.pid) {
-      try {
-        process.kill(-zombie.pgid, 'SIGTERM');
-      } catch {
-        // Already exited
-      }
-    }
     const reason = savedEmergency ? '急停中断。请先核对外部动作，再确认是否重试。' : 'Interrupted by server restart or sleep; ready to retry.';
     const needsReview = zombie.taskId && cuaNeedsReview(ops, zombie.taskId, zombie.id);
     tasks.markRunFailed(zombie.id, needsReview ? cuaReviewMessage : reason);
@@ -230,18 +212,7 @@ async function startService(
   }
 
   const executors = new ExecutorRegistry();
-  if (config.piRpcBinary) {
-    executors.register(createPiRpcAdapter(config.piRpcBinary, config.piRpcEntry));
-  } else {
-    executors.register(
-      new BuiltinAgentAdapter(settings, memories, tx, memoryService, alwaysOn, createDefaultAutoGuardClassifier(settings)),
-    );
-    executors.register(new MockExecutorAdapter());
-    executors.register(createDshAdapter());
-    executors.register(createPiAdapter());
-    executors.register(createClaudeCodeAdapter());
-    executors.register(createCodexAdapter());
-  }
+  executors.register(createPiRpcAdapter(config.piRpcBinary ?? 'pi', config.piRpcEntry));
 
   const telegramIngressToken = randomUUID();
   let tgBot: TelegramBotChannel | null = null;
@@ -262,26 +233,26 @@ async function startService(
     const tgCfg = settings.getTelegramStored();
     const chatId = Number(tgCfg.allowedUserId || '0');
     if (!tgCfg.enabled || !tgCfg.botToken || !Number.isSafeInteger(chatId) || chatId <= 0) {
-      if (bindExistingAccount && config.piRpcBinary) ops.insertKvIfAbsent(telegramLegacyAccountKey, null);
+      if (bindExistingAccount) ops.insertKvIfAbsent(telegramLegacyAccountKey, null);
       telegramHandoff = stopped.then(() => { telegramHandoffsPending -= 1; });
       return;
     }
     const channel = new TelegramBotChannel(tgCfg.botToken, chatId, ops, config.inboxFilesDir, { startHour: 23, endHour: 8 },
-      { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl, approvalCallbacks: Boolean(config.piRpcBinary) });
-    if (bindExistingAccount && config.piRpcBinary) ops.insertKvIfAbsent(telegramLegacyAccountKey, channel.account);
+      { proxyUrl: tgCfg.proxyUrl, apiBaseUrl: tgCfg.apiBaseUrl, approvalCallbacks: true });
+    if (bindExistingAccount) ops.insertKvIfAbsent(telegramLegacyAccountKey, channel.account);
     telegramHandoff = stopped.then(() => {
       if (generation !== telegramGeneration || isDraining()) return;
-      const buttons = config.piRpcBinary ? new TelegramApprovalButtons({
+      const buttons = new TelegramApprovalButtons({
         config, tasks, ops, emergencyStop, ingressToken: telegramIngressToken,
         isAuthorized: () => {
           const current = settings.getTelegramStored();
           return current.enabled && current.notifyApproval
             && channel.account === telegramAccount(current.botToken, Number(current.allowedUserId));
         },
-      }, channel, chatId) : undefined;
+      }, channel, chatId);
       tgBot = channel;
       tgApprovalButtons = buttons;
-      buttons?.start();
+      buttons.start();
       channel.startPolling((update) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, sse, ingressToken: telegramIngressToken,
         emergencyStop, telegramOwnerId: chatId, approvalButtons: buttons, isCurrentTelegram: () => generation === telegramGeneration && !isDraining(),
         canReadImages: () => resolveExecutorLlmBinding(settings)?.visionEnabled === true }, channel, update));
@@ -307,14 +278,12 @@ async function startService(
     onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
   });
-  const queuedWorkspacePolicy = config.piRpcBinary ? () => settings.getStored().approvalPolicy ?? 'ask' as const : undefined;
-  const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin', queuedWorkspacePolicy);
-  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => settings.getStored().defaultExecutor || 'builtin', queuedWorkspacePolicy);
-  let recoveredQueuedRuns = false;
+  const queuedWorkspacePolicy = () => settings.getStored().approvalPolicy ?? 'ask' as const;
+  const scheduledRuns = new ScheduledRunDispatcher(ops, tasks, projects, runManager, sse, () => 'pi', queuedWorkspacePolicy);
+  const inboxMessageRuns = new InboxMessageRuns(ops, tasks, runManager, sse, () => 'pi', queuedWorkspacePolicy);
   const recoverQueuedRuns = () => {
-    if (emergencyStop?.paused || (recoveredQueuedRuns && !config.piRpcBinary)) return;
-    recoveredQueuedRuns = true;
-    const recoverable = config.piRpcBinary ? tasks.listZombieRuns() : outstandingRuns;
+    if (emergencyStop.paused) return;
+    const recoverable = tasks.listZombieRuns();
     for (const run of recoverable.filter(isQueuedScheduledRun)) {
       void scheduledRuns.recover(run).catch((err: unknown) => console.error(`[pegas-scheduler] recovery failed for ${run.id}:`, err));
     }
@@ -324,24 +293,22 @@ async function startService(
     for (const run of recoverable.filter(isQueuedRoutedRun)) {
       void recoverRoutedRun(config, tasks, runManager, run, ops).catch((err: unknown) => console.error(`[pegas-router] recovery failed for ${run.id}:`, err));
     }
-    if (config.piRpcBinary) {
-      for (const run of recoverable.filter(run => run.status === 'queued' && ops.getKv(queuedStartKey(run.id)))) {
-        void recoverQueuedStart(config, ops, tasks, runManager, run).catch(() => {
-          if (tasks.markRunFailed(run.id, '无法恢复待运行轮次的附件或上下文，请在事项中检查。')) {
-            if (run.taskId) sse.broadcast({ type: 'task_updated', taskId: run.taskId, status: 'failed' });
-          }
-        });
-      }
+    for (const run of recoverable.filter(run => run.status === 'queued' && ops.getKv(queuedStartKey(run.id)))) {
+      void recoverQueuedStart(config, ops, tasks, runManager, run).catch(() => {
+        if (tasks.markRunFailed(run.id, '无法恢复待运行轮次的附件或上下文，请在事项中检查。')) {
+          if (run.taskId) sse.broadcast({ type: 'task_updated', taskId: run.taskId, status: 'failed' });
+        }
+      });
     }
-    if (config.piRpcBinary) recoverCompletedFollowUps(tx, runManager);
-    for (const run of config.piRpcBinary ? recoverable.filter(run => run.status === 'queued' && run.triggerKind === 'resume_child') : queuedResumedRuns) {
+    recoverCompletedFollowUps(tx, runManager);
+    for (const run of recoverable.filter(run => run.status === 'queued' && run.triggerKind === 'resume_child')) {
       void dispatchQueuedResume({ config, tasks, ops, runManager, sse }, run)
         .catch((err: unknown) => console.error(`[pegas-resume] recovery failed for ${run.id}:`, err));
     }
   };
-  const emergencyStop = config.piRpcBinary ? new EmergencyStop({ ops, tasks, sse, config, runs: runManager, bridge,
-    restoreQueue: () => { recoverQueuedRuns(); alwaysOnRuntime.wake(); } }) : undefined;
-  if (emergencyStop && browserSetupKey) {
+  const emergencyStop = new EmergencyStop({ ops, tasks, sse, config, runs: runManager, bridge,
+    restoreQueue: () => { recoverQueuedRuns(); alwaysOnRuntime.wake(); } });
+  if (browserSetupKey) {
     bridge.setEmergencyControl(browserSetupKey, (action, signal) => {
       if (action === 'status') return emergencyStop.status();
       if (release.staged) throw new HttpError(503, 'release_staged', '候选尚未接管，暂不能修改全局急停状态。');
@@ -363,7 +330,7 @@ async function startService(
       const tgCfg = settings.getTelegramStored();
       const channel = tgBot;
       if ((msg.targetChannel === 'telegram' || msg.targetChannel === 'all') && tgCfg.enabled) {
-        const clarification = config.piRpcBinary && msg.kind === 'clarification_question';
+        const clarification = msg.kind === 'clarification_question';
         const allowClarification = clarification && tgCfg.notifyApproval;
         const allowApproval = msg.kind === 'approval_request' && tgCfg.notifyApproval;
         const allowDelivery = msg.kind === 'delivery_card' && tgCfg.notifyDelivery;
@@ -381,7 +348,7 @@ async function startService(
             ? await tgApprovalButtons.sendNotice(msg.summaryText, approvalId, urgent)
             : await channel.sendText(text, { urgent });
           if (messageId !== undefined) {
-            const externalId = config.piRpcBinary ? scopedTelegramMessage(Number(tgCfg.allowedUserId), messageId, channel.account) : String(messageId);
+            const externalId = scopedTelegramMessage(Number(tgCfg.allowedUserId), messageId, channel.account);
             if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);
             return { externalId };
           }
@@ -450,7 +417,7 @@ async function startService(
     sse.closeAll();
     server.close();
     await runManager.cancelAllActive(3000);
-    const stopping = emergencyStop?.whenIdle();
+    const stopping = emergencyStop.whenIdle();
     if (stopping) await Promise.race([stopping, delay(2_000, undefined, { ref: false })]);
     await checkRecovery.waitForIdle()?.catch(() => undefined);
     await bridge.close();
