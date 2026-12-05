@@ -72,6 +72,11 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
   });
 
+  it('keeps the retired CLI executable paths out of production', () => {
+    const retired = ['dsh-adapter.ts', 'dsh-delivery.ts', 'claude-code-adapter.ts', 'codex-adapter.ts', 'pi-adapter.ts', 'cli-subprocess-adapter.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {
