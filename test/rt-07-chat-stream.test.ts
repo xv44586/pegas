@@ -174,14 +174,36 @@ describe('RT-07 V3 streamed chat', () => {
       gateway.end();
     }, async ({ send, tx, tasks, requests }) => {
       const response = await send('interrupted');
+      const stream = response.clone();
       const payload = await response.text();
       expect(payload).toContain(firstText);
       expect(payload).toContain('这次模型回复已中断');
       expect(payload).not.toContain('opaque provider error');
       expect(payload.includes(sampleSecret.slice(0, 15))).toBe(false);
-      expect(tasks.listTimelineEvents(10).at(-1)?.metadata).toMatchObject({ chatInterrupted: true, chatUsageUnknown: true });
+
+      let receipt: Receipt | undefined;
+      for await (const { data } of readEventFrames(stream.body!)) {
+        const frame = JSON.parse(data) as ChatReplyStreamEvent<Receipt>;
+        if (frame.type === 'done') receipt = frame.receipt;
+      }
+      if (!receipt) throw new Error('Interrupted stream did not commit a reply receipt.');
+      const origin = tasks.getTimelineEventById(receipt.originEventId);
+      const reply = tasks.getTimelineEventById(receipt.replyEventId);
+      if (!origin || !reply) throw new Error('The committed receipt must identify both messages.');
+
+      const tiedUserId = 'later-user-in-same-millisecond';
+      expect(tasks.insertTimelineEvent({
+        ...origin, id: tiedUserId, externalMessageId: null, content: '同时写入的另一条消息',
+        metadata: {}, createdAt: reply.createdAt,
+      })).toBe(true);
+      expect(tasks.listTimelineEvents(10).at(-1)?.id).toBe(tiedUserId);
+      expect(tasks.getTimelineEventById(receipt.replyEventId)).toMatchObject({
+        kind: 'assistant_reply', content: receipt.reply,
+        metadata: { replyToEventId: receipt.originEventId, chatInterrupted: true, chatUsageUnknown: true },
+      });
       expect(tx.db.prepare("SELECT * FROM usage_records WHERE source='chat'").all()).toEqual([]);
-      await (await send('interrupted')).json();
+      const replay = await send('interrupted');
+      expect(await replay.json()).toEqual(receipt);
       expect(requests).toHaveLength(1);
     });
   });
