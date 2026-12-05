@@ -252,7 +252,7 @@ export class SettingsService {
       activeRouterProviderId: activeRouter.id,
       routerModel: routerModel?.trim() || activeRouter.defaultModel,
       fallbackProviderId: patch.fallbackProviderId !== undefined ? patch.fallbackProviderId : cur.fallbackProviderId,
-      defaultExecutor: (patch.defaultExecutor ?? cur.defaultExecutor).trim() || cur.defaultExecutor,
+      defaultExecutor: this.defaultExecutorOverride ?? ((patch.defaultExecutor ?? cur.defaultExecutor).trim() || cur.defaultExecutor),
       approvalPolicy: patch.approvalPolicy ?? cur.approvalPolicy ?? 'ask',
     };
     this.ops.setKv(KV_KEY, next);

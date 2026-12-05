@@ -135,7 +135,7 @@ Telegram 先验证私聊所有者，再识别精确命令。命令优先于卡�
 ## 4. 模块 2：单一主力执行引擎（`pi --mode rpc` + `pegas-extension.ts` + Local Bridge V3）
 
 ### 4.1 独立子进程 RPC 模式（`server/src/executor/adapters/pi-rpc-adapter.ts`）
-当前候选可在临时数据目录用 `PEGAS_V3_PI_RPC=1` 启动。可用 `PEGAS_V3_PI_BIN` 指定 Pi 1.7.0 可执行文件。候选通过现有事项入口使用 Pi RPC，当前模型绑定采用 OpenAI Chat Bearer。候选 Git 事项显式加载 Pegas 的目录列表、读取和按版本编辑，关闭 Pi 内置工具和自动发现。文件操作由 Local Bridge 验证工作区、Run、预算和权限。已登记项目检查由服务端在交付前对只读来源的容器副本运行，配置与回收见 [运行架构](architecture.md)。审批入口按本章后续规格接入。
+正式服务启动后默认使用 Pi RPC。开发和验收可以在临时数据目录用 `PEGAS_V3_PI_BIN` 指定 Pi 1.7.0 可执行文件。候选通过现有事项入口使用 Pi RPC，当前模型绑定采用 OpenAI Chat Bearer。候选 Git 事项显式加载 Pegas 的目录列表、读取和按版本编辑，关闭 Pi 内置工具和自动发现。文件操作由 Local Bridge 验证工作区、Run、预算和权限。已登记项目检查由服务端在交付前对只读来源的容器副本运行，配置与回收见 [运行架构](architecture.md)。审批入口按本章后续规格接入。
 
 - **选型理由**：独立子进程、进程组和 `worktree` 限制执行器故障的影响范围。RPC 提供运行中插话与用量事件。
 - **首批模型配置**：用日常使用的一套模型或网关作为必过项。Phase 0 在本地确定并记录 Router/聊天和 Pi Worker 分别使用的协议、模型和 Pi 版本，凭据走本机配置。用同一套配置验收闲聊、真实执行、审批续跑和用量入账。其他协议按实机证据逐项声明支持。
@@ -353,7 +353,7 @@ macOS 默认的 MCP 进程将请求代理给独立的桌面执行端。见 [Cua 
 
 ### 7.3 Electron 桌面端增强与产品化打包（`desktop/src/main.ts`）
 - **锁版本内置运行时与分发策略**：
-  - macOS 安装端由 `stage-server.mjs` 暂存 Pi 1.7.0、依赖与许可证到 `resources/runtime/pi/`。启动前验证包内 CLI、Pi 版本和 Node 最低版本。Electron 45.6.1 已内置 Node 24，本地服务和 Pi 共享该可执行文件。Pegas 的每轮扩展随服务端代码分发，在执行时从现有适配器生成。隔离候选通过 `PEGAS_V3_PI_RPC=1` 启用，默认引擎切换按 Phase 2 门禁执行。
+  - macOS 安装端由 `stage-server.mjs` 暂存 Pi 1.7.0、依赖与许可证到 `resources/runtime/pi/`。启动前验证包内 CLI、Pi 版本和 Node 最低版本。Electron 45.6.1 已内置 Node 24，本地服务和 Pi 共享该可执行文件。Pegas 的每轮扩展随服务端代码分发，在执行时从现有适配器生成。桌面正式入口自动使用包内 Pi RPC。
   - Playwright 浏览器按需托管至 `~/.pegas/runtime/playwright/`，首次使用时自动拉取或复用；
   - `cua-driver` 采用独立安装检测与一键引导（不强绑进初始 DMG 体积），Setup Doctor 负责校验二进制存在与版本。
 - **能力体检与一键授权引导（Setup Doctor，修复 TCC 授权主体）**：
