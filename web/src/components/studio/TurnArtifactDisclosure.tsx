@@ -91,20 +91,21 @@ function DeferredArtifactFiles({ taskId, artifact, ...props }: ArtifactFilesProp
 
 function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: ArtifactFilesProps) {
   const diffFiles = art.kind === 'diff' ? art.diff?.files : undefined;
+  const ownedSnapshot = art.diff?.ownedSnapshot;
   const fileEntries = diffFiles?.length
     ? diffFiles.map((file) => ({
       key: `${art.id}:${file.path}`,
       label: file.path,
       add: file.add,
       del: file.del,
-      meta: art.diff?.branch || 'diff',
+      meta: ownedSnapshot ? undefined : art.diff?.branch || 'diff',
     }))
     : [{
       key: art.id,
-      label: art.diff?.ownedSnapshot ? art.title : art.filePath || art.title,
+      label: ownedSnapshot ? '工作区快照' : art.filePath || art.title,
       add: 0,
       del: 0,
-      meta: art.kind,
+      meta: ownedSnapshot ? undefined : art.kind,
     }];
   return (
     <>
@@ -138,7 +139,7 @@ function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: Artifa
                     {entry.del > 0 && <span style={{ color: 'var(--danger)' }}>-{entry.del}</span>}
                   </span>
                 )}
-                <span>{entry.meta}</span>
+                {entry.meta && <span>{entry.meta}</span>}
                 {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
               </span>
             </button>
@@ -175,7 +176,9 @@ function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: Artifa
                     )}
                   </>
                 ) : (
-                  <div style={{ color: 'var(--ink-3)' }}>产物路径：{entry.label}</div>
+                  <div style={{ color: 'var(--ink-3)' }}>
+                    {ownedSnapshot ? '当前快照没有可显示的补丁。' : `产物路径：${entry.label}`}
+                  </div>
                 )}
               </div>
             )}
@@ -196,9 +199,12 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
     setOpenKeys((prev) => ({ ...prev, [key]: !wasOpen }));
   };
   const hasDeferred = artifacts.some((artifact) => artifact.diffDeferred && !artifact.diff);
-  const previewLabels = artifacts.flatMap((artifact) => artifact.diff?.files.length
-    ? artifact.diff.files.map((file) => file.path)
-    : [artifact.diffDeferred || artifact.diff?.ownedSnapshot ? artifact.title : artifact.filePath || artifact.title]);
+  const previewLabels = artifacts.flatMap((artifact) => {
+    if (artifact.diff?.files.length) return artifact.diff.files.map((file) => file.path);
+    if (artifact.diff?.ownedSnapshot) return ['工作区快照'];
+    if (artifact.diffDeferred && !artifact.diff) return [];
+    return [artifact.filePath || artifact.title];
+  });
   const hasIncompleteSnapshot = artifacts.some((artifact) => artifact.diff?.ownedSnapshot && artifact.diff.truncated);
   const previewNames = previewLabels.slice(0, 3).map((label) => label.split('/').pop() || label).join(' · ');
 
@@ -217,7 +223,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
           <span className="font-semibold shrink-0" style={{ color: 'var(--ink)' }}>
             {diffLabel ?? (hasDeferred ? '查看改动与产物' : `${previewLabels.length} 项改动与产物`)}
           </span>
-          <span className="truncate t-mono" style={{ color: 'var(--ink-3)' }}>{previewNames}</span>
+          {previewNames && <span className="truncate t-mono" style={{ color: 'var(--ink-3)' }}>{previewNames}</span>}
         </span>
         <span className="inline-flex items-center gap-0.5 shrink-0 font-medium" style={{ color: 'var(--brand)' }}>
           {!diffLabel && <span>{listOpen ? '收起' : '展开文件'}</span>}

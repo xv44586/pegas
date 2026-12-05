@@ -7,9 +7,9 @@ import { WorkspaceEditDecisionCard } from '../web/src/components/studio/Workspac
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
 import { buildTaskTurns } from '../web/src/components/studio/turn-aggregator.js';
-import { extractFileDiffLines } from '../web/src/components/studio/TurnArtifactDisclosure.js';
+import { extractFileDiffLines, TurnArtifactDisclosure } from '../web/src/components/studio/TurnArtifactDisclosure.js';
 import { buildConversationFeed, deliveryReceiptText, getFeedItemKey, shouldShowSteerReceipt } from '../web/src/components/studio/conversation-feed.js';
-import type { TaskDetailPayload } from '../web/src/api/client.js';
+import type { TaskArtifactPayload, TaskDetailPayload } from '../web/src/api/client.js';
 
 vi.mock('../web/src/api/live-task-store.js', async (load) => {
   const store = await load<typeof import('../web/src/api/live-task-store.js')>();
@@ -242,6 +242,34 @@ describe('V3 conversation delivery receipts', () => {
     const moved = ['diff --git a/docs/guide b/docs/guide v2.md', 'similarity index 100%', 'rename from docs/guide', 'rename to docs/guide v2.md'];
     expect(extractFileDiffLines(moved, 'docs/guide')).toBeNull();
     expect(extractFileDiffLines(moved, 'docs/guide v2.md')).toEqual(moved);
+  });
+
+  it('labels deferred Diff actions without displaying their internal branch alongside real filenames', () => {
+    const deferred: TaskArtifactPayload = {
+      id: 'patch', kind: 'diff', title: '代码变更 · pegas/task-1-run-23456789 · 1 个文件', filePath: '/data/patch.diff',
+      createdAt: '', mimeType: 'text/x-diff', diffDeferred: true,
+    };
+    const report: TaskArtifactPayload = {
+      id: 'report', kind: 'file', title: '说明', filePath: 'docs/report.md', createdAt: '', mimeType: 'text/markdown',
+    };
+    const current = renderToStaticMarkup(createElement(TurnArtifactDisclosure, {
+      taskId: 'task-1', artifacts: [deferred], diffLabel: '查看本轮 Diff',
+    }));
+    expect(current).toContain('查看本轮 Diff');
+    expect(current).not.toContain('task-1-run-23456789');
+    const historical = renderToStaticMarkup(createElement(TurnArtifactDisclosure, {
+      taskId: 'task-1', artifacts: [deferred, report],
+    }));
+    expect(historical).toContain('查看改动与产物');
+    expect(historical).toContain('report.md');
+    expect(historical).not.toContain('task-1-run-23456789');
+    const empty = renderToStaticMarkup(createElement(TurnArtifactDisclosure, {
+      taskId: 'task-1', artifacts: [{ ...deferred, diff: {
+        ownedSnapshot: true, branch: 'pegas/task-1-run-23456789', files: [], lines: [], commits: [], truncated: false,
+      } }],
+    }));
+    expect(empty).toContain('工作区快照');
+    expect(empty).not.toContain('task-1-run-23456789');
   });
 
   it('reads the authoritative detail Run and keeps longer execution traces behind a disclosure', () => {
