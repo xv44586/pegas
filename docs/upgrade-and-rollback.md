@@ -7,7 +7,7 @@
 - 在拟发布的代码目录使用仓库支持的 Node.js 与 pnpm。确认启动配置与现有服务共用正确的 `PEGAS_HOME`，并在升级器的环境中提供该实例的 `PEGAS_API_TOKEN`。升级器使用进程环境中的令牌。
 - `PEGAS_BASE_URL` 默认是 `http://127.0.0.1:4310`。按实际本机监听地址调整。升级控制接口要求回环地址和有效令牌。
 - 配置 `PEGAS_STOP_CMD` 和 `PEGAS_RESTART_CMD`，或传入 `--stop-cmd` 与 `--restart-cmd`。由进程管理器按 `PEGAS_RELEASE_DIR` 启动对应目录下的 `server/dist/index.js`。首次接管仍在运行的非受管服务时，额外配置 `PEGAS_ROLLBACK_CMD`，让它能重启原服务。
-- 运行 `pnpm upgrade`。升级器通常先完成构建，然后把编译产物与冻结的生产依赖安装到独立候选目录。`--skip-build` 使用已有编译产物。
+- 在拟发布的源码目录运行 `pnpm upgrade`。升级器通常先完成构建，然后把编译产物与冻结的生产依赖安装到独立候选目录。`--skip-build` 使用已有编译产物。两种方式均在排空服务前核对 SQL 迁移文件名和内容，报出差异时在该目录重新构建。
 
 ## 切换如何确认
 

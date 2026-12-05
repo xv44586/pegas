@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getBridgeAddress } from '../server/src/bridge/transport.ts';
+import { assertCompiledMigrations, readSourceMigrations } from './migration-artifacts.mjs';
 
 function parseArgs(argv) {
   const options = {
@@ -118,6 +119,8 @@ function buildCandidate() {
     || execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(revision)) throw new Error('Invalid release revision.');
   if (!options.skipBuild) execFileSync('pnpm', ['build'], { stdio: 'inherit' });
+  const migrations = readSourceMigrations(join(sourceDir, 'server', 'src', 'storage', 'migrations'));
+  assertCompiledMigrations(migrations, join(sourceDir, 'server', 'dist', 'storage', 'migrations'));
   const target = join(releases, `${revision}-${id}`);
   mkdirSync(target, { mode: 0o700 });
   for (const name of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml']) copyFileSync(name, join(target, name));

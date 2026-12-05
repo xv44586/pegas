@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -201,7 +202,19 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
   it('starts the bundled server outside the workspace and accepts REST and SSE from a loopback renderer', async () => {
     const root = createTempDir('pkg-');
     const resources = path.join(root, 'server');
+    const migrations = path.join(resources, 'migrations');
+    mkdirSync(migrations, { recursive: true });
+    writeFileSync(path.join(migrations, '999_retired.sql'), 'CREATE TABLE retired (id INTEGER);\n');
+    writeFileSync(path.join(resources, 'neighbor.txt'), 'caller-owned');
     await promisify(execFile)(process.execPath, ['desktop/scripts/stage-server.mjs', resources]);
+    const sourceMigrations = path.join(REPO_ROOT, 'server', 'src', 'storage', 'migrations');
+    const migrationFiles = readdirSync(sourceMigrations).filter((file) => file.endsWith('.sql')).sort();
+    expect(readdirSync(migrations).sort()).toEqual(migrationFiles);
+    for (const file of migrationFiles) {
+      expect(readFileSync(path.join(migrations, file))).toEqual(readFileSync(path.join(sourceMigrations, file)));
+    }
+    expect(readFileSync(path.join(resources, 'neighbor.txt'), 'utf8')).toBe('caller-owned');
+    const schemaVersion = Math.max(...migrationFiles.map((file) => Number(file.split('_')[0])));
     const web = path.join(root, 'web');
     mkdirSync(web);
     writeFileSync(path.join(web, 'index.html'), '<main>Pegas</main>');
@@ -227,7 +240,7 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
       await vi.waitFor(async () => {
         expect(child.exitCode, stderr).toBeNull();
         const response = await fetch(`${base}/healthz`);
-        expect(await response.json()).toMatchObject({ ok: true, schemaVersion: expect.any(Number) });
+        expect(await response.json()).toMatchObject({ ok: true, schemaVersion });
       }, { timeout: 2500 });
       const origin = new URL(renderer.url).origin;
       const preflight = await fetch(`${base}/v1/settings`, {

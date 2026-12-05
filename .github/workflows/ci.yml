@@ -40,8 +40,11 @@ jobs:
       - name: Ratchets Baseline Guard
         run: pnpm ratchets:check
 
-      - name: End-to-End Smoke Test
+      - name: Source Smoke Test
         run: pnpm smoke
+
+      - name: Compiled Smoke Test
+        run: node scripts/smoke.mjs --dist
 
   windows-desktop:
     name: Windows Desktop Backend

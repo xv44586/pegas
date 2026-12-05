@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertCompiledMigrations, readSourceMigrations } from './migration-artifacts.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -45,20 +46,21 @@ async function waitForHealthz(baseUrl, timeoutMs = 15000) {
 
 async function main() {
   const useDist = process.argv.includes('--dist') || process.env.PEGAS_SMOKE_DIST === '1';
-  const homeDir = mkdtempSync(join(tmpdir(), 'pegas-smoke-'));
-  const port = await allocatePort();
-  const apiToken = 'pegas-smoke-token';
-  const baseUrl = `http://127.0.0.1:${port}`;
   const distEntry = join(ROOT, 'server', 'dist', 'index.js');
   const srcEntry = join(ROOT, 'server', 'src', 'index.ts');
 
   if (useDist && !existsSync(distEntry)) {
-    rmSync(homeDir, { recursive: true, force: true });
-    console.error(`[smoke] FAILED: Compiled server entry not found at ${distEntry}. Run build first.`);
-    process.exitCode = 1;
-    return;
+    throw new Error(`Compiled server entry not found at ${distEntry}. Run build first.`);
+  }
+  const sourceMigrations = readSourceMigrations(join(ROOT, 'server', 'src', 'storage', 'migrations'));
+  if (useDist) {
+    assertCompiledMigrations(sourceMigrations, join(ROOT, 'server', 'dist', 'storage', 'migrations'));
   }
 
+  const port = await allocatePort();
+  const homeDir = mkdtempSync(join(tmpdir(), 'pegas-smoke-'));
+  const apiToken = 'pegas-smoke-token';
+  const baseUrl = `http://127.0.0.1:${port}`;
   const spawnArgs = useDist ? [distEntry] : ['--import', 'tsx', srcEntry];
   const logs = [];
   const child = spawn(process.execPath, spawnArgs, {
@@ -85,8 +87,8 @@ async function main() {
   try {
     // 1. Health & SQLite migrations
     const health = await waitForHealthz(baseUrl);
-    if (!health.ok || typeof health.schemaVersion !== 'number' || health.schemaVersion < 8) {
-      throw new Error(`Unexpected /healthz payload: ${JSON.stringify(health)}`);
+    if (!health.ok || health.schemaVersion !== sourceMigrations.version) {
+      throw new Error(`Unexpected /healthz payload (expected schemaVersion=${sourceMigrations.version}): ${JSON.stringify(health)}`);
     }
 
     // 2. Auth guard check
@@ -135,15 +137,17 @@ async function main() {
       // Ignore if already exited
     }
     await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 1000))]);
-    console.error('[smoke] FAILED:', err instanceof Error ? err.message : String(err));
     if (logs.length > 0) {
       console.error('[smoke] server output:\n' + logs.join(''));
     }
-    process.exitCode = 1;
+    throw err;
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
 }
 
-await main();
+await main().catch((error) => {
+  console.error('[smoke] FAILED:', error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});
 process.exit(process.exitCode ?? 0);

@@ -44,6 +44,8 @@ AO-09 用真实 Pi 1.7.0、生产 HTTP、SQLite 与临时 Git 项目验证注册
 
 - [ ] **AC-0.2 干净冷启动与门禁全绿**。在隔离的 V2 测试数据目录验证旧 schema 给出明确重置提示。停止旧实例并执行明确重置后，V2 事项、提醒、调度等测试记录消失，V3 按 `001_v3_initial.sql` 建库。用户手写 `manual.md`、`skills/`、`tools/`、`registry.yaml` 和项目文件原样保留。V3 内新建一个事项，重复启动后仍可读取。确认 `pnpm check`、`pnpm smoke`、`pnpm ratchets:check` 全绿，且 smoke 校验 V3 schema。
 
+  * 构建前置验证（ENG-01）。重复编译和桌面资源暂存清除退役迁移，编译冒烟验证当前 SQL 文件名、内容及实际 schema 版本。验收切库时同时运行源码、编译产物两种冒烟，确认在隔离数据目录建到版本 1。[回归范围](tasks/eng-01-v280-compiled-smoke.md#v3-干净建库前置验证)
+
   * 验证日期：
 
   * 验证证据：
