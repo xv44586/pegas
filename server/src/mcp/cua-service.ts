@@ -38,6 +38,9 @@ interface Lease extends LeaseRecord {
   driverStopped?: boolean;
 }
 
+type ObservationLease = { lease: Lease; startup: AbortSignal };
+type WaitingObservation = { grant: () => void; cancel: () => void };
+
 const permissions = z.object({ accessibility: z.literal(true),
   source: z.object({ attribution: z.literal('driver-daemon'), bundle_id: z.literal('com.trycua.driver'),
     responsible_pid: z.number().int().min(2) }) });
@@ -71,6 +74,8 @@ export function cuaDesktopOccupied(ops: OpsRepository): boolean {
 
 export class CuaService {
   #lease?: Lease;
+  #paused = false;
+  readonly #waiting = new Map<string, WaitingObservation>();
   #recovering?: Promise<void>;
   readonly #appsByRun = new Map<string, string>();
 
@@ -78,7 +83,7 @@ export class CuaService {
     private readonly createDriver: (directory: string) => Driver = directory => new CuaDaemon(directory),
     private readonly runningPids = runningCuaPids) {}
 
-  ownsRun(runId: string) { return this.#lease?.runId === runId || this.#appsByRun.has(runId); }
+  ownsRun(runId: string) { return this.#lease?.runId === runId || this.#appsByRun.has(runId) || this.#waiting.has(runId); }
 
   processGroups() {
     const active = this.#lease;
@@ -150,6 +155,49 @@ export class CuaService {
     if (access.source.responsible_pid !== lease.driver.pid) throw new Error('CuaDriver permissions belong to a different process.');
   }
 
+  #waitForLease(runId: string, signal: AbortSignal, acquire: () => ObservationLease): Promise<ObservationLease> {
+    signal.throwIfAborted();
+    if (this.#waiting.has(runId)) throw new CuaBusy('This Run is already waiting for the desktop.');
+    const result = Promise.withResolvers<ObservationLease>();
+    const remove = () => {
+      signal.removeEventListener('abort', cancelled);
+      this.#waiting.delete(runId);
+    };
+    const cancelled = () => {
+      remove();
+      result.reject(new CuaBusy('The desktop request was cancelled.'));
+    };
+    this.#waiting.set(runId, {
+      cancel: cancelled,
+      grant: () => {
+        remove();
+        try { result.resolve(acquire()); }
+        catch (error) { result.reject(error); }
+      },
+    });
+    signal.addEventListener('abort', cancelled, { once: true });
+    return result.promise;
+  }
+
+  #grantNext() {
+    if (this.#paused) return;
+    for (const waiter of this.#waiting.values()) {
+      if (this.#lease) return;
+      waiter.grant();
+    }
+  }
+
+  #cancelWaiting() {
+    for (const waiter of this.#waiting.values()) waiter.cancel();
+  }
+
+  pauseForEmergencyStop() {
+    this.#paused = true;
+    this.#cancelWaiting();
+  }
+
+  resumeAfterEmergencyStop() { this.#paused = false; }
+
   async call(runId: string, config: CuaConfig, tool: string, args: unknown, signal: AbortSignal,
     live: () => void, mayPress: () => boolean, taskId: string): Promise<CuaResult> {
     const input = cuaRequest(config, tool, args, mayPress);
@@ -157,20 +205,29 @@ export class CuaService {
     if (!this.supported) return { ok: false, state: 'cua_unavailable' };
     if (input.kind === 'press' && pendingCuaAction(this.ops, taskId)) return { ok: false, state: 'cua_review' };
     const current = this.#lease;
+    const owned = current?.runId === runId ? current : undefined;
     const boundApp = this.#appsByRun.get(runId);
     if (boundApp && boundApp !== input.bundleId) return { ok: false, state: 'cua_app_bound' };
-    if (current && (current.runId !== runId || current.pending || current.abort.signal.aborted)) {
+    if (this.#paused || owned?.pending || (current?.abort.signal.aborted && !current.stopping)
+        || owned?.abort.signal.aborted || (input.kind === 'press' && current && !owned)) {
       return { ok: false, state: 'cua_busy' };
     }
-    if (!current && input.kind === 'press') return { ok: false, state: 'failed' };
-    const startup = current ? signal : AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
-    let lease: Lease;
+    if (input.kind === 'press' && !owned) return { ok: false, state: 'failed' };
+    const acquire = () => {
+      const startup = AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
+      const lease = this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', startup, live);
+      lease.pending = true;
+      return { lease, startup };
+    };
+    let admission: ObservationLease;
     try {
-      lease = current ?? this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', startup, live);
+      admission = owned ? { lease: owned, startup: signal }
+        : current ? await this.#waitForLease(runId, signal, acquire) : acquire();
     } catch (error) {
       return { ok: false, state: error instanceof CuaBusy ? 'cua_busy' : 'cua_unavailable' };
     }
-    lease.pending = true;
+    const { lease, startup } = admission;
+    if (owned) lease.pending = true;
     clearTimeout(lease.idle);
     let sentAction = false;
     try {
@@ -260,6 +317,7 @@ export class CuaService {
   }
 
   closeRun(runId: string) {
+    this.#waiting.get(runId)?.cancel();
     this.#appsByRun.delete(runId);
     if (this.#lease?.runId === runId) return this.#retire(this.#lease);
   }
@@ -288,6 +346,7 @@ export class CuaService {
   }
 
   async stopForEmergency() {
+    this.#cancelWaiting();
     if (this.#lease) await this.#retire(this.#lease);
     this.ops.inTransaction(() => {
       const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
@@ -301,6 +360,7 @@ export class CuaService {
     lease.abort.abort();
     lease.stopping ??= this.#stop(lease).catch(error => {
       lease.stopping = undefined;
+      this.#cancelWaiting();
       throw error;
     });
     return lease.stopping;
@@ -323,6 +383,9 @@ export class CuaService {
       if (this.ops.getKv<LeaseRecord>(cuaLeaseKey)?.token !== lease.token) throw new Error('CuaDriver lease changed.');
       this.ops.deleteKv(cuaLeaseKey);
     });
-    if (this.#lease === lease) this.#lease = undefined;
+    if (this.#lease === lease) {
+      this.#lease = undefined;
+      this.#grantNext();
+    }
   }
 }

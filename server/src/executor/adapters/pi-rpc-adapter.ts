@@ -104,7 +104,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
       await writeFile(location, skill.text, { mode: 0o600, flag: 'wx' });
       skill.location = location;
     }
-    if (tools.length > 0) await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile), { mode: 0o600, flag: 'wx' });
+    if (tools.length > 0) await writeFile(extensionFile, buildPiWorkspaceExtension(tools, readyFile, RESPONSE_TIMEOUT_MS), { mode: 0o600, flag: 'wx' });
     if (request.steeringEvidence) await writeFile(steeringFile, buildPiSteeringExtension(steeringReady), { mode: 0o600, flag: 'wx' });
   } catch {
     await rm(agentDir, { recursive: true, force: true });

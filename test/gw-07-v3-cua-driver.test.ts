@@ -1,14 +1,22 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { TaskSchema } from '../packages/contracts/src/index.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { EmergencyStop, readEmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
+import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
+import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
 import { CuaService, cuaDesktopOccupied, cuaLeaseKey } from '../server/src/mcp/cua-service.js';
 import { cuaActionKey } from '../server/src/mcp/cua-receipt.js';
 import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
@@ -18,6 +26,8 @@ import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { processGroupExists } from '../server/src/executor/process-group.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
+import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const calculator = 'com.apple.calculator';
@@ -77,15 +87,15 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
     version: 3, cua: { apps: [calculator, notes, 'com.apple.Passwords'], calculatorButtons: true },
     profiles: { general: { mcp: ['pegas-cua'] } },
   }));
-  const run = (runId: string, mayControlCua = () => true, taskId = runId) => {
+  const run = (runId: string, mayControlCua = () => true, taskId = runId, currentRegistry = () => registry) => {
     const markTainted = vi.fn();
     const scope = new ExternalMcpRun(manager, registry, { runId, taskId, profile: 'general', reserve: live, assertRunning: live,
-      mayControlCua, markTainted });
-    return { scope, markTainted, call: (callId: string, tool: string, args: Record<string, unknown>) => scope.run({
+      mayControlCua, markTainted }, currentRegistry);
+    return { scope, markTainted, call: (callId: string, tool: string, args: Record<string, unknown>, connection = signal) => scope.run({
       callId, tool: 'call_tool', args: { name: 'pegas-cua__' + tool, arguments: args },
-    }, live, signal) };
+    }, live, connection) };
   };
-  return { service, run, start, stop, runningPids, ops, dbPath: join(directory, 'pegas.db'),
+  return { directory, db, service, manager, registry, run, start, stop, runningPids, ops, dbPath: join(directory, 'pegas.db'),
     requests: async () => (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line)),
     close: async () => {
       try { await service.stopForEmergency(); } finally {
@@ -139,7 +149,9 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       expect(JSON.stringify(view)).not.toContain('private-row-value');
       expect(JSON.stringify(view)).toContain('Visible heading');
       await expect(first.call('another-app', 'observe_window', { bundleId: notes })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('one authorized') });
-      await expect(second.call('busy', 'observe_window', observe)).resolves.toMatchObject({ ok: false, message: expect.stringContaining('reserved') });
+      const waiting = second.call('wait', 'observe_window', observe);
+      const release = Promise.withResolvers<void>();
+      candidate.stop.mockImplementationOnce(() => release.promise);
       await expect(first.call('wrong-button', 'press_calculator_button', { ...press, button: 's1234abcd:3' })).resolves.toMatchObject({ ok: false });
       mayPress = false;
       await expect(first.call('downgraded', 'press_calculator_button', press)).resolves.toMatchObject({ ok: false });
@@ -161,8 +173,190 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       expect(requests[2].arguments).toMatchObject({ pid, window_id: windowId, include_screenshot: false });
       expect(requests[5].arguments).toEqual({ target: { kind: 'window', pid, window_id: windowId }, element_token: digit,
         ui_tree_revision: 7, delivery_mode: 'background', action: 'press', button: 'left', post_action_wait: 'none' });
+      expect(candidate.start).toHaveBeenCalledOnce();
+      expect(second.markTainted).not.toHaveBeenCalled();
+      const retire = candidate.service.closeRun('active');
+      try {
+        await vi.waitFor(() => expect(candidate.stop).toHaveBeenCalledOnce());
+        expect(candidate.start).toHaveBeenCalledOnce();
+        expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'active' });
+      } finally { release.resolve(); }
+      await retire;
+      await expect(waiting).resolves.toMatchObject({ ok: true });
+      expect(candidate.start).toHaveBeenCalledTimes(2);
+      expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'queued' });
+
     } finally { await candidate.close(); }
   });
+
+  it('skips disconnected and revoked observers and grants remaining requests in arrival order', async () => {
+    const candidate = await fixture();
+    const view = { bundleId: calculator };
+    const connection = new AbortController();
+    let registry = candidate.registry;
+    try {
+      const owner = candidate.run('owner');
+      await expect(owner.call('own', 'observe_window', view)).resolves.toMatchObject({ ok: true });
+      const disconnected = candidate.run('disconnected');
+      const revoked = candidate.run('revoked', () => true, 'revoked', () => registry);
+      const first = candidate.run('first');
+      const last = candidate.run('last');
+      const abandoned = disconnected.call('wait', 'observe_window', view, connection.signal);
+      const noAccess = revoked.call('wait', 'observe_window', view);
+      const before = first.call('wait', 'observe_window', view);
+      const replay = first.call('wait', 'observe_window', view);
+      const after = last.call('wait', 'observe_window', view);
+      await vi.waitFor(() => expect(candidate.manager.hasRun('last')).toBe(true));
+      await expect(candidate.run('blocked').call('blacklist', 'observe_window', { bundleId: 'com.apple.Passwords' }))
+        .resolves.toMatchObject({ ok: false });
+      await expect(candidate.run('press-other').call('press', 'press_calculator_button', { ...view, windowId, button: digit }))
+        .resolves.toMatchObject({ ok: false });
+      expect(candidate.manager.hasRun('blocked')).toBe(false);
+      expect(candidate.manager.hasRun('press-other')).toBe(false);
+      connection.abort();
+      registry = parseExternalMcpRegistry('{}');
+      await expect(abandoned).resolves.toMatchObject({ ok: false });
+      await candidate.service.closeRun('owner');
+      await expect(noAccess).resolves.toMatchObject({ ok: false, message: expect.stringContaining('权限') });
+      await expect(before).resolves.toMatchObject({ ok: true });
+      expect(await replay).toEqual(await before);
+      expect(candidate.start).toHaveBeenCalledTimes(2);
+      expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'first' });
+      expect(disconnected.markTainted).not.toHaveBeenCalled();
+      expect(revoked.markTainted).not.toHaveBeenCalled();
+      await candidate.service.closeRun('first');
+      await expect(after).resolves.toMatchObject({ ok: true });
+      expect(candidate.start).toHaveBeenCalledTimes(3);
+      expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'last' });
+    } finally { await candidate.close(); }
+  });
+
+  it.each(['emergency stop', 'unconfirmed shutdown'] as const)(
+    'settles queued observations without another launch during %s', async event => {
+      const candidate = await fixture();
+      const view = { bundleId: calculator };
+      try {
+        await expect(candidate.run('owner').call('own', 'observe_window', view)).resolves.toMatchObject({ ok: true });
+        const next = candidate.run('next');
+        const waiting = next.call('wait', 'observe_window', view);
+        await vi.waitFor(() => expect(candidate.manager.hasRun('next')).toBe(true));
+        if (event === 'emergency stop') {
+          candidate.manager.pauseForEmergencyStop();
+          await candidate.manager.stopForEmergency();
+          await expect(candidate.run('late').call('after-stop', 'observe_window', view)).resolves.toMatchObject({ ok: false });
+        } else {
+          candidate.stop.mockRejectedValueOnce(new Error('Daemon still running'));
+          await expect(candidate.service.closeRun('owner')).rejects.toThrow('has not been confirmed stopped');
+          expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'owner' });
+          await expect(candidate.run('late').call('unconfirmed', 'observe_window', view)).resolves.toMatchObject({ ok: false });
+          await candidate.service.closeRun('owner');
+        }
+        await expect(waiting).resolves.toMatchObject({ ok: false });
+        expect(next.markTainted).not.toHaveBeenCalled();
+        expect(candidate.start).toHaveBeenCalledOnce();
+      } finally { await candidate.close(); }
+    });
+
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('completes two real Pi tasks without interleaving native actions', async () => {
+    const candidate = await fixture();
+    const config = loadConfig({ PEGAS_HOME: candidate.directory, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
+    const tasks = new TaskRepository(candidate.db, new PrivacyMasker());
+    const projects = new ProjectRepository(candidate.db);
+    const settings = new SettingsService(candidate.ops, {});
+    const executors = new ExecutorRegistry();
+    executors.register(createPiRpcAdapter(process.env.PEGAS_TEST_REAL_PI!));
+    const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(candidate.db), tasks);
+    bridge.setExternalMcp(candidate.manager, candidate.registry);
+    const sse = new SseHub();
+    const runs = new RunManager(config, projects, tasks, candidate.ops, executors, sse,
+      undefined, undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
+    const emergency = new EmergencyStop({ config, ops: candidate.ops, tasks, sse, bridge, runs, restoreQueue() {} });
+    const ownerMayPress = Promise.withResolvers<void>();
+    const calls = new Map<string, number>();
+    const errors: unknown[] = [];
+    const model = createServer((req, res) => {
+      void (async () => {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const input = JSON.parse(body);
+        const owner = JSON.stringify(input.messages).includes('Native sequence alpha');
+        const task = owner ? 'alpha' : 'beta';
+        const step = (calls.get(task) ?? 0) + 1;
+        calls.set(task, step);
+        const previous = JSON.stringify(input.messages.at(-1));
+        if (step === 2 || step === 4) expect(previous).toContain('Visible heading');
+        if (step === 3) expect(previous).toContain('Calculator button sent');
+        if (owner && step === 2) await ownerMayPress.promise;
+        const press = step === 2;
+        const finished = step === 4;
+        expect(step).toBeLessThanOrEqual(4);
+        const delta = finished ? { content: `Verified native sequence ${task}.` } : {
+          tool_calls: [{ index: 0, id: 'call_' + randomUUID().replaceAll('-', ''), type: 'function', function: {
+            name: 'call_tool', arguments: JSON.stringify({
+              name: 'pegas-cua__' + (press ? 'press_calculator_button' : 'observe_window'),
+              arguments: { bundleId: calculator, ...(press ? { windowId, button: digit } : {}) },
+            }),
+          } }],
+        };
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        for (const choice of [{ delta: { role: 'assistant' }, finish_reason: null }, { delta, finish_reason: null },
+          { delta: {}, finish_reason: finished ? 'stop' : 'tool_calls' }]) {
+          res.write(`data: ${JSON.stringify({ id: 'native-fixture', object: 'chat.completion.chunk', created: 1,
+            model: input.model, choices: [{ index: 0, ...choice }] })}\n\n`);
+        }
+        res.end('data: [DONE]\n\n');
+      })().catch(error => {
+        errors.push(error);
+        res.destroy();
+      });
+    });
+    try {
+      await bridge.start();
+      model.listen(0, '127.0.0.1');
+      await once(model, 'listening');
+      settings.update({ protocol: 'openai-chat', baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`,
+        apiKey: 'local-fixture', model: 'gpt-4o-mini', approvalPolicy: 'ask' });
+      for (const name of ['alpha', 'beta']) {
+        const title = `Native sequence ${name}`;
+        const now = new Date().toISOString();
+        const task = TaskSchema.parse({ id: `native-${name}`, title, intent: title, projectId: null, executorId: 'pi',
+          status: 'running', activeRunId: `run-${name}`, workspaceMode: { kind: 'none' }, clarifiedGoal: null,
+          mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], createdAt: now, updatedAt: now });
+        tasks.insertTask(task);
+        await runs.startRun(task, task.activeRunId!);
+        if (name === 'alpha') await vi.waitFor(() => {
+          expect(errors).toEqual([]);
+          expect(calls.get('alpha')).toBe(2);
+        }, { timeout: 4000 });
+      }
+      await vi.waitFor(() => expect(candidate.manager.hasRun('run-beta')).toBe(true), { timeout: 4000 });
+      expect(candidate.start).toHaveBeenCalledOnce();
+      expect(candidate.ops.getKv(cuaLeaseKey)).toMatchObject({ runId: 'run-alpha' });
+      expect(calls.get('beta')).toBe(1);
+      ownerMayPress.resolve();
+      await vi.waitFor(async () => {
+        for (const name of ['alpha', 'beta']) {
+          expect(tasks.getTask(`native-${name}`)?.status, JSON.stringify(tasks.getRun(`run-${name}`))).toBe('completed');
+        }
+        expect(candidate.ops.getKv(cuaLeaseKey)).toBeNull();
+      }, { timeout: 8000 });
+      const oneRun = ['check_permissions', 'list_windows', 'get_window_state', 'click', 'list_windows', 'get_window_state'];
+      expect((await candidate.requests()).map(request => request.name)).toEqual([...oneRun, ...oneRun]);
+      expect(candidate.start).toHaveBeenCalledTimes(2);
+      expect(errors).toEqual([]);
+    } finally {
+      ownerMayPress.resolve();
+      try {
+        emergency.stop();
+        await emergency.whenIdle();
+        await bridge.close();
+      } finally {
+        model.closeAllConnections();
+        if (model.listening) await new Promise<void>(resolve => model.close(() => resolve()));
+        await candidate.close();
+      }
+    }
+  }, 20_000);
 
   it('uses the attributed permissions and keeps a lease until failed shutdown is independently retried', async () => {
     const candidate = await fixture({ wrongPermissionPid: true });
@@ -249,6 +443,7 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
     `);
     await writeFile(entry, `
       import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
       import { writeFileSync } from 'node:fs';
       import { resolve } from 'node:path';
       import { pathToFileURL } from 'node:url';

@@ -264,7 +264,7 @@ export const McpServerConfigSchema = z.object({
 - 仅接入新版 **`cua-driver mcp`**（`stdio` 挂载，`taintsRun: true`，`exclusiveResource: 'cua'`；避开已废弃的 `cuabot`/`cua-agent`/`cua-computer-server`），在 macOS 上支持后台操控原生应用且不抢光标；预留高危任务切入 `Lume` VM 的扩展位。
 - **三层能力降级铁律**：本地脚本 / 专用 CLI / 业务 MCP → Playwright MCP（DOM/Accessibility Tree） → `cua-driver mcp`（无 API 桌面软件或强反爬页面兜底）。
 - Pi 的工具说明明确专用能力、Playwright 和原生桌面工具的选择顺序。目录在匹配关键词后按此顺序应用条数上限，同类保留 profile 登记顺序。当前桌面工具只开放显式授权的原生应用。
-- GW-07 候选锁定签名版 CuaDriver 0.67.0。由本机配置授权 `pegas-cua` 和精确 bundle ID。一次 Run 只观察一个已打开的应用，并可在显式授权下按系统计算器的指定按钮。每次按键使用同一窗口的最新元素与树版本，随后重新观察确认结果。当前作用域为窗口文本与计算器临时状态，关闭全屏观测。工具调用或急停未确认时保持租约并阻止交接。daemon 与代理分别在启动前登记进程组，跨重启可复核已登记成员，旧的未知成员仍保持占用。真实权限、鼠标焦点及全局热键等按 [验收清单](v3-acceptance-checklist.md) 验证。
+- GW-07 候选锁定签名版 CuaDriver 0.67.0。由本机配置授权 `pegas-cua` 和精确 bundle ID。一次 Run 只观察一个已打开的应用，并可在显式授权下按系统计算器的指定按钮。每次按键使用同一窗口的最新元素与树版本，随后重新观察确认结果。当前作用域为窗口文本与计算器临时状态，关闭全屏观测。工具调用或急停未确认时保持租约并阻止交接。daemon 与代理分别在启动前登记进程组，跨重启可复核已登记成员，旧的未知成员仍保持占用。其他 Run 的有效首次观察按请求顺序等待，在现有 Pi 时限内取得桌面时重新验证授权。等待中的调用随 Run 取消或急停终止。真实权限、鼠标焦点及全局热键等按 [验收清单](v3-acceptance-checklist.md) 验证。
 
 ### 5.5 Skill 生命周期元能力
 - 将 `~/.pegas/skills/` 挂入 `pi` 技能目录，新增/修改 `SKILL.md` 下一轮自动热生效；
@@ -319,7 +319,7 @@ V3 在 SQLite 按事项保存污点来源。浏览器、MCP 或图片内容交�
 Telegram 的改方向确认绑定发起提案的私聊、原确认卡和原审批轮次。用户通过原通知回复「查看修改」后，Pegas 才展示符合该渠道隐私策略的文件修改预览。用户回复这次核对消息的「批准」才提交该审批决定。
 
 ### 6.3 资源独占锁、CUA 应用黑名单与三段式全局急停
-- **单槽互斥锁（`server/src/executor/resource-lock.ts`）**：全系统同一时刻最多 1 个 Run 持有 `cua` 或 `browser_profile` 独占资源。
+- **单槽互斥锁**。`CuaService` 管理桌面租约，`PlaywrightProfile` 管理浏览器登录资料租约。每类资源同时只有一个持有者。
 - **CUA 高危应用 Bundle ID 黑名单**（配置于 `registry.yaml` 默认内置，支持用户追加）：
   - 密码管理器：`com.1password.*`、`com.bitwarden.*`、`com.agilebits.*`、`com.apple.Passwords`、`com.apple.keychainaccess`
   - 系统安全设置：`com.apple.systempreferences`、`com.apple.SystemSettings`

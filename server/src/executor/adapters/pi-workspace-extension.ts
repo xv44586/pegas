@@ -91,7 +91,7 @@ export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
   return readOnly ? ['list_dir', 'read_file'] : ['list_dir', 'read_file', 'edit_file'];
 }
 
-export function buildPiWorkspaceExtension(names: BridgeToolName[], readyFile: string): string {
+export function buildPiWorkspaceExtension(names: BridgeToolName[], readyFile: string, runTimeoutMs: number): string {
   const tools = names.map((name) => ({ name, ...definitions[name] }));
   return `
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -106,6 +106,7 @@ function invokeBridgeTool(tool, callId, args, signal) {
   const asksQuestion = tool === 'pegas_ask_clarification';
   const mcpRoute = tool === 'find_tools' ? '/bridge/mcp/find-tools'
     : tool === 'call_tool' ? '/bridge/mcp/call-tool' : null;
+  const canWaitForDesktop = tool === 'call_tool' && args.name === 'pegas-cua__observe_window';
   const payload = JSON.stringify(asksQuestion ? args : { tool, callId, args });
   const maxResponse = tool === 'read_attachment' ? ${4 * Math.ceil(MAX_ATTACHMENT_IMAGE_BYTES / 3) + 4096} : 256 * 1024;
   return new Promise((resolve, reject) => {
@@ -150,7 +151,7 @@ function invokeBridgeTool(tool, callId, args, signal) {
         }
       });
     });
-    req.setTimeout(mcpRoute ? 35000 : 12000, () => req.destroy());
+    req.setTimeout(canWaitForDesktop ? ${runTimeoutMs} : mcpRoute ? 35000 : 12000, () => req.destroy());
     req.on('error', () => reject(new Error('The workspace tool request was interrupted.')));
     req.end(payload);
   });

@@ -65,9 +65,15 @@ export class ExternalMcpManager {
   constructor(private readonly browser?: PlaywrightRuntime, private readonly browserProfile?: PlaywrightProfile,
     private readonly cua?: CuaService) {}
 
-  pauseForEmergencyStop() { this.#paused = true; }
+  pauseForEmergencyStop() {
+    this.#paused = true;
+    this.cua?.pauseForEmergencyStop();
+  }
 
-  resumeAfterEmergencyStop() { this.#paused = false; }
+  resumeAfterEmergencyStop() {
+    this.cua?.resumeAfterEmergencyStop();
+    this.#paused = false;
+  }
 
   processGroups() {
     const groups = [...this.#connections.values()].flatMap(({ transport }) =>
