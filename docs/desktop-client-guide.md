@@ -9,7 +9,7 @@
 - **本机开发**。先准备 Electron 运行时和服务编译产物。使用 `pnpm build`，再用 `pnpm dev:desktop` 启动。若使用正在运行的 Vite 开发页面，从启动 Electron 的环境设置 `PEGAS_DESKTOP_DEV_URL`。本机模式应由桌面外壳或外部进程管理器至多有一方启动同一数据目录的服务。
 - **远程连接**。在启动桌面端的环境设置 `PEGAS_REMOTE_URL` 和与服务一致的 `PEGAS_API_TOKEN`。桌面端使用远程 HTTP/SSE 端点，服务继续由部署侧管理。
 - **打包**。使用 `pnpm --filter @pegas/desktop pack` 生成本平台解包应用。macOS 和 Windows 的安装包命令为 `pnpm --filter @pegas/desktop dist:mac` 及 `pnpm --filter @pegas/desktop dist:win`。构建产物位于 `desktop/release/`，包含 Web、后端 bundle 和 SQLite 迁移。
-- **macOS 与 Windows V3 候选**。解包应用自带 Pi 1.7.0，并复用 Electron 45.6.1 内置的 Node 24 运行本地服务和 Pi。在独立 `PEGAS_HOME` 以 `PEGAS_V3_PI_RPC=1` 启动本地候选，应用从包内绝对路径启动 Pi。远程连接模式继续使用部署端的运行时。打包从锁定清单安装依赖，用户启动时可离线。
+- **macOS 与 Windows V3 候选**。解包应用自带 Pi 1.7.0，并复用 Electron 45.6.1 内置的 Node 24 运行本地服务和 Pi。应用每次本地启动都从包内绝对路径校验并启动 Pi。验证候选时使用独立的 `PEGAS_HOME`。远程连接模式继续使用部署端的运行时。打包从锁定清单安装依赖，用户启动时可离线。
 - **macOS 审批通知实测**。将签名候选放到「应用程序」或用户的 `~/Applications`，用 Finder 或系统 `open` 启动。在 macOS 系统提示里允许通知。关闭窗口后触发新的审批，确认通知到达时原应用保留焦点，再从通知中心打开事项。使用隔离数据目录可验证旧审批深链。实测记录见 [DSK-04](tasks/dsk-04-v3-notification-deep-link.md#权限恢复和旧审批直达)。
 - **菜单栏状态**。打开 Pegas 托盘菜单可同时查看运行中事项数、待审批数与桌面操控占用。关闭窗口后仍可查看。连接远端时菜单标出状态归属。出现「状态未知」时可从原菜单继续打开 Pegas。
 - **桌面操控权限**。在 macOS 本地桌面的「偏好设置 → 通道与安全」检查独立版 CuaDriver。需要时点击「打开授权引导」，在系统设置为 CuaDriver 开启辅助功能和屏幕录制，再返回 Pegas。报告显示 macOS 授权状态，实际桌面捕获另行验证。

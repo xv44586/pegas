@@ -1,6 +1,6 @@
 # Pegas v2
 
-极简、可长期运行的个人主力 Agent（v2.8.0）。后端由单个服务进程持有业务状态。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、异构执行器编排、Always-On 后台原语、定时调度与多端入口。
+极简、可长期运行的个人主力 Agent（v2.8.0）。后端由单个服务进程持有业务状态。以 TypeScript + Zod 契约为单一真相源，基于 SQLite（WAL + FTS5）实现统一控制面、Pi RPC 执行、Always-On 后台原语、定时调度与多端入口。
 
 ## 核心能力
 
@@ -11,7 +11,7 @@
   - **Worker 主动退回（`POST /bridge/handback`）**：运行中 Worker 判定人类追问超出当前 Task 范围时，显式附带 `reason` 退回 Pure Router 重新评估派单。
   - **`3 + 1` 人类优先预留槽**：常规并发槽（默认 3）被后台/定时任务占满时，人类交互直通 `+1` 应急槽位并优先抢占空闲槽，防止交互被饿死。
   - **内置 Profile `base` 版本追踪**。未修改的内置 Role Profile 随新版自动更新，用户覆写保留在 `~/.pegas/profiles/<角色 ID>.md`。可以直接编辑角色文件，也可以通过鉴权的角色 API 查看版本差异和处理默认模板更新。
-- **异构执行器与私有隔离**：统一管理外部 CLI 与内置 `builtin` 兜底执行器，为各执行器提供 `~/.pegas/executors/<id>/` 私有态隔离，通过 Local Bridge 提供本机通信。
+- **Pi RPC 与项目隔离**。Worker 通过 Pi 执行。项目私有会话保存在 Pegas 数据目录，工具调用经 Local Bridge 校验。
 - **Always-On 原语与四层风控**：内置 Event Inbox / Outbox / Follow-up 持久化调度、审批挂起时的 Park-and-Resume 断点续传（`progress.md`）、文件化 Role Profile（`~/.pegas/profiles/*.md`）、L0–L3 `AutoGuardPipeline` 风控熔断以及 Streamable HTTP MCP Hub。
 - **记忆系统与多协议 LLM 网关**：L1 `manual.md` + L2 `pinned.md` 原子更新、Tombstone 防复活、FTS5 检索与 5 段 Context Inspector；统一封装 `openai-chat` / `openai-responses` / `anthropic` / `gemini` 四协议、阶梯用量账本（Usage Ledger）、预算硬熔断与微秒级正则出站脱敏。
 - **多端交互与运维**：提供 React Web 控制台、托盘常驻的 Electron 客户端、Telegram 双向消息与每日简报。服务升级在确认停机后备份 SQLite，再验证并激活独立候选。
@@ -70,6 +70,8 @@ pnpm check          # TypeScript 类型检查与 Vitest 测试
 ```
 
 ### 3. 启动开发环境
+
+本机开发需要 Pi 1.7.0。服务端默认从 PATH 查找 `pi`，也可通过 `PEGAS_V3_PI_BIN` 指定路径。模型与设置页显示 Pi 的可用状态。
 
 ```bash
 pnpm dev            # 并行启动后端 (:4310) 与 Web 前端 (:4311)

@@ -249,7 +249,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const entry = resolve(process.env.PEGAS_TEST_SERVER_ENTRY ?? 'server/src/index.ts');
     child = spawn(process.execPath, ['--import', 'tsx', entry], {
       env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, PEGAS_HOME: home, PEGAS_API_TOKEN: apiToken,
-        PEGAS_HOST: '127.0.0.1', PEGAS_PORT: new URL(base).port, PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: pi,
+        PEGAS_HOST: '127.0.0.1', PEGAS_PORT: new URL(base).port, PEGAS_V3_PI_BIN: pi,
         PEGAS_LLM_BASE_URL: gatewayUrl + '/v1', PEGAS_LLM_MODEL: 'gpt-4o-mini', PEGAS_LLM_API_KEY: 'fixture' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
