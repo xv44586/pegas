@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { BrowserContext, Page } from 'playwright';
 import type { RegisteredBrowserForm } from './playwright-form-config.js';
-import { fetchPlaywrightPage, postPlaywrightForm, waitForBrowserRequest } from './playwright-page-policy.js';
+import { fetchPlaywrightPage, postPlaywrightForm } from './playwright-page-policy.js';
+import { waitForToolOperation } from './tool-operation.js';
 import { scopedBrowserCookies } from './playwright-signed-in-read.js';
 
 export interface BrowserFormProof { session: string; structure: string; desktopGeneration?: string | null }
@@ -95,7 +96,7 @@ async function loadForm(context: BrowserContext, form: RegisteredBrowserForm, fi
 export async function preparePlaywrightForm(context: BrowserContext, form: RegisteredBrowserForm,
   fields: Record<string, string>, signal: AbortSignal, sessionKey: string | Buffer = transientKey, assertCurrent?: () => void): Promise<BrowserFormProof> {
   const active = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-  return (await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey, assertCurrent), active)).proof;
+  return (await waitForToolOperation(loadForm(context, form, fields, active, sessionKey, assertCurrent), active)).proof;
 }
 
 export async function submitPlaywrightForm(context: BrowserContext, form: RegisteredBrowserForm,
@@ -103,7 +104,7 @@ export async function submitPlaywrightForm(context: BrowserContext, form: Regist
   beforeDispatch: () => void, confirmed: (result: string) => void, sessionKey: string | Buffer = transientKey, assertCurrent?: () => void) {
   const submission = new AbortController();
   const active = AbortSignal.any([signal, submission.signal, AbortSignal.timeout(14_000)]);
-  const loaded = await waitForBrowserRequest(loadForm(context, form, fields, active, sessionKey, assertCurrent), active);
+  const loaded = await waitForToolOperation(loadForm(context, form, fields, active, sessionKey, assertCurrent), active);
   if (loaded.proof.session !== approved.session || loaded.proof.structure !== approved.structure) throw invalid();
   const { page } = loaded;
   const values = form.fields.map(name => [name, fields[name]!] as [string, string]);
@@ -152,7 +153,7 @@ export async function submitPlaywrightForm(context: BrowserContext, form: Regist
     });
     await page.goto(form.page, { waitUntil: 'domcontentloaded', timeout: 4_000 });
     active.throwIfAborted();
-    await waitForBrowserRequest(page.evaluate(({ action, values }) => {
+    await waitForToolOperation(page.evaluate(({ action, values }) => {
       const form = document.createElement('form');
       form.method = 'post';
       form.action = action;

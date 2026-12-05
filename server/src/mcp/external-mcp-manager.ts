@@ -13,6 +13,7 @@ import type { CuaService } from './cua-service.js';
 import { ExternalMcpClient } from './mcp-client.js';
 import { preparePlaywrightForm, submitPlaywrightForm, type BrowserFormProof } from './playwright-form-submit.js';
 import type { RegisteredBrowserForm } from './playwright-form-config.js';
+import { toolStartupMs, waitForToolOperation } from './tool-operation.js';
 export { ExternalMcpClient } from './mcp-client.js';
 
 const responseLimit = 1024 * 1024;
@@ -20,7 +21,9 @@ const responseLimit = 1024 * 1024;
 function boundedFetch(expected: URL): FetchLike {
   return async (input, init) => {
     if (new URL(input).href !== expected.href) throw new Error('MCP attempted to leave its registered endpoint.');
-    const response = await fetch(input, { ...init, redirect: 'error' });
+    const signal = init?.method === 'DELETE'
+      ? AbortSignal.any([AbortSignal.timeout(750), ...(init.signal ? [init.signal] : [])]) : init?.signal;
+    const response = await fetch(input, { ...init, redirect: 'error', signal });
     if (!response.body) return response;
     let size = 0;
     const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -80,8 +83,8 @@ export class ExternalMcpManager {
     await this.browserProfile?.confirmStoppedForRecovery();
     await this.cua?.stopForEmergency();
     for (const [key, connection] of this.#connections) {
-      if (!connection.retiring) throw new Error('An external connection is still open.');
-      this.#connections.delete(key);
+      if (!connection.abort.signal.aborted) throw new Error('An external connection is still open.');
+      await this.#retire(key, connection);
     }
   }
 
@@ -94,7 +97,7 @@ export class ExternalMcpManager {
     if (stopped.some(result => result.status === 'rejected')) throw new Error('Could not confirm that every external tool stopped.');
   }
 
-  #open(key: string, runId: string, server: ExternalMcpServer) {
+  #open(key: string, runId: string, server: ExternalMcpServer, startupDeadline = AbortSignal.timeout(toolStartupMs)) {
     const config = server.transport;
     let transport: Transport;
     if (config.kind === 'playwright') {
@@ -111,14 +114,8 @@ export class ExternalMcpManager {
     } else throw new Error('This browser must use the managed profile.');
     const client = new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' });
     const abort = new AbortController();
-    let ready = client.connect(transport, { timeout: 4500, signal: abort.signal });
-    if (config.kind === 'playwright') {
-      let deadline: NodeJS.Timeout;
-      const timeout = new Promise<never>((_resolve, reject) => {
-        deadline = setTimeout(() => reject(new Error('Playwright MCP startup timed out.')), 4500).unref();
-      });
-      ready = Promise.race([ready, timeout]).finally(() => clearTimeout(deadline));
-    }
+    const startup = AbortSignal.any([abort.signal, startupDeadline]);
+    const ready = waitForToolOperation(client.connect(transport, { timeout: toolStartupMs, signal: startup }), startup);
     const connection: ExternalConnection = { runId, browser: config.kind === 'playwright', abort, transport, client, ready, pending: 0 };
     client.onclose = () => {
       if (this.#connections.get(key) !== connection || connection.retiring) return;
@@ -127,12 +124,20 @@ export class ExternalMcpManager {
     return connection;
   }
 
-  #retire(key: string, connection: ExternalConnection) {
+  #retire(key: string, connection: ExternalConnection, idle = false) {
     clearTimeout(connection.idle);
-    connection.retiring ??= Promise.resolve().then(() => connection.transport.close()).then(() => {
+    connection.retiring ??= Promise.resolve().then(async () => {
+      if (idle && connection.transport instanceof StreamableHTTPClientTransport) {
+        await connection.transport.terminateSession().catch(() => {
+          // A remote endpoint can decline or fail to end its session. Always release the local connection.
+        });
+      }
+      await connection.transport.close();
+    }).then(() => {
       if (this.#connections.get(key) === connection) this.#connections.delete(key);
     }).catch(error => {
       connection.stopFailed = true;
+      connection.retiring = undefined;
       throw error;
     });
     connection.abort.abort();
@@ -179,16 +184,18 @@ export class ExternalMcpManager {
       return this.cua.call(runId, server.transport.config, tool, args, signal, assertCurrent, mayControlCua, taskId);
     }
     const browserCall = server.transport.kind === 'playwright';
+    let browserStartup: AbortSignal | undefined;
     if (server.transport.kind === 'playwright' || server.transport.kind === 'playwright_profile') {
       const url = typeof args.url === 'string' && playwrightPageUrl(args.url);
       if (tool !== 'read_page' || Object.keys(args).length !== 1 || !url || !server.transport.pages.includes(url.href)) {
         return { ok: false, state: 'failed' };
       }
       if (!this.browser) return { ok: false, state: 'browser_install_required' };
+      browserStartup = AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
       try {
-        await this.browser.executable();
+        await waitForToolOperation(this.browser.executable(), browserStartup);
       } catch {
-        return { ok: false, state: 'browser_install_required' };
+        return { ok: false, state: browserStartup.aborted ? 'unavailable' : 'browser_install_required' };
       }
       if (server.transport.kind === 'playwright_profile') {
         if (this.#closed || this.#paused || !this.browserProfile?.supported) return { ok: false, state: 'unavailable' };
@@ -199,28 +206,34 @@ export class ExternalMcpManager {
           const content = await this.browserProfile.use(runId, signal, (context, active) => {
             assertCurrent();
             return readSignedInPage(context, url.href, pages, active, assertCurrent);
-          });
+          }, browserStartup);
           assertCurrent();
           return { ok: true, content };
         } catch (error) {
           return { ok: false, state: error instanceof BrowserProfileBusy ? 'browser_profile_busy' : 'browser_profile_unreadable' };
         }
       }
-      if ([...this.#connections.values()].some(connection => connection.browser && connection.stopFailed)) {
-        return { ok: false, state: 'unknown' };
-      }
+      const stopped = await Promise.allSettled([...this.#connections]
+        .filter(([, connection]) => connection.browser && connection.stopFailed).map(([key, connection]) => this.#retire(key, connection)));
+      if (stopped.some(result => result.status === 'rejected')) return { ok: false, state: 'unknown' };
       tool = 'browser_navigate';
       args = { url: url.href };
     }
     const key = `${runId}/${server.id}`;
     let connection = this.#connections.get(key);
+    if (connection?.stopFailed) {
+      const recovered = await this.#retire(key, connection).then(() => true, () => false);
+      if (!recovered) return { ok: false, state: 'unknown' };
+      connection = this.#connections.get(key);
+    }
     try {
-      if (this.#closed || this.#paused || connection?.retiring || (browserCall && connection?.pending)
+      if (this.#closed || this.#paused || connection?.abort.signal.aborted || (browserCall && connection?.pending)
           || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) return { ok: false, state: 'unavailable' };
       signal.throwIfAborted();
+      browserStartup?.throwIfAborted();
       assertCurrent();
       if (!connection) {
-        connection = this.#open(key, runId, server);
+        connection = this.#open(key, runId, server, browserStartup);
         this.#connections.set(key, connection);
       }
     } catch {
@@ -234,7 +247,7 @@ export class ExternalMcpManager {
     let sent = false;
     try {
       const requestSignal = AbortSignal.any([signal, client.abort.signal]);
-      await client.ready;
+      await waitForToolOperation(client.ready, requestSignal);
       connected = true;
       requestSignal.throwIfAborted();
       assertCurrent();
@@ -257,12 +270,12 @@ export class ExternalMcpManager {
         this.#retryAfter.set(server.id, Date.now() + 5_000);
       }
       const retire = this.#retire(key, client).catch(() => console.warn('Could not confirm that an external MCP process stopped.'));
-      if (!browserCall || connected) await retire;
+      if (connected) await retire;
       return { ok: false, state: sent ? 'unknown' : 'unavailable' };
     } finally {
       client.pending--;
-      if (client.pending === 0 && !client.retiring) {
-        client.idle = setTimeout(() => { void this.#retire(key, client).catch(() => console.warn('Could not confirm that an external MCP process stopped.')); }, server.config.idleTimeoutSec * 1000).unref();
+      if (client.pending === 0 && !client.abort.signal.aborted) {
+        client.idle = setTimeout(() => { void this.#retire(key, client, true).catch(() => console.warn('Could not confirm that an external MCP process stopped.')); }, server.config.idleTimeoutSec * 1000).unref();
       }
     }
   }

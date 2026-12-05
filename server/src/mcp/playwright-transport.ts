@@ -19,6 +19,7 @@ export class PlaywrightTransport implements Transport {
   #stdio?: ManagedMcpStdio;
   #starting?: Promise<void>;
   #closing?: Promise<void>;
+  #closed = false;
 
   constructor(private readonly runtime: PlaywrightRuntime, private readonly pages: string[]) {}
 
@@ -27,7 +28,7 @@ export class PlaywrightTransport implements Transport {
   }
 
   start() {
-    if (this.#starting || this.#closing) throw new Error('Playwright transport cannot start twice.');
+    if (this.#starting || this.#closed) throw new Error('Playwright transport cannot start twice.');
     this.#starting = this.#start();
     return this.#starting;
   }
@@ -38,7 +39,7 @@ export class PlaywrightTransport implements Transport {
     this.#closeEgress = closeEgress;
     this.#removeHome = removeHome;
     this.#browser.once('close', () => { void this.close().catch(() => this.onerror?.(new Error('Chromium did not stop.'))); });
-    if (this.#closing) return;
+    if (this.#closed) return;
     const extension = extname(fileURLToPath(import.meta.url));
     const runner = fileURLToPath(new URL(`./playwright-mcp-stdio${extension}`, import.meta.url));
     const loader = extension === '.ts' ? ['--import', require.resolve('tsx')] : [];
@@ -51,12 +52,16 @@ export class PlaywrightTransport implements Transport {
   }
 
   async send(message: JSONRPCMessage) {
-    if (!this.#stdio || this.#closing) throw new Error('Playwright transport is closed.');
+    if (!this.#stdio || this.#closed) throw new Error('Playwright transport is closed.');
     await this.#stdio.send(message);
   }
 
   close() {
-    this.#closing ??= this.#stop();
+    this.#closed = true;
+    this.#closing ??= this.#stop().catch(error => {
+      this.#closing = undefined;
+      throw error;
+    });
     return this.#closing;
   }
 

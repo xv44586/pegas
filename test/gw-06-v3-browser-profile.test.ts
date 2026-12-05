@@ -69,6 +69,31 @@ function fakeChromium(runtime: PlaywrightRuntime, lingerAfterRemovingLock = 0) {
 }
 
 describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () => {
+  it('bounds Worker startup and holds the profile until a pending launch settles', async () => {
+    const dir = await home();
+    const runtime = new PlaywrightRuntime(dir);
+    const launch = Promise.withResolvers<Awaited<ReturnType<PlaywrightRuntime['launchProfile']>>>();
+    vi.spyOn(runtime, 'launchProfile').mockReturnValue(launch.promise);
+    const ops = database(dir);
+    const profile = new PlaywrightProfile(dir, runtime, ops);
+    const startup = new AbortController();
+    const read = vi.fn(async () => 'must not be reached');
+    const result = profile.use('slow-browser', new AbortController().signal, read, startup.signal);
+    try {
+      const expired = new Error('Initial browser startup expired');
+      startup.abort(expired);
+      await expect(result).rejects.toBe(expired);
+      expect(read).not.toHaveBeenCalled();
+      expect(ops.getKv(browserProfileLeaseKey)).not.toBeNull();
+      await expect(profile.use('second-run', new AbortController().signal, read)).rejects.toBeInstanceOf(BrowserProfileBusy);
+      launch.reject(new Error('The held launch never started Chromium'));
+      await vi.waitFor(() => expect(profile.status()).toBe('idle'));
+    } finally {
+      launch.reject(new Error('Stop the fixture'));
+      await profile.close();
+    }
+  });
+
   it('does not start an installation after shutdown cancels a pending executable check', async () => {
     const dir = await home();
     const runtime = new PlaywrightRuntime(dir);

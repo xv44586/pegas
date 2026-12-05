@@ -87,6 +87,29 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
 }
 
 describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
+  it('releases an idle lease and keeps the same Run bound to its authorized application', async () => {
+    const candidate = await fixture();
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, timeout: number) =>
+      schedule(handler, timeout === 600_000 ? 80 : timeout)) as typeof setTimeout);
+    try {
+      const first = candidate.run('idle-owner');
+      await expect(first.call('view', 'observe_window', { bundleId: calculator })).resolves.toMatchObject({ ok: true });
+      const group = candidate.service.processGroups().at(-1);
+      expect(group).toBeGreaterThan(1);
+      await vi.waitFor(() => expect(candidate.ops.getKv(cuaLeaseKey)).toBeNull(), { timeout: 2500 });
+      expect(() => process.kill(-group!, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      await expect(first.call('different-app', 'observe_window', { bundleId: notes }))
+        .resolves.toMatchObject({ ok: false, message: expect.stringContaining('one authorized') });
+      expect(candidate.start).toHaveBeenCalledTimes(1);
+      await expect(first.call('same-app', 'observe_window', { bundleId: calculator })).resolves.toMatchObject({ ok: true });
+      expect(candidate.start).toHaveBeenCalledTimes(2);
+    } finally {
+      timer.mockRestore();
+      await candidate.close();
+    }
+  });
+
   it('scopes discovery and observation, strips private fields, and dispatches a bounded button once', async () => {
     const candidate = await fixture();
     try {

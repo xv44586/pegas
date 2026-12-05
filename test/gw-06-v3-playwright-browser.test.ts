@@ -7,6 +7,7 @@ import { ExternalMcpRun } from '../server/src/mcp/external-mcp-run.js';
 import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { fetchPlaywrightPage, publicBrowserAddress, playwrightPageUrl } from '../server/src/mcp/playwright-page-policy.js';
 import { PlaywrightRuntime } from '../server/src/mcp/playwright-runtime.js';
+import { PlaywrightTransport } from '../server/src/mcp/playwright-transport.js';
 import { readSignedInPage } from '../server/src/mcp/playwright-signed-in-read.js';
 
 const live = () => {};
@@ -236,5 +237,28 @@ describe('GW-06 managed browser capability', () => {
     await expect(client.connect(transport, { timeout: 10 })).rejects.toThrow('timed out');
     expect(transport.close).toHaveBeenCalledOnce();
     await expect(transport.close()).rejects.toBe(cannotConfirmExit);
+  });
+
+  it('retries an unconfirmed anonymous browser shutdown without starting its MCP process', async () => {
+    const runtime = new PlaywrightRuntime('/fixture-browser');
+    const launch = Promise.withResolvers<Awaited<ReturnType<PlaywrightRuntime['launchReadOnly']>>>();
+    vi.spyOn(runtime, 'launchReadOnly').mockReturnValue(launch.promise);
+    const child = { exitCode: null as number | null, signalCode: null };
+    const browser = Object.assign(new EventEmitter(), { process: () => child,
+      close: vi.fn().mockRejectedValue(new Error('No shutdown response')),
+      kill: vi.fn().mockRejectedValueOnce(new Error('First stop could not confirm exit')).mockImplementation(async () => { child.exitCode = 0; }),
+    });
+    const cleanup = { closeEgress: vi.fn(), removeHome: vi.fn(async () => {}) };
+    const transport = new PlaywrightTransport(runtime, [origin]);
+    const starting = transport.start();
+    const firstStop = transport.close();
+    launch.resolve({ browser: browser as never, ...cleanup });
+    await starting;
+    await expect(firstStop).rejects.toThrow('Could not confirm Playwright stopped');
+    expect(cleanup.removeHome).not.toHaveBeenCalled();
+    await transport.close();
+    expect(cleanup.removeHome).toHaveBeenCalledOnce();
+    expect(browser.kill).toHaveBeenCalledTimes(2);
+    expect(() => transport.start()).toThrow('cannot start twice');
   });
 });

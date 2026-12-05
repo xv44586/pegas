@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { get, request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import type { RegisteredBrowserForm } from './playwright-form-config.js';
+import { waitForToolOperation } from './tool-operation.js';
 
 const maxResponseBytes = 1024 * 1024;
 const privateAddresses = new BlockList();
@@ -36,17 +37,8 @@ export function playwrightPageUrl(value: string) {
 
 type PageResult = { location: string } | { body: Buffer; contentType: string };
 
-export function waitForBrowserRequest<T>(operation: Promise<T>, signal: AbortSignal) {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-    void operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
-}
-
 async function publicTarget(url: URL, signal: AbortSignal) {
-  const addresses = await waitForBrowserRequest(lookup(url.hostname, { all: true }), signal);
+  const addresses = await waitForToolOperation(lookup(url.hostname, { all: true }), signal);
   const target = addresses[0];
   if (!target || !addresses.every(({ address, family }) => publicBrowserAddress(address, family))) {
     throw new Error('Page target did not resolve to public addresses.');

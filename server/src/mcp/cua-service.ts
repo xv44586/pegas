@@ -10,6 +10,7 @@ import { calculatorDisplay, cuaRequest, safeCuaRows, windowList, windowSnapshot,
 import { cuaActionKey, pendingCuaAction } from './cua-receipt.js';
 import { ExternalMcpClient } from './mcp-client.js';
 import type { ManagedMcpStdio } from './managed-stdio.js';
+import { toolStartupMs, waitForToolOperation } from './tool-operation.js';
 
 export const cuaLeaseKey = 'cua.desktop.lease';
 const idleMs = 600_000;
@@ -61,12 +62,13 @@ export function cuaDesktopOccupied(ops: OpsRepository): boolean {
 
 export class CuaService {
   #lease?: Lease;
+  readonly #appsByRun = new Map<string, string>();
 
   constructor(private readonly ops: OpsRepository, private readonly supported = process.platform === 'darwin',
     private readonly createDriver: (directory: string) => Driver = directory => new CuaDaemon(directory),
     private readonly runningPids = runningCuaPids) {}
 
-  ownsRun(runId: string) { return this.#lease?.runId === runId; }
+  ownsRun(runId: string) { return this.#lease?.runId === runId || this.#appsByRun.has(runId); }
 
   processGroups() {
     if (this.#lease) return [this.#lease.driver.pgid, ...(this.#lease.proxy === 'none' ? [] : [this.#lease.transport?.pgid])];
@@ -96,6 +98,7 @@ export class CuaService {
       abort: new AbortController(), pending: false, client: new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' }),
     };
     this.#lease = lease;
+    this.#appsByRun.set(runId, bundleId);
     lease.ready = this.#open(lease, allowButtons, signal, live);
     return lease;
   }
@@ -109,13 +112,13 @@ export class CuaService {
   }
 
   async #open(lease: Lease, allowButtons: boolean, signal: AbortSignal, live: () => void) {
-    const startup = AbortSignal.any([signal, lease.abort.signal, AbortSignal.timeout(4_500)]);
+    const startup = AbortSignal.any([signal, lease.abort.signal]);
     const transport = await lease.driver.start(lease.bundleId, allowButtons, startup, group => this.#recordProcesses(lease, group, 'none'));
     lease.transport = transport;
     startup.throwIfAborted();
     live();
     this.#recordProcesses(lease, lease.driver.pgid, 'starting');
-    await lease.client.connect(transport, { signal: startup, timeout: 1_200 });
+    await waitForToolOperation(lease.client.connect(transport, { signal: startup, timeout: 1_200 }), startup);
     if (!usablePid(transport.pgid)) throw new Error('CuaDriver MCP proxy process could not be verified.');
     this.#recordProcesses(lease, lease.driver.pgid, transport.pgid);
     const access = permissions.parse(await this.#request(lease, 'check_permissions', { prompt: false }, startup));
@@ -129,13 +132,16 @@ export class CuaService {
     if (!this.supported) return { ok: false, state: 'cua_unavailable' };
     if (input.kind === 'press' && pendingCuaAction(this.ops, taskId)) return { ok: false, state: 'cua_review' };
     const current = this.#lease;
-    if (current?.runId === runId && current.bundleId !== input.bundleId) return { ok: false, state: 'cua_app_bound' };
+    const boundApp = this.#appsByRun.get(runId);
+    if (boundApp && boundApp !== input.bundleId) return { ok: false, state: 'cua_app_bound' };
     if (current && (current.runId !== runId || current.pending || current.abort.signal.aborted)) {
       return { ok: false, state: 'cua_busy' };
     }
+    if (!current && input.kind === 'press') return { ok: false, state: 'failed' };
+    const startup = current ? signal : AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
     let lease: Lease;
     try {
-      lease = current ?? this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', signal, live);
+      lease = current ?? this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', startup, live);
     } catch (error) {
       return { ok: false, state: error instanceof CuaBusy ? 'cua_busy' : 'cua_unavailable' };
     }
@@ -143,7 +149,7 @@ export class CuaService {
     clearTimeout(lease.idle);
     let sentAction = false;
     try {
-      await lease.ready;
+      await waitForToolOperation(lease.ready!, startup);
       const active = AbortSignal.any([signal, lease.abort.signal]);
       const authorize = () => {
         active.throwIfAborted();
@@ -228,6 +234,7 @@ export class CuaService {
   }
 
   closeRun(runId: string) {
+    this.#appsByRun.delete(runId);
     if (this.#lease?.runId === runId) return this.#retire(this.#lease);
   }
 

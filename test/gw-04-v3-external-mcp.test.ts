@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { loadExternalMcpRegistry, parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
@@ -10,8 +11,10 @@ import { ExternalMcpRun, taskExternalTaintKey } from '../server/src/mcp/external
 
 import { TaskSchema } from '../packages/contracts/src/index.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { processGroupExists } from '../server/src/executor/process-group.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -87,6 +90,37 @@ async function bind(server: Server) {
 }
 
 describe('GW-04 external MCP', () => {
+  it.skipIf(process.platform === 'win32' || process.env.PEGAS_TEST_MCP_DEFAULT_IDLE !== '1')(
+    'reaps a real stdio group after the default ten minutes of inactivity', async () => {
+      const fixture = stdioFixture(root());
+      const registry = parseExternalMcpRegistry(registryText({
+        fixture: { ...fixture.config, idleTimeoutSec: undefined },
+      }, ['fixture']));
+      expect(registry.servers.get('fixture')?.config.idleTimeoutSec).toBe(600);
+      const mcp = manager();
+      const runId = 'default-idle';
+      const scope = new ExternalMcpRun(mcp, registry, { runId, profile: 'general', assertRunning: live, reserve: live, markTainted: live });
+      await expect(scope.run({ callId: 'discover', tool: 'find_tools', args: { query: '' } }, live, signal))
+        .resolves.toMatchObject({ ok: true });
+      expect(existsSync(fixture.launches)).toBe(false);
+      const startedAt = performance.now();
+      await expect(scope.run({ callId: 'read', tool: 'call_tool', args: { name: 'fixture__read_info' } }, live, signal))
+        .resolves.toMatchObject({ ok: true });
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
+      const idleAt = performance.now();
+      const pid = Number(readFileSync(fixture.launches, 'utf8').trim());
+      expect(processGroupExists(pid)).toBe(true);
+      await delay(590_000);
+      expect(processGroupExists(pid)).toBe(true);
+      await vi.waitFor(() => {
+        expect(processGroupExists(pid)).toBe(false);
+        expect(mcp.hasRun(runId)).toBe(false);
+      }, { interval: 250, timeout: 20_000 });
+      expect(performance.now() - idleAt).toBeGreaterThanOrEqual(599_000);
+      expect(readFileSync(fixture.actions, 'utf8')).toBe('read_info\n');
+    }, 620_000,
+  );
+
   it('retires Calculator controls on a permission change and authorized windows on registry withdrawal', async () => {
     const registry = (blockedBundleIds: string[] = []) => parseExternalMcpRegistry(JSON.stringify({
       version: 3, cua: { apps: ['com.apple.calculator'], calculatorButtons: true, blockedBundleIds },
@@ -294,5 +328,95 @@ describe('GW-04 external MCP', () => {
     expect(landed).toBe(0);
     expect(await call('healthy')).toMatchObject({ok:true,data:{text:'HTTP observation'}});
     expect(calls).toBe(1);
+  });
+
+  it('bounds the entire HTTP handshake while another service remains available', async () => {
+    const notified = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const origin = await bind(createServer(async (req, res) => {
+      if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const incoming = JSON.parse(body);
+      if (incoming.method === 'notifications/initialized') {
+        if (req.url === '/slow') {
+          notified.resolve();
+          await delay(5_200, undefined, { ref: false });
+        }
+        res.writeHead(202).end();
+      } else {
+        if (incoming.method === 'tools/call') calls.push(req.url!);
+        const result = incoming.method === 'initialize'
+          ? { protocolVersion: incoming.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          : { content: [{ type: 'text', text: 'Healthy observation' }] };
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: incoming.id, result }));
+      }
+    }));
+    const registrations = Object.fromEntries(['slow', 'healthy'].map(id => [id, {
+      transport: 'streamable_http', url: origin + '/' + id, readTools: ['read_info'],
+    }]));
+    const registry = parseExternalMcpRegistry(registryText(registrations, ['slow', 'healthy']));
+    const mcp = manager();
+    const read = (id: string) => mcp.call('deadline', registry.servers.get(id)!, 'read_info', {}, signal, live);
+    const started = performance.now();
+    const slow = read('slow');
+    await notified.promise;
+    await expect(read('healthy')).resolves.toMatchObject({ ok: true, content: 'Healthy observation' });
+    await expect(slow).resolves.toEqual({ ok: false, state: 'unavailable' });
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(calls).toEqual(['/healthy']);
+  }, 10_000);
+
+  it.each([false, true])('ends the exact inactive HTTP session with a bounded cleanup (held response: %s)', async held => {
+    const actions: Array<{ method?: string; id?: string | string[] }> = [];
+    const origin = await bind(createServer(async (req, res) => {
+      if (req.method === 'DELETE') {
+        actions.push({ method: req.method, id: req.headers['mcp-session-id'] });
+        if (!held) res.writeHead(204).end();
+        return;
+      }
+      if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const incoming = JSON.parse(body);
+      if (incoming.id === undefined) { res.writeHead(202).end(); return; }
+      const initial = incoming.method === 'initialize';
+      const result = initial
+        ? { protocolVersion: incoming.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+        : { content: [{ type: 'text', text: 'Fixture session result' }] };
+      res.writeHead(200, { 'content-type': 'application/json', ...(initial ? { 'mcp-session-id': 'inactive-fixture-id' } : {}) })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: incoming.id, result }));
+    }));
+    const registry = parseExternalMcpRegistry(registryText({ fixture: {
+      transport: 'streamable_http', url: origin, readTools: ['read_info'], idleTimeoutSec: 1,
+    } }, ['fixture']));
+    const mcp = manager();
+    await expect(mcp.call('inactive-http', registry.servers.get('fixture')!, 'read_info', {}, signal, live)).resolves.toMatchObject({ ok: true });
+    expect(actions).toEqual([]);
+    await vi.waitFor(() => expect(mcp.hasRun('inactive-http')).toBe(false), { timeout: 3000 });
+    expect(actions).toEqual([{ method: 'DELETE', id: 'inactive-fixture-id' }]);
+  });
+
+  it('retains an unconfirmed stdio group and retries verification before removing it', async () => {
+    const fixture = stdioFixture(root());
+    const registry = parseExternalMcpRegistry(registryText({ fixture: { ...fixture.config, idleTimeoutSec: 600 } }, ['fixture']));
+    const mcp = manager();
+    const runId = 'unconfirmed-cleanup';
+    await expect(mcp.call(runId, registry.servers.get('fixture')!, 'read_info', {}, signal, live)).resolves.toMatchObject({ ok: true });
+    const child = Number(readFileSync(fixture.launches, 'utf8').trim());
+    const close = vi.spyOn(ManagedMcpStdio.prototype, 'close').mockRejectedValueOnce(new Error('Process exit was not confirmed'));
+    try {
+      expect(await mcp.closeRun(runId)).toMatchObject([{ status: 'rejected' }]);
+      expect(mcp.hasRun(runId)).toBe(true);
+      expect(processGroupExists(child)).toBe(true);
+      await expect(mcp.call(runId, registry.servers.get('fixture')!, 'read_info', {}, signal, live)).resolves.toMatchObject({ ok: true });
+      expect(processGroupExists(child)).toBe(false);
+      expect(readFileSync(fixture.launches, 'utf8').trim().split('\n')).toHaveLength(2);
+      expect(await mcp.closeRun(runId)).toMatchObject([{ status: 'fulfilled' }]);
+      expect(mcp.hasRun(runId)).toBe(false);
+    } finally {
+      close.mockRestore();
+      await mcp.closeRun(runId);
+    }
   });
 });
