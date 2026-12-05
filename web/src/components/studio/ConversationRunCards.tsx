@@ -82,7 +82,6 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
   return (
     <RunPlanCard
       task={task}
-      routingV3={routingV3}
       projectName={projectName}
       started={started}
       tools={started ? tools.filter((tool) => tool.runId === task.activeRunId) : []}

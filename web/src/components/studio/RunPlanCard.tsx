@@ -20,7 +20,6 @@ export interface RunPlanCardProps {
   liveness?: TaskLivenessSnapshot;
   replyTo?: FeedReplyRef;
   focused?: boolean;
-  routingV3?: boolean;
   onJumpToKey?: (targetKey: string) => void;
   onOpenArchive: () => void;
   onSteer?: () => void;
@@ -38,7 +37,6 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   liveness,
   replyTo,
   focused = false,
-  routingV3 = false,
   onJumpToKey,
   onOpenArchive,
   onSteer,
@@ -91,11 +89,8 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   return (
     <article
       onClick={onOpenArchive}
-      className={`pl-3.5 pr-2 py-2 space-y-2 cursor-pointer tr-fast ${routingV3 ? '' : 'rounded-r-[14px] border-l-2'}`}
-      style={{
-        borderColor: routingV3 ? undefined : 'var(--brand)',
-        background: focused ? 'var(--bg-soft)' : 'transparent',
-      }}
+      className="pl-3.5 pr-2 py-2 space-y-2 cursor-pointer tr-fast"
+      style={{ background: focused ? 'var(--bg-soft)' : 'transparent' }}
       data-testid="live-run-card"
     >
       {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
