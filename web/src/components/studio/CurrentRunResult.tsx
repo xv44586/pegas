@@ -1,4 +1,5 @@
 import type { TaskDetailPayload } from '../../api/client.js';
+import type { ExternalWriteReceipt } from '../../api/task-types.js';
 import { TurnArtifactDisclosure } from './TurnArtifactDisclosure.js';
 
 export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: string | null) {
@@ -20,6 +21,17 @@ export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: st
   }
   const failedCheck = hasFailedCheck ? output.split('\n').find((line) => line.trim().startsWith('FAIL '))?.trim() : undefined;
   return { check: check?.summary, output, failedCheck, diffs };
+}
+
+export function ExternalWriteReceiptDisclosure({ receipt }: { receipt: ExternalWriteReceipt }) {
+  return <details className="t-sm">
+    <summary className="cursor-pointer">查看外部操作回执</summary>
+    <p className="mt-2 t-sm break-words">{receipt.tool} 已执行</p>
+    {receipt.result && <pre aria-label="外部操作回执" tabIndex={0}
+      className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-soft)] p-2 t-mono t-xs">
+      <code>{receipt.result}</code>
+    </pre>}
+  </details>;
 }
 
 export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
@@ -47,14 +59,7 @@ export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
         </details>
       )}
       {result && result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
-      {externalWrite && <details className="t-sm">
-        <summary className="cursor-pointer">查看外部操作回执</summary>
-        <p className="mt-2 t-sm break-words">{externalWrite.tool} 已执行</p>
-        {externalWrite.result && <pre aria-label="外部操作回执" tabIndex={0}
-          className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-soft)] p-2 t-mono t-xs">
-          <code>{externalWrite.result}</code>
-        </pre>}
-      </details>}
+      {externalWrite && <ExternalWriteReceiptDisclosure receipt={externalWrite} />}
     </section>
   );
 }

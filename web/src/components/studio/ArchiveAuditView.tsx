@@ -1,6 +1,7 @@
 import React from 'react';
 import type { TaskDetailPayload } from '../../api/client.js';
 import { ContextInspector } from '../ContextInspector.js';
+import { ExternalWriteReceiptDisclosure } from './CurrentRunResult.js';
 
 export const ArchiveAuditView: React.FC<{ detail: TaskDetailPayload | null }> = ({ detail }) => (
   <div className="space-y-4">
@@ -20,12 +21,19 @@ export const ArchiveAuditView: React.FC<{ detail: TaskDetailPayload | null }> = 
     </div>
     <div className="space-y-2">
       <div className="t-sm font-semibold" style={{ color: 'var(--ink-2)' }}>审计日志（{detail?.audit.length ?? 0}）</div>
-      {(detail?.audit ?? []).map((a) => (
-        <div key={a.id} className="studio-well px-3 py-2 flex items-center justify-between gap-2 t-xs t-mono">
-          <span className="truncate" style={{ color: 'var(--ink-2)' }}>[{a.entryType}] {a.summary}</span>
-          <span className="shrink-0" style={{ color: 'var(--ink-3)' }}>{a.createdAt.slice(11, 19)}</span>
-        </div>
-      ))}
+      {(detail?.audit ?? []).map((a) => {
+        const receipt = a.externalWriteReceipt ?? (a.entryType === 'mcp_write_applied' && detail?.externalWriteReceipt?.runId === a.runId
+          ? detail.externalWriteReceipt : undefined);
+        return (
+          <div key={a.id} className="studio-well px-3 py-2 space-y-1">
+            <div className="flex items-center justify-between gap-2 t-xs t-mono">
+              <span className="truncate" style={{ color: 'var(--ink-2)' }}>[{a.entryType}] {a.summary}</span>
+              <span className="shrink-0" style={{ color: 'var(--ink-3)' }}>{a.createdAt.slice(11, 19)}</span>
+            </div>
+            {receipt && <ExternalWriteReceiptDisclosure receipt={receipt} />}
+          </div>
+        );
+      })}
     </div>
   </div>
 );

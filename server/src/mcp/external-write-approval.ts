@@ -26,6 +26,11 @@ export interface ExternalWriteTicket {
 
 export interface ConfirmedExternalWrite { receipt: NonNullable<ExternalWriteTicket['receipt']>; beginContinuation: () => void }
 
+export function readExternalWriteReceipt(ops: OpsRepository | undefined, runId: string) {
+  const ticket = ops?.getKv<ExternalWriteTicket>(externalWriteTicketKey(runId));
+  if (ticket?.state === 'applied' && ticket.receipt) return { runId, ...ticket.receipt };
+}
+
 export interface ExternalWriteReview { runId: string; tool: string; destination: string }
 
 export function externalWriteNeedsReview(ops: OpsRepository, taskId: string, runId: string) {

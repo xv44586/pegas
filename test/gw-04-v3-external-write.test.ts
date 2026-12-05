@@ -347,6 +347,14 @@ it('exposes the stored receipt but does not replay a model continuation that alr
     expect(f.operations).toHaveLength(1);
     expect(f.requests).toHaveLength(2);
     expect((await f.get(`/v1/tasks/${taskId}`)).externalWriteReceipt).toEqual({ runId: resumedRunId, tool, result: 'row-001' });
+    const laterRunId = 'run-later';
+    f.tasks.writeAheadQueuedRun(f.tasks.getTask(taskId)!, laterRunId);
+    f.tasks.updateTaskStatus(taskId, 'queued', laterRunId);
+    const after = await f.get(`/v1/tasks/${taskId}`);
+    expect(after.externalWriteReceipt).toBeUndefined();
+    expect(after.audit).toContainEqual(expect.objectContaining({
+      runId: resumedRunId, entryType: 'mcp_write_applied', externalWriteReceipt: { runId: resumedRunId, tool, result: 'row-001' },
+    }));
   } finally { await f.dispose(); }
 });
 

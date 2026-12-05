@@ -24,13 +24,15 @@ export interface TaskArtifactPayload {
   project?: ProjectArtifactMetadata;
 }
 
+export interface ExternalWriteReceipt { runId: string; tool: string; result: string }
+
 export interface TaskDetailPayload {
   task: Task;
   acceptanceRunId?: string | null;
   retryRunId?: string | null;
   cuaReview?: { runId: string; reviewed: boolean };
   externalWriteReview?: { runId: string; tool: string; destination: string };
-  externalWriteReceipt?: { runId: string; tool: string; result: string };
+  externalWriteReceipt?: ExternalWriteReceipt;
   approvalHistory?: ResolvedApproval[];
   pendingWorkerQuestion?: TimelineEvent | null;
   runs: Run[];
@@ -39,7 +41,7 @@ export interface TaskDetailPayload {
   oldestEventAt?: string | null;
   oldestEventId?: string | null;
   artifacts: TaskArtifactPayload[];
-  audit: Array<{ id: number; runId: string; entryType: string; summary: string; detailJson?: string; createdAt: string }>;
+  audit: Array<{ id: number; runId: string; entryType: string; summary: string; detailJson?: string; createdAt: string; externalWriteReceipt?: ExternalWriteReceipt }>;
   contextSnapshot?: {
     userPreferences?: string;
     projectSummary?: string | null;

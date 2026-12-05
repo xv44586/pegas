@@ -14,7 +14,7 @@ import { handleApprovalRoutes } from './routes-approvals.js';
 import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { readCuaAction } from '../mcp/cua-receipt.js';
-import { externalWriteReviewKey, externalWriteReviewMessage, externalWriteTicketKey, type ExternalWriteReview, type ExternalWriteTicket } from '../mcp/external-write-approval.js';
+import { externalWriteReviewKey, externalWriteReviewMessage, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
 import { handleCuaReview } from './routes-cua-review.js';
 import type { ServerDeps } from './server.js';
 
@@ -30,7 +30,6 @@ export async function handleExtendedRoutes(
   const path = url.pathname;
   const method = req.method ?? 'GET';
 
-  // GET /v1/report (Live progress modal)
   if (method === 'GET' && path === '/v1/report') {
     const activeTasks = deps.tasks.listActiveTasks();
     const recentTasks = deps.tasks.listTasks(10);
@@ -49,7 +48,6 @@ export async function handleExtendedRoutes(
     return true;
   }
 
-  // GET /v1/tasks/:id (full drawer detail including frozen Context Snapshot)
   const taskDetail = /^\/v1\/tasks\/([^/]+)$/.exec(path);
   if (method === 'GET' && taskDetail?.[1]) {
     const taskId = decodeRouteParam(taskDetail[1], 'taskId');
@@ -58,7 +56,7 @@ export async function handleExtendedRoutes(
     const runs = deps.tasks.listRunsByTask(task.id);
     const retryRunId = task.status === 'failed' && task.activeRunId && canRetryStoredRun(deps, task.activeRunId) ? task.activeRunId : null;
     const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
-    const currentWrite = deps.config.piRpcBinary && task.activeRunId ? deps.ops?.getKv<ExternalWriteTicket>(externalWriteTicketKey(task.activeRunId)) : null;
+    const writeReceipt = (runId: string) => deps.config.piRpcBinary ? readExternalWriteReceipt(deps.ops, runId) : undefined;
     let contextSnapshot: unknown = null;
     const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
     if (latestSnapPath && existsSync(latestSnapPath)) {
@@ -82,7 +80,7 @@ export async function handleExtendedRoutes(
         retryRunId,
         cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
         externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
-        externalWriteReceipt: currentWrite?.state === 'applied' && currentWrite.receipt ? { runId: task.activeRunId, ...currentWrite.receipt } : undefined,
+        externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
         approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
         runs,
         events: eventPage.events,
@@ -91,7 +89,8 @@ export async function handleExtendedRoutes(
         oldestEventAt: eventPage.oldestAt,
         oldestEventId: eventPage.oldestId,
         artifacts,
-        audit: deps.tasks.listAuditByTask(task.id, 100),
+        audit: deps.tasks.listAuditByTask(task.id, 100).map(row => row.entryType === 'mcp_write_applied' && row.runId !== task.activeRunId
+          ? { ...row, externalWriteReceipt: writeReceipt(row.runId) } : row),
         contextSnapshot,
       }),
     );
