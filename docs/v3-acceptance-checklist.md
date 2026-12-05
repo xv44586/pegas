@@ -111,15 +111,9 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
 ## 模块 3：外部能力层（MCP + Playwright + `trycua/cua` + Skill 元能力）
 
-- [ ] **AC-3.1 Local Bridge MCP 接线、懒启动与故障降级**：纯写代码任务时，`pi` 顶层 `tools[]` 不膨胀，Playwright 与 `cua-driver` 子进程不启动；`pi` 通过 `pegas-extension.ts` 注册的 `find_tools`/`call_tool` 经 `x-pegas-cap` 鉴权调用 Local Bridge，首次 `call_tool` 在 5s 内拉起，空闲 10 分钟自动回收；无鉴权直连外部 MCP 入口已移除；配置不可达远端 HTTP MCP 时 Pegas 正常启动且其余工具不受影响。
+- [x] **AC-3.1 Local Bridge MCP 接线、懒启动与故障降级**：纯写代码任务时，`pi` 顶层 `tools[]` 不膨胀，Playwright 与 `cua-driver` 子进程不启动；`pi` 通过 `pegas-extension.ts` 注册的 `find_tools`/`call_tool` 经 `x-pegas-cap` 鉴权调用 Local Bridge，首次 `call_tool` 在 5s 内拉起，空闲 10 分钟自动回收；无鉴权直连外部 MCP 入口已移除；配置不可达远端 HTTP MCP 时 Pegas 正常启动且其余工具不受影响。
 
-  * GW-04 候选已接入登记的只读 stdio 和 Streamable HTTP。真实 Pi 联测中的普通开发轮次未启动外部进程，查询目录保持懒加载；受权调用写入 SQLite 污点，并使后续工作区编辑停在审批。审批后只执行一次原修改。配置的 HTTP 跳转被拒绝，其他服务仍可返回结果。详见 [GW-04 任务单](tasks/gw-04-v3-external-mcp.md)。实际 Playwright / CuaDriver 和产品端超时验收继续保留。
-
-  * GW-06 已在 macOS 用真实 Chromium 和 stdio 验证两个匿名 Run 可并行读取正文，未授权页面不启动浏览器，Run 结束后确认退出。桌面 staging 产物可使用内置 Electron Node 加载浏览器运行时。账户登录、空闲时限的实际候选验收和 CuaDriver 仍待验证。见 [GW-06 候选证据](tasks/gw-06-v3-playwright-browser.md#候选证据)。
-
-  * 验证日期：
-
-  * 验证证据：
+  * 2026-12-05 用生产 Pegas、Pi 1.7.0、真实 Chromium 及签名 CuaDriver 验证。纯开发轮和目录查询未启动外部进程。stdio、匿名 Chromium 和 CuaDriver 的私有连接首次调用均在五秒内就绪。不可达的 HTTP MCP 和握手超时与同 Run 的其他工具隔离。真实 stdio 在默认空闲满十分钟后自动退出。无凭据和旧凭据的调用均被拒绝。见 [GW-04 启动与回收](tasks/gw-04-v3-bridge-lifecycle.md#验证证据)、[GW-04 实际工具调用](tasks/gw-04-v3-external-mcp.md) 和 [GW-06 并发浏览器证据](tasks/gw-06-v3-playwright-browser.md#候选证据)。
 
 - [ ] **AC-3.2 Playwright 持久化登录态闭环**：从桌面端打开 Pegas 独立浏览器手动登录 1 个需鉴权网站 → 关闭窗口 → 要求 Pegas 抓取该站需登录页面成功，审计日志确认零明文密码进上下文。
 
