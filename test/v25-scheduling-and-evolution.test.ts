@@ -373,9 +373,10 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
     }
   });
 
-  it('updates the seeded Lead guidance while retaining a user-edited Lead profile', () => {
+  it.each(['registered', 'no ledger', 'legacy marker'] as const)('updates only known old Lead defaults (%s)', (lineage) => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-lead-profile-'));
     try {
+      // The shipped Lead template from v2.3.1 through v2.5.
       const previousTemplate = [
         '---', 'id: lead', 'description: 跨领域复杂任务编排者，拆解 plan.md 并调度专业子 Worker 协作（禁止嵌套套娃）',
         'preferredExecutor: auto', 'maxSteps: 30', 'maxDepth: 1',
@@ -386,18 +387,32 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
       const previous = { version: '2.5.0', templates: { 'lead.md': previousTemplate } };
       const stockHome = join(tmp, 'stock');
       const customHome = join(tmp, 'custom');
-      new RoleProfileLoader(stockHome, previous);
-      const custom = new RoleProfileLoader(customHome, previous);
-      const editedBody = 'Preserve my review steps and final checklist.';
-      custom.saveOverride('lead', previousTemplate.slice(0, previousTemplate.lastIndexOf('\n')) + '\n' + editedBody);
+      const userLine = 'Preserve my review steps and final checklist.';
+      const edited = previousTemplate + '\n' + userLine;
+      for (const [home, text] of [[stockHome, previousTemplate], [customHome, edited]] as const) {
+        if (lineage === 'registered') new RoleProfileLoader(home, previous);
+        const profileDir = join(home, 'profiles');
+        mkdirSync(profileDir, { recursive: true });
+        writeFileSync(join(profileDir, 'lead.md'), text.replaceAll('\n', '\r\n') + '\r\n');
+        if (lineage === 'legacy marker') {
+          writeFileSync(join(profileDir, '.profile-bases.json'), JSON.stringify({
+            lead: { baseVersion: 'legacy', baseHash: 'legacy', baseContent: '' },
+          }));
+        }
+      }
 
-      const stock = new RoleProfileLoader(stockHome).load('lead');
-      expect(stock.systemPrompt).toContain('在同一轮执行中依序推进');
-      expect(stock.systemPrompt).not.toContain('调用专业 Profile');
+      const stock = new RoleProfileLoader(stockHome);
+      expect(stock.load('lead').systemPrompt).toContain('在同一轮执行中依序推进');
+      expect(stock.load('lead').systemPrompt).not.toContain('调用专业 Profile');
+      expect(stock.listDetailed().find((profile) => profile.id === 'lead')).toMatchObject({
+        baseVersion: '2.8.0', latestDefaultVersion: '2.8.0', isCustomized: false, defaultUpdated: false,
+      });
       const preserved = new RoleProfileLoader(customHome);
-      expect(preserved.load('lead').systemPrompt).toBe(editedBody);
+      const custom = preserved.load('lead');
+      expect(custom.systemPrompt).toContain(userLine);
+      expect(readFileSync(custom.filePath, 'utf8')).toBe(edited.replaceAll('\n', '\r\n') + '\r\n');
       expect(preserved.listDetailed().find((profile) => profile.id === 'lead')).toMatchObject({
-        isCustomized: true, defaultUpdated: true,
+        latestDefaultVersion: '2.8.0', isCustomized: true, defaultUpdated: true,
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });

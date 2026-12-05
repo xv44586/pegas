@@ -26,7 +26,10 @@ interface ProfileBaseRecord {
   baseContent: string;
 }
 
-export const BUILTIN_PROFILES_VERSION = '2.5.0';
+export const BUILTIN_PROFILES_VERSION = '2.8.0';
+
+// The normalized stock Lead template shipped in v2.3.1 before the base ledger.
+const PRE_LEDGER_LEAD_HASH = 'ccc9aee8a1fe13031e32605a9bb118152531c27018968bffdabab23cc53d2f8c';
 
 const DEFAULT_PROFILES: Record<string, string> = {
   'general.md': `---
@@ -202,20 +205,21 @@ export class RoleProfileLoader {
       const currentHash = sha256(currentNormalized);
       const existingBase = ledger[id];
 
-      if (!existingBase) {
+      const untrackedLead = id === 'lead' && (!existingBase || existingBase.baseHash === 'legacy');
+      const matchesKnownBase = currentHash === existingBase?.baseHash || (untrackedLead && currentHash === PRE_LEDGER_LEAD_HASH);
+      if (matchesKnownBase && currentHash !== latestHash) {
+        writeFileSync(target, normalizedDefault, { mode: 0o600 });
+        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+        ledgerChanged = true;
+        continue;
+      }
+
+      if (!existingBase || (untrackedLead && currentHash === latestHash)) {
         if (currentHash === latestHash) {
           ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
         } else {
           ledger[id] = { baseVersion: 'legacy', baseHash: 'legacy', baseContent: '' };
         }
-        ledgerChanged = true;
-        continue;
-      }
-
-      // Auto-upgrade unmodified built-in profiles when default template upgrades
-      if (currentHash === existingBase.baseHash && existingBase.baseHash !== latestHash) {
-        writeFileSync(target, normalizedDefault, { mode: 0o600 });
-        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
         ledgerChanged = true;
       }
     }
