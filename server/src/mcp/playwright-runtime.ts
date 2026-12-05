@@ -155,11 +155,14 @@ async function browserEnvironment(offline: boolean, desktopSession = false) {
     const address = egress?.address();
     const proxy = address && typeof address !== 'string' ? { server: `http://127.0.0.1:${address.port}`, bypass: '<-loopback>' } : undefined;
     if (offline && !proxy) throw new Error('Missing the browser egress listener.');
+    const usesMacKeychain = desktopSession && process.platform === 'darwin';
     const options = {
       chromiumSandbox: true,
       timeout: startTimeoutMs,
       env: {
-        HOME: browserHome, USERPROFILE: browserHome, TMPDIR: browserHome, TEMP: browserHome,
+        // For the managed macOS profile, let the OS resolve the user's Keychain.
+        ...(usesMacKeychain ? {} : { HOME: browserHome, USERPROFILE: browserHome }),
+        TMPDIR: browserHome, TEMP: browserHome,
         PATH: process.platform === 'win32' ? process.env.SystemRoot : '/usr/bin:/bin',
         SystemRoot: process.env.SystemRoot,
         ...(desktopSession && {

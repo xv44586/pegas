@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { access, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { hostname, tmpdir } from 'node:os';
@@ -246,7 +246,12 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
     const browser = join(dir, 'test-chromium');
     await symlink(resolve(chromium!), browser + '.target');
     // Keep the opt-in fixture off the user's screen and out of the OS credential store.
-    await writeFile(browser, '#!/bin/sh\nexec "$(readlink "$0.target")" --headless=new --use-mock-keychain --password-store=basic "$@"\n', { mode: 0o700 });
+    await writeFile(browser, [
+      '#!/bin/sh',
+      'if [ -n "$HOME$USERPROFILE" ]; then echo override; else echo native; fi >> "$0.environment"',
+      'exec "$(readlink "$0.target")" --headless=new --use-mock-keychain --password-store=basic "$@"',
+      '',
+    ].join('\n'), { mode: 0o700 });
     const runtime = new PlaywrightRuntime(dir);
     vi.spyOn(runtime, 'executable').mockResolvedValue(browser);
     const launch = vi.spyOn(runtime, 'launchProfile');
@@ -297,6 +302,8 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
         expect((await context.cookies(url)).map(({ name }) => name)).toEqual(['preference']);
       });
       expect(visits).toBe(visitsAfterSignIn);
+      const environment = process.platform === 'darwin' ? 'native' : 'override';
+      expect((await readFile(browser + '.environment', 'utf8')).trim().split('\n')).toEqual(Array(3).fill(environment));
       expect(reopened.status()).toBe('idle');
     } finally {
       try {
