@@ -278,19 +278,19 @@ async function main() {
       return health.status === 200 && health.body.ok === true
         && (!candidate.version || health.body.version === candidate.version) && state.body;
     });
-    if (oldUsesV3 && !await usesV3(staged)) {
-      throw new Error('Candidate did not retain the active V3 runtime.');
+    if (!await usesV3(staged)) {
+      throw new Error('Candidate did not report the required V3 runtime.');
     }
     if (oldTarget !== null) replacePointer(previous, oldTarget);
     activating = true;
     await waitFor('durable candidate activation', async () => {
       let state = await request('/internal/upgrade-status');
-      if (state?.status !== 200 || state.body.releaseId !== id || (oldUsesV3 && !await usesV3(state.body))) return null;
+      if (state?.status !== 200 || state.body.releaseId !== id || !await usesV3(state.body)) return null;
       if (state.body.draining === true && readStage()?.id === id) {
         state = await request('/internal/resume', 'POST', { instanceId: state.body.instanceId }).catch(() => null);
       }
       return state?.status === 200 && state.body.releaseId === id && state.body.draining === false
-        && !readStage() && (!oldUsesV3 || await usesV3(state.body));
+        && !readStage() && await usesV3(state.body);
     });
     console.log(`[pegas-upgrade] promoted ${id} successfully.`);
   } catch (error) {

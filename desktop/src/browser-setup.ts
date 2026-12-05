@@ -1,4 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
+
+export function createDesktopControl(mode: 'local' | 'remote', platform = process.platform) {
+  return {
+    capability: mode === 'local' ? randomBytes(32).toString('hex') : undefined,
+    browserLogin: mode === 'local' && (platform === 'darwin' || platform === 'linux'),
+  };
+}
+
 export function sendBrowserSetup(socketPath: string, capability: string, action: 'open' | 'finish') {
   return requestDesktopControl(socketPath, capability, `/bridge/browser-profile/${action}`, action === 'open' ? 180_000 : 8_000);
 }

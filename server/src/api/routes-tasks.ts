@@ -232,6 +232,9 @@ export async function handleExtendedRoutes(
       if (deps.config.piRpcBinary && deps.ops?.getKv(externalWriteReviewKey(taskId))) throw new HttpError(409, 'external_write_unknown', externalWriteReviewMessage);
       const body = (await readJson(req)) as TaskReopenInput;
       rejectRetiredTeamCommand(body.instruction ?? '');
+      if (deps.config.piRpcBinary && body.executorId !== undefined && !deps.executors.listIds().includes(body.executorId)) {
+        throw new HttpError(400, 'executor_unavailable', '当前运行时只支持 Pi。请选择重跑当前事项。');
+      }
       const triggerKind = deps.config.piRpcBinary ? v3ReopenTrigger(body) : body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const isFailedRetry = body.expectedFailedRunId !== undefined;

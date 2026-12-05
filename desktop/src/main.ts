@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DesktopActivity } from '@pegas/contracts';
 import { approvalTaskUrl, cancelApprovalNavigation, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
-import { sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
+import { createDesktopControl, sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
 import { configureLocalPiEnvironment } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
@@ -255,8 +255,7 @@ function bootstrap(): void {
   const localToken = process.env.PEGAS_API_TOKEN || randomBytes(24).toString('hex');
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
-  const browserSetupKey = endpoint.mode === 'local' && (process.platform === 'darwin' || process.platform === 'linux')
-    ? randomBytes(32).toString('hex') : undefined;
+  const { capability: desktopControlKey, browserLogin } = createDesktopControl(endpoint.mode);
   const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local' ? createSetupDoctor() : undefined;
   const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
   const resourcesPath = (process as ElectronProcess).resourcesPath;
@@ -286,7 +285,7 @@ function bootstrap(): void {
       throw new Error(`缺少本地服务文件 ${serverEntry}。请重新安装 Pegas。`);
     }
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
-    env.PEGAS_DESKTOP_BROWSER_SETUP = browserSetupKey;
+    env.PEGAS_DESKTOP_BROWSER_SETUP = desktopControlKey;
     configureLocalPiEnvironment(env, { packaged: app.isPackaged, resourcesPath });
     serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));
@@ -435,10 +434,10 @@ function bootstrap(): void {
   function setupMenuAndTray(bridgeAddress: string | undefined): void {
     const browserItems: ElectronMenuTemplateItem[] = [];
     const emergencyItems: ElectronMenuTemplateItem[] = [];
-    if (browserSetupKey && bridgeAddress) {
+    if (browserLogin && desktopControlKey && bridgeAddress) {
       const perform = (action: 'open' | 'finish') => {
         tray?.setToolTip(action === 'open' ? 'Pegas 正在准备登录浏览器' : 'Pegas 正在关闭登录浏览器');
-        void sendBrowserSetup(bridgeAddress, browserSetupKey, action).catch((error: unknown) => {
+        void sendBrowserSetup(bridgeAddress, desktopControlKey, action).catch((error: unknown) => {
           if (!isQuitting) dialog.showErrorBox('Pegas 浏览器', error instanceof Error ? error.message : '浏览器暂时不可用。');
         }).finally(() => tray?.setToolTip('Pegas — Personal AI Agent'));
       };
@@ -446,18 +445,20 @@ function bootstrap(): void {
         { label: '打开 Pegas 浏览器手动登录', click: () => perform('open') },
         { label: '完成浏览器登录并关闭', click: () => perform('finish') },
       );
+    }
+    if (desktopControlKey && bridgeAddress) {
       const report = (text: string) => {
         if (Notification.isSupported()) new Notification({ title: 'Pegas 急停', body: text }).show();
         tray?.setToolTip(text);
       };
       const emergency = async (action: 'stop' | 'resume') => {
         try {
-          let state = await sendEmergencyControl(bridgeAddress, browserSetupKey, action);
+          let state = await sendEmergencyControl(bridgeAddress, desktopControlKey, action);
           report(state.message);
           if (action !== 'stop' || state.phase !== 'stopping') return;
           for (let i = 0; i < 20 && state.phase === 'stopping' && !isQuitting; i++) {
             await delay(250);
-            state = await sendEmergencyControl(bridgeAddress, browserSetupKey, 'status');
+            state = await sendEmergencyControl(bridgeAddress, desktopControlKey, 'status');
           }
           if (!isQuitting && state.phase !== 'stopping') report(state.message);
         } catch (error) {

@@ -164,7 +164,8 @@ async function fixture(pinnedPi?: string, home = temporaryDirectory()) {
   await start(root);
   persist('initial old state');
   const restartCurrent = async () => { await stop(); await start(readlinkSync(current)); };
-  return { upgrade, request, queryDb, home, current, previous, older, lock, stage, restartCurrent, setMode: (next: LifecycleMode) => { mode = next; } };
+  return { upgrade, request, queryDb, home, current, previous, older, lock, stage, restartCurrent, stopCurrent: stop,
+    setMode: (next: LifecycleMode) => { mode = next; } };
 }
 
 beforeAll(async () => {
@@ -302,11 +303,23 @@ describe('verified process upgrade and SQLite rollback', () => {
   it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('rolls back if a staged candidate advertises a different routing runtime', async () => {
     const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
     f.setMode('wrong-executor');
-    await expect(f.upgrade()).rejects.toMatchObject({ stderr: expect.stringContaining('Candidate did not retain the active V3 runtime') });
+    await expect(f.upgrade()).rejects.toMatchObject({ stderr: expect.stringContaining('Candidate did not report the required V3 runtime') });
     expect(readlinkSync(f.current)).toBe(root);
     expect(await (await f.request('/internal/upgrade-status')).json())
       .toMatchObject({ releaseId: null, routingV3: true, draining: false });
     expect(f.queryDb()).toBe('last old write before stop');
+  }, 30_000);
+
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('rejects an old-mode candidate when no service is currently running', async () => {
+    const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
+    await f.stopCurrent();
+    f.setMode('wrong-executor');
+    await expect(f.upgrade()).rejects.toMatchObject({
+      stderr: expect.stringContaining('Candidate did not report the required V3 runtime'),
+    });
+    expect(readlinkSync(f.current)).toBe(root);
+    expect(f.queryDb()).toBe('initial old state');
+    expect(existsSync(f.stage)).toBe(false);
   }, 30_000);
 
   it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('leaves the old service running when compatibility mode cannot be established', async () => {

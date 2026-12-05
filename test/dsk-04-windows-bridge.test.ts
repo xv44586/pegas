@@ -6,9 +6,18 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { createDesktopControl, sendEmergencyControl } from '../desktop/src/browser-setup.js';
 import { configureLocalPiEnvironment } from '../desktop/src/packaged-pi-runtime.js';
 import { getBridgeAddress } from '../server/src/bridge/transport.js';
 import { loadConfig } from '../server/src/config.js';
+
+it('gives local Windows a desktop control capability without a browser login menu', () => {
+  const control = createDesktopControl('local', 'win32');
+  expect(control.capability).toMatch(/^[a-f0-9]{64}$/);
+  expect(control.browserLogin).toBe(false);
+  expect(createDesktopControl('remote', 'win32')).toEqual({ capability: undefined, browserLogin: false });
+  expect(createDesktopControl('local', 'darwin').browserLogin).toBe(true);
+});
 
 it('stages the same Pi resource for both desktop package targets', () => {
   const manifest = JSON.parse(readFileSync('desktop/package.json', 'utf8')) as {
@@ -97,12 +106,14 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
     model.listen(0, '127.0.0.1');
     await once(model, 'listening');
     const modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+    const desktopControl = createDesktopControl('local');
+    expect(desktopControl.capability).toBeTruthy();
     const env: NodeJS.ProcessEnv = {
       ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOME: home, PEGAS_PORT: String(port),
       PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: token, PEGAS_TELEGRAM_BOT_TOKEN: '',
       PEGAS_TELEGRAM_ALLOWED_USER_ID: '', PEGAS_V3_PI_RPC: undefined,
       pegas_v3_pi_rpc: '0',
-      PEGAS_V3_PI_BIN: undefined,
+      PEGAS_V3_PI_BIN: undefined, PEGAS_DESKTOP_BROWSER_SETUP: desktopControl.capability,
       PEGAS_LLM_BASE_URL: modelBaseUrl, PEGAS_LLM_API_KEY: 'local-model-fixture',
       PEGAS_LLM_MODEL: modelName, NODE_PATH: undefined, NODE_OPTIONS: undefined,
     };
@@ -159,6 +170,14 @@ it.runIf(process.platform === 'win32' && process.env.PEGAS_TEST_WINDOWS_PACKAGE 
         request.on('error', reject).on('timeout', () => request.destroy(new Error('Bridge response timed out.')));
       });
       expect(actualStatus).toBe(401);
+      const controlKey = desktopControl.capability!;
+      await expect(sendEmergencyControl(socketPath, 'wrong-capability', 'status')).rejects.toThrow();
+      await expect(sendEmergencyControl(socketPath, controlKey, 'status')).resolves.toMatchObject({ phase: 'running' });
+      await sendEmergencyControl(socketPath, controlKey, 'stop');
+      await vi.waitFor(async () => {
+        expect(await sendEmergencyControl(socketPath, controlKey, 'status')).toMatchObject({ phase: 'stopped' });
+      });
+      await expect(sendEmergencyControl(socketPath, controlKey, 'resume')).resolves.toMatchObject({ phase: 'running' });
       const contender = start('0');
       expect((await Promise.race([contender.done, owner.done]))[0]).toBe(1);
       expect(contender.readStderr()).toContain('EADDRINUSE');

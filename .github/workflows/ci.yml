@@ -31,6 +31,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Stage pinned Pi for integration tests
+        run: |
+          node --input-type=module -e 'import { stagePiRuntime } from "./desktop/scripts/stage-pi-runtime.mjs"; await stagePiRuntime(process.argv[1]);' "$RUNNER_TEMP/pegas-pi"
+          echo "PEGAS_V3_PI_BIN=$RUNNER_TEMP/pegas-pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
+
       - name: Build
         run: pnpm build
 

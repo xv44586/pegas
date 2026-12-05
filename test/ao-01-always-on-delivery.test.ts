@@ -10,7 +10,6 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { TelegramBotChannel } from '../server/src/channels/telegram/bot.js';
 import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
-import { SettingsService } from '../server/src/domain/settings-service.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { InboxMessageRuns } from '../server/src/scheduler/inbox-message-runs.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -274,14 +273,30 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
   it('restores a durable inbox Run and acknowledges the old claim without creating another Run', async () => {
     const { dir, tx, alwaysOn, tasks, ops } = createFixture();
     const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: 'restart-fixture' });
-    const settings = new SettingsService(ops);
-    settings.update({ defaultExecutor: 'mock' });
+    const modelName = 'gpt-4o-mini';
+    let requests = 0;
+    const gateway = createServer((req, res) => {
+      req.resume();
+      requests += 1;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunks = [
+        { delta: { role: 'assistant', content: 'Recovered the original inbox task.' }, finish_reason: null },
+        { delta: {}, finish_reason: 'stop' },
+      ];
+      for (const choice of chunks) {
+        res.write(`data: ${JSON.stringify({ id: 'inbox-recovery', object: 'chat.completion.chunk',
+          created: 1, model: modelName, choices: [{ index: 0, ...choice }] })}\n\n`);
+      }
+      res.end('data: [DONE]\n\n');
+    }).listen(0, '127.0.0.1');
+    await once(gateway, 'listening');
+    const port = (gateway.address() as { port: number }).port;
     alwaysOn.enqueueInbox({
       sourceChannel: 'web', eventType: 'user_message', batchKey: 'restart-fixture', dedupeKey: 'restart-fixture',
       payload: { kind: 'user_message', text: 'Durable input', mode: 'task', attachments: [] },
     });
     const launch = vi.fn(async () => { throw new Error('interrupted before launch'); });
-    const dispatcher = new InboxMessageRuns(ops, tasks, { startRun: launch }, new SseHub(), () => 'mock');
+    const dispatcher = new InboxMessageRuns(ops, tasks, { startRun: launch }, new SseHub(), () => 'pi');
     const [claimed] = alwaysOn.claimInboxBatch('previous-instance', 0);
     try {
       await expect(dispatcher.dispatch(claimed!)).rejects.toThrow('interrupted before launch');
@@ -292,6 +307,8 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
       const env = {
         ...process.env, PEGAS_HOME: config.homeDir, PEGAS_API_TOKEN: config.apiToken, PEGAS_HOST: '127.0.0.1', PEGAS_PORT: '0',
         PEGAS_TELEGRAM_BOT_TOKEN: '', PEGAS_TELEGRAM_ALLOWED_USER_ID: '',
+        PEGAS_V3_PI_BIN: process.env.PEGAS_TEST_REAL_PI ?? process.env.PEGAS_V3_PI_BIN ?? 'pi',
+        PEGAS_LLM_BASE_URL: `http://127.0.0.1:${port}/v1`, PEGAS_LLM_API_KEY: 'inbox-fixture', PEGAS_LLM_MODEL: modelName,
       };
       const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
       const exited = once(child, 'exit');
@@ -304,17 +321,20 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
           expect(tasks.getRun(queued!.id)).toMatchObject({ status: 'succeeded' });
           expect(tasks.getTask(queued!.taskId!)).toMatchObject({ status: 'completed' });
           expect(tx.db.prepare('SELECT status FROM event_inbox WHERE id = ?').get(claimed!.id)).toMatchObject({ status: 'done' });
-        }, { timeout: 3500 });
+        }, { timeout: 8000 });
         expect(tasks.listRunsByTask(queued!.taskId!)).toHaveLength(1);
         expect(tasks.listTaskEventsPage(queued!.taskId!, 10).events.filter((ev) => ev.kind === 'user_message')).toHaveLength(1);
+        expect(requests).toBe(1);
       } finally {
         child.kill('SIGTERM');
         expect(await exited).toEqual([0, null]);
       }
     } finally {
+      gateway.closeAllConnections();
+      await new Promise<void>((done) => gateway.close(() => done()));
       tx.close();
     }
-  }, 7000);
+  }, 12_000);
 
   it('records synchronously routed chat directly as a processed inbox receipt', async () => {
     const { dir, tx, alwaysOn, tasks, ops } = createFixture();
