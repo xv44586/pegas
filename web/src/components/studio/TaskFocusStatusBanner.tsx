@@ -49,7 +49,7 @@ export function readFocusRunSummary(
     ? detail?.events.findLast((event) => event.kind === 'delivery_card' && event.taskId === task.id && event.runId === runId)?.id
       ?? (detail?.acceptanceRunId === runId ? `delivery:${runId}` : null)
     : null;
-  const previousDelivery = routingV3 && !currentDeliveryId ? detail?.previousDelivery : null;
+  const previousDelivery = routingV3 && !currentDeliveryId && detail?.task.activeRunId === runId ? detail?.previousDelivery : null;
   const previousTurn = previousDelivery && turns.find((turn) => turn.runs.some((run) => run.id === previousDelivery.runId));
   const deliveryLabel = previousTurn ? `查看第 ${previousTurn.index} 轮交付` : previousDelivery ? '查看上一份交付' : undefined;
   return { isRunning, needsAnswer, headline, deliveryId: currentDeliveryId ?? previousDelivery?.id ?? null,

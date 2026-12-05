@@ -19,10 +19,9 @@ export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: st
       // Older audit records can still show the stored check summary and captured Diff.
     }
   }
-  const lines = output.split('\n');
-  const failedCheck = hasFailedCheck
-    ? (lines.find((line) => line.trim().startsWith('FAIL ')) ?? lines[0])?.trim().slice(0, 180)
-    : undefined;
+  const lines = output.split('\n').map((line) => line.trim()).filter(Boolean);
+  const errorLine = lines.find((line) => /^(?:fail(?:ed|ure)?|error|[a-z]+(?:error|exception)|失败|错误)(?:[\s:：]|$)/i.test(line));
+  const failedCheck = hasFailedCheck ? (errorLine ?? (lines.length === 1 ? lines[0] : undefined))?.slice(0, 180) : undefined;
   return { check: check?.summary, output, failedCheck, diffs };
 }
 

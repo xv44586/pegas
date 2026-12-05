@@ -192,15 +192,21 @@ describe('V3 conversation delivery receipts', () => {
     const detail: TaskDetailPayload = { task, runs: [previous, current], events: [], artifacts: [], audit: [] };
     expect(readFocusRunSummary(task, detail, buildTaskTurns(task, detail), null, true))
       .toMatchObject({ currentTurnIndex: 2, headline: '重算第二轮的异常行' });
+    const laggingDetail = { ...detail, task: { ...task, activeRunId: previous.id },
+      previousDelivery: { id: 'delivery-from-old-snapshot', runId: 'run-earliest' } };
+    expect(readFocusRunSummary(task, laggingDetail, buildTaskTurns(task, laggingDetail), null, true).deliveryId).toBeNull();
   });
 
-  it('shows a plain project failure diagnostic from the current masked output', () => {
-    const output = 'delivery-status: 交付标记必须为 ready';
+  it.each([
+    ['delivery-status: 交付标记必须为 ready', 'delivery-status: 交付标记必须为 ready'],
+    ['PASS 输入校验\nAssertionError: 配送阈值错误\n其他日志', 'AssertionError: 配送阈值错误'],
+    ['PASS 输入校验\n正在校验配送规则', undefined],
+  ])('selects a useful check diagnostic from the current masked output %s', (output, diagnostic) => {
     const detail: TaskDetailPayload = { task: {} as Task, runs: [], events: [], artifacts: [], audit: [
       { id: 1, runId: 'run-current', entryType: 'project_check', summary: '检查失败（退出码 1）', createdAt: '',
         detailJson: JSON.stringify({ status: 'failed', outputPreview: output }) },
     ] };
-    expect(readCurrentRunResult(detail, 'run-current')?.failedCheck).toBe(output);
+    expect(readCurrentRunResult(detail, 'run-current')?.failedCheck).toBe(diagnostic);
   });
 
   it('leaves a missing Diff section empty when a different filename shares its prefix', () => {
