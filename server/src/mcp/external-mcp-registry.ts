@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { McpServerConfigSchema, type McpServerConfig } from '@pegas/contracts';
 import { playwrightPageUrl } from './playwright-page-policy.js';
 import { normalizeCuaConfig, type CuaConfig } from './cua-policy.js';
+import { browserForms, type RegisteredBrowserForm } from './playwright-form-config.js';
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const toolName = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -13,7 +14,8 @@ const registryLimit = 256 * 1024;
 export interface ExternalMcpServer {
   id: string;
   transport: { kind: 'stdio'; command: string; args: string[] } | { kind: 'streamable_http'; url: URL }
-    | { kind: 'playwright' | 'playwright_profile'; pages: string[] } | { kind: 'cua'; config: CuaConfig };
+    | { kind: 'playwright'; pages: string[] } | { kind: 'playwright_profile'; pages: string[]; forms?: RegisteredBrowserForm[] }
+    | { kind: 'cua'; config: CuaConfig };
   config: McpServerConfig;
 }
 
@@ -27,6 +29,8 @@ export interface ExternalMcpRegistry {
 }
 
 export const externalMcpServerDigest = (server: ExternalMcpServer) => createHash('sha256').update(JSON.stringify(server)).digest('hex');
+export const browserFormForTool = (server: ExternalMcpServer, tool: string) =>
+  server.transport.kind === 'playwright_profile' ? server.transport.forms?.find(form => tool === `submit_${form.id}`) : undefined;
 
 const emptyRegistry = (): ExternalMcpRegistry => ({ servers: new Map(), profiles: new Map() });
 
@@ -73,13 +77,16 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
     ['signedInPages', 'pegas-browser-profile', 'playwright_profile', 'Read an authorized HTTPS page using the login established in the Pegas desktop browser. Takes {url}.'],
   ] as const) {
     const configuredPages = browserConfig?.[key];
-    if (!Array.isArray(configuredPages) || !configuredPages.length || configuredPages.length > 32) continue;
-    const pages = configuredPages.map(value => typeof value === 'string' ? playwrightPageUrl(value)?.href : undefined);
-    if (pages.every(value => value !== undefined)) {
+    const pages = Array.isArray(configuredPages) && configuredPages.length <= 32
+      ? configuredPages.map(value => typeof value === 'string' ? playwrightPageUrl(value)?.href : undefined) : [];
+    const registeredPages = pages.every(value => value !== undefined) ? [...new Set(pages)] : [];
+    const forms = kind === 'playwright_profile' ? browserForms(browserConfig?.forms) : [];
+    if (registeredPages.length || forms.length) {
       servers.set(id, {
-        id, transport: { kind, pages: [...new Set(pages)] },
+        id, transport: kind === 'playwright_profile' ? { kind, pages: registeredPages, forms } : { kind, pages: registeredPages },
         config: McpServerConfigSchema.parse({
-          builtin: true, transport: 'stdio', taintsRun: true, defaultRisk: 'read', readTools: ['read_page'],
+          builtin: true, transport: 'stdio', taintsRun: true, defaultRisk: 'read', readTools: registeredPages.length ? ['read_page'] : [],
+          writeTools: forms.map(form => `submit_${form.id}`), writeRequiresApproval: Boolean(forms.length),
           exclusiveResource: kind === 'playwright_profile' ? 'browser_profile' : 'none', description,
         }),
       });

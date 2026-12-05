@@ -15,6 +15,38 @@
 
 安装目录按版本隔离。安装或资源回收出错时报告可执行的下一步，由本地用户决定重试。回滚由上一候选继续服务，避免改动已有用户浏览器和 V2 数据。本次改动不包含原生桌面操控或 Telegram。
 
+### 受审批的浏览器提交
+
+基线 `dfd29c9`。用户在浏览器登记中提供同源的 HTTPS 表单页面、POST 动作、业务字段、可选防伪字段和成功条件。Worker 只能向登记表单提交受限文本值。申请时用当前 Pegas 登录资料验证页面结构和登录会话，审批卡显示确切页面、目标和业务字段。默认档和自动档均需批准，只读档不能申请。
+
+批准后以原审批票据在同一份持久化登录资料上重新取得排他租约。重新核对实时登记、登录会话和表单关键结构，验证 Chromium 生成的一次原生 POST 后通过固定地址的 TLS 连接派发。浏览器仍采用禁网的 Worker 环境。防伪值和 Cookie 仅在这次请求的服务端内存中使用。已认领但未确认接受的操作进入待核对。确认由服务器保存回执与污点。联测使用合成表单和隔离资料，覆盖会话切换、配置与表单漂移、结果不明、急停和重启。
+
+当前闭环针对可验证的普通 HTML 表单。站点脚本、登录凭据录入、文件上传和自定义请求保持禁用。回退时结束受管浏览器，并从事项核对已派发的动作。
+
+在用户持有的 `registry.yaml` 中登记表单。账号标签出现在审批卡。表单页面上的账号标记必须与 `accountMarkerText` 精确匹配。将 `authCookies` 设为该服务实际用于表单提交认证的 Cookie 名称。Pegas 同时校验登录资料的桌面代次、有密钥的会话摘要和表单结构。打开桌面登录窗口会让待审批表单重新申请。普通偏好 Cookie 不参与业务字段的凭据文本检查。服务端协议字段仅支持显式登记的防伪字段。选择能区分接受与失败的 HTTP 201、204 或确切的同源 303 回执地址，Pegas 不跟随跳转。
+
+```yaml
+version: 3
+playwright:
+  forms:
+    create_note:
+      page: https://portal.example.com/notes/new
+      action: https://portal.example.com/notes
+      formId: note-form
+      accountMarkerId: current-account
+      accountMarkerText: Personal workspace
+      accountLabel: 个人工作区
+      authCookies: [session]
+      fields: [title, body]
+      csrfField: _csrf
+      accepted:
+        status: 303
+        location: https://portal.example.com/notes/received
+profiles:
+  general:
+    mcp: [pegas-browser-profile]
+```
+
 ### 登录资料实施基线 `b162381`
 
 桌面主进程经 Local Bridge 发起用户手动登录。后台认证读取只接受显式登记的全文 URL，不把登录页的操控权交给 Worker。手动浏览和读取占用同一个资料目录的排他租约。状态变更先写磁盘，重启只回收实际浏览器进程组已消失的租约。测试覆盖启动中断、两个拥有者并发、手动关闭、跑完释放以及重启后持久 Cookie。首次开发验证使用隔离网站夹具和测试资料。真实账号、系统钥匙串弹窗由用户掌控。

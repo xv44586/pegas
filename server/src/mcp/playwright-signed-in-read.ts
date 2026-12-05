@@ -4,16 +4,21 @@ import { fetchPlaywrightPage } from './playwright-page-policy.js';
 const cookieName = /^[!#$%&'*+\-.^_`|~\w]+$/;
 const cookieValue = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/;
 
+export async function scopedBrowserCookies(context: BrowserContext, target: URL) {
+  const cookies = (await context.cookies(target.href)).filter(cookie => !cookie.partitionKey
+    && (cookie.expires === -1 || cookie.expires > Date.now() / 1000) && cookieName.test(cookie.name) && cookieValue.test(cookie.value))
+    .toSorted((left, right) => right.path.length - left.path.length);
+  const header = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+  if (!header) throw new Error('Open the Pegas browser on desktop to sign in.');
+  if (Buffer.byteLength(header) > 16_384) throw new Error('The page credential exceeds the request limit.');
+  return { header, cookies };
+}
+
 export async function readSignedInPage(context: BrowserContext, url: string, pages: string[], signal: AbortSignal) {
   const values = new Set<string>();
   const response = await fetchPlaywrightPage(url, new Set(pages), AbortSignal.any([signal, AbortSignal.timeout(9_000)]), async (target) => {
-    const cookies = (await context.cookies(target.href)).filter(cookie => !cookie.partitionKey
-      && (cookie.expires === -1 || cookie.expires > Date.now() / 1000) && cookieName.test(cookie.name) && cookieValue.test(cookie.value))
-      .toSorted((left, right) => right.path.length - left.path.length);
-    if (!cookies.length) throw new Error('Open the Pegas browser on desktop to sign in.');
-    for (const cookie of cookies) if (cookie.value) values.add(cookie.value);
-    const header = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
-    if (Buffer.byteLength(header) > 16_384) throw new Error('The page credential exceeds the request limit.');
+    const { header, cookies } = await scopedBrowserCookies(context, target);
+    for (const { value } of cookies) if (value) values.add(value);
     return header;
   });
   signal.throwIfAborted();

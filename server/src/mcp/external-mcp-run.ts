@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { ExternalMcpManager } from './external-mcp-manager.js';
-import { externalMcpServerDigest, type ExternalMcpRegistry, type ExternalMcpServer } from './external-mcp-registry.js';
+import { browserFormForTool, externalMcpServerDigest, type ExternalMcpRegistry, type ExternalMcpServer } from './external-mcp-registry.js';
+import { browserFormArgs } from './playwright-form-config.js';
+import { BrowserProfileBusy } from './playwright-profile.js';
 import { cuaDescriptions } from './cua-policy.js';
 import { cuaReviewMessage } from './cua-receipt.js';
 import { registeredExternalWrite, type ExternalWriteControl } from './external-write-approval.js';
@@ -48,7 +50,7 @@ type Outcome = { ok: boolean; parked?: true; message?: string; data?: unknown };
 export class ExternalMcpRun {
   readonly #abort = new AbortController();
   readonly #calls = new Map<string, { fingerprint: string; result: Promise<Outcome>; receipt?: ExternalMcpReceipt }>();
-  readonly #names: Map<string, { serverId: string; tool: string; description: string; approval: boolean }>;
+  readonly #names: Map<string, { serverId: string; tool: string; description: string; approval: boolean; fields?: string[] }>;
 
   constructor(private readonly manager: ExternalMcpManager, private readonly registry: ExternalMcpRegistry,
     private readonly scope: ExternalMcpRunScope, private readonly currentRegistry = () => registry) {
@@ -61,10 +63,13 @@ export class ExternalMcpRun {
       const authorized = server.config.readTools.filter(tool => !server.config.writeTools.includes(tool));
       if (server.transport.kind === 'cua' && scope.mayControlCua?.()) authorized.push(...server.config.writeTools);
       const writes = scope.write?.mayWrite() ? server.config.writeTools.filter(tool => registeredExternalWrite(server, tool)) : [];
-      return [...authorized, ...writes].map(tool => [
-        `${serverId}__${tool}`, { serverId, tool, approval: writes.includes(tool), description: masker.mask(
-          (server.transport.kind === 'cua' ? cuaDescriptions[tool] ?? server.config.description : server.config.description).slice(0, 240)) },
-      ] as const);
+      return [...authorized, ...writes].map(tool => {
+        const form = browserFormForTool(server, tool);
+        const description = form ? `Request approval to submit the registered form. String arguments: ${form.fields.join(', ')}.`
+          : server.transport.kind === 'cua' ? cuaDescriptions[tool] ?? server.config.description : server.config.description;
+        return [`${serverId}__${tool}`, { serverId, tool, approval: writes.includes(tool), description: masker.mask(description.slice(0, 240)),
+          ...(form ? { fields: form.fields } : {}) }] as const;
+      });
     }));
   }
 
@@ -79,7 +84,7 @@ export class ExternalMcpRun {
   receipt(id: string) { return this.#calls.get(id)?.receipt; }
 
   #permitted(server: ExternalMcpServer, tool: string, approval: boolean, current?: ExternalMcpRegistry) {
-    if (server.transport.kind !== 'stdio' && server.transport.kind !== 'streamable_http') return true;
+    if (!approval && server.transport.kind !== 'stdio' && server.transport.kind !== 'streamable_http') return true;
     const registry = current ?? this.currentRegistry();
     const found = registry.servers.get(server.id);
     if (!found || !registry.profiles.get(this.scope.profile)?.has(server.id)) return false;
@@ -122,7 +127,8 @@ export class ExternalMcpRun {
         const data = [...this.#names].filter(([name, item]) => (!item.approval || this.scope.write?.mayWrite())
           && this.#permitted(this.registry.servers.get(item.serverId)!, item.tool, item.approval, registry)
           && (name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)))
-          .slice(0, 12).map(([name, item]) => ({ name, description: item.description, ...(item.approval ? { requiresApproval: true } : {}) }));
+          .slice(0, 12).map(([name, item]) => ({ name, description: item.description, ...(item.approval ? { requiresApproval: true } : {}),
+            ...(item.fields ? { fields: item.fields } : {}) }));
         return { ok: true, data };
       }
 
@@ -130,13 +136,37 @@ export class ExternalMcpRun {
       const match = this.#names.get(requested.name);
       const server = match && this.registry.servers.get(match.serverId);
       if (!match || !server) return failure('External tool is not authorized for this Run.');
-      if (match.approval) return this.scope.write?.request(server, match.tool, requested.arguments) ?? failure('External write is unavailable.');
+      const signal = AbortSignal.any([this.#abort.signal, connection]);
+      if (match.approval) {
+        const write = this.scope.write;
+        if (!write) return failure('External write is unavailable.');
+        const form = browserFormForTool(server, match.tool);
+        if (!form) return write.request(server, match.tool, requested.arguments);
+        const assertAuthorized = () => {
+          live();
+          signal.throwIfAborted();
+          if (!write.mayWrite() || !this.#permitted(server, match.tool, true)) {
+            throw new HttpError(409, 'browser_form_changed', '表单登记或权限已变化。请核对后重新发起。');
+          }
+        };
+        const fields = browserFormArgs(form, requested.arguments);
+        assertAuthorized();
+        let proof;
+        try { proof = await this.manager.prepareBrowserForm(this.scope.runId, form, fields, signal, assertAuthorized); }
+        catch (error) {
+          return failure(error instanceof BrowserProfileBusy ? 'Pegas 浏览器登录资料正被使用。请完成登录并关闭，或等待当前事项结束。'
+            : '无法核对登记表单。请检查 Pegas 浏览器的登录状态与表单是否仍和登记一致。');
+        }
+        assertAuthorized();
+        this.scope.markTainted({ serverId: server.id, tool: match.tool });
+        return write.request(server, match.tool, fields, proof);
+      }
       const requireReadAccess = () => {
         live();
         if (!this.#permitted(server, match.tool, false)) throw new HttpError(409, 'external_mcp_changed', '外部工具登记已变化。');
       };
       const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments,
-        AbortSignal.any([this.#abort.signal, connection]), requireReadAccess, this.scope.mayControlCua, this.scope.taskId);
+        signal, requireReadAccess, this.scope.mayControlCua, this.scope.taskId);
       live();
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');

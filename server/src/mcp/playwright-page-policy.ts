@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
-import { get } from 'node:https';
+import { get, request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
+import type { RegisteredBrowserForm } from './playwright-form-config.js';
 
 const maxResponseBytes = 1024 * 1024;
 const privateAddresses = new BlockList();
@@ -35,12 +36,26 @@ export function playwrightPageUrl(value: string) {
 
 type PageResult = { location: string } | { body: Buffer; contentType: string };
 
-async function download(url: URL, signal: AbortSignal, cookie?: string): Promise<PageResult> {
-  const addresses = await lookup(url.hostname, { all: true });
+export function waitForBrowserRequest<T>(operation: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    void operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+async function publicTarget(url: URL, signal: AbortSignal) {
+  const addresses = await waitForBrowserRequest(lookup(url.hostname, { all: true }), signal);
   const target = addresses[0];
   if (!target || !addresses.every(({ address, family }) => publicBrowserAddress(address, family))) {
     throw new Error('Page target did not resolve to public addresses.');
   }
+  return target;
+}
+
+async function download(url: URL, signal: AbortSignal, cookie?: string): Promise<PageResult> {
+  const target = await publicTarget(url, signal);
   signal.throwIfAborted();
   // Pass the inspected IP to HTTPS without a second DNS lookup. TLS still verifies url.hostname.
   return new Promise((resolve, reject) => {
@@ -76,10 +91,10 @@ async function download(url: URL, signal: AbortSignal, cookie?: string): Promise
 }
 
 export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<string>, signal: AbortSignal,
-  credentials?: (url: URL) => Promise<string>) {
+  credentials?: (url: URL) => Promise<string>, redirectLimit = 3) {
   let url = playwrightPageUrl(value);
   const origin = url?.origin;
-  for (let redirects = 0; redirects <= 3; redirects++) {
+  for (let redirects = 0; redirects <= redirectLimit; redirects++) {
     signal.throwIfAborted();
     if (!url || !pages.has(url.href)) throw new Error('Page has not been authorized.');
     if (credentials && url.origin !== origin) throw new Error('A signed-in page cannot redirect to a different origin.');
@@ -90,4 +105,39 @@ export async function fetchPlaywrightPage(value: string, pages: ReadonlySet<stri
     url = playwrightPageUrl(new URL(result.location, url).href);
   }
   throw new Error('Page exceeded the redirect limit.');
+}
+
+export async function postPlaywrightForm(form: RegisteredBrowserForm, body: Buffer, cookie: string,
+  signal: AbortSignal, beforeDispatch: () => void) {
+  const url = playwrightPageUrl(form.action);
+  const page = playwrightPageUrl(form.page);
+  if (!url || !page || url.origin !== page.origin || body.length > 32_768) throw new Error('Form request does not match the registered destination.');
+  const target = await publicTarget(url, signal);
+  signal.throwIfAborted();
+  beforeDispatch();
+  return new Promise<number>((resolve, reject) => {
+    const req = request(url, {
+      method: 'POST', agent: false, family: target.family, signal,
+      lookup: (_hostname, _options, callback) => callback(null, target.address, target.family),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded', 'content-length': body.length,
+        cookie, origin: page.origin, referer: page.href,
+      },
+    }, response => {
+      const status = response.statusCode ?? 0;
+      const redirect = response.headers.location;
+      response.destroy();
+      if (status !== form.accepted.status) return reject(new Error('The site did not confirm the form was accepted.'));
+      if (form.accepted.status === 303) {
+        try {
+          if (!redirect || new URL(redirect, url).href !== form.accepted.location) throw new Error();
+        } catch {
+          return reject(new Error('The site did not confirm the registered form receipt.'));
+        }
+      }
+      resolve(status);
+    });
+    req.once('error', reject);
+    req.end(body);
+  });
 }

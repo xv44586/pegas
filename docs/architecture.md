@@ -163,6 +163,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 - Web 上传入口校验附件并存入受管数据目录。Telegram 通道按配置接收入站内容，语音转写接口见 [asr.ts](../server/src/domain/asr.ts)。文本预览受成功 Run、已引用路径、真实目录和响应大小约束。
 - V3 上传收据保存文件与目录身份及正文摘要。Local Bridge 按当前 Run 和项目校验 `read_attachment` 请求，重新核对规范路径、只读描述符与摘要，按页返回最多 1 MiB 的 UTF-8 附件，或向已开启读图的当前模型提供 PNG 与 JPEG。审批、预算、改方向和澄清的续跑继承已授权附件。独立返工以本轮输入为准。历史上传缺少正文证明时请重新上传。详细边界与验证见 [RT-06](tasks/rt-06-v3-worker-attachment-read.md) 与 [GW-05](tasks/gw-05-v3-image-attachments.md)。
 - V3 通用 MCP 写入通过 Local Bridge 提出审批，绑定当前事项、工具、完整参数和服务登记。在受管续跑中复核权限并认领票据后派发一次。回执与污点同一事务保存。结果不明时从事项详情核对，期间拦截该事项的后续外部写入。见 [GW-04](tasks/gw-04-v3-external-mcp.md#一次性外部写审批)。
+- 已登记的 HTML 表单沿用同一审批和回执链路。提交绑定同源 HTTPS 地址、全部业务字段和 Pegas 独立浏览器登录资料。Chromium 使用隔离资料租约生成表单请求，受控出口校验正文并经固定 IP 的 TLS 连接派发，浏览器本身保持断网。见 [GW-06](tasks/gw-06-v3-playwright-browser.md#受审批的浏览器提交)。
 - Pi 提示词和 Pegas 上下文快照使用附件 ID、名称和类型。正文仅交给受管模型工具结果，Pi 私有 Session 可以保存该内容。自动审计回执、SSE 工具轨迹和预算观察只保留元数据。
 - 模型和 Telegram 渠道由 `SettingsService` 保存及管理。真实凭据属于本机受保护数据，当前实现边界见第 7.3 节。
 

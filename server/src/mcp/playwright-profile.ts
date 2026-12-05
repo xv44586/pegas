@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, readlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { BrowserContext } from 'playwright';
@@ -13,6 +13,7 @@ export type BrowserProfileState = 'idle' | 'desktop' | 'worker' | 'stopping' | '
 export class BrowserProfileBusy extends Error {}
 
 export const browserProfileLeaseKey = 'browser.profile.lease';
+const desktopGenerationKey = 'browser.profile.desktop_generation';
 const inspectProcesses = promisify(execFile);
 
 type StoredLease = { token: string; serverPid: number; browserPid?: number };
@@ -56,12 +57,31 @@ export class PlaywrightProfile {
   readonly directory: string;
   #lease?: Lease;
   #closed = false;
+  #proofKey?: Buffer;
 
   constructor(home: string, private readonly runtime: PlaywrightRuntime, private readonly ops: OpsRepository) {
     this.directory = resolve(home, 'browser-profile');
   }
 
   get supported() { return process.platform === 'darwin' || process.platform === 'linux'; }
+  get desktopGeneration() { return this.ops.getKv<string>(desktopGenerationKey); }
+
+  get submissionProofKey() {
+    if (this.#proofKey) return this.#proofKey;
+    const path = resolve(this.directory, '..', 'browser-submission.key');
+    try { writeFileSync(path, randomBytes(32), { flag: 'wx', mode: 0o600 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.mode & 0o077 || info.size !== 32 || (process.getuid && info.uid !== process.getuid())) {
+        throw new Error('The browser submission key is not an owner-only key file.');
+      }
+      const key = readFileSync(fd);
+      if (key.length !== 32) throw new Error('The browser submission key changed.');
+      return this.#proofKey = key;
+    } finally { closeSync(fd); }
+  }
 
   ownsRun(runId: string) {
     return this.#lease?.owner.kind === 'worker' && this.#lease.owner.runId === runId;
@@ -107,6 +127,7 @@ export class PlaywrightProfile {
         throw new BrowserProfileBusy('The browser profile is in use.');
       }
       this.ops.setKv(browserProfileLeaseKey, { token: lease.token, serverPid: process.pid });
+      if (owner.kind === 'desktop') this.ops.setKv(desktopGenerationKey, lease.token);
     });
     this.#lease = lease;
     lease.opening = this.#open(lease);

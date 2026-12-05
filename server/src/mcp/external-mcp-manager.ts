@@ -11,6 +11,8 @@ import { readSignedInPage } from './playwright-signed-in-read.js';
 import { processGroupExists } from '../executor/process-group.js';
 import type { CuaService } from './cua-service.js';
 import { ExternalMcpClient } from './mcp-client.js';
+import { preparePlaywrightForm, submitPlaywrightForm, type BrowserFormProof } from './playwright-form-submit.js';
+import type { RegisteredBrowserForm } from './playwright-form-config.js';
 export { ExternalMcpClient } from './mcp-client.js';
 
 const responseLimit = 1024 * 1024;
@@ -135,6 +137,38 @@ export class ExternalMcpManager {
     });
     connection.abort.abort();
     return connection.retiring;
+  }
+
+  #formProfile(assertCurrent: () => void) {
+    assertCurrent();
+    if (this.#closed || this.#paused || !this.browserProfile?.supported) throw new Error('The managed browser profile is unavailable.');
+    return this.browserProfile;
+  }
+
+  prepareBrowserForm(runId: string, form: RegisteredBrowserForm, fields: Record<string, string>, signal: AbortSignal, assertCurrent: () => void) {
+    const profile = this.#formProfile(assertCurrent);
+    const desktopGeneration = profile.desktopGeneration;
+    return profile.use(runId, signal, async (context, active) => {
+      assertCurrent();
+      return { ...await preparePlaywrightForm(context, form, fields, active, profile.submissionProofKey), desktopGeneration };
+    });
+  }
+
+  submitBrowserForm(runId: string, form: RegisteredBrowserForm, fields: Record<string, string>, proof: BrowserFormProof, signal: AbortSignal,
+    assertCurrent: () => void, beforeDispatch: () => void, confirmed: (result: string) => void) {
+    const profile = this.#formProfile(assertCurrent);
+    const checkSession = () => {
+      assertCurrent();
+      if (profile.desktopGeneration !== proof.desktopGeneration) throw new Error('The desktop browser session changed.');
+    };
+    checkSession();
+    return profile.use(runId, signal, (context, active) => {
+      checkSession();
+      return submitPlaywrightForm(context, form, fields, proof, active, () => {
+        checkSession();
+        beforeDispatch();
+      }, confirmed, profile.submissionProofKey);
+    });
   }
 
   async call(runId: string, server: ExternalMcpServer, tool: string, args: Record<string, unknown>,
