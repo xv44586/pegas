@@ -26,8 +26,8 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(walk('web/src').map((file) => basename(file))).not.toContain('ActiveTaskDock.tsx');
   });
 
-  it('keeps retired manual Run scoring out of the runtime', () => {
-    const retired = ['RunFeedbackBar.tsx', 'RunLineageList.tsx', 'routes-feedback.ts', 'feedback-repo.ts', 'feedback.ts'];
+  it('keeps retired V3 routes and manual Run scoring out of the runtime', () => {
+    const retired = ['RunFeedbackBar.tsx', 'RunLineageList.tsx', 'routes-feedback.ts', 'feedback-repo.ts', 'feedback.ts', 'routes-message-edit.ts'];
     const paths = [...walk('web/src'), ...walk('server/src'), ...walk('packages/contracts/src')];
     expect(paths.filter((file) => retired.includes(basename(file)))).toEqual([]);
   });

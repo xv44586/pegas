@@ -118,7 +118,9 @@ describe('V3 approval redirect', () => {
       expect(started).not.toHaveBeenCalled();
       const digest = await pendingDigest(api);
       const editPath = `/v1/messages/${receipt.originEventId}/edit`;
-      expect((await api(editPath, { text: 'Rewrite the stored decision' })).status).toBe(409);
+      const originText = tasks.getTimelineEventById(receipt.originEventId)?.content;
+      expect((await api(editPath, { text: 'Rewrite the stored decision' })).status).toBe(404);
+      expect(tasks.getTimelineEventById(receipt.originEventId)?.content).toBe(originText);
       const endpoint = redirectPath(receipt.approvalRedirectId);
       expect((await api(endpoint, { instruction: 'Injected continuation' })).status).toBe(400);
       const first = await api(endpoint, {});
@@ -127,7 +129,8 @@ describe('V3 approval redirect', () => {
       const { resumedRunId } = await first.json();
       expect(ops.getKv(runInputKey(resumedRunId))).toMatchObject({ redirectedGoal: expect.stringContaining(instruction) });
       expect(await (await api(endpoint, {})).json()).toMatchObject({ resumedRunId });
-      expect((await api(editPath, { text: 'Rewrite the confirmed decision' })).status).toBe(409);
+      expect((await api(editPath, { text: 'Rewrite the confirmed decision' })).status).toBe(404);
+      expect(tasks.getTimelineEventById(receipt.originEventId)?.content).toBe(originText);
       expect(tasks.listRunsByTask(taskId)).toHaveLength(2);
       expect(tasks.getRun(resumedRunId)).toMatchObject({ parentRunId: parentId, turnId: parentId, triggerKind: 'resume_child' });
       expect(ops.getApproval(approvalId)?.status).toBe('expired');

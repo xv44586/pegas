@@ -46,7 +46,7 @@ describe('encoded control-plane route parameters', () => {
   it('returns 400 for malformed encoding on all affected HTTP routes', () =>
     withApi(async ({ base, auth }) => {
       const paths = [
-        ['POST', '/v1/messages/%E0%A4%A/edit'],
+        ['POST', '/v1/messages/clarifications/%E0%A4%A/resolve'],
         ['POST', '/v1/tasks/%E0%A4%A/reopen'],
         ['POST', '/v1/tasks/task-1/followups/%E0%A4%A'],
         ['DELETE', '/v1/projects/%E0%A4%A'],

@@ -84,7 +84,7 @@ export function taskReadbackScope(text: string, taskTitles: string[] = []): Task
   return 'current';
 }
 
-export type TaskTransitionAction = 'reopen' | 'supersede_now' | 'edit' | 'steer' | 'merge';
+export type TaskTransitionAction = 'reopen' | 'supersede_now' | 'steer' | 'merge';
 
 export const TERMINAL_TASK_STATUSES = new Set<Task['status']>(['completed', 'failed', 'cancelled']);
 

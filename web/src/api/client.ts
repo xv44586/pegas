@@ -257,10 +257,6 @@ export const pegasApi = {
   ),
   answerWorkerClarification: (id: string, body: { text: string; clientMessageId: string; attachments: Array<{ id: string }> }) =>
     apiFetch<{ task: Task; resumedRunId: string }>(`/v1/messages/worker-clarifications/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: JSON.stringify(body) }),
-  editMessage: (eventId: string, text: string) =>
-    apiFetch<{ route: 'chat' | 'task'; eventId: string; replyEventId?: string; reply?: string; task?: Task; runId?: string; derived?: boolean }>(`/v1/messages/${encodeURIComponent(eventId)}/edit`, {
-      method: 'POST', body: JSON.stringify({ text }),
-    }),
   listProjects: () => apiFetch<{ projects: Project[] }>('/v1/projects'),
   upsertProject: (project: Project) => apiFetch<{ project: Project }>('/v1/projects', { method: 'POST', body: JSON.stringify(project) }),
   archiveProject: (id: string) => apiFetch<{ ok: boolean; archivedId: string }>(`/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),

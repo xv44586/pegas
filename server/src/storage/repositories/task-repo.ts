@@ -432,10 +432,6 @@ export class TaskRepository {
     return r ? mapTimelineEventRow(r) : null;
   }
 
-  markTimelineEventSuperseded(eventId: string, supersededByEventId: string): void {
-    this.updateTimelineEventMetadata(eventId, { supersededByEventId });
-  }
-
   updateTimelineEventMetadata(eventId: string, patch: Record<string, unknown>, steerConsumedByRunId?: string | null): TimelineEvent | null {
     return updateTimelineEventMetadataRow(this.tx, (id) => this.getTimelineEventById(id), eventId, patch, steerConsumedByRunId);
   }
@@ -452,23 +448,6 @@ export class TaskRepository {
     this.tx.run(() => {
       for (const id of eventIds) this.updateTimelineEventMetadata(id, { followUpStatus }, consumedByRunId);
     });
-  }
-
-  findReplyForUserEvent(userEventId: string, createdAt: string): TimelineEvent | null {
-    const rows = this.tx.db.prepare("SELECT * FROM timeline_events WHERE kind = 'assistant_reply' AND task_id IS NULL AND created_at >= ? ORDER BY created_at ASC LIMIT 5").all(createdAt) as Array<Record<string, unknown>>;
-    for (const r of rows) {
-      const meta = JSON.parse(String(r.metadata_json ?? '{}')) as Record<string, unknown>;
-      if (meta.replyToEventId === userEventId || (!meta.supersededByEventId && !meta.replyToEventId)) {
-        return {
-          id: String(r.id), taskId: null, runId: null,
-          sourceChannel: String(r.source_channel) as TimelineEvent['sourceChannel'],
-          externalMessageId: r.external_message_id ? String(r.external_message_id) : null,
-          kind: 'assistant_reply', content: String(r.content), steerConsumedByRunId: null,
-          metadata: meta, createdAt: String(r.created_at),
-        };
-      }
-    }
-    return null;
   }
 
   listZombieRuns(): Run[] {
