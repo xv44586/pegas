@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { WorkerProfileIdSchema } from './domain.js';
 
 export const McpServerConfigSchema = z.object({
   builtin: z.boolean().optional(),
@@ -19,15 +18,3 @@ export const McpServerConfigSchema = z.object({
   description: z.string().default(''),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
-
-export const ProfileCapabilitySchema = z.object({
-  mcp: z.array(z.string()).default([]),
-  defaultCore: z.string().default('builtin'),
-});
-
-export const RegistrySchema = z.object({
-  version: z.number().int().default(1),
-  mcpServers: z.record(McpServerConfigSchema).default({}),
-  profiles: z.record(WorkerProfileIdSchema, ProfileCapabilitySchema).default({}),
-});
-export type RegistryConfig = z.infer<typeof RegistrySchema>;

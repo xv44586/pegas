@@ -5,7 +5,7 @@
 ## 验收
 
 - 公共 API 的 `/mcp/hub/:runId` 按统一鉴权及路由处理。未鉴权请求返回 401，已鉴权请求返回通用 404。旧路径在 Pi 与兼容启动环境下均无 handler。
-- 生产启动不再加载旧 Hub 或创建 `mcp-hub-cards.json`。新 Run 继续签发并回收 Local Bridge 能力，执行参数和审计不再生成旧 HTTP 地址。
+- 生产启动不再加载旧 Hub 或创建 `mcp-hub-cards.json`。删除只服务旧 Hub 的版本 1 目录契约。新 Run 继续签发并回收 Local Bridge 能力，执行参数和审计不再生成旧 HTTP 地址。
 - 保留 Local Bridge 的记忆、事项、登记工具发现、调用和写入审批，以及 Web API 的能力与搜索接口。
 
 ## 范围与回退
