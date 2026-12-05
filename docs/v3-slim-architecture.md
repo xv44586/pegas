@@ -36,7 +36,7 @@ V2 SQLite 中的事项、Run、审批、提醒、调度、记忆和设置均按�
    - `ExecutorRegistry` 仅保留 `pi`（及单测用 `mock`），所有默认配置与调度器统一收口为 `'pi'`，不保留旧 `executor_id` 回退逻辑。
 3. **低频后端模块与路由**：
    - 物理删除 `desk-runner.ts`、`desk-watcher.ts`、`routes-desk.ts`、`routes-feedback.ts`、`routes-message-edit.ts`、`team-bus-mcp.ts`。审批参数锁先接入模块 4 的审批事务，完成等价回归后清理被替代的旧入口；
-   - 清理 `server/src/index.ts` 与 `routes-v23.ts` 中对应的启动、恢复与路由注册，下线无鉴权的 `/mcp/hub/:runId` 与 `/mcp/team/:runId` HTTP 端点。
+   - 清理 `server/src/index.ts` 与 `routes-v23.ts` 中对应的启动、恢复与路由注册。退役旧入站 HTTP 端点 `/mcp/hub/:runId` 与 `/mcp/team/:runId`，Worker 工具由 Local Bridge 按当前 Run 鉴权。
 4. **前端冗余视图与旧测试**：
    - 物理删除 `DeskPage.tsx`、`GlobalTaskMap.tsx`、`SingleTaskCausalMap.tsx`、`RunLineageList.tsx`、`RunFeedbackBar.tsx`、`ProfileVersionPanel.tsx` 及关联路由/侧栏入口；
    - 删除只针对下线功能的测试，保留并迁移仍适用的事务、权限和恢复回归。更新 `test/architecture-guard.test.ts` 与 `scripts/checks/ratchets` 基线。
@@ -191,7 +191,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - `POST /bridge/schedule-followup`：延迟跟进调度；
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；
-- `POST /bridge/mcp/find-tools` / `POST /bridge/mcp/call-tool`：经鉴权代理访问 `LocalMcpHub`（返回 `{ ok, content, taintsRun, risk }`）；
+- `POST /bridge/mcp/find-tools` 与 `POST /bridge/mcp/call-tool` 按当前 Run 的授权范围访问登记的工具。发现读取本地登记，合法调用由受管 MCP 连接派发，通用外部写入进入一次性审批。
 - `POST /bridge/handback`：Worker 发现用户追问超出当前 Task 范围时退回路由器。
 
 ### 4.3 专属扩展 `server/src/executor/extensions/pegas-extension.ts`

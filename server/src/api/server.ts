@@ -1,5 +1,4 @@
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
-import type { LocalMcpHub } from '../mcp/mcp-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import { tryHandleDeliveryFile, tryHandleTaskDelivery } from './routes-delivery-file.js';
 import { tryHandleV23Routes } from './routes-v23.js';
@@ -50,7 +49,6 @@ export interface ServerDeps {
   onTelegramConfigChanged?: () => void;
   alwaysOn?: AlwaysOnRepository;
   profiles?: RoleProfileLoader;
-  mcpHub?: LocalMcpHub;
   watchdog?: TaskWatchdog;
   releaseId?: string | null;
   staged?: boolean;
@@ -228,10 +226,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (deps.config.piRpcBinary && /^\/mcp\/hub(?:\/|$)/.test(url.pathname)) {
-        throw new HttpError(404, 'not_found', 'V3 MCP tools are available through the Local Bridge.');
-      }
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
 

@@ -219,7 +219,6 @@ export class RunManager {
       if (!commandWorker) mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
       const capabilityFilePath = (!commandWorker && this.bridge?.issueCapability(runId, task.projectId, task.id,
         { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, externalMcp, askClarification })) || this.config.tmpDir;
-      const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
       const worker = commandWorker ?? await adapter!.startRun({
         runId, taskId: task.id, workerProfile: task.workerProfile,
@@ -228,7 +227,7 @@ export class RunManager {
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
-        capabilityFilePath, mcpHubUrl, context: assembled!.context,
+        capabilityFilePath, context: assembled!.context,
         resumeSessionRef: runOpts?.resumeSessionRef ?? null,
         allowedConnectionIds: project?.allowedConnectionIds ?? [],
         managedToolsPath: this.config.toolsDir,
@@ -249,7 +248,7 @@ export class RunManager {
       if (runOpts?.consumedFollowUpEventIds?.length) {
         this.tasks.markFollowUpsConsumed(runOpts.consumedFollowUpEventIds, runId, 'consumed_by_next_run');
       }
-      this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${task.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName, mcpHubUrl } });
+      this.ops.appendAudit({ taskId: task.id, runId, entryType: 'run_start', summary: `executor=${execId} profile=${task.workerProfile} cwd=${workDir}`, detail: { execId, workDir, branchName } });
       this.sse.broadcast({ type: 'timeline_updated', eventId: `run-started:${runId}`, taskId: task.id });
       this.watchdog?.recordRunStarted({ taskId: task.id, runId, taskTitle: task.title, executorId: execId, pgid: handle.pgid, phase: `执行中 (${execId})` });
       flight.consuming = this.#consumeEvents(task, runId, handle, allocated.release, budget, workDir, gitBaseline, projectRoots);

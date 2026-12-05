@@ -46,6 +46,7 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
   * EVO-01 已退役调度观察模式及旧日志入口。旧观察计划按关闭读取，旧表在最终切库移除。[观察模式退役](tasks/evo-01-retire-observe-mode.md)
   * AO-08 已退役人工评分界面、API 和运行时数据库依赖。旧评分表随模块 0 最终切库移除。[评分退役](tasks/ao-08-retire-run-feedback.md)
   * EX-07 已删除 Team Bus 和输入框团队入口。旧命令明确提示退役，历史 Task、Run 模式仍可读取。[Team 退役](tasks/ex-07-retire-team.md)
+  * GW-04 已删除旧入站 HTTP MCP Hub 和启动时写入的目录缓存。登记工具与记忆、事项的受管入口由 Local Bridge 提供。[HTTP MCP Hub 退役](tasks/gw-04-retire-http-mcp-hub.md)
 
   * UI-09 已移除已发送消息的编辑重发入口。既有消息版本只读可查，重试、跟进与审批续跑保留 Run 谱系。[编辑重发退役](tasks/ui-09-retire-message-edit.md)
 

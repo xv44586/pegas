@@ -41,7 +41,6 @@ import { BrowserProfileBusy, PlaywrightProfile } from './mcp/playwright-profile.
 import { CuaService } from './mcp/cua-service.js';
 import { cuaNeedsReview, cuaReviewMessage } from './mcp/cua-receipt.js';
 import { HttpError } from './domain/errors.js';
-import { LocalMcpHub } from './mcp/mcp-hub.js';
 import { SingleProcessScheduler } from './scheduler/scheduler.js';
 import { InboxMessageRuns, isQueuedInboxMessageRun } from './scheduler/inbox-message-runs.js';
 import { queuedStartKey, recoverQueuedStart } from './scheduler/queued-start.js';
@@ -144,8 +143,6 @@ async function startService(
   const briefing = new BriefingService(projects, tasks, memories, ops);
   const searchAndUsage = new SearchAndUsageService(tx);
   const sse = new SseHub();
-  const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
-  mcpHub.buildCapabilityInstructions();
 
   bridge.setRepositories(memories, tasks);
   const registry = loadExternalMcpRegistry(config.homeDir);
@@ -412,7 +409,7 @@ async function startService(
   };
   const { server, isDraining } = createApiServer({
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
-    executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
+    executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles,
     watchdog, emergencyStop, ...release,
     onDrainChange: (draining) => draining ? stopBackground()
       : void startBackground().catch(() => console.error('[pegas] Could not restart background services.')),
