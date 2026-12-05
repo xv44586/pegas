@@ -263,6 +263,7 @@ function bootstrap(): void {
   let rendererUrl: string | undefined;
   let rendererServer: Server | undefined;
   let approvalNotifications: ReturnType<typeof startDesktopApprovalNotifications> | undefined;
+  const failedApprovalLoads = new WeakMap<ElectronBrowserWindow, symbol>();
   const allowedOrigins = new Set<string>();
   const apiOrigin = tryParseOrigin(endpoint.apiBaseUrl);
   let devOrigin = tryParseOrigin(devWebUrl);
@@ -334,13 +335,21 @@ function bootstrap(): void {
   }
 
   function openApprovalTask(window: ElectronBrowserWindow, target: string): void {
+    failedApprovalLoads.delete(window);
     void openApprovalWindow(window, target, () => !isQuitting).catch((error: unknown) => {
       appendDesktopLog('ERROR', String(error), HOME_DIR);
-      if (mainWindow === window && !window.isDestroyed() && !window.isVisible() && !window.isMinimized()
-          && !isApprovalNavigationPending(window)) {
+      if (mainWindow !== window || window.isDestroyed() || isApprovalNavigationPending(window)) return;
+      if (!window.isVisible() && !window.isMinimized()) {
         mainWindow = null;
         window.destroy();
+        return;
       }
+      const failure = Symbol();
+      failedApprovalLoads.set(window, failure);
+      if (!rendererUrl || target === rendererUrl) return;
+      void window.loadURL(rendererUrl).then(() => {
+        if (failedApprovalLoads.get(window) === failure) failedApprovalLoads.delete(window);
+      }).catch((recoveryError: unknown) => appendDesktopLog('ERROR', String(recoveryError), HOME_DIR));
     });
   }
 
@@ -356,9 +365,13 @@ function bootstrap(): void {
       if (taskId) {
         openApprovalTask(mainWindow, targetUrl);
       } else if (!isApprovalNavigationPending(mainWindow)) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
+        if (failedApprovalLoads.has(mainWindow)) {
+          openApprovalTask(mainWindow, targetUrl);
+        } else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
       }
       return;
     }
