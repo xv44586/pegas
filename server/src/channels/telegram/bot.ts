@@ -30,7 +30,7 @@ export interface TelegramUpdate {
     from?: { id: number };
     text?: string;
     caption?: string;
-    reply_to_message?: { message_id: number };
+    reply_to_message?: { message_id: number; text?: string; from?: { id: number; is_bot?: boolean }; chat?: { id: number } };
     voice?: { file_id: string; mime_type?: string };
     photo?: Array<{ file_id: string; file_size?: number; width?: number; height?: number }>;
     document?: { file_id: string; file_name?: string; mime_type?: string };

@@ -11,6 +11,7 @@ import type { TaskRepository } from '../../storage/repositories/task-repo.js';
 import { formatTelegramApproval, telegramApprovalSubject, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
 import { readTelegramRoutingResult, type TelegramBotChannel, type TelegramUpdate } from './bot.js';
 import { scopedTelegramMessage, telegramApiRequest, type TelegramApprovalButtons } from './approval-buttons.js';
+import { readTelegramWorkerNotice, telegramWorkerNoticeText } from './worker-clarification-notice.js';
 
 export { scopedTelegramMessage } from './approval-buttons.js';
 
@@ -43,7 +44,7 @@ export async function routeTelegramUpdate(
   if (!caption && !photo) return;
   if (candidate && (message.chat.type !== 'private' || message.from?.id !== message.chat.id
       || (deps.telegramOwnerId !== undefined && message.chat.id !== deps.telegramOwnerId))) return;
-  const account = approvalButtons?.account ?? (photo ? bot.account : undefined);
+  const account = approvalButtons?.account ?? bot.account;
   const isPhotoAuthorized = () => Boolean(account && deps.telegramOwnerId === message.chat.id && deps.isCurrentTelegram?.());
   if (photo && (!Number.isSafeInteger(message.message_id) || message.message_id <= 0 || !isPhotoAuthorized() || !bot.receivePhoto)) return;
   const text = caption || '请查看我发送的图片，提取其中的关键信息。';
@@ -108,7 +109,13 @@ export async function routeTelegramUpdate(
   const reviewRef = candidate ? findReply(id => ops.getKv<TelegramApprovalReview>(telegramApprovalReviewKey(id))) : undefined;
   const review = reviewRef?.value;
   const approval = review ?? (candidate ? findReply(id => alwaysOn.findApprovalNotification(id))?.value : undefined);
-  const workerPrompt = candidate ? findReply(id => alwaysOn.findWorkerClarificationNotification(id)) : undefined;
+  const original = message.reply_to_message;
+  const workerNotice = candidate ? telegramWorkerNoticeText(original?.text) : undefined;
+  const receipt = workerNotice?.receipt;
+  const recovered = receipt && account && original?.text && original.from?.is_bot === true && original.chat?.id === message.chat.id
+    ? readTelegramWorkerNotice(ops, receipt, account, original.text) : undefined;
+  const workerPrompt = candidate ? findReply(id => alwaysOn.findWorkerClarificationNotification(id))
+    ?? (recovered && target !== undefined ? { id: external(target), value: recovered } : undefined) : undefined;
   const workerPromptId = workerPrompt?.value;
   const readOnlyPrompt = isReadbackClarification(replyEvent?.metadata);
   const choice = promptId ? parseChoice(text, readOnlyPrompt) : null;
@@ -116,6 +123,7 @@ export async function routeTelegramUpdate(
     const sent = await bot.sendText(reply);
     if (sendKey) ops.setKv(sendKey, sent);
   };
+  if (workerNotice && !workerPrompt) return acknowledge('无法核对这条澄清通知。请在桌面打开原事项答复。');
   if (promptId && (photo || !choice)) {
     return acknowledge(clarificationHint(readOnlyPrompt));
   }
@@ -182,6 +190,7 @@ export async function routeTelegramUpdate(
   }
   const response = await telegramApiRequest(deps, path, workerPromptId ? { sourceChannel: 'telegram', telegramChatId: source.telegramChatId,
       clientMessageId: source.externalMessageId, replyToExternalMessageId: workerPrompt?.id,
+      telegramNoticeReceipt: recovered === workerPromptId ? receipt : undefined,
       text: caption || '请用我发送的图片作为答复。', attachments }
       : approves ? { sourceChannel: 'telegram', decision: 'approved', expectedPayloadDigest: digest, telegramApprovalAccount: approvalButtons?.account }
       : redirectId ? { sourceChannel: 'telegram', telegramChatId: String(message.chat.id) }

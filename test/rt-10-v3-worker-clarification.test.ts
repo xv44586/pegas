@@ -10,10 +10,14 @@ import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { saveUploadedAttachment } from '../server/src/api/upload-and-telegram.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
+import { telegramAccount } from '../server/src/channels/telegram/account.js';
+import { telegramLegacyAccountKey } from '../server/src/channels/telegram/bot.js';
 import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
+import { prepareTelegramWorkerNotice } from '../server/src/channels/telegram/worker-clarification-notice.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { getProgressFilePath } from '../server/src/domain/progress-checkpoint.js';
+import { SettingsService } from '../server/src/domain/settings-service.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { parkedRunProgress } from '../server/src/executor/run-approval.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -30,6 +34,9 @@ import { TaskRepository } from '../server/src/storage/repositories/task-repo.js'
 const issue = { question: '输出 CSV 还是 JSON？', reason: '两种格式会影响交付方式。' };
 const response = { text: '输出 JSON。', clientMessageId: 'answer-a' };
 const answerPath = (id: string) => `/v1/messages/worker-clarifications/${encodeURIComponent(id)}/resolve`;
+const botToken = 'fixture-token';
+const owner = 42;
+const ownerAccount = telegramAccount(botToken, owner);
 
 async function withFixture(test: (data: ReturnType<typeof fixture> & { api: ReturnType<typeof createClient> }) => Promise<void>) {
   const home = mkdtempSync(join(tmpdir(), 'pegas-rt10-'));
@@ -59,6 +66,9 @@ function fixture(home: string) {
   const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1' });
   const tx = new TransactionManager(config.dbPath);
   const ops = new OpsRepository(tx);
+  const settings = new SettingsService(ops, {});
+  settings.updateTelegram({ enabled: true, allowedUserId: String(owner), botToken });
+  ops.setKv(telegramLegacyAccountKey, ownerAccount);
   const alwaysOn = new AlwaysOnRepository(tx);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
   const projects = new ProjectRepository(tx);
@@ -68,11 +78,11 @@ function fixture(home: string) {
   const runner = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn, undefined, bridge);
   const started = vi.spyOn(runner, 'startRun').mockResolvedValue(undefined);
   const ingress = randomUUID();
-  const { server } = createApiServer({ config, tx, tasks, projects, ops, alwaysOn, sse, executors, runManager: runner, telegramIngressToken: ingress });
+  const { server } = createApiServer({ config, tx, tasks, projects, ops, settings, alwaysOn, sse, executors, runManager: runner, telegramIngressToken: ingress });
   const attachment = (filename: string) => saveUploadedAttachment(config.inboxFilesDir, {
     filename, mimeType: 'text/plain', base64: Buffer.from('fixture').toString('base64'),
   });
-  const seed = (letter: string) => {
+  const seed = (letter: string, telegramOrigin = false) => {
     const now = new Date().toISOString();
     const taskId = `task-clarification-${letter}`;
     const runId = `run-clarification-${letter}`;
@@ -84,8 +94,9 @@ function fixture(home: string) {
     expect(tasks.claimQueuedRun(taskId, runId)).toBe(true);
     const file = attachment(`original-${letter}.txt`);
     const original = `ev-original-${letter}`;
-    tasks.insertTimelineEvent({ id: original, taskId, runId, sourceChannel: 'web', externalMessageId: null, kind: 'user_message',
-      content: '请整理这个文件', steerConsumedByRunId: null, metadata: { attachments: [file] }, createdAt: now });
+    tasks.insertTimelineEvent({ id: original, taskId, runId, sourceChannel: telegramOrigin ? 'telegram' : 'web',
+      externalMessageId: telegramOrigin ? `tg:${owner}:${ownerAccount}:21` : null, kind: 'user_message',
+      content: '请整理这个文件', steerConsumedByRunId: null, metadata: { taskOrigin: true, attachments: [file] }, createdAt: now });
     ops.setKv(runInputKey(runId), { attachments: [file] });
     ops.appendAudit({ taskId, runId, entryType: 'tool_call', summary: '已核对原始行数', detail: {} });
     const stop = vi.fn((failure?: string) => { if (failure) bridge.revokeCapability(runId); });
@@ -93,7 +104,7 @@ function fixture(home: string) {
       parkWorkerClarification({ tasks, projects, ops, alwaysOn, sse, artifactsDir: config.artifactsDir }, taskId, runId, input, stop) });
     return { taskId, runId, original, file, stop, id: workerQuestionKey(runId), secret: JSON.parse(readFileSync(cap, 'utf8')).secret as string };
   };
-  return { config, tx, ops, alwaysOn, tasks, sse, bridge, executors, runner, server, ingress, started, attachment, seed };
+  return { config, tx, ops, settings, alwaysOn, tasks, sse, bridge, executors, runner, server, ingress, started, attachment, seed };
 }
 
 function bridgeRequest(socketPath: string, secret: string, path: string, body: unknown) {
@@ -164,6 +175,72 @@ describe('RT-10 Worker clarification', () => {
       expect(replies).toEqual(['已收到答复，Pegas 将继续这件事项。', '这项澄清已处理或已失效，请查看事项当前状态。']);
       expect(started).toHaveBeenCalledTimes(1);
       expect(tasks.findTimelineEventByExternalMessage('telegram', 'tg:42:1')?.taskId).toBe(a.taskId);
+    });
+  });
+
+  it('recovers the original Telegram notice when only a retry has a local message ID', async () => {
+    await withFixture(async ({ config, tasks, ops, settings, alwaysOn, api, ingress, seed, started }) => {
+      const a = seed('A');
+      const b = seed('B');
+      await ask(config, a);
+      await ask(config, b);
+      const notice = alwaysOn.listPendingOutbox().find(row => row.timelineEventId === a.id)!;
+      const text = prepareTelegramWorkerNotice(ops, tasks, notice, ownerAccount, String(owner))!;
+      expect(text).toMatch(/澄清回执 out-[a-f0-9]{8}\.[-\w]+$/u);
+      expect(prepareTelegramWorkerNotice(ops, tasks, notice, ownerAccount, String(owner))).toBe(text);
+      expect(alwaysOn.markOutboxSent(notice.id, `tg:${owner}:${ownerAccount}:310`)).toBe(true);
+      expect(alwaysOn.findWorkerClarificationNotification(`tg:${owner}:${ownerAccount}:309`)).toBeNull();
+      const replies: string[] = [];
+      const insert = (messageId: number, isBot: boolean, originalText: string) =>
+        routeTelegramUpdate({ config, tasks, ops, alwaysOn, ingressToken: ingress, telegramOwnerId: owner }, {
+          account: ownerAccount, async sendText(reply) { replies.push(reply); return 100 + replies.length; },
+        }, {
+          update_id: messageId, message: { message_id: messageId, text: '请使用 JSON。', chat: { id: owner, type: 'private' },
+            from: { id: owner }, reply_to_message: { message_id: 309, text: originalText, chat: { id: owner },
+              from: { id: owner + 100, is_bot: isBot } } },
+        });
+      await insert(1, false, text);
+      await insert(2, true, text + 'x');
+      await insert(5, true, '替换过的原问题\n' + text.split('\n').slice(-2).join('\n'));
+      expect(replies).toEqual(Array(3).fill('无法核对这条澄清通知。请在桌面打开原事项答复。'));
+      expect(started).not.toHaveBeenCalled();
+      settings.updateTelegram({ allowedUserId: String(owner + 1) });
+      const stale = await api(answerPath(a.id), { text: '改用 CSV', clientMessageId: `tg:${owner}:${ownerAccount}:3`,
+        replyToExternalMessageId: `tg:${owner}:${ownerAccount}:310`, sourceChannel: 'telegram', telegramChatId: String(owner) }, true);
+      expect(stale.status).toBe(404);
+      settings.updateTelegram({ allowedUserId: String(owner) });
+      await insert(3, true, text);
+      await insert(3, true, text);
+      await insert(4, true, text);
+      expect(replies.slice(3)).toEqual(['已收到答复，Pegas 将继续这件事项。', '这项澄清已处理或已失效，请查看事项当前状态。']);
+      expect(started).toHaveBeenCalledOnce();
+      expect(tasks.listRunsByTask(a.taskId)).toHaveLength(2);
+      expect(tasks.listRunsByTask(b.taskId)).toHaveLength(1);
+      expect(tasks.findTimelineEventByExternalMessage('telegram', `tg:${owner}:${ownerAccount}:3`)?.taskId).toBe(a.taskId);
+      expect(tasks.getTask(b.taskId)).toMatchObject({ status: 'clarifying', activeRunId: b.runId });
+    });
+  });
+
+  it('keeps app and new private waiting views scoped when switching Telegram accounts before delivery', async () => {
+    await withFixture(async ({ config, api, tasks, ops, alwaysOn, settings, seed }) => {
+      const a = seed('A', true);
+      await ask(config, a);
+      const notice = alwaysOn.listPendingOutbox().find(row => row.timelineEventId === a.id)!;
+      const newOwner = owner + 1;
+      const replacement = telegramAccount(botToken, newOwner);
+      settings.updateTelegram({ allowedUserId: String(newOwner) });
+      expect(prepareTelegramWorkerNotice(ops, tasks, notice, replacement, String(newOwner))).toBeUndefined();
+      const replacementView = await api('/v1/messages', { text: '/waiting', sourceChannel: 'telegram',
+        telegramChatId: String(newOwner), externalMessageId: `tg:${newOwner}:${replacement}:310` }, true);
+      expect(replacementView.status).toBe(200);
+      expect((await replacementView.json()).reply).not.toContain(issue.question);
+      expect((await (await api('/v1/messages', { text: '/waiting' })).json()).reply).toContain(issue.question);
+      settings.updateTelegram({ allowedUserId: String(owner) });
+      expect(prepareTelegramWorkerNotice(ops, tasks, notice, ownerAccount, String(owner))).toContain(issue.question);
+      const originalView = await api('/v1/messages', { text: '/waiting', sourceChannel: 'telegram',
+        telegramChatId: String(owner), externalMessageId: `tg:${owner}:${ownerAccount}:310` }, true);
+      expect(originalView.status).toBe(200);
+      expect((await originalView.json()).reply).toContain(issue.question);
     });
   });
 

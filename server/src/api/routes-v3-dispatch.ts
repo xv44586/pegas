@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
-import { bindTelegramPhotoTask, telegramPhotoTaskAccount } from '../channels/telegram/account.js';
+import { bindTelegramTaskAccount, telegramTaskAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { changesApprovalDirection, resolveContinueTransition, taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
 import { bindRunWorkspacePolicy, restrictWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
@@ -120,11 +120,11 @@ function stageContinue(
 ): Receipt {
   const target = deps.tasks.getTask(choice.taskId);
   if (!target) throw new HttpError(409, 'task_target_missing', '找不到指定的事项。请重新选择。');
-  const photoAccount = message.source === 'telegram' && deps.ops && telegramPhotoTaskAccount(deps.ops, target.id);
-  if (photoAccount) {
+  const boundAccount = message.source === 'telegram' && deps.ops && telegramTaskAccount(deps.ops, target.id);
+  if (boundAccount) {
     const telegram = deps.settings?.getTelegramStored();
     const source = message.externalMessageId ?? bound?.origin.externalMessageId;
-    if (source?.startsWith(`tg:${telegram?.allowedUserId}:${photoAccount}:`) !== true) {
+    if (source?.startsWith(`tg:${telegram?.allowedUserId}:${boundAccount}:`) !== true) {
       throw new HttpError(409, 'telegram_photo_task_account_changed', '这件事项的手机来源已变更，请新建事项或在桌面继续。');
     }
     requireCurrentTelegramPhoto(deps, telegram?.allowedUserId, source);
@@ -183,7 +183,7 @@ export async function dispatchV3Message(
     const result = selection.kind === 'create'
       ? queueNewRun(deps, message, `${routedRunPrefix}${randomUUID()}`, selection, null, bound, false)
       : stageContinue(deps, message, selection, bound);
-    if (telegramPhotoAccount && result.body.task && deps.ops) bindTelegramPhotoTask(deps.ops, result.body.task.id, telegramPhotoAccount);
+    if (telegramPhotoAccount && result.body.task && deps.ops) bindTelegramTaskAccount(deps.ops, result.body.task.id, telegramPhotoAccount);
     if (bound) {
       extraEvents = bound.complete(result);
       settle = bound.settle;

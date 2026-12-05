@@ -9,7 +9,8 @@ import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel, telegramLegacyAccountKey } from './channels/telegram/bot.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
 import { isTelegramReviewApproval, TelegramApprovalButtons } from './channels/telegram/approval-buttons.js';
-import { canNotifyTelegramPhotoTask, telegramAccount } from './channels/telegram/account.js';
+import { canNotifyTelegramTask, telegramAccount } from './channels/telegram/account.js';
+import { prepareTelegramWorkerNotice } from './channels/telegram/worker-clarification-notice.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { dispatchQueuedResume } from './scheduler/approval-resume.js';
 import { AlwaysOnRuntime } from './domain/always-on-runtime.js';
@@ -64,7 +65,6 @@ import { MemoryRepository } from './storage/repositories/memory-repo.js';
 import { OpsRepository } from './storage/repositories/ops-repo.js';
 import { ProjectRepository } from './storage/repositories/project-repo.js';
 import { TaskRepository } from './storage/repositories/task-repo.js';
-
 function getReleaseState(homeDir: string): { releaseId: string | null; staged: boolean; activate?: () => void } {
   let releaseId: string | null = null;
   try {
@@ -375,14 +375,14 @@ async function startService(
           throw new OutboxDeliveryError('Telegram 配置切换中。');
         }
         if (channel && (!msg.payload.reminderTelegramAccount || msg.payload.reminderTelegramAccount === channel.account) &&
-            canNotifyTelegramPhotoTask(ops, msg.taskId, channel.account) && (allowApproval || allowDelivery || allowOther || allowClarification)) {
+            canNotifyTelegramTask(ops, msg.taskId, channel.account) && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           const dedupeKey = msg.dedupeKey;
           const approvalId = allowApproval && dedupeKey?.startsWith('apr:') ? dedupeKey.slice(4) : undefined;
           const urgent = msg.priority === 'urgent';
-          const hint = allowClarification ? '\n请直接回复这条消息。' : '';
-          const messageId = tgApprovalButtons && approvalId && isTelegramReviewApproval(approvalId)
+          const text = allowClarification ? prepareTelegramWorkerNotice(ops, tasks, msg, channel.account, String(Number(tgCfg.allowedUserId))) : msg.summaryText;
+          const messageId = text === undefined ? undefined : tgApprovalButtons && approvalId && isTelegramReviewApproval(approvalId)
             ? await tgApprovalButtons.sendNotice(msg.summaryText, approvalId, urgent)
-            : await channel.sendText(msg.summaryText + hint, { urgent });
+            : await channel.sendText(text, { urgent });
           if (messageId !== undefined) {
             const externalId = config.piRpcBinary ? scopedTelegramMessage(tgCfg.allowedUserId, messageId, channel.account) : String(messageId);
             if (allowClarification) alwaysOn.linkWorkerClarificationNotice(msg.id, externalId);

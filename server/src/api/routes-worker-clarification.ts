@@ -3,7 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WorkerClarificationAnswerSchema } from '@pegas/contracts';
 import { workspaceSelectionDigest } from '../domain/workspace-selection.js';
 import { HttpError } from '../domain/errors.js';
-import { bindTelegramPhotoTask } from '../channels/telegram/account.js';
+import { bindTelegramTaskAccount, telegramAccount } from '../channels/telegram/account.js';
+import { telegramLegacyAccountKey } from '../channels/telegram/bot.js';
+import { canSendTelegramWorkerQuestion, readTelegramWorkerNotice, telegramMessageMatchesAccount } from '../channels/telegram/worker-clarification-notice.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
 import { readWorkerClarification } from '../executor/worker-clarification.js';
 import { dispatchQueuedResume, queueParkedResume, runInputKey, type RunInput } from '../scheduler/approval-resume.js';
@@ -21,9 +23,21 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
   const body = parsed.data;
   const source = routingSource(req, deps, body.sourceChannel);
   const account = routingAccount(source, body.telegramChatId);
-  if (source === 'telegram' && (!body.replyToExternalMessageId?.startsWith(`tg:${body.telegramChatId}:`)
-    || alwaysOn?.findWorkerClarificationNotification(body.replyToExternalMessageId) !== id)) {
-    throw new HttpError(404, 'worker_clarification_not_found', '请回复原来的 Worker 澄清通知。');
+  let telegram: { account: string; owner: string } | undefined;
+  if (source === 'telegram') {
+    const settings = deps.settings?.getTelegramStored();
+    const owner = Number(settings?.allowedUserId);
+    const current = settings?.enabled && settings.botToken && Number.isSafeInteger(owner) && owner > 0
+      && String(owner) === body.telegramChatId ? telegramAccount(settings.botToken, owner) : null;
+    const legacy = Boolean(current && ops.getKv(telegramLegacyAccountKey) === current);
+    const external = body.replyToExternalMessageId;
+    if (!current || !external || !telegramMessageMatchesAccount(external, String(owner), current, legacy)
+        || !telegramMessageMatchesAccount(body.clientMessageId, String(owner), current, legacy)
+        || (alwaysOn?.findWorkerClarificationNotification(external) !== id
+          && (!body.telegramNoticeReceipt || readTelegramWorkerNotice(ops, body.telegramNoticeReceipt, current) !== id))) {
+      throw new HttpError(404, 'worker_clarification_not_found', '请回复原来的 Worker 澄清通知。');
+    }
+    telegram = { account: current, owner: String(owner) };
   }
   const request = routingClarificationKey(account, body.clientMessageId, {
     workerClarificationId: id, text: body.text, attachments: body.attachments.map((attachment) => attachment.id),
@@ -33,6 +47,9 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
     if (!question) throw new HttpError(404, 'worker_clarification_not_found', '找不到这张澄清卡。');
     const task = tasks.getTask(question.taskId);
     if (!task) throw new HttpError(404, 'worker_clarification_not_found', '找不到这张澄清卡。');
+    if (telegram && !canSendTelegramWorkerQuestion(ops, tasks, task.id, question.runId, telegram.owner, telegram.account)) {
+      throw new HttpError(404, 'worker_clarification_not_found', '请在桌面打开原事项答复。');
+    }
     const previous = ops.getKv<{ fingerprint: string }>(request.key);
     if (previous && previous.fingerprint !== request.fingerprint) {
       throw new HttpError(409, 'message_id_conflict', '同一消息标识已用于另一条消息。');
@@ -52,8 +69,9 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
     const attachments = resolveUploadedAttachments(config.inboxFilesDir, [...refs.values()], ops);
     if (source === 'telegram' && attachments.some(({ id, originalName }) =>
       body.attachments.some((ref) => ref.id === id) && attachmentFormat(originalName) === 'image')) {
-      bindTelegramPhotoTask(ops, task.id, requireCurrentTelegramPhoto(deps, body.telegramChatId, body.clientMessageId));
+      requireCurrentTelegramPhoto(deps, body.telegramChatId, body.clientMessageId);
     }
+    if (telegram) bindTelegramTaskAccount(ops, task.id, telegram.account);
     const policy = deps.settings?.getStored().approvalPolicy ?? 'ask';
     const resumed = queueParkedResume({ tasks, ops, policy }, task, run, {
       kind: 'worker_clarification', resumeNote: '已收到澄清答复。请根据用户确认的内容继续同一事项。', triggerInstruction: body.text,

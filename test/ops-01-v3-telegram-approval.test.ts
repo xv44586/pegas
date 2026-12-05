@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
-import { bindTelegramPhotoTask, canNotifyTelegramPhotoTask, telegramAccount } from '../server/src/channels/telegram/account.js';
+import { bindTelegramTaskAccount, canNotifyTelegramTask, telegramAccount } from '../server/src/channels/telegram/account.js';
 import { TelegramApprovalButtons } from '../server/src/channels/telegram/approval-buttons.js';
 import { formatTelegramApproval, telegramApprovalReviewKey } from '../server/src/channels/telegram/approval-notice.js';
 import { TelegramBotChannel, telegramLegacyAccountKey, type TelegramKeyboard, type TelegramUpdate } from '../server/src/channels/telegram/bot.js';
@@ -408,10 +408,10 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
         clarifications: [{ answer: '请用我发送的图片作为答复。' }],
       });
       expect([...f.gateway.messages.values()].map(message => message.text)).toEqual([expect.stringContaining('启用读图')]);
-      expect(canNotifyTelegramPhotoTask(f.ops, taskId, f.bot.account)).toBe(true);
+      expect(canNotifyTelegramTask(f.ops, taskId, f.bot.account)).toBe(true);
       const replacement = telegramAccount(token, owner + 1);
-      expect(canNotifyTelegramPhotoTask(f.ops, taskId, replacement)).toBe(false);
-      expect(() => bindTelegramPhotoTask(f.ops, taskId, replacement)).toThrow(/手机来源已变更/);
+      expect(canNotifyTelegramTask(f.ops, taskId, replacement)).toBe(false);
+      expect(() => bindTelegramTaskAccount(f.ops, taskId, replacement)).toThrow(/手机来源已变更/);
     });
   });
 

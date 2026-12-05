@@ -30,6 +30,7 @@ export async function executeMetaDecision(
   }
   if (operation === 'list_waiting') {
     const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn, telegramAccount: telegramAccount(),
+      telegramOwner: telegramMessageId?.split(':')[1],
       schedulePage: deps.config.piRpcBinary ? schedulePage ?? 1 : undefined });
     if (schedulePage) return formatWaitingSchedules(queue);
     const summary = formatWaitingQueueMarkdown(queue);

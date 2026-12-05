@@ -25,6 +25,7 @@ export const WorkerClarificationAnswerSchema = z.object({
   sourceChannel: z.enum(['web', 'telegram']).optional(),
   telegramChatId: z.string().optional(),
   replyToExternalMessageId: z.string().max(100).optional(),
+  telegramNoticeReceipt: z.string().max(64).optional(),
 }).strict();
 
 export type WorkerQuestion = z.infer<typeof WorkerQuestionSchema>;

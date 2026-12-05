@@ -1,4 +1,6 @@
 import { ReminderApprovalPrefix, ReminderScheduleKind, type OutboxMessageRecord, type Task } from '@pegas/contracts';
+import { canNotifyTelegramTask } from '../channels/telegram/account.js';
+import { canSendTelegramWorkerQuestion } from '../channels/telegram/worker-clarification-notice.js';
 import { canReviewReminder, isReminderApproval, reminderTicketKey } from '../executor/reminder-approval.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -50,9 +52,13 @@ export function buildWaitingQueue(deps: {
   ops?: OpsRepository;
   alwaysOn?: AlwaysOnRepository;
   telegramAccount?: string | null;
+  telegramOwner?: string;
   schedulePage?: number;
 }): WaitingQueueSnapshot {
-  const { ops, telegramAccount } = deps;
+  const { ops, tasks, telegramAccount, telegramOwner } = deps;
+  const canReadQuestion = (taskId: string, runId: string) => telegramAccount === undefined
+    || Boolean(ops && telegramAccount && telegramOwner && canNotifyTelegramTask(ops, taskId, telegramAccount)
+      && canSendTelegramWorkerQuestion(ops, tasks, taskId, runId, telegramOwner, telegramAccount));
   const approvals: WaitingApprovalItem[] = ops
     ? listCurrentApprovalRequests(deps.tasks, ops).filter((approval) => approval.actionKind !== 'budget_override'
       && (telegramAccount === undefined || !isReminderApproval(approval.id) || canReviewReminder(ops, approval, telegramAccount)))
@@ -61,7 +67,8 @@ export function buildWaitingQueue(deps: {
   const activeTasks: Task[] = deps.tasks.listActiveTasks();
   const clarifications = activeTasks.flatMap((task) => {
     const run = task.activeRunId && deps.tasks.getCurrentParkedRun(task, task.activeRunId, 'clarifying');
-    return run ? [{ taskId: task.id, title: task.title, question: run.summary ?? '请打开事项查看问题。' }] : [];
+    return run && canReadQuestion(task.id, run.id)
+      ? [{ taskId: task.id, title: task.title, question: run.summary ?? '请打开事项查看问题。' }] : [];
   });
   const continuations = activeTasks
     .filter((t) => t.status === 'waiting_continue')
@@ -90,6 +97,8 @@ export function buildWaitingQueue(deps: {
 
   const outbox = (deps.alwaysOn?.listAllQueuedOutbox(50) ?? []).filter((o) => {
     if (telegramAccount === undefined) return true;
+    if (o.kind === 'clarification_question' && o.taskId && o.runId) return canReadQuestion(o.taskId, o.runId);
+    if (ops && telegramAccount && !canNotifyTelegramTask(ops, o.taskId, telegramAccount)) return false;
     const reminder = o.dedupeKey?.startsWith(`apr:${ReminderApprovalPrefix}`)
       || o.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`)
       || (o.kind === 'delivery_card' && o.runId && ops?.getKv(reminderTicketKey(o.runId)));
