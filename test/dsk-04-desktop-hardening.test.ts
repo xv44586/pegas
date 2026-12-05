@@ -261,17 +261,17 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     }
 
     const collision = launch('collision', Number(new URL(renderer.url).port));
-    const collisionExited = once(collision, 'exit');
+    const collisionClosed = once(collision, 'close');
     let collisionError = '';
     collision.stderr.on('data', (chunk) => { collisionError += String(chunk); });
     try {
       await expect(waitForLocalBackend(collision, new AbortController().signal, 5000)).rejects.toThrow(/就绪/);
-      expect(await collisionExited).toEqual([1, null]);
+      expect(await collisionClosed).toEqual([1, null]);
       expect(collisionError).toContain('EADDRINUSE');
       expect(await (await fetch(renderer.url)).text()).toBe('<main>Pegas</main>');
     } finally {
       if (collision.exitCode === null && collision.signalCode === null) collision.kill('SIGTERM');
-      await collisionExited;
+      await collisionClosed;
     }
   }, 15_000);
 
