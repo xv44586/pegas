@@ -62,7 +62,7 @@ interface TelegramRoutingResult {
 
 export async function readTelegramRoutingResult(response: Response): Promise<TelegramRoutingResult> {
   if (response.ok) return await response.json() as TelegramRoutingResult;
-  if ([400, 404, 409].includes(response.status)) {
+  if ([400, 404, 409, 410].includes(response.status)) {
     const failure = await response.json() as { error?: string; message?: string };
     if (typeof failure.message === 'string' &&
       ['task_target_ambiguous', 'task_target_conflict', 'task_target_missing', 'project_target_ambiguous',
@@ -70,7 +70,8 @@ export async function readTelegramRoutingResult(response: Response): Promise<Tel
         'invalid_routing_answer', 'invalid_worker_clarification_answer', 'worker_clarification_not_found',
         'worker_clarification_closed', 'clarification_run_changed', 'clarification_not_found', 'clarification_closed', 'readback_target_required',
         'attachment_unavailable', 'message_id_conflict', 'chat_reply_interrupted', 'telegram_photo_task_account_changed', 'approval_redirect_closed', 'approval_redirect_not_found',
-        'approval_already_resolved', 'approval_run_changed', 'approval_digest_required', 'approval_payload_drift', 'approval_lock_missing'].some((code) => code === failure.error)) {
+        'approval_already_resolved', 'approval_run_changed', 'approval_digest_required', 'approval_payload_drift', 'approval_lock_missing',
+        'team_command_retired'].some((code) => code === failure.error)) {
       return { route: 'chat', reply: failure.message };
     }
   }
@@ -156,7 +157,8 @@ export class TelegramBotChannel {
     await fetch(`${this.#apiBase}/${endpoint}`, { method: 'POST', body: form });
   }
 
-  async receivePhoto(photo: NonNullable<NonNullable<TelegramUpdate['message']>['photo']>, messageId: number, isAuthorized: () => boolean) {
+  async receivePhoto(photo: NonNullable<NonNullable<TelegramUpdate['message']>['photo']>, messageId: number,
+    isAuthorized: () => boolean, { cachedOnly = false } = {}) {
     const signal = this.#pollAbort?.signal;
     const assertAuthorized = () => {
       if (signal?.aborted || !isAuthorized()) throw new HttpError(403, 'telegram_photo_account_changed', 'Telegram 图片来源已失效。');
@@ -172,7 +174,7 @@ export class TelegramBotChannel {
       return receipt && { id: receipt.id };
     };
     const cached = existing();
-    if (cached) return cached;
+    if (cached || cachedOnly) return cached;
     const meta = await telegramJsonRequest(`${this.#apiBase}/getFile`, {
       method: 'POST', body: { file_id: fileId }, proxyUrl: this.#proxyUrl, rejectRedirects: true, signal,
     }).catch(() => { throw new Error('Telegram photo lookup failed.'); });

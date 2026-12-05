@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, RefreshCw, Send, CheckCircle2, RotateCcw, OctagonX, Maximize2 } from 'lucide-react';
-import type { Project, Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import { isRetiredTeamCommand, retiredTeamCommandMessage, type Project, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
 import { pegasApi, type TaskArtifactPayload, type TaskDetailPayload } from '../../api/client.js';
 import { ArchiveAuditView } from './ArchiveAuditView.js';
 import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
@@ -158,6 +158,10 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
     e.preventDefault();
     const text = inputText.trim();
     if (!text || probing) return;
+    if (isRetiredTeamCommand(text)) {
+      setActionMsg(retiredTeamCommandMessage);
+      return;
+    }
     setProbing(true);
     try {
       if (activeTask.status === 'running') {

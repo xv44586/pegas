@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ProjectSchema, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { refreshRoutingReceipt, routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
-import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
+import { routeTelegramUpdate, scopedTelegramMessage } from '../server/src/channels/telegram/routing.js';
+import type { TelegramBotChannel, TelegramUpdate } from '../server/src/channels/telegram/bot.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import type { PegasConfig } from '../server/src/config.js';
@@ -33,6 +34,8 @@ async function listen(server: Server): Promise<string> {
 }
 
 type ModelResult = object | ((prompt: string, headers: IncomingHttpHeaders) => object | Promise<object>);
+type TelegramFixtureMessage = { id: number; text: string; replyTo?: number; sender?: number; account?: string;
+  photo?: NonNullable<TelegramUpdate['message']>['photo']; receivePhoto?: TelegramBotChannel['receivePhoto'] };
 
 async function withRouterFixture(run: (fixture: {
   send: (body: Record<string, unknown>, path?: string, trusted?: boolean, signal?: AbortSignal) => Promise<Response>;
@@ -43,7 +46,7 @@ async function withRouterFixture(run: (fixture: {
   config: PegasConfig;
   tx: TransactionManager;
   ops: OpsRepository;
-  telegram: (message: { id: number; text: string; replyTo?: number; sender?: number }) => Promise<void>;
+  telegram: (message: TelegramFixtureMessage) => Promise<void>;
   telegramReplies: string[];
   setModelSettings: (patch: Parameters<SettingsService['update']>[0]) => Promise<Response>;
   restartApi: (run: (send: (body: Record<string, unknown>) => Promise<Response>) => Promise<void>) => Promise<void>;
@@ -112,10 +115,14 @@ async function withRouterFixture(run: (fixture: {
         }
       },
       model: (response) => { results.push(response); }, prompts, tasks, projects, config, tx, ops, telegramReplies,
-      telegram: (message) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken }, {
+      telegram: (message) => routeTelegramUpdate({ config, tasks, alwaysOn, ops, ingressToken,
+        ...(message.account ? { telegramOwnerId: 42, isCurrentTelegram: () => true } : {}),
+      }, {
+        account: message.account, receivePhoto: message.receivePhoto,
         async sendText(text) { telegramReplies.push(text); return 100 + telegramReplies.length; },
       }, { update_id: message.id, message: {
-        message_id: message.id, text: message.text, chat: { id: 42, type: 'private' }, from: { id: message.sender ?? 42 },
+        message_id: message.id, chat: { id: 42, type: 'private' }, from: { id: message.sender ?? 42 },
+        ...(message.photo ? { photo: message.photo, caption: message.text } : { text: message.text }),
         reply_to_message: message.replyTo === undefined ? undefined : { message_id: message.replyTo },
       } }),
     });
@@ -155,6 +162,76 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(tasks.listTasks()).toHaveLength(1);
       expect(tasks.listRunsByTask(active.id)).toEqual([]);
       expect(tasks.listTimelineEvents()).toEqual([]);
+      expect(prompts).toEqual([]);
+    });
+  });
+
+  it.each([
+    { mode: 'plain text', bound: false, withPhoto: false },
+    { mode: 'a bound reply', bound: true, withPhoto: false },
+    { mode: 'an attached photo', bound: false, withPhoto: true },
+  ])('recovers an undelivered Telegram receipt for a retired command with $mode', async ({ bound, withPhoto }) => {
+    await withRouterFixture(async ({ send, tasks, ops, prompts, telegram, telegramReplies }) => {
+      const account = 'fixture-telegram-account';
+      const externalMessageId = scopedTelegramMessage(42, 881, account);
+      const text = '/team 请处理已派发的事项';
+      const task = putTask(tasks, 'task-accepted-team', 'queued', '此前已经派发的事项', 'run-prior');
+      if (bound) tasks.writeAheadQueuedRun(task, 'run-earlier');
+      tasks.writeAheadQueuedRun(task, 'run-prior');
+      const at = '2026-12-04T12:00:00.000Z';
+      if (bound) tasks.insertTimelineEvent({
+        id: 'earlier-telegram-delivery', taskId: task.id, runId: 'run-earlier', sourceChannel: 'telegram',
+        externalMessageId: scopedTelegramMessage(42, 700, account), kind: 'assistant_reply',
+        content: '此前的交付。', steerConsumedByRunId: null, metadata: {}, createdAt: at,
+      });
+      tasks.insertTimelineEvent({
+        id: 'accepted-telegram-message', taskId: task.id, runId: 'run-prior', sourceChannel: 'telegram',
+        externalMessageId, kind: 'user_message', content: text, steerConsumedByRunId: null, metadata: {}, createdAt: at,
+      });
+      const replyToTaskId = bound ? task.id : null;
+      const expectedRunId = bound ? 'run-earlier' : undefined;
+      const attachment = { id: 'saved-photo' };
+      const attachments = withPhoto ? [attachment] : [];
+      const key = routingClarificationKey('telegram:42', externalMessageId, {
+        text, mode: 'auto', taskId: null, replyToTaskId, expectedRunId, deliveryIntent: 'steer', attachments: attachments.map(({ id }) => id),
+      })!;
+      const stored = { fingerprint: key.fingerprint, receipt: { statusCode: 201, body: {
+        route: 'task', task, reply: null, originEventId: 'accepted-telegram-message', routerTrace: { finalAction: 'create_task' },
+      } } };
+      ops.setKv(key.key, stored);
+      const payload = { text, mode: 'auto', sourceChannel: 'telegram', telegramChatId: '42',
+        externalMessageId, replyToTaskId, expectedRunId, attachments };
+      expect((await send(payload, undefined, false)).status).toBe(403);
+      const replay = await send(payload);
+      expect(replay.status).toBe(201);
+      expect(await replay.json()).toMatchObject({ task: { id: task.id } });
+
+      const receivePhoto = vi.fn<TelegramBotChannel['receivePhoto']>(async (_photo, messageId) => messageId === 881 ? attachment : undefined);
+      const update = { id: 881, text, account, replyTo: bound ? 700 : undefined,
+        ...(withPhoto ? { photo: [{ file_id: 'fixture-photo' }], receivePhoto } : {}),
+      };
+      const marker = `telegram.routing.sent.${externalMessageId}`;
+      expect(ops.getKv(marker)).toBeNull();
+      if (bound) {
+        await telegram({ ...update, text: '/team 伪造的新内容' });
+        expect(telegramReplies).toEqual([expect.stringContaining('同一消息标识已用于另一条消息')]);
+        expect(ops.getKv(marker)).toBeNull();
+      }
+      const before = telegramReplies.length;
+      await telegram(update);
+      await telegram(update);
+      expect(telegramReplies.slice(before)).toEqual([expect.stringContaining('此前已经派发的事项')]);
+      expect(ops.getKv(marker)).toBe(101 + before);
+      expect(ops.getKv(key.key)).toEqual(stored);
+      if (withPhoto) {
+        await telegram({ ...update, id: 882 });
+        expect(telegramReplies[1]).toContain('团队模式已下线');
+        expect(receivePhoto).toHaveBeenCalledTimes(2);
+        for (const call of receivePhoto.mock.calls) expect(call[3]).toEqual({ cachedOnly: true });
+      }
+      expect(tasks.listTasks()).toHaveLength(1);
+      expect(tasks.listRunsByTask(task.id)).toHaveLength(bound ? 2 : 1);
+      expect(tasks.listTimelineEvents()).toHaveLength(bound ? 2 : 1);
       expect(prompts).toEqual([]);
     });
   });

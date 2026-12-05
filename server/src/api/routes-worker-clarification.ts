@@ -23,7 +23,6 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
   if (!parsed.success) throw new HttpError(400, 'invalid_worker_clarification_answer', '请从原卡提交有效的答复。');
   const body = parsed.data;
   const source = routingSource(req, deps, body.sourceChannel);
-  rejectRetiredTeamCommand(body.text);
   const account = routingAccount(source, body.telegramChatId);
   let telegram: { account: string; owner: string } | undefined;
   if (source === 'telegram') {
@@ -60,6 +59,7 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
     if (resolution?.account === account && resolution.fingerprint === request.fingerprint && previous) {
       return { task, resumedRunId: resolution.resumedRunId, originEventId: resolution.answerEventId };
     }
+    rejectRetiredTeamCommand(body.text);
     const run = tasks.getCurrentParkedRun(task, question.runId, 'clarifying');
     if (!run || resolution || question.projectId !== task.projectId || question.workspaceDigest !== workspaceSelectionDigest(task, task.projectId ? deps.projects.getById(task.projectId) : null)) {
       throw new HttpError(409, 'worker_clarification_closed', '这项澄清已处理或已失效，请查看事项当前状态。');
