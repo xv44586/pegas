@@ -201,6 +201,8 @@ describe('V3 conversation delivery receipts', () => {
     ['delivery-status: 交付标记必须为 ready', 'delivery-status: 交付标记必须为 ready'],
     ['PASS 输入校验\nAssertionError: 配送阈值错误\n其他日志', 'AssertionError: 配送阈值错误'],
     ['PASS 输入校验\n正在校验配送规则', undefined],
+    ['PASS 输入校验', undefined],
+    ['OK', undefined],
   ])('selects a useful check diagnostic from the current masked output %s', (output, diagnostic) => {
     const detail: TaskDetailPayload = { task: {} as Task, runs: [], events: [], artifacts: [], audit: [
       { id: 1, runId: 'run-current', entryType: 'project_check', summary: '检查失败（退出码 1）', createdAt: '',

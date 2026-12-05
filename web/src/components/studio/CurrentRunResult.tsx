@@ -21,7 +21,8 @@ export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: st
   }
   const lines = output.split('\n').map((line) => line.trim()).filter(Boolean);
   const errorLine = lines.find((line) => /^(?:fail(?:ed|ure)?|error|[a-z]+(?:error|exception)|失败|错误)(?:[\s:：]|$)/i.test(line));
-  const failedCheck = hasFailedCheck ? (errorLine ?? (lines.length === 1 ? lines[0] : undefined))?.slice(0, 180) : undefined;
+  const singleLineDiagnostic = lines.length === 1 && !/^(?:pass(?:ed)?|ok|成功|通过)(?:[\s:：]|$)/i.test(lines[0]!) ? lines[0] : undefined;
+  const failedCheck = hasFailedCheck ? (errorLine ?? singleLineDiagnostic)?.slice(0, 180) : undefined;
   return { check: check?.summary, output, failedCheck, diffs };
 }
 
