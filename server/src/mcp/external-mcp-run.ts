@@ -50,7 +50,8 @@ export class ExternalMcpRun {
     const allowed = registry.profiles.get(scope.profile) ?? new Set();
     this.#names = new Map([...allowed].flatMap((serverId) => {
       const server = registry.servers.get(serverId);
-      if (!server || server.config.writeRequiresApproval
+      if (!server
+          || (server.transport.kind === 'cua' && server.config.writeRequiresApproval)
           || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile' && server.transport.kind !== 'cua')) return [];
       const authorized = server.config.readTools.filter(tool => !server.config.writeTools.includes(tool));
       if (server.transport.kind === 'cua' && scope.mayControlCua?.()) authorized.push(...server.config.writeTools);

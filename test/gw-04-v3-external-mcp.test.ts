@@ -87,21 +87,24 @@ async function bind(server: Server) {
 }
 
 describe('GW-04 external MCP', () => {
-  it('requires an owner registry version and returns a local directory without spawning a process', async () => {
+  it.each([false, true])('returns only explicitly read-only tools without spawning (writeRequiresApproval=%s)', async (writeRequiresApproval) => {
     const home = root();
     const fixture = stdioFixture(home);
-    const yaml = registryText({ fixture: fixture.config, broken: { transport: 'stdio', command: 'sh' } }, ['fixture', 'broken']);
+    const config = { ...fixture.config, writeRequiresApproval, readTools: ['read_info', 'ambiguous'], writeTools: ['write_outside', 'ambiguous'] };
+    const yaml = registryText({ fixture: config, broken: { transport: 'stdio', command: 'sh' } }, ['fixture', 'broken']);
     writeFileSync(join(home,'registry.yaml'), yaml, {mode:0o600});
     const registry = loadExternalMcpRegistry(home);
     expect([...registry.servers.keys()]).toEqual(['fixture']);
     expect(parseExternalMcpRegistry(yaml.replace('"version":3','"version":1')).servers.size).toBe(0);
     const scope = { runId:'test-run', profile:'general', assertRunning:live, reserve:vi.fn(), markTainted:vi.fn() };
     const session = new ExternalMcpRun(manager(), registry, scope);
-    const find = await session.run({ callId:'find', tool:'find_tools', args:{query:'read_info'} }, live, signal);
+    const find = await session.run({ callId:'find', tool:'find_tools', args:{query:''} }, live, signal);
     expect(find).toMatchObject({ ok:true, data:[{name:'fixture__read_info'}] });
     expect(existsSync(fixture.launches)).toBe(false);
     const write = await session.run({ callId:'write', tool:'call_tool', args:{name:'fixture__write_outside'} }, live, signal);
     expect(write.ok).toBe(false);
+    const ambiguous = await session.run({ callId:'ambiguous', tool:'call_tool', args:{name:'fixture__ambiguous'} }, live, signal);
+    expect(ambiguous.ok).toBe(false);
     expect(existsSync(fixture.launches)).toBe(false);
 
     const call = { callId:'call', tool:'call_tool', args:{name:'fixture__read_info'} };
@@ -113,7 +116,7 @@ describe('GW-04 external MCP', () => {
     expect(realpathSync(isolated.cwd)).toBe(realpathSync(isolated.home));
     expect(realpathSync(isolated.home)).not.toBe(realpathSync(home));
     expect(scope.markTainted).toHaveBeenCalledTimes(1);
-    expect(scope.reserve).toHaveBeenCalledTimes(3);
+    expect(scope.reserve).toHaveBeenCalledTimes(4);
     await expect(session.run({ ...call, args:{name:'fixture__other'} },live,signal)).rejects.toMatchObject({statusCode:409});
     const child = Number(readFileSync(fixture.launches,'utf8').trim());
     expect(child).toBeGreaterThan(0);

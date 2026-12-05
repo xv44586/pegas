@@ -246,6 +246,8 @@ export const McpServerConfigSchema = z.object({
 });
 ```
 
+通用 MCP 服务启用 `writeRequiresApproval` 后，当前 Worker 仍可查找并调用其 `readTools` 中明确登记的只读工具。工具同时列在 `readTools` 和 `writeTools` 时从只读目录排除。当前候选的通用 `writeTools` 保持禁用，待一次性审批接入后按权限矩阵开放。
+
 风险分类由服务端登记和校验。未知工具、缺失元数据、或服务无法验证的调用按受限能力处理，默认要求审批或禁用。模型传入的风险标记只作展示。持久化浏览器与桌面操作仍受同一策略与资源锁约束。
 
 ### 5.3 Playwright MCP（网页浏览首选）
