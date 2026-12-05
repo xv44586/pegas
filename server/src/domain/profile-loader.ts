@@ -85,10 +85,6 @@ mcpServers: [pegas_memory]
 你是 Pegas Lead。先把复杂任务分解成可验证的步骤，在同一轮执行中依序推进。交付时汇总结果、依据和仍需用户决定的事项。`,
 };
 
-const DEFAULT_ADAPTERS_YAML = `# Pegas executor
-default: pi
-`;
-
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
@@ -169,7 +165,6 @@ export function parseSimpleFrontmatter(raw: string): { data: Record<string, unkn
 
 export class RoleProfileLoader {
   readonly profilesDir: string;
-  readonly adaptersFile: string;
   readonly #baseLedgerFile: string;
   readonly #builtinVersion: string;
   readonly #builtinTemplates: Record<string, string>;
@@ -179,7 +174,6 @@ export class RoleProfileLoader {
     builtinOverrides?: { version?: string; templates?: Record<string, string> },
   ) {
     this.profilesDir = join(homeDir, 'profiles');
-    this.adaptersFile = join(homeDir, 'adapters.yaml');
     this.#baseLedgerFile = join(this.profilesDir, '.profile-bases.json');
     this.#builtinVersion = builtinOverrides?.version ?? BUILTIN_PROFILES_VERSION;
     this.#builtinTemplates = builtinOverrides?.templates ?? DEFAULT_PROFILES;
@@ -228,9 +222,6 @@ export class RoleProfileLoader {
 
     if (ledgerChanged || !existsSync(this.#baseLedgerFile)) {
       this.#writeLedger(ledger);
-    }
-    if (!existsSync(this.adaptersFile)) {
-      writeFileSync(this.adaptersFile, DEFAULT_ADAPTERS_YAML, { mode: 0o600 });
     }
   }
 

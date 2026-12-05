@@ -100,7 +100,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
 
 DSH、Claude Code、Codex、旧 Pi JSON 及其共享 CLI 启动器已退役。Pi RPC 继续使用受管的启动 PATH、私有会话和任务提示构建。见 [EX-06](tasks/ex-06-retire-cli-adapters.md)。
 
-角色文件位于 `~/.pegas/profiles/<角色 ID>.md`，可直接编辑。使用 API Token 鉴权后，`GET /v1/profiles` 可查看版本与行级差异，`PUT /v1/profiles/:id` 可保存覆写，`POST /v1/profiles/:id/resolve-default` 可提交 `keep_user` 或 `adopt_default`。
+角色文件位于 `~/.pegas/profiles/<角色 ID>.md`，可直接编辑。使用 API Token 鉴权后，`GET /v1/profiles` 可查看版本与行级差异，`PUT /v1/profiles/:id` 可保存覆写，`POST /v1/profiles/:id/resolve-default` 可提交 `keep_user` 或 `adopt_default`。旧数据目录中的 `adapters.yaml` 按原文件保留。
 
 ## **3.2 Team 模式退役**
 
@@ -113,7 +113,6 @@ Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退�
 ```
 ~/.pegas/
 ├── pegas.sqlite                  # 权威状态库（WAL、迁移 001–012、FTS5）
-├── adapters.yaml                 # 历史兼容文件，生产执行器在启动时注册
 ├── run-bridge.sock               # macOS / Linux Local Bridge（Windows 使用命名管道）
 ├── chat-workspace/               # 独立聊天工作目录
 ├── memory/

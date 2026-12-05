@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -401,6 +401,22 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves historical executor settings untouched and does not create them in a new home', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-role-registry-'));
+    try {
+      const legacy = join(home, 'adapters.yaml');
+      new RoleProfileLoader(home).load('general');
+      expect(existsSync(legacy)).toBe(false);
+
+      const contents = Buffer.from('# Local historical settings\r\ndefault: legacy\r\n');
+      writeFileSync(legacy, contents);
+      new RoleProfileLoader(home).listDetailed();
+      expect(readFileSync(legacy)).toEqual(contents);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
