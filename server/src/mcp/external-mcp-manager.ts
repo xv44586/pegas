@@ -228,19 +228,32 @@ export class ExternalMcpManager {
     }
     const key = `${runId}/${server.id}`;
     let connection = this.#connections.get(key);
-    if (connection?.stopFailed) {
-      const recovered = await this.#retire(key, connection).then(() => true, () => false);
-      if (!recovered) return { ok: false, state: 'unknown' };
-      connection = this.#connections.get(key);
-    }
-    try {
-      if (this.#closed || this.#paused || connection?.abort.signal.aborted || (browserCall && connection?.pending)
-          || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) return { ok: false, state: 'unavailable' };
+    let startup = browserStartup;
+    const assertAdmission = () => {
+      if (this.#closed || this.#paused || (this.#retryAfter.get(server.id) ?? 0) > Date.now()) {
+        throw new Error('External MCP dispatch is unavailable.');
+      }
       signal.throwIfAborted();
-      browserStartup?.throwIfAborted();
+      startup?.throwIfAborted();
       assertCurrent();
+    };
+    try {
+      assertAdmission();
+      while (connection && (connection.retiring || connection.stopFailed)) {
+        startup ??= AbortSignal.timeout(toolStartupMs);
+        const waiting = AbortSignal.any([signal, startup]);
+        const retirement = connection.retiring ?? this.#retire(key, connection);
+        try {
+          await waitForToolOperation(retirement, waiting);
+        } catch {
+          return { ok: false, state: waiting.aborted ? 'unavailable' : 'unknown' };
+        }
+        assertAdmission();
+        connection = this.#connections.get(key);
+      }
+      if (connection?.abort.signal.aborted || (browserCall && connection?.pending)) return { ok: false, state: 'unavailable' };
       if (!connection) {
-        connection = this.#open(key, runId, server, browserStartup);
+        connection = this.#open(key, runId, server, startup);
         this.#connections.set(key, connection);
       }
     } catch {

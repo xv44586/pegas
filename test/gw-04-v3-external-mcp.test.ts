@@ -51,7 +51,7 @@ function registryText(mcpServers: object, mcp: string[]) {
   return JSON.stringify({ version: 3, mcpServers, profiles: { general: { mcp } } });
 }
 
-function stdioFixture(home: string, delayInitialize = 0, exitAfterCall = false) {
+function stdioFixture(home: string, delayInitialize = 0, exitFirstLaunchAfterCall = false) {
   const script = join(home, 'mcp.fixture.cjs');
   const launches = join(home, 'launches');
   const actions = join(home, 'actions');
@@ -60,6 +60,7 @@ function stdioFixture(home: string, delayInitialize = 0, exitAfterCall = false) 
 const fs = require('node:fs');
 const rl = require('node:readline');
 fs.writeFileSync(${JSON.stringify(environment)}, JSON.stringify({ home:process.env.HOME, cwd:process.cwd() }));
+const isFirstLaunch = !fs.existsSync(${JSON.stringify(launches)});
 fs.appendFileSync(${JSON.stringify(launches)}, process.pid + '\\n');
 rl.createInterface({input: process.stdin}).on('line', (line) => {
   const {id,method,params} = JSON.parse(line);
@@ -74,7 +75,7 @@ rl.createInterface({input: process.stdin}).on('line', (line) => {
   const reply = () => console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
   if(method === 'initialize')setTimeout(reply, ${delayInitialize});
   else reply();
-  if (method === 'tools/call' && ${exitAfterCall}) setTimeout(() => process.exit(0), 30);
+  if (method === 'tools/call' && isFirstLaunch && ${exitFirstLaunchAfterCall}) setTimeout(() => process.exit(0), 30);
 });
 `);
   return { config: { transport: 'stdio', command: process.execPath, args: [script], idleTimeoutSec: 1, readTools: ['read_info'], writeTools: ['write_outside'] }, launches, actions, environment };
@@ -206,21 +207,96 @@ describe('GW-04 external MCP', () => {
     await vi.waitFor(() => expect(() => process.kill(child,0)).toThrow(), { timeout: 3500 });
   });
 
-  it('reconnects a closed stdio endpoint on the next call without replaying the previous operation', async () => {
-    const home = root();
-    const fixture = stdioFixture(home, 0, true);
-    const config = { ...fixture.config, idleTimeoutSec: 600 };
-    const registry = parseExternalMcpRegistry(registryText({fixture:config}, ['fixture']));
-    const scope = {runId:'reconnect', profile:'general', assertRunning:live, reserve:vi.fn(), markTainted:vi.fn()};
-    const session = new ExternalMcpRun(manager(),registry,scope);
-    const call = (callId: string) => session.run({callId,tool:'call_tool',args:{name:'fixture__read_info'}},live,signal);
-    expect((await call('first')).ok).toBe(true);
-    const child = Number(readFileSync(fixture.launches,'utf8').trim());
-    await vi.waitFor(() => expect(() => process.kill(child,0)).toThrow());
-    expect((await call('second')).ok).toBe(true);
-    expect(readFileSync(fixture.actions,'utf8')).toBe('read_info\nread_info\n');
-    expect(readFileSync(fixture.launches,'utf8').trim().split('\n')).toHaveLength(2);
-  });
+  it.each(['reconnect', 'disconnect', 'revoke', 'close Run', 'pause dispatch', 'unconfirmed cleanup', 'startup deadline'] as const)(
+    'handles a new stdio read while the previous connection is retiring (%s)', async scenario => {
+      const fixture = stdioFixture(root(), 0, true);
+      const registry = parseExternalMcpRegistry(registryText({ fixture: { ...fixture.config, idleTimeoutSec: 600 } }, ['fixture']));
+      let currentRegistry = registry;
+      const scope = { runId: 'reconnect', profile: 'general', assertRunning: live, reserve: vi.fn(), markTainted: vi.fn() };
+      const mcp = manager();
+      const session = new ExternalMcpRun(mcp, registry, scope, () => currentRegistry);
+      const disconnected = new AbortController();
+      const call = (callId: string, connection = signal) =>
+        session.run({ callId, tool: 'call_tool', args: { name: 'fixture__read_info' } }, live, connection);
+      const childStopped = Promise.withResolvers<void>();
+      const finishCleanup = Promise.withResolvers<void>();
+      const originalClose = ManagedMcpStdio.prototype.close;
+      let previous: ManagedMcpStdio | undefined;
+      const close = vi.spyOn(ManagedMcpStdio.prototype, 'close').mockImplementation(function (this: ManagedMcpStdio) {
+        previous ??= this;
+        const closing = originalClose.call(this);
+        return this === previous ? closing.then(() => {
+          childStopped.resolve();
+          return finishCleanup.promise;
+        }) : closing;
+      });
+      try {
+        const first = await call('first');
+        expect(first).toMatchObject({ ok: true });
+        await childStopped.promise;
+        const launches = () => readFileSync(fixture.launches, 'utf8').trim().split('\n').map(Number);
+        expect(processGroupExists(launches()[0]!)).toBe(false);
+        expect(mcp.hasRun(scope.runId)).toBe(true);
+        const settled = vi.fn();
+        const clientSignal = scenario === 'startup deadline' ? AbortSignal.timeout(6_000) : disconnected.signal;
+        const second = call('second', clientSignal);
+        void second.then(settled, settled);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(settled).not.toHaveBeenCalled();
+        expect(launches()).toHaveLength(1);
+        expect(await call('first')).toEqual(first);
+
+        if (scenario === 'reconnect') {
+          const replay = call('second');
+          const third = call('third');
+          finishCleanup.resolve();
+          await expect(second).resolves.toMatchObject({ ok: true });
+          expect(await replay).toEqual(await second);
+          await expect(third).resolves.toMatchObject({ ok: true });
+          expect(readFileSync(fixture.actions, 'utf8')).toBe('read_info\nread_info\nread_info\n');
+          expect(launches()).toHaveLength(2);
+          expect(scope.markTainted).toHaveBeenCalledTimes(3);
+          return;
+        }
+
+        if (scenario === 'disconnect') {
+          disconnected.abort();
+          await expect(second).resolves.toMatchObject({ ok: false });
+          expect(mcp.hasRun(scope.runId)).toBe(true);
+        }
+        if (scenario === 'revoke') currentRegistry = parseExternalMcpRegistry('{}');
+        if (scenario === 'close Run') {
+          session.close();
+          await expect(second).rejects.toMatchObject({ statusCode: 409 });
+        }
+        if (scenario === 'pause dispatch') mcp.pauseForEmergencyStop();
+        if (scenario === 'startup deadline') {
+          await expect(second).resolves.toMatchObject({ ok: false, message: expect.stringContaining('unavailable') });
+          expect(clientSignal.aborted).toBe(false);
+          expect(mcp.hasRun(scope.runId)).toBe(true);
+        }
+        if (scenario === 'unconfirmed cleanup') finishCleanup.reject(new Error('Cleanup remains unconfirmed'));
+        else finishCleanup.resolve();
+
+        if (scenario === 'close Run') await expect(second).rejects.toMatchObject({ statusCode: 409 });
+        else await expect(second).resolves.toMatchObject({ ok: false });
+        expect(readFileSync(fixture.actions, 'utf8')).toBe('read_info\n');
+        expect(launches()).toHaveLength(1);
+        expect(scope.markTainted).toHaveBeenCalledOnce();
+
+        if (scenario === 'unconfirmed cleanup') {
+          await expect(second).resolves.toMatchObject({ ok: false, message: expect.stringContaining('unknown') });
+          expect(mcp.hasRun(scope.runId)).toBe(true);
+          close.mockRestore();
+          await expect(call('retry')).resolves.toMatchObject({ ok: true });
+          expect(launches()).toHaveLength(2);
+        }
+      } finally {
+        finishCleanup.resolve();
+        close.mockRestore();
+        await mcp.close();
+      }
+    }, 10_000);
 
   it('does not dispatch after cancellation while the server handshake is pending', async () => {
     const home = root();
