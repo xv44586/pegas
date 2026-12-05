@@ -48,11 +48,6 @@ async function withComposer(
       }));
       const opened: Task = scenario === 'successor' ? { ...task, mergedAt: at }
         : scenario === 'running-conversation' ? { ...task, status: 'running' } : task;
-      if (scenario === 'running-conversation') {
-        events.push({ id: 'run-started', kind: 'run_started', taskId: opened.id, runId: opened.activeRunId,
-          sourceChannel: 'web', externalMessageId: null, steerConsumedByRunId: null,
-          content: '开始执行', metadata: {}, createdAt: at });
-      }
       const requests: Array<{ text: string; taskId?: string }> = [];
       await page.route('**/v1/**', async route => {
         const request = route.request();
@@ -98,7 +93,7 @@ async function withComposer(
   }
 }
 
-it.skipIf(!executablePath)('selects and clears a single follow-up target from the running card', async () => {
+it.skipIf(!executablePath)('targets a running task without loading its earlier start event', async () => {
   await withComposer('running-conversation', async ({ page, requests }) => {
     const focusTask = page.getByRole('button', { name: '插话干预' });
     await focusTask.waitFor();

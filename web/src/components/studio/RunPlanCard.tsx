@@ -122,7 +122,7 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
               <RefreshCw size={12} strokeWidth={1.6} />
             </button>
           )}
-          {onSteer && started && (
+          {onSteer && task.status === 'running' && task.activeRunId && (
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onSteer(); }}

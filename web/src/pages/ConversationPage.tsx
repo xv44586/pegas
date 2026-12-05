@@ -150,11 +150,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
 
             {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
-              <div className="py-16 text-center space-y-2">
+              <div className="py-16 text-center">
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
-                {!routingV3 && <div className="t-sm max-w-md mx-auto" style={{ color: 'var(--ink-3)' }}>
-                  直接说话，Pegas Router 自动判断归属；点击任务药丸可进入单列多轮聚焦视图。
-                </div>}
               </div>
             )}
 
