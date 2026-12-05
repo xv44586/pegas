@@ -121,7 +121,7 @@ async function startService(
   release: ReturnType<typeof getReleaseState>, browserSetupKey?: string,
 ): Promise<void> {
   const masker = new PrivacyMasker();
-  const projects = new ProjectRepository(tx);
+  const projects = new ProjectRepository(tx, 'pi');
   const tasks = new TaskRepository(tx, masker);
   const memories = new MemoryRepository(tx);
   const ops = new OpsRepository(tx);

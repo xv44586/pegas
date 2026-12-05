@@ -312,9 +312,9 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         const body = await readJson(req);
         const parsed = ProjectSchema.safeParse(body);
         if (!parsed.success) throw new HttpError(400, 'validation_error', parsed.error.issues[0]?.message ?? 'Invalid project payload.');
-        deps.projects.upsert(parsed.data);
+        const project = deps.projects.upsert(parsed.data);
         res.writeHead(201, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ project: parsed.data }));
+        res.end(JSON.stringify({ project }));
         return;
       }
 

@@ -5,11 +5,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Project } from '@pegas/contracts';
 import { expect, it } from 'vitest';
 import { createDesktopControl, sendEmergencyControl } from '../desktop/src/browser-setup.js';
 import { waitForLocalBackend } from '../desktop/src/shell-helpers.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 it.each([undefined, '0'])('uses only Pi in a production boot with the former runtime flag set to %s', async (flag) => {
@@ -57,6 +59,41 @@ it.each([undefined, '0'])('uses only Pi in a production boot with the former run
     try {
       const tasks = new TaskRepository(tx, new PrivacyMasker());
       const date = new Date().toISOString();
+      if (flag === undefined) {
+        const existing: Project = {
+          id: 'existing-project', name: 'Existing project', description: 'Keep repository settings',
+          workspacePaths: [{ alias: 'main', path: join(home, 'workspace-fixture'), isPrimary: true }],
+          worktreeBootstrapCmd: 'fixture-bootstrap', defaultExecutor: 'dsh', mergePolicy: 'manual',
+          allowedConnectionIds: ['fixture-connection'], archivedAt: null, createdAt: date, updatedAt: date,
+        };
+        new ProjectRepository(tx).upsert(existing);
+        const projectUrl = `http://127.0.0.1:${port}/v1/projects`;
+        const getProjects = async () => {
+          const response = await fetch(projectUrl, { headers: { authorization: `Bearer ${auth}` }, signal: AbortSignal.timeout(5_000) });
+          expect(response.status).toBe(200);
+          return (await response.json()).projects;
+        };
+        const saveProject = async (project: Project) => {
+          const response = await fetch(projectUrl, {
+            method: 'POST', headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json' },
+            body: JSON.stringify(project), signal: AbortSignal.timeout(5_000),
+          });
+          expect(response.status).toBe(201);
+          return (await response.json()).project;
+        };
+        const storedDefault = (id: string) => tx.db.prepare('SELECT default_executor FROM projects WHERE id = ?').get(id);
+        expect.soft(await getProjects()).toContainEqual({ ...existing, defaultExecutor: 'pi' });
+        expect(storedDefault(existing.id)).toEqual({ default_executor: 'dsh' });
+        const created = { ...existing, id: 'new-project', defaultExecutor: 'builtin' };
+        expect.soft(await saveProject(created)).toEqual({ ...created, defaultExecutor: 'pi' });
+        expect.soft(storedDefault(created.id)).toEqual({ default_executor: 'pi' });
+        const edited = { ...existing, name: 'Updated project' };
+        expect.soft(await saveProject(edited)).toEqual({ ...edited, defaultExecutor: 'pi' });
+        expect.soft(storedDefault(existing.id)).toEqual({ default_executor: 'pi' });
+        expect.soft(await getProjects()).toEqual(expect.arrayContaining([
+          { ...created, defaultExecutor: 'pi' }, { ...edited, defaultExecutor: 'pi' },
+        ]));
+      }
       const task = {
         id: 'failed-pi-task', projectId: null, activeRunId: null, title: 'Review current runtime', intent: 'Review',
         clarifiedGoal: null, executorId: 'pi', status: 'failed', workerProfile: 'general', executionMode: 'standard',

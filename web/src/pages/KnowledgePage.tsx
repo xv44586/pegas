@@ -56,7 +56,7 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
       description: '',
       workspacePaths: projPath.trim() ? [{ alias: 'main', path: projPath.trim(), isPrimary: true }] : [],
       worktreeBootstrapCmd: null,
-      defaultExecutor: 'builtin',
+      defaultExecutor: 'pi',
       mergePolicy: 'manual',
       allowedConnectionIds: [],
       archivedAt: null,
