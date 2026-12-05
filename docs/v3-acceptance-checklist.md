@@ -11,7 +11,7 @@
 | Phase 0 · RPC 验证 | 记录 Pi 版本、Router/聊天模型、Pi Worker 绑定和模型协议。实测串行工具、挂起退出、Session 恢复、插话投递及用量事件。 |
 | Phase 1 · 桌面开发闭环 | 用首批模型配置跑通闲聊和一个真实开发事项。在新建的隔离工作区运行项目约定检查，交付可审阅的本地 Diff 和检查结果。实测插话、审批中改方向、澄清、用量入账与 AC-5.2。确认受控权限和等待期间的跨事项并行。 |
 | Phase 2 · 物理减法 | Phase 1 通过后执行 AC-0.1 与 AC-0.2。 |
-| Phase 3 · 外部能力与跨端 | 完成 MCP、L2、实际桌面急停、桌面分发、首页及 Telegram 条目。 |
+| Phase 3 · 外部能力与跨端 | 完成 MCP、L2、实际桌面急停、桌面分发、后台托盘状态、首页及 Telegram 条目。 |
 | Phase 4 · 实战 | 记录一周主力开发、个人事务与 Pegas 自举的实例及阻塞。个人事务包含可在重启后触发并送达的提醒。 |
 
 2026-12-04 Phase 0 在 macOS 与 Node 24.22.1 上验证 `@earendil-works/pi-coding-agent@1.7.0`。首批配置为当前本地网关的 OpenAI Chat 协议和 `deepseek/deepseek-flash`。Pi RPC 和 Pegas 的模型客户端都收到了真实回复。最终探针报告输入 488 Token，其中 256 Token 为缓存命中，输出 7 Token。

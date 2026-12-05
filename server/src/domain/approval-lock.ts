@@ -142,12 +142,15 @@ export function describeApprovalLock(
   return lock ? { payloadDigest: lock.sha256 } : { approvalLockMissing: true };
 }
 
+export function listCurrentPendingApprovals(tasks: TaskRepository, ops: OpsRepository) {
+  return ops.listPendingApprovals().filter((approval) => tasks.getCurrentParkedRun(
+    tasks.getTask(approval.taskId), approval.runId,
+    approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval',
+  ));
+}
+
 export function listCurrentApprovalRequests(tasks: TaskRepository, ops: OpsRepository) {
-  return ops.listPendingApprovals()
-    .filter((approval) => tasks.getCurrentParkedRun(
-      tasks.getTask(approval.taskId), approval.runId,
-      approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval',
-    ))
+  return listCurrentPendingApprovals(tasks, ops)
     .map((approval) => ({ ...approval, ...describeApprovalLock(ops, approval) }));
 }
 

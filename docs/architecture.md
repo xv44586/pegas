@@ -341,6 +341,8 @@ V3 全局急停同步关闭 Worker 派发和 Local Bridge 工具访问，之后�
 
 Electron 的审批通知由主进程经受鉴权 SSE 触发，建立连接和系统唤醒时查询当前待办并按审批 ID 去重。系统明确报告显示失败时，重新查询待办并补发一次。系统唤醒或 macOS 应用重新进入前台时，可再尝试投递仍待处理且已耗尽重试次数的通知。窗口销毁后由托盘保持主进程存活。点击通知打开受信地址中的事项和原审批。后台窗口等目标加载成功再显示，用户在加载期间关闭窗口时取消这次显示。已有窗口的目标加载失败时重试可信首页，隐藏的失败窗口可经托盘重建。当前 Run 决定可操作的审批。原决定已处理时，首屏从当前事项的审批历史读取原决定和所属轮次，较早的轮次仍按页显示。
 
+Electron 主进程通过受鉴权的 `GET /v1/ops/desktop-activity` 更新托盘。服务端返回 SQLite 中正在运行的事项数、当前挂起轮次的审批数和 CUA 独占状态。托盘状态独立于窗口和审批通知。服务不可用时菜单保留操作并显示状态未知，唤醒时刷新，远程连接标明状态归属。
+
 # **11\. 工程棘轮门禁增补（`ENG-06` 规格）**
 
 在不替换现有零容忍架构红线（`test/architecture-guard.test.ts` 中 `server/src` ≤ 500 行、零执行器泄漏、禁裸 `BEGIN IMMEDIATE`）的前提下，引入 Node **棘轮基线（Ratchets）** 系统（`scripts/checks/ratchets.mjs` + `scripts/checks/ratchets/*.mjs` + `.baseline.json`），与 `pnpm check` 并行作为 CI 门禁，由 `pnpm ratchets:check` 单独运行。

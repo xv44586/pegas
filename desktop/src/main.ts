@@ -7,11 +7,13 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { DesktopActivity } from '@pegas/contracts';
 import { approvalTaskUrl, cancelApprovalNavigation, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
 import { requirePackagedPi } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
 import { startRendererServer } from './renderer-server.js';
+import { formatTrayActivity, startTrayActivity } from './tray-activity.js';
 import {
   appendDesktopLog,
   inheritLoginShellPath,
@@ -116,6 +118,7 @@ interface ElectronMenuTemplateItem {
   role?: string;
   label?: string;
   type?: string;
+  enabled?: boolean;
   click?: () => void;
   submenu?: ElectronMenuTemplateItem[];
 }
@@ -264,6 +267,7 @@ function bootstrap(): void {
   let rendererUrl: string | undefined;
   let rendererServer: Server | undefined;
   let approvalNotifications: ReturnType<typeof startDesktopApprovalNotifications> | undefined;
+  let trayActivity: ReturnType<typeof startTrayActivity> | undefined;
   const startup = new AbortController();
   const failedApprovalLoads = new WeakMap<ElectronBrowserWindow, symbol>();
   const allowedOrigins = new Set<string>();
@@ -486,17 +490,26 @@ function bootstrap(): void {
       ]));
     }
     const icon = nativeImage.createEmpty();
-    tray = new Tray(icon);
-    tray.setTitle('Pegas');
-    tray.setToolTip('Pegas — Personal AI Agent');
-    tray.setContextMenu(Menu.buildFromTemplate([
+    const desktopTray = new Tray(icon);
+    tray = desktopTray;
+    desktopTray.setToolTip('Pegas — Personal AI Agent');
+    const trayItems: ElectronMenuTemplateItem[] = [
       { label: '打开 Pegas', click: () => showOrCreateWindow() },
       ...browserMenu,
       ...emergencyItems,
       { type: 'separator' },
       { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
-    ]));
-    tray.on('click', () => showOrCreateWindow());
+    ];
+    const renderActivity = (activity: DesktopActivity | null) => {
+      const { title, status } = formatTrayActivity(activity, endpoint.mode === 'remote');
+      desktopTray.setTitle(title);
+      desktopTray.setContextMenu(Menu.buildFromTemplate([
+        { label: status, enabled: false }, { type: 'separator' }, ...trayItems,
+      ]));
+    };
+    renderActivity(null);
+    trayActivity = startTrayActivity(endpoint, renderActivity);
+    desktopTray.on('click', () => showOrCreateWindow());
     globalShortcut.register('CommandOrControl+Shift+P', () => showOrCreateWindow());
   }
 
@@ -584,6 +597,7 @@ function bootstrap(): void {
     setupMenuAndTray();
     showOrCreateWindow();
     powerMonitor.on('resume', () => {
+      trayActivity?.refresh();
       approvalNotifications?.retryFailed();
       approvalNotifications?.reconnect();
       appendDesktopLog('INFO', 'System resumed from sleep; notifying renderer to refresh SSE.', HOME_DIR);
@@ -612,6 +626,7 @@ function bootstrap(): void {
   app.on('before-quit', () => {
     isQuitting = true;
     startup.abort();
+    trayActivity?.stop();
     approvalNotifications?.stop();
     setupDoctor?.close();
     globalShortcut.unregisterAll();

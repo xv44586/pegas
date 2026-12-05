@@ -42,6 +42,10 @@ export class TaskRepository {
     return rows.map(mapTask);
   }
 
+  countRunningTasks(): number {
+    return Number(this.tx.db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE status = 'running'").get()?.count ?? 0);
+  }
+
   findTasksForReference(reference: string): Task[] {
     return queryTaskReference(this.tx, reference);
   }

@@ -10,7 +10,7 @@ import { tryHandleFeedbackRoutes } from './routes-feedback.js';
 import { tryHandleV23Routes } from './routes-v23.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { PEGAS_VERSION, ProjectSchema } from '@pegas/contracts';
+import { PEGAS_VERSION, ProjectSchema, type DesktopActivity } from '@pegas/contracts';
 import type { PegasConfig } from '../config.js';
 import type { BriefingService } from '../domain/briefing-service.js';
 import { HttpError } from '../domain/errors.js';
@@ -21,6 +21,7 @@ import type { SearchAndUsageService, UsageDimension } from '../domain/search-and
 import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { EmergencyStop } from '../domain/emergency-stop.js';
+import { listCurrentPendingApprovals } from '../domain/approval-lock.js';
 import { cuaDesktopOccupied } from '../mcp/cua-service.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
@@ -116,6 +117,18 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
 
       if (!isAuthorized(req, deps.config.apiToken)) {
         throw new HttpError(401, 'unauthorized', 'Valid Bearer token required.');
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/ops/desktop-activity' && deps.ops) {
+        if (draining) throw new HttpError(503, 'server_draining', 'Desktop activity is unavailable while the server drains.');
+        const activity: DesktopActivity = {
+          runningTasks: deps.tasks.countRunningTasks(),
+          pendingApprovals: listCurrentPendingApprovals(deps.tasks, deps.ops).length,
+          cuaOccupied: cuaDesktopOccupied(deps.ops),
+        };
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(activity));
+        return;
       }
 
       if (url.pathname === '/v1/ops/emergency-stop' && deps.emergencyStop && (req.method === 'GET' || req.method === 'POST')) {
