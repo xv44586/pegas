@@ -7,7 +7,6 @@ import type {
   ObserveAuditLog,
   OutboxMessageRecord,
   Project,
-  RoleProfileSummaryV25,
   RunFeedback,
   RunFeedbackReason,
   RunFeedbackSummary,
@@ -363,11 +362,6 @@ export const pegasApi = {
   deleteDesk: (id: string) => apiFetch<{ ok: boolean }>(`/v1/desks/${id}`, { method: 'DELETE' }),
   triggerDesk: (id: string, force = true) => apiFetch<{ ok: boolean; triggered: number; observed?: number; reason?: string }>(`/v1/desks/${id}/trigger`, { method: 'POST', body: JSON.stringify({ force }) }),
   promoteDesk: (id: string, subdir: string) => apiFetch<{ task: Task }>(`/v1/desks/${id}/promote`, { method: 'POST', body: JSON.stringify({ subdir }) }),
-  listProfiles: () => apiFetch<{ profiles: RoleProfileSummaryV25[] }>('/v1/profiles'),
-  updateProfile: (id: string, content: string) =>
-    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
-  resolveProfileDefault: (id: string, action: 'keep_user' | 'adopt_default') =>
-    apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}/resolve-default`, { method: 'POST', body: JSON.stringify({ action }) }),
   getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>
