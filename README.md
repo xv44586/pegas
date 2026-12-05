@@ -10,7 +10,7 @@
   - **`off` / `observe` / `auto` 三档试跑**：定时规则与书桌新建默认 `observe`（命中仅写 `"would accept"` 审计日志不真建 Task），验证准确率后再切至 `auto`。
   - **Worker 主动退回（`POST /bridge/handback`）**：运行中 Worker 判定人类追问超出当前 Task 范围时，显式附带 `reason` 退回 Pure Router 重新评估派单。
   - **`3 + 1` 人类优先预留槽**：常规并发槽（默认 3）被后台/定时任务占满时，人类交互直通 `+1` 应急槽位并优先抢占空闲槽，防止交互被饿死。
-  - **内置 Profile `base` 版本追踪**：未修改的内置 Role Profile 随新版自动更新；用户覆写过的 Profile 保留自定义内容，并在设置页标出 `Default updated` 徽章与行级 diff，支持一键「保留我的修改」或「采用新版默认」。
+  - **内置 Profile `base` 版本追踪**。未修改的内置 Role Profile 随新版自动更新，用户覆写保留在 `~/.pegas/profiles/<角色 ID>.md`。可以直接编辑角色文件，也可以通过鉴权的角色 API 查看版本差异和处理默认模板更新。
 - **异构执行器与私有隔离**：统一管理外部 CLI 与内置 `builtin` 兜底执行器，为各执行器提供 `~/.pegas/executors/<id>/` 私有态隔离，支持 `/team` 临时多 Agent 协作与 Local Bridge 通信。
 - **Always-On 原语与四层风控**：内置 Event Inbox / Outbox / Follow-up 持久化调度、审批挂起时的 Park-and-Resume 断点续传（`progress.md`）、文件化 Role Profile（`~/.pegas/profiles/*.md`）、L0–L3 `AutoGuardPipeline` 风控熔断以及 Streamable HTTP MCP Hub & Team Bus。
 - **书桌（Desk）机制**：支持目录双模式确定性扫描（`poll` 时间槽对齐 + `fs_watch` 防抖），只读 `DESK.md` 防自激执行，无变化 0 Token 短路，支持 `deny_on_prompt` / `ask_human` 审批策略与一键升格转入对话。
