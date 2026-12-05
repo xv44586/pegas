@@ -8,7 +8,7 @@
 
 - Web、非 macOS 客户端及远程后端模式没有本地授权入口。纯检测只运行固定的 `--version` 和 `permissions status --json`，签名或安装路径无法验证时禁止执行。
 - CuaDriver 独立 daemon 明确报告两项权限为真时显示「系统权限已授权」。缺失权限逐项显示，没有可信答复、结果无法归属或不兼容时显示无法确认或相应原因。驱动可由官方 CLI 在自身身份下临时响应只读检查。
-- 用户主动点击才运行 `permissions grant`，重复请求合并。返回设置前自动复查，并实测窗口关闭和命令超时。
+- 用户主动点击才运行 `permissions grant`，重复请求合并。返回设置前自动复查，并实测窗口关闭和命令超时。需要安装时提供通过签名与版本检查的官方 [CuaDriver 0.67.0 macOS 发行物](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.67.0)。
 - 独立评审、全量门禁、隔离 Electron 降级和官方 CLI 只读验证。实际授权由用户在系统设置完成。
 
 ## 边界与回退

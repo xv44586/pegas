@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
@@ -32,6 +32,8 @@ export class PlaywrightRuntime {
     const bundle = components.findLastIndex(component => /^chromium-\d+$/.test(component));
     if (bundle < 0) throw new Error('Unrecognized Chromium runtime layout.');
     const path = join(this.directory, ...components.slice(bundle));
+    const marker = await stat(join(this.directory, components[bundle]!, 'INSTALLATION_COMPLETE'));
+    if (!marker.isFile()) throw new Error('Chromium installation has not completed.');
     await access(path, constants.X_OK);
     return path;
   }

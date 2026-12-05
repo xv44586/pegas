@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, sep } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalMcpClient, ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
@@ -37,6 +39,30 @@ function registry(pages: string[], profile = 'general') {
 }
 
 describe('GW-06 managed browser capability', () => {
+  it('waits for the Playwright install marker before accepting an unpacked Chromium executable', async () => {
+    const requireServer = createRequire(new URL('../server/package.json', import.meta.url));
+    const { chromium } = requireServer('playwright') as typeof import('../server/node_modules/playwright');
+    const components = chromium.executablePath().split(sep);
+    const bundleIndex = components.findLastIndex((part) => /^chromium-\d+$/.test(part));
+    expect(bundleIndex).toBeGreaterThanOrEqual(0);
+    const home = await mkdtemp(join(tmpdir(), 'chromium-cache-proof-'));
+    const runtime = new PlaywrightRuntime(home);
+    const executable = join(runtime.directory, ...components.slice(bundleIndex));
+    try {
+      await mkdir(dirname(executable), { recursive: true });
+      await writeFile(executable, 'executable fixture', { mode: 0o700 });
+      await expect(runtime.executable()).rejects.toThrow();
+      const marker = join(runtime.directory, components[bundleIndex]!, 'INSTALLATION_COMPLETE');
+      await mkdir(marker);
+      await expect(runtime.executable()).rejects.toThrow('Chromium installation has not completed.');
+      await rm(marker, { recursive: true });
+      await writeFile(marker, '');
+      await expect(runtime.executable()).resolves.toBe(executable);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(['pegas-playwright', 'pegas-browser-profile'])('retires %s reads and replays when the live registry changes', async serverId => {
     const key = serverId === 'pegas-playwright' ? 'pages' : 'signedInPages';
     const configuration = (pages: string[], profile = 'general') => parseExternalMcpRegistry(JSON.stringify({
