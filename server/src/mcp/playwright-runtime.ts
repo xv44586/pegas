@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserServer } from 'playwright';
-import { confirmProcessGroupStopped } from '../executor/process-group.js';
+import { confirmProcessGroupStopped, processGroupExists } from '../executor/process-group.js';
 export { processGroupExists as browserGroupExists, confirmProcessGroupStopped as confirmBrowserGroupStopped } from '../executor/process-group.js';
 
 const require = createRequire(import.meta.url);
@@ -173,14 +173,18 @@ async function browserEnvironment(offline: boolean, desktopSession = false) {
   }
 }
 
-export async function stopPlaywrightBrowser(browser: BrowserServer) {
+export async function stopPlaywrightBrowser(browser: BrowserServer, retry: boolean) {
   const child = browser.process();
-  let closed = false;
-  const close = browser.close().then(() => { closed = true; }, () => {});
-  await Promise.race([close, delay(650, undefined, { ref: false })]);
-  if (!closed) await browser.kill();
-  if (child.exitCode === null && child.signalCode === null) throw new Error('Could not confirm Chromium stopped.');
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  if (!retry || !exited()) {
+    let closed = false;
+    const close = browser.close().then(() => { closed = true; }, () => {});
+    await Promise.race([close, delay(650, undefined, { ref: false })]);
+    if (!closed && (!retry || !exited())) await browser.kill();
+  }
+  if (!exited()) throw new Error('Could not confirm Chromium stopped.');
   if (child.pid && process.platform !== 'win32') {
-    await confirmProcessGroupStopped(child.pid);
+    if (!retry) await confirmProcessGroupStopped(child.pid);
+    else if (processGroupExists(child.pid)) throw new Error('Could not verify the old Chromium group stopped.');
   }
 }

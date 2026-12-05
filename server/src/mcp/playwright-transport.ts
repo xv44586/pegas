@@ -20,11 +20,15 @@ export class PlaywrightTransport implements Transport {
   #starting?: Promise<void>;
   #closing?: Promise<void>;
   #closed = false;
+  #browserStopAttempted = false;
+  #browserStopped = false;
 
   constructor(private readonly runtime: PlaywrightRuntime, private readonly pages: string[]) {}
 
   processGroups(): Array<number | undefined> {
-    return [this.#browser?.process().pid, this.#stdio?.pgid];
+    const groups = this.#browserStopped ? [] : [this.#browser?.process().pid];
+    if (this.#stdio ? !this.#stdio.exitConfirmed : !this.#browserStopped) groups.push(this.#stdio?.pgid);
+    return groups;
   }
 
   start() {
@@ -65,6 +69,14 @@ export class PlaywrightTransport implements Transport {
     return this.#closing;
   }
 
+  async #stopBrowser() {
+    if (this.#browserStopped) return;
+    const retry = this.#browserStopAttempted;
+    this.#browserStopAttempted = true;
+    if (this.#browser) await stopPlaywrightBrowser(this.#browser, retry);
+    this.#browserStopped = true;
+  }
+
   async #stop() {
     await this.#starting?.catch(() => {
       // Client.connect reports the startup error. Close still owns any partly started processes.
@@ -72,7 +84,7 @@ export class PlaywrightTransport implements Transport {
     try {
       const results = await Promise.allSettled([
         this.#stdio?.close(),
-        this.#browser && stopPlaywrightBrowser(this.#browser),
+        this.#stopBrowser(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures, 'Could not confirm Playwright stopped.');

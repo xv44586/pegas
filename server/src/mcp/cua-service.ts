@@ -29,6 +29,7 @@ interface Lease extends LeaseRecord {
   idle?: NodeJS.Timeout;
   pending: boolean;
   stopping?: Promise<void>;
+  driverStopped?: boolean;
 }
 
 const permissions = z.object({ accessibility: z.literal(true),
@@ -71,7 +72,10 @@ export class CuaService {
   ownsRun(runId: string) { return this.#lease?.runId === runId || this.#appsByRun.has(runId); }
 
   processGroups() {
-    if (this.#lease) return [this.#lease.driver.pgid, ...(this.#lease.proxy === 'none' ? [] : [this.#lease.transport?.pgid])];
+    if (this.#lease) return [
+      ...(this.#lease.driverStopped ? [] : [this.#lease.driver.pgid]),
+      ...(this.#lease.proxy === 'none' || this.#lease.transport?.exitConfirmed ? [] : [this.#lease.transport?.pgid]),
+    ];
     const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
     return stopped(previous) ? [] : [previous?.group, ...(previous?.proxy === 'none' ? []
       : [typeof previous?.proxy === 'number' ? previous.proxy : undefined])];
@@ -257,7 +261,13 @@ export class CuaService {
     await lease.ready?.catch(() => {
       // The initiating call reports startup failure. Any daemon it spawned still needs to stop.
     });
-    const outcomes = await Promise.allSettled([lease.driver.stop(), lease.transport?.close()]);
+    const stopDriver = async () => {
+      if (!lease.driverStopped) {
+        await lease.driver.stop();
+        lease.driverStopped = true;
+      }
+    };
+    const outcomes = await Promise.allSettled([stopDriver(), lease.transport?.close()]);
     if (outcomes.some(outcome => outcome.status === 'rejected')) throw new Error('CuaDriver has not been confirmed stopped.');
     await rm(lease.directory, { recursive: true, force: true });
     this.ops.inTransaction(() => {

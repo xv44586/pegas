@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalMcpClient, ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
@@ -17,6 +18,10 @@ const network = vi.hoisted(() => ({ lookup: vi.fn(), get: vi.fn() }));
 
 vi.mock('node:dns/promises', async importOriginal => ({ ...await importOriginal<object>(), lookup: network.lookup }));
 vi.mock('node:https', async importOriginal => ({ ...await importOriginal<object>(), get: network.get }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 beforeEach(() => {
   network.lookup.mockReset();
@@ -239,26 +244,54 @@ describe('GW-06 managed browser capability', () => {
     await expect(transport.close()).rejects.toBe(cannotConfirmExit);
   });
 
-  it('retries an unconfirmed anonymous browser shutdown without starting its MCP process', async () => {
+  it.skipIf(process.platform === 'win32')('retries stdio file cleanup without touching an already retired process group', async () => {
+    const proxy = new ManagedMcpStdio(process.execPath, ['-e', 'process.stdin.resume()']);
+    await proxy.start();
+    const group = -proxy.pgid!;
+    const kill = process.kill.bind(process);
+    vi.mocked(rm).mockRejectedValueOnce(new Error('Temporary home cleanup failed'));
+    await expect(proxy.close()).rejects.toThrow('Temporary home cleanup failed');
+    expect(() => kill(group, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+    const staleSignals: unknown[] = [];
+    const reused = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === group) { staleSignals.push(signal); return true; }
+      return kill(pid, signal);
+    });
+    try {
+      await proxy.close();
+      expect(staleSignals).toEqual([]);
+    } finally {
+      reused.mockRestore();
+      await proxy.close();
+    }
+  });
+
+  it.each([false, true])('retries a partial anonymous browser shutdown without reopening (home failure: %s)', async homeFailure => {
     const runtime = new PlaywrightRuntime('/fixture-browser');
     const launch = Promise.withResolvers<Awaited<ReturnType<PlaywrightRuntime['launchReadOnly']>>>();
     vi.spyOn(runtime, 'launchReadOnly').mockReturnValue(launch.promise);
     const child = { exitCode: null as number | null, signalCode: null };
-    const browser = Object.assign(new EventEmitter(), { process: () => child,
-      close: vi.fn().mockRejectedValue(new Error('No shutdown response')),
-      kill: vi.fn().mockRejectedValueOnce(new Error('First stop could not confirm exit')).mockImplementation(async () => { child.exitCode = 0; }),
-    });
+    const close = vi.fn(async () => { child.exitCode = 0; });
+    const kill = vi.fn(async () => { child.exitCode = 0; });
+    const browser = Object.assign(new EventEmitter(), { process: () => child, close, kill });
     const cleanup = { closeEgress: vi.fn(), removeHome: vi.fn(async () => {}) };
+    if (homeFailure) cleanup.removeHome.mockRejectedValueOnce(new Error('Browser home cleanup failed'));
+    else {
+      close.mockRejectedValue(new Error('No shutdown response'));
+      kill.mockRejectedValueOnce(new Error('First stop could not confirm exit'));
+    }
     const transport = new PlaywrightTransport(runtime, [origin]);
     const starting = transport.start();
     const firstStop = transport.close();
     launch.resolve({ browser: browser as never, ...cleanup });
     await starting;
-    await expect(firstStop).rejects.toThrow('Could not confirm Playwright stopped');
-    expect(cleanup.removeHome).not.toHaveBeenCalled();
+    await expect(firstStop).rejects.toThrow(homeFailure ? 'Browser home cleanup failed' : 'Could not confirm Playwright stopped');
+    expect(cleanup.removeHome).toHaveBeenCalledTimes(homeFailure ? 1 : 0);
     await transport.close();
-    expect(cleanup.removeHome).toHaveBeenCalledOnce();
-    expect(browser.kill).toHaveBeenCalledTimes(2);
+    expect(cleanup.removeHome).toHaveBeenCalledTimes(homeFailure ? 2 : 1);
+    expect(browser.close).toHaveBeenCalledTimes(homeFailure ? 1 : 2);
+    expect(browser.kill).toHaveBeenCalledTimes(homeFailure ? 0 : 2);
+    expect(transport.processGroups()).toEqual([]);
     expect(() => transport.start()).toThrow('cannot start twice');
   });
 });

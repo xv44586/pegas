@@ -19,6 +19,8 @@ export class ManagedMcpStdio implements Transport {
   #child?: ChildProcessByStdio<Writable, Readable, null>;
   #closing?: Promise<void>;
   #closed = false;
+  #stopAttempted = false;
+  #exitConfirmed = false;
   #isolatedHome?: string;
   readonly #buffer = new ReadBuffer({ maxBufferSize: maxBytes });
 
@@ -31,6 +33,7 @@ export class ManagedMcpStdio implements Transport {
   get pid(): number | undefined { return this.#child?.pid; }
 
   get pgid(): number | undefined { return process.platform === 'win32' ? undefined : this.pid; }
+  get exitConfirmed() { return this.#exitConfirmed; }
 
   async start(): Promise<void> {
     if (this.#child || this.#closed) throw new Error('MCP transport cannot start twice.');
@@ -95,12 +98,17 @@ export class ManagedMcpStdio implements Transport {
     this.#child?.stdout.destroy();
     this.#buffer.clear();
     try {
-      if (!(await this.#waitForExit(250))) {
-        this.#signal('SIGTERM');
-        if (!(await this.#waitForExit(600))) {
-          this.#signal('SIGKILL');
-          if (!(await this.#waitForExit(600))) throw new Error('MCP processes did not stop.');
+      if (!this.#exitConfirmed) {
+        const retry = this.#stopAttempted;
+        this.#stopAttempted = true;
+        if (!(await this.#waitForExit(250))) {
+          this.#signal('SIGTERM', retry);
+          if (!(await this.#waitForExit(600))) {
+            this.#signal('SIGKILL', retry);
+            if (!(await this.#waitForExit(600))) throw new Error('MCP processes did not stop.');
+          }
         }
+        this.#exitConfirmed = true;
       }
       if (this.#isolatedHome) await rm(this.#isolatedHome, { recursive: true, force: true });
     } finally {
@@ -120,10 +128,15 @@ export class ManagedMcpStdio implements Transport {
         throw error;
       }
     }
+    return this.#childAlive();
+  }
+
+  #childAlive() {
     return Boolean(this.#child?.pid && this.#child.exitCode === null && this.#child.signalCode === null);
   }
 
-  #signal(signal: NodeJS.Signals) {
+  #signal(signal: NodeJS.Signals, retry: boolean) {
+    if (retry && !this.#childAlive()) throw new Error('MCP process group identity could not be verified.');
     try {
       if (this.pgid !== undefined) process.kill(-this.pgid, signal);
       else this.#child?.kill(signal);

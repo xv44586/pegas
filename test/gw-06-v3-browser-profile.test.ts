@@ -94,6 +94,36 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
     }
   });
 
+  it('verifies and closes Chromium when its owned launch returns after the deadline', async () => {
+    const dir = await home();
+    const runtime = new PlaywrightRuntime(dir);
+    const groups = fakeChromium(runtime);
+    const startBrowser = vi.mocked(runtime.launchProfile).getMockImplementation()!;
+    const continueLaunch = Promise.withResolvers<void>();
+    vi.mocked(runtime.launchProfile).mockImplementation(async (...args) => {
+      await continueLaunch.promise;
+      return startBrowser(...args);
+    });
+    const ops = database(dir);
+    const profile = new PlaywrightProfile(dir, runtime, ops);
+    const startup = new AbortController();
+    const read = vi.fn(async () => 'must not be reached');
+    const result = profile.use('late-browser', new AbortController().signal, read, startup.signal);
+    try {
+      startup.abort(new Error('Initial browser startup expired'));
+      await expect(result).rejects.toThrow('Initial browser startup expired');
+      expect(ops.getKv(browserProfileLeaseKey)).not.toBeNull();
+      continueLaunch.resolve();
+      await vi.waitFor(() => expect(profile.status()).toBe('idle'));
+      expect(groups).toHaveLength(1);
+      expect(browserGroupExists(groups[0]!)).toBe(false);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      continueLaunch.resolve();
+      await profile.close();
+    }
+  });
+
   it('does not start an installation after shutdown cancels a pending executable check', async () => {
     const dir = await home();
     const runtime = new PlaywrightRuntime(dir);

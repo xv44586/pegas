@@ -73,7 +73,7 @@ export class ExternalMcpManager {
   processGroups() {
     const groups = [...this.#connections.values()].flatMap(({ transport }) =>
       transport instanceof PlaywrightTransport ? transport.processGroups()
-        : transport instanceof ManagedMcpStdio ? [transport.pgid] : []);
+        : transport instanceof ManagedMcpStdio && !transport.exitConfirmed ? [transport.pgid] : []);
     if (this.browser?.installing) groups.push(undefined);
     return [...groups, ...(this.browserProfile?.processGroups() ?? []), ...(this.cua?.processGroups() ?? [])];
   }

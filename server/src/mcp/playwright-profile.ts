@@ -29,6 +29,7 @@ interface Lease {
   opening?: Promise<Launch>;
   stopping?: Promise<void>;
   failed: boolean;
+  exitConfirmed?: boolean;
 }
 
 function isMissing(error: unknown) {
@@ -114,7 +115,7 @@ export class PlaywrightProfile {
     }
   }
 
-  #begin(owner: Owner, startup?: AbortSignal) {
+  #begin(owner: Owner) {
     if (!this.supported || this.#closed || this.#lease) throw new BrowserProfileBusy('The browser profile is in use.');
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const stat = lstatSync(this.directory);
@@ -131,19 +132,21 @@ export class PlaywrightProfile {
       if (owner.kind === 'desktop') this.ops.setKv(desktopGenerationKey, lease.token);
     });
     this.#lease = lease;
-    lease.opening = this.#open(lease, startup);
+    lease.opening = this.#open(lease);
     return lease;
   }
 
-  async #open(lease: Lease, startup?: AbortSignal) {
+  async #open(lease: Lease) {
     const launch = await this.runtime.launchProfile(this.directory, lease.owner.kind === 'desktop');
     lease.launch = launch;
+    // A Worker may time out before the browser opens. Verify a late launch for cleanup only.
+    const identityDeadline = lease.owner.kind === 'worker' ? AbortSignal.timeout(1_500) : undefined;
     const opening = launch.context.browser()?.newBrowserCDPSession();
-    const session = opening && await (startup ? waitForToolOperation(opening, startup) : opening);
+    const session = opening && await (identityDeadline ? waitForToolOperation(opening, identityDeadline) : opening);
     if (!session) throw new Error('Chromium ownership could not be verified.');
     try {
       const identity = session.send('SystemInfo.getProcessInfo');
-      const { processInfo } = await (startup ? waitForToolOperation(identity, startup) : identity);
+      const { processInfo } = await (identityDeadline ? waitForToolOperation(identity, identityDeadline) : identity);
       const pid = processInfo.find(entry => entry.type === 'browser')?.id;
       if (!pid || this.#singletonPid() !== pid || !browserGroupExists(pid)) {
         throw new Error('Chromium ownership could not be verified.');
@@ -161,7 +164,7 @@ export class PlaywrightProfile {
       const detached = session.detach().catch(() => {
         // The user may close Chromium while the ownership check is running.
       });
-      if (startup) await waitForToolOperation(detached, startup);
+      if (identityDeadline) await waitForToolOperation(detached, identityDeadline);
       else await detached;
     }
   }
@@ -184,7 +187,7 @@ export class PlaywrightProfile {
     startupDeadline = AbortSignal.timeout(toolStartupMs)) {
     const startup = AbortSignal.any([signal, startupDeadline]);
     startup.throwIfAborted();
-    const lease = this.#begin({ kind: 'worker', runId }, startup);
+    const lease = this.#begin({ kind: 'worker', runId });
     const active = AbortSignal.any([signal, lease.abort.signal]);
     let opened = false;
     try {
@@ -218,13 +221,14 @@ export class PlaywrightProfile {
   }
 
   processGroups(): Array<number | undefined> {
+    if (this.#lease?.exitConfirmed) return [];
     const lease = this.#stored();
     return lease && !knownStopped(lease) ? [lease.browserPid] : [];
   }
 
   async confirmStoppedForRecovery() {
     const lease = this.#lease;
-    if (lease?.failed && lease.pid && !browserGroupExists(lease.pid)) {
+    if (lease?.failed && (lease.exitConfirmed || (lease.pid && !browserGroupExists(lease.pid)))) {
       await lease.launch?.cleanup();
       this.ops.inTransaction(() => {
         if (this.#stored()?.token !== lease.token) throw new Error('The browser profile lease changed.');
@@ -292,6 +296,7 @@ export class PlaywrightProfile {
       if (browserGroupExists(lease.pid)) {
         throw new Error('Chromium process identity could not be confirmed during shutdown.');
       }
+      lease.exitConfirmed = true;
       await lease.launch.cleanup();
     } else if (this.#singletonPid()) {
       throw new Error('Chromium may still own the browser profile.');
