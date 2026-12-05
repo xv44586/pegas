@@ -20,7 +20,7 @@ export function recordWorkerApproval(
   runId: string,
   ev: Extract<ExecutorEvent, { type: 'approval_needed' }>,
   completedSteps: string[],
-  operation?: { persist?: () => void; afterCommit: () => void },
+  operation?: { persist?: () => void; afterCommit: () => void; noticeTarget?: 'web' | 'all'; noticeTelegramAccount?: string },
 ): void {
   const nowIso = new Date().toISOString();
   const isCircuitTripped = Boolean(
@@ -76,9 +76,9 @@ export function recordWorkerApproval(
       });
     }
     deps.alwaysOn?.enqueueOutbox({
-      targetChannel: 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId,
+      targetChannel: operation?.noticeTarget ?? 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId,
       timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText,
-      payload: { title: task.title, markdown: notifyText, actions: [] },
+      payload: { title: task.title, markdown: notifyText, actions: [], reminderTelegramAccount: operation?.noticeTelegramAccount },
     });
     return { lock: createdLock, executorSessionRef: run.executorSessionRef };
   });

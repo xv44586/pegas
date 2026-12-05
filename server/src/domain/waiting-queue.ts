@@ -1,4 +1,5 @@
-import { ReminderScheduleKind, type OutboxMessageRecord, type Task } from '@pegas/contracts';
+import { ReminderApprovalPrefix, ReminderScheduleKind, type OutboxMessageRecord, type Task } from '@pegas/contracts';
+import { canReviewReminder, isReminderApproval } from '../executor/reminder-approval.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -47,9 +48,12 @@ export function buildWaitingQueue(deps: {
   tasks: TaskRepository;
   ops?: OpsRepository;
   alwaysOn?: AlwaysOnRepository;
+  telegramAccount?: string | null;
 }): WaitingQueueSnapshot {
-  const approvals: WaitingApprovalItem[] = deps.ops
-    ? listCurrentApprovalRequests(deps.tasks, deps.ops).filter((approval) => approval.actionKind !== 'budget_override')
+  const { ops, telegramAccount } = deps;
+  const approvals: WaitingApprovalItem[] = ops
+    ? listCurrentApprovalRequests(deps.tasks, ops).filter((approval) => approval.actionKind !== 'budget_override'
+      && (telegramAccount === undefined || !isReminderApproval(approval.id) || canReviewReminder(ops, approval, telegramAccount)))
     : [];
 
   const activeTasks: Task[] = deps.tasks.listActiveTasks();
@@ -66,8 +70,7 @@ export function buildWaitingQueue(deps: {
       updatedAt: t.updatedAt,
     }));
 
-  const schedules: WaitingScheduleItem[] = (deps.ops?.listSchedules(50) ?? [])
-    .filter((s) => s.enabled)
+  const schedules: WaitingScheduleItem[] = (ops?.listSchedules(50, { enabledOnly: true, telegramAccount }) ?? [])
     .map((s) => ({
       id: s.id,
       projectId: s.projectId,
@@ -78,7 +81,11 @@ export function buildWaitingQueue(deps: {
       dispatchMode: s.dispatchMode,
     }));
 
-  const outbox = (deps.alwaysOn?.listAllQueuedOutbox(50) ?? []).map((o) => ({
+  const outbox = (deps.alwaysOn?.listAllQueuedOutbox(50) ?? []).filter((o) => {
+    if (telegramAccount === undefined || (!o.dedupeKey?.startsWith(`apr:${ReminderApprovalPrefix}`)
+        && !o.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`))) return true;
+    return typeof telegramAccount === 'string' && o.payload.reminderTelegramAccount === telegramAccount;
+  }).map((o) => ({
     id: o.id,
     kind: o.kind,
     priority: o.priority,

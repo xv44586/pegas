@@ -9,6 +9,7 @@ import { loadConfig } from '../server/src/config.js';
 import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
 import { BriefingService } from '../server/src/domain/briefing-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { buildWaitingQueue } from '../server/src/domain/waiting-queue.js';
 import type { ExecutorEvent } from '../server/src/executor/adapter.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -82,6 +83,29 @@ function recurring(ops: OpsRepository, dispatchMode: 'auto' | 'observe' = 'auto'
 }
 
 describe('durable SQLite schedules', () => {
+  it('applies waiting and Telegram visibility filters before the schedule limit', () => {
+    const f = fixture();
+    try {
+      const original = f.ops.createSchedule({ id: 'reminder:original', kind: ReminderScheduleKind, title: '未到期的提醒',
+        cronOrRunAt: due, nextRunAt: due, payload: { reminderTelegramAccount: 'original-account' } });
+      for (let i = 0; i < 50; i++) {
+        f.ops.createSchedule({ kind: ReminderScheduleKind, title: '已关闭的提醒', cronOrRunAt: due, nextRunAt: due, enabled: false });
+      }
+      f.tx.db.prepare('UPDATE schedules SET created_at = ? WHERE id = ?').run('2026-03-01T00:00:00.000Z', original.id);
+      expect(f.ops.listSchedules().some(row => row.id === original.id)).toBe(false);
+      const queue = (telegramAccount?: string | null) => buildWaitingQueue({ tasks: f.tasks, ops: f.ops, telegramAccount });
+      expect(queue().schedules.map(row => row.id)).toEqual([original.id]);
+      expect(queue('original-account').schedules.map(row => row.id)).toEqual([original.id]);
+      expect(queue('another-account').schedules).toEqual([]);
+      expect(queue(null).schedules).toEqual([]);
+      expect(f.ops.cancelSchedule(original.id, ReminderScheduleKind, 'another-account')).toBe(false);
+      expect(f.ops.cancelSchedule(original.id, ReminderScheduleKind, 'original-account')).toBe(true);
+      expect(queue().schedules).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
   it('commits a reminder and its schedule completion together, without starting another Run', async () => {
     const f = fixture();
     try {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ReminderApprovalPrefix, ReminderScheduleKind, type WorkspaceMode } from '@pegas/contracts';
+import { telegramAccount as digestTelegramAccount } from '../channels/telegram/account.js';
 import { HttpError } from '../domain/errors.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { buildWaitingQueue, formatWaitingQueueMarkdown } from '../domain/waiting-queue.js';
@@ -10,7 +11,15 @@ export async function executeMetaDecision(
   operation: string,
   taskId: string | null,
   targetProjectId: string | null,
+  telegramMessageId?: string | null,
 ): Promise<string | null> {
+  const telegramAccount = () => {
+    if (telegramMessageId === undefined) return undefined;
+    const settings = deps.settings?.getTelegramStored();
+    if (!settings?.enabled || !settings.botToken || !settings.allowedUserId) return null;
+    const account = digestTelegramAccount(settings.botToken, Number(settings.allowedUserId));
+    return telegramMessageId?.startsWith(`tg:${settings.allowedUserId}:${account}:`) ? account : null;
+  };
   if (operation === 'list_active_tasks') {
     const tasks = deps.tasks.listActiveTasks();
     return tasks.length === 0
@@ -18,7 +27,7 @@ export async function executeMetaDecision(
       : `当前活跃任务（${tasks.length}）：\n${tasks.map((task) => `• ${task.title} — ${task.status}（${task.id}）`).join('\n')}`;
   }
   if (operation === 'list_waiting') {
-    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn });
+    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn, telegramAccount: telegramAccount() });
     return formatWaitingQueueMarkdown(queue);
   }
   if (operation === 'stop_all') {
@@ -35,7 +44,7 @@ export async function executeMetaDecision(
     if (!taskId) return '请提供要停止的任务 ID。';
     if (deps.config?.piRpcBinary && taskId.startsWith(ReminderApprovalPrefix)) {
       if (!deps.ops) throw new HttpError(503, 'reminder_unavailable', '暂时无法取消提醒。');
-      return deps.ops.cancelSchedule(taskId, ReminderScheduleKind) ? '已取消提醒。' : '未找到待触发的提醒。';
+      return deps.ops.cancelSchedule(taskId, ReminderScheduleKind, telegramAccount()) ? '已取消提醒。' : '未找到待触发的提醒。';
     }
     const task = deps.tasks.getTask(taskId);
     if (!task) return `找不到任务 ${taskId}。`;

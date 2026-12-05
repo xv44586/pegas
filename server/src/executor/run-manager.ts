@@ -197,7 +197,7 @@ export class RunManager {
       const llmBinding = resolveExecutorLlmBinding(this.settings);
       const { approvalPolicy, workspaceTools, skillRuntime, attachmentTools, externalMcp, askClarification, decorate, editOutcome } = await prepareWorkspaceControls({
         config: this.config, ops: this.ops, bridge: this.bridge, workspace, task, runId, budget, attachments,
-        canReadImages: () => imageBindingCurrent(this.settings, llmBinding),
+        canReadImages: () => imageBindingCurrent(this.settings, llmBinding), telegram: this.settings?.getTelegramStored(),
         readPolicy: () => this.settings?.getStored().approvalPolicy ?? 'ask',
         checkRunning: () => !this.#slots.stopped && !this.#cancelledRuns.has(runId),
         publishProgress: (text) => recordRunProgressNote(this.ops, this.sse, task.id, runId, text),

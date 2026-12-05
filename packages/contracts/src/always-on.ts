@@ -175,9 +175,14 @@ export const ScheduleFollowUpToolInputSchema = z.object({
 });
 
 const reminderContents = { text: z.string().trim().min(1).max(360), channel: z.enum(['inbox', 'telegram']).default('inbox') };
-export const ReminderDraftSchema = z.object({ ...reminderContents, at: z.string().datetime({ offset: true }) }).strict();
+const absoluteReminder = z.object({ ...reminderContents, at: z.string().datetime({ offset: true }) }).strict();
 export const ReminderProposalSchema = z.union([
-  ReminderDraftSchema, z.object({ ...reminderContents, delaySeconds: z.number().int().min(1).max(7 * 86_400) }).strict(),
+  absoluteReminder, z.object({ ...reminderContents, delaySeconds: z.number().int().min(1).max(7 * 86_400) }).strict(),
+]);
+const reminderRecipient = z.object({ account: z.string().regex(/^[a-f0-9]{64}$/), ownerId: z.string().regex(/^[1-9][0-9]*$/) }).strict();
+export const ReminderDraftSchema = z.discriminatedUnion('channel', [
+  absoluteReminder.extend({ channel: z.literal('inbox'), recipient: reminderRecipient.optional() }),
+  absoluteReminder.extend({ channel: z.literal('telegram'), recipient: reminderRecipient }),
 ]);
 export const ReminderApprovalPrefix = 'reminder:';
 export const ReminderScheduleKind = 'reminder_notification';

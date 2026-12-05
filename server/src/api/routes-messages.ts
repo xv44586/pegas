@@ -236,7 +236,7 @@ export async function handlePostMessage(
 
   if (body.mode !== 'chat' && stage0.handled && stage0.decision?.action === 'manage_meta') {
     routerTrace = { ...routerTrace, decision: stage0.decision, finalAction: 'manage_meta' };
-    const reply = await executeMetaDecision(deps, stage0.decision.operation, stage0.decision.taskId, stage0.decision.targetProjectId);
+    const reply = await executeMetaDecision(deps, stage0.decision.operation, stage0.decision.taskId, stage0.decision.targetProjectId, sourceChannel === 'telegram' ? body.externalMessageId ?? null : undefined);
     replyInChat(reply ?? '操作未完成。');
     return;
   }
@@ -244,7 +244,7 @@ export async function handlePostMessage(
   if (command) {
     routerTrace = { ...routerTrace, stage: 0, decision: command, finalAction: command.command, rawResponse: JSON.stringify(command) };
     const operation = command.command === 'list_tasks' ? 'list_active_tasks' : command.command;
-    const execute = () => executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null);
+    const execute = () => executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null, sourceChannel === 'telegram' ? body.externalMessageId ?? null : undefined);
     if (command.command === 'list_tasks' || command.command === 'list_waiting') {
       replyInChat((await execute()) ?? '操作未完成。');
       return;
@@ -340,7 +340,7 @@ export async function handlePostMessage(
         }
         if (dec.action === 'manage_meta') {
           routerTrace = { ...outcome.trace, finalAction: 'manage_meta' };
-          replyInChat((await executeMetaDecision(deps, dec.operation, dec.taskId, dec.targetProjectId)) ?? '操作未完成。');
+          replyInChat((await executeMetaDecision(deps, dec.operation, dec.taskId, dec.targetProjectId, sourceChannel === 'telegram' ? body.externalMessageId ?? null : undefined)) ?? '操作未完成。');
           return;
         }
         if (dec.action === 'continue_task') {

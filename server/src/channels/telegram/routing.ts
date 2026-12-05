@@ -121,7 +121,7 @@ export async function routeTelegramUpdate(
   }
   const redirects = candidate && !photo && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
   const approves = candidate && !photo && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
-  const viewsApproval = candidate && !photo && !workerPromptId && /^(?:查看修改|查看检查|查看操作)$/u.test(text);
+  const viewsApproval = candidate && !photo && !workerPromptId && /^(?:查看修改|查看检查|查看操作|查看提醒)$/u.test(text);
   if ((approves || viewsApproval) && approval?.approvalId?.startsWith('budget:')) {
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId === approval.runId && task.status === 'waiting_continue') {
@@ -129,12 +129,12 @@ export async function routeTelegramUpdate(
     }
   }
   if (viewsApproval) {
-    if (!approval) return acknowledge('请回复原审批消息，查看对应的修改。');
+    if (!approval) return acknowledge('请回复原审批消息，查看对应的申请。');
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId !== approval.runId || task.status !== 'waiting_approval') {
       return acknowledge('这项审批已经处理。请查看事项当前状态。');
     }
-    const preview = formatTelegramApproval(ops, approval.approvalId);
+    const preview = formatTelegramApproval(ops, approval.approvalId, account);
     if (preview.review && approvalButtons) {
       const sent = await approvalButtons.sendReview(preview.text, preview.review);
       if (!sent) return acknowledge('请在桌面查看当前审批。');

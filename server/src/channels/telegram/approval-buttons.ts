@@ -1,6 +1,7 @@
 import type { PegasConfig } from '../../config.js';
 import { getApprovalLock, verifyApprovalLock } from '../../domain/approval-lock.js';
 import type { EmergencyStop } from '../../domain/emergency-stop.js';
+import { canReviewReminder, isReminderApproval } from '../../executor/reminder-approval.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
 import { formatTelegramApproval, isTelegramReviewApproval, telegramApprovalSubject, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
@@ -90,7 +91,8 @@ export class TelegramApprovalButtons {
     const approval = ops.getApproval(card.approvalId);
     return Boolean(approval?.status === 'pending' && approval.taskId === card.taskId && approval.runId === card.runId
       && tasks.getCurrentParkedRun(tasks.getTask(card.taskId), card.runId, 'waiting_approval')
-      && verifyApprovalLock(ops, approval, { expectedDigest: card.digest }).ok);
+      && verifyApprovalLock(ops, approval, { expectedDigest: card.digest }).ok
+      && (!isReminderApproval(approval.id) || canReviewReminder(ops, approval, this.account)));
   }
 
   #resolvedText(card: TelegramApprovalReview) {
@@ -150,7 +152,7 @@ export class TelegramApprovalButtons {
       return answer(this.#resolvedText(card));
     }
     if (data === 'apr:view' && card.kind === 'notice') {
-      const preview = formatTelegramApproval(this.deps.ops, card.approvalId);
+      const preview = formatTelegramApproval(this.deps.ops, card.approvalId, this.account);
       if (!preview.review) return answer(preview.text);
       try {
         const sent = await this.sendReview(preview.text, preview.review, card);

@@ -11,6 +11,7 @@ import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
+import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import { externalWriteControl } from '../mcp/external-write-approval.js';
@@ -43,7 +44,6 @@ interface WorkspaceSource {
   gitCommonDir: string | null;
   identity: string;
 }
-
 interface ExternalDirectory {
   alias: string;
   root: string;
@@ -389,7 +389,7 @@ export function createWorkspaceToolScope(params: {
 export async function prepareWorkspaceControls(params: {
   config: PegasConfig; ops: OpsRepository; bridge?: LocalBridgeServer; workspace: Workspace;
   task: Task; runId: string; budget: WorkerStepBudget; attachments?: UploadedAttachment[]; readPolicy: () => ApprovalPolicy; checkRunning: () => boolean;
-  canReadImages: () => boolean;
+  canReadImages: () => boolean; telegram?: StoredTelegramSettings;
   publishProgress: (text: string) => void;
   approvals: { ledger: Parameters<typeof parkWorkerClarification>[0] & Parameters<typeof parkWorkspaceEdit>[0]; stop: (failure?: string) => void };
 }) {
@@ -487,7 +487,7 @@ export async function prepareWorkspaceControls(params: {
     },
   } : undefined;
   const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canDraftSkill,
-    park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop) } };
+    park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop, params.telegram) } };
   const skillRuntime = skills && {
     files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),
   };

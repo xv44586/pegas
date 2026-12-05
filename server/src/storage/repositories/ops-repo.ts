@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
-import type { ApprovalActionKind, AutomationDispatchMode, DecisionContext, ObserveAuditLog, ResolvedApproval } from '@pegas/contracts';
+import { ReminderScheduleKind, type ApprovalActionKind, type AutomationDispatchMode, type DecisionContext, type ObserveAuditLog, type ResolvedApproval } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
 
 // Match the expression indexed by Migration 012 without changing raw occurrence stamps.
@@ -270,10 +270,14 @@ export class OpsRepository {
     this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
-  listSchedules(limit = 50): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
+  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
     const rows = this.tx.db
-      .prepare('SELECT * FROM schedules ORDER BY created_at DESC LIMIT ?')
-      .all(limit) as Array<Record<string, unknown>>;
+      .prepare(`SELECT * FROM schedules
+        WHERE (? = 0 OR enabled = 1)
+          AND (? = 1 OR kind != ? OR json_extract(payload_json, '$.reminderTelegramAccount') = ?)
+        ORDER BY created_at DESC LIMIT ?`)
+      .all(Number(options.enabledOnly ?? false), Number(options.telegramAccount === undefined),
+        ReminderScheduleKind, options.telegramAccount ?? null, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       projectId: r.project_id ? String(r.project_id) : null,
@@ -328,9 +332,10 @@ export class OpsRepository {
     return Number(info.changes) > 0;
   }
 
-  cancelSchedule(id: string, kind?: string): boolean {
-    const info = this.tx.db.prepare('UPDATE schedules SET enabled = 0 WHERE id = ? AND enabled = 1 AND (? IS NULL OR kind = ?)')
-      .run(id, kind ?? null, kind ?? null);
+  cancelSchedule(id: string, kind?: string, telegramAccount?: string | null): boolean {
+    const info = this.tx.db.prepare(`UPDATE schedules SET enabled = 0 WHERE id = ? AND enabled = 1 AND (? IS NULL OR kind = ?)
+      AND (? = 1 OR json_extract(payload_json, '$.reminderTelegramAccount') = ?)`)
+      .run(id, kind ?? null, kind ?? null, Number(telegramAccount === undefined), telegramAccount ?? null);
     return Number(info.changes) > 0;
   }
 

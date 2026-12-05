@@ -40,21 +40,45 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
   const home = await mkdtemp(join(tmpdir(), 'pegas-durable-reminder-'));
   const token = randomUUID();
   const errors: unknown[] = [];
+  const telegramSends: Array<{ chat_id: number; text: string }> = [];
   let requests = 0;
+  let routerCalls = 0;
+  let telegramPolls = 0;
   const model = 'reminder-fixture';
   const gateway = createServer(async (request, response) => {
     try {
+      if (request.url?.split('?')[0]?.endsWith('/getUpdates')) {
+        telegramPolls++;
+        await delay(50);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true, result: [] }));
+        return;
+      }
       let raw = '';
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
+      if (request.url?.endsWith('/sendMessage')) {
+        telegramSends.push(body);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true, result: { message_id: telegramSends.length } }));
+        return;
+      }
       expect(request.url).toBe('/v1/chat/completions');
+      if (!body.stream) {
+        routerCalls++;
+        const classification = { action: 'create_task', confidence: 0.99, projectId: null, title: '复核提醒',
+          goal: '八秒后提醒我' + content, upstreamTaskIds: [] };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model, choices: [{ message: { content: JSON.stringify(classification) } }] }));
+        return;
+      }
       expect(body.stream).toBe(true);
       const first = ++requests % 2 === 1;
       if (first) expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toContain('propose_reminder');
       else expect(JSON.stringify(body.messages)).toContain('提醒已保存');
       const delta = first
         ? { role: 'assistant', tool_calls: [{ index: 0, id: 'reminder-proof', type: 'function', function: {
-          name: 'propose_reminder', arguments: JSON.stringify({ delaySeconds: 8, text: content, channel: 'inbox' }),
+          name: 'propose_reminder', arguments: JSON.stringify({ delaySeconds: 8, text: content, channel: requests === 1 ? 'telegram' : 'inbox' }),
         } }] } : { role: 'assistant', content: '提醒已保存，届时会出现在收件箱。' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const frame = (value: object, finish_reason: string | null) => response.write('data: ' + JSON.stringify({
@@ -80,6 +104,15 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
     const result = await request(path);
     expect(result.status).toBe(200);
     return result.json();
+  };
+  const configureTelegram = async (gatewayPort: number, owner: string) => {
+    const result = await fetch(base + '/v1/settings/telegram', {
+      method: 'PUT', headers, body: JSON.stringify({ enabled: true, botToken: '123:fixture-token', allowedUserId: owner,
+        apiBaseUrl: 'http://127.0.0.1:' + gatewayPort, notifyApproval: false, notifyDelivery: false }),
+      signal: AbortSignal.timeout(2_000),
+    });
+    expect(result.status).toBe(200);
+    await result.arrayBuffer();
   };
   const boot = async (gatewayPort: number) => {
     const reservation = createServer();
@@ -109,7 +142,9 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
   try {
     const gatewayPort = await listen(gateway);
     await boot(gatewayPort);
-    const created = await request('/v1/messages', { text: '请到时提醒我' + content, mode: 'task', clientMessageId: randomUUID() });
+    await configureTelegram(gatewayPort, '101');
+    await wait(async () => telegramPolls > 0 ? true : undefined);
+    const created = await request('/v1/messages', { text: '八秒后提醒我' + content, mode: 'auto', clientMessageId: randomUUID() });
     expect(created.status).toBe(201);
     const { task } = await created.json();
     const approval = await wait(async () => {
@@ -132,6 +167,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
       const detail = await read('/v1/tasks/' + task.id);
       return detail.task.status === 'completed' ? detail : undefined;
     });
+    await configureTelegram(gatewayPort, '102');
     expect(Date.now()).toBeLessThan(Date.parse(at));
     await stop();
     await delay(Math.max(0, Date.parse(at) - Date.now() + 100));
@@ -142,9 +178,11 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
     await boot(gatewayPort);
     const [item] = await wait(async () => {
       const items = await readReminder();
-      return items.length ? items : undefined;
+      return items.some((row: { status: string }) => row.status === 'sent') ? items : undefined;
     });
-    expect(item).toMatchObject({ taskId: task.id, summaryText: content, targetChannel: 'web' });
+    expect(item).toMatchObject({ taskId: task.id, summaryText: content, targetChannel: 'all',
+      externalMessageId: expect.stringMatching(/^web-/) });
+    expect(telegramSends).toEqual([]);
     expect((await readReminder())).toHaveLength(1);
     await stop();
     await boot(gatewayPort);
@@ -166,6 +204,7 @@ it.skipIf(!pi)('confirms a V3 reminder, then delivers its exact text once after 
     const cancel = await request('/v1/messages', { text: '/cancel ' + nextApproval.id, clientMessageId: randomUUID() });
     expect((await cancel.json()).reply).toBe('已取消提醒。');
     expect((await read('/v1/schedules')).schedules.find((row: { id: string }) => row.id === nextApproval.id).enabled).toBe(false);
+    expect(routerCalls).toBe(1);
     expect(requests).toBe(4);
     expect(errors).toEqual([]);
   } finally {

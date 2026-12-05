@@ -58,7 +58,7 @@ export function InlineConversationApproval({ approval, task, onOpenTask, onRefre
     fields={draft && <p className="t-sm break-words">
       <time dateTime={draft.at} title={draft.at}>{new Date(draft.at).toLocaleString('zh-CN', {
         year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
-      })}</time> · {draft.channel === 'telegram' ? '收件箱和 Telegram 私聊' : '收件箱'}
+      })}</time> · {draft.channel === 'telegram' ? `收件箱和 Telegram 私聊（用户 ${draft.recipient.ownerId}）` : '收件箱'}
     </p>}
     rawCommand={reminder ? undefined : approval.payloadPreview}
     previewLabel={approval.id.startsWith('mcp-write:') ? '查看完整目标和参数' : undefined}

@@ -3,6 +3,8 @@ import { ReminderApprovalPrefix, ReminderDraftSchema, ReminderScheduleKind, type
 import { hasApprovalBidiControls, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
+import type { StoredTelegramSettings } from '../domain/settings-service.js';
+import { telegramAccount } from '../channels/telegram/account.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { recordWorkerApproval } from './run-approval.js';
@@ -24,8 +26,22 @@ function requireFuture(at: string) {
   }
 }
 
+function reminderRecipient(deps: Parameters<typeof recordWorkerApproval>[0], taskId: string,
+  channel: ReminderProposal['channel'], telegram?: StoredTelegramSettings,
+) {
+  const ownerId = Number(telegram?.allowedUserId);
+  if (!telegram?.enabled || !telegram.botToken || !Number.isSafeInteger(ownerId) || ownerId <= 0) return;
+  const account = telegramAccount(telegram.botToken, ownerId);
+  const origin = deps.tasks.findTaskOriginMessage(taskId);
+  if (origin?.sourceChannel === 'telegram') {
+    const identity = deps.tasks.getTimelineEventById(origin.id)?.externalMessageId ?? '';
+    if (!identity.startsWith(`tg:${ownerId}:${account}:`)) return;
+  } else if (channel !== 'telegram') return;
+  return { account, ownerId: String(ownerId) };
+}
+
 export function parkReminder(deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string,
-  proposal: ReminderProposal, stop: () => void,
+  proposal: ReminderProposal, stop: () => void, telegram?: StoredTelegramSettings,
 ): void {
   const { text, channel } = proposal;
   const at = 'at' in proposal ? proposal.at : new Date(Date.now() + proposal.delaySeconds * 1000).toISOString();
@@ -33,18 +49,33 @@ export function parkReminder(deps: Parameters<typeof recordWorkerApproval>[0], t
   if (hasApprovalBidiControls(text) || /[\x00-\x08\x0b-\x1f\x7f]/u.test(text)) {
     throw new HttpError(400, 'invalid_reminder_text', '提醒正文包含不可显示的字符。');
   }
-  const draft = { at, text: masker.mask(text), channel };
+  const recipient = reminderRecipient(deps, task.id, channel, telegram);
+  if (channel === 'telegram' && !recipient) {
+    throw new HttpError(409, 'reminder_telegram_unavailable', '无法核对 Telegram 私聊，请改用收件箱或在当前私聊新建提醒。');
+  }
+  const draft = { at, text: masker.mask(text), channel, recipient };
   recordWorkerApproval(deps, task, runId, {
     type: 'approval_needed', approvalId: ReminderApprovalPrefix + randomUUID(), actionKind: 'system_change',
     summary: '定时提醒待批准', payloadPreview: JSON.stringify(draft),
-  }, [], { afterCommit: stop });
+  }, [], { afterCommit: stop, noticeTarget: recipient ? 'all' : 'web', noticeTelegramAccount: recipient?.account });
 }
 
 function readDraft(ops: OpsRepository, approval: ApprovalRecord) {
   if (!verifyApprovalLock(ops, approval).ok) throw new HttpError(409, 'approval_payload_drift', '提醒参数已变化。');
-  const draft = ReminderDraftSchema.safeParse(JSON.parse(approval.payloadPreview));
+  let value: unknown;
+  try { value = JSON.parse(approval.payloadPreview); }
+  catch { throw new HttpError(409, 'invalid_reminder_draft', '原提醒参数已无法核对。'); }
+  const draft = ReminderDraftSchema.safeParse(value);
   if (!draft.success) throw new HttpError(409, 'invalid_reminder_draft', '原提醒参数已无法核对。');
   return draft.data;
+}
+
+export function canReviewReminder(ops: OpsRepository, approval: ApprovalRecord, account: unknown) {
+  try { return typeof account === 'string' && readDraft(ops, approval).recipient?.account === account; }
+  catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    return false;
+  }
 }
 
 export function bindReminderTicket(ops: OpsRepository, approval: ApprovalRecord, task: Task, runId: string,
@@ -52,11 +83,11 @@ export function bindReminderTicket(ops: OpsRepository, approval: ApprovalRecord,
 ): void {
   const draft = readDraft(ops, approval);
   requireFuture(draft.at);
-  if (draft.channel === 'telegram' && !telegramAccount) {
-    throw new HttpError(409, 'reminder_telegram_unavailable', '请先配置 Telegram 私聊，或改为收件箱提醒。');
+  if (draft.channel === 'telegram' && draft.recipient.account !== telegramAccount) {
+    throw new HttpError(409, 'reminder_telegram_account_changed', 'Telegram 私聊已变化，请重新申请或改为收件箱提醒。');
   }
   ops.setKv(reminderTicketKey(runId), { state: 'ready', approvalId: approval.id, projectId: task.projectId,
-    telegramAccount: draft.channel === 'telegram' ? telegramAccount : null } satisfies ReminderTicket);
+    telegramAccount: draft.channel === 'telegram' ? draft.recipient.account : null } satisfies ReminderTicket);
 }
 
 export function applyReminderTicket(ops: OpsRepository, tasks: TaskRepository, task: Task, runId: string, mayWrite: () => boolean) {

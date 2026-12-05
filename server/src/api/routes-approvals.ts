@@ -11,7 +11,7 @@ import type { ServerDeps } from './server.js';
 import { telegramAccount } from '../channels/telegram/account.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import { bindExternalWriteTicket, isExternalWriteApproval, skipExternalWrite } from '../mcp/external-write-approval.js';
-import { bindReminderTicket, isReminderApproval } from '../executor/reminder-approval.js';
+import { bindReminderTicket, canReviewReminder, isReminderApproval } from '../executor/reminder-approval.js';
 import { runWorkspacePolicy } from '../domain/workspace-policy.js';
 
 function decodeApprovalId(raw: string): string {
@@ -111,6 +111,9 @@ export async function handleApprovalRoutes(
       const parentRun = tasks.getCurrentParkedRun(task, pendingBefore.runId, 'waiting_approval');
       if (!task || !parentRun) {
         throw new HttpError(409, 'approval_run_changed', '任务已离开此审批轮次，请刷新后查看。');
+      }
+      if (reminder && source === 'telegram' && !canReviewReminder(ops, pendingBefore, body.telegramApprovalAccount)) {
+        throw new HttpError(403, 'reminder_telegram_account_changed', '提醒审批与此 Telegram 私聊不匹配，请从桌面查看。');
       }
 
       let verifiedDigest: string | null = null;

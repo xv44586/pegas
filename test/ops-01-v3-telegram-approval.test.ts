@@ -11,7 +11,7 @@ import { routingClarificationKey } from '../server/src/api/routes-v3-clarificati
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { bindTelegramPhotoTask, canNotifyTelegramPhotoTask, telegramAccount } from '../server/src/channels/telegram/account.js';
 import { TelegramApprovalButtons } from '../server/src/channels/telegram/approval-buttons.js';
-import { telegramApprovalReviewKey } from '../server/src/channels/telegram/approval-notice.js';
+import { formatTelegramApproval, telegramApprovalReviewKey } from '../server/src/channels/telegram/approval-notice.js';
 import { TelegramBotChannel, telegramLegacyAccountKey, type TelegramKeyboard, type TelegramUpdate } from '../server/src/channels/telegram/bot.js';
 import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js';
 import { loadConfig } from '../server/src/config.js';
@@ -179,7 +179,7 @@ async function fixture(home: string) {
   return { gateway, tasks, ops, settings, dispatch, poll, decide, seed, send, reply, makeBot, bot,
     seedReminder: (at: string) => {
       parkReminder({ tasks, ops, sse, artifactsDir: config.artifactsDir }, task, runId,
-        { at, text: '归还图书', channel: 'telegram' }, () => {});
+        { at, text: '归还图书', channel: 'telegram' }, () => {}, settings.getTelegramStored());
       approvalId = ops.listPendingApprovals()[0]!.id;
       return approvalId;
     },
@@ -247,6 +247,32 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       expect(resume).toBeDefined();
       expect(f.ops.getKv(reminderTicketKey(resume!.id))).toMatchObject({ state: 'ready', approvalId, telegramAccount: f.bot.account });
       expect(f.ops.listSchedules()).toEqual([]);
+    });
+  });
+
+  it('keeps the original recipient when Telegram is rebound before reminder approval', async () => {
+    await exercise(async f => {
+      const approvalId = f.seedReminder(new Date(Date.now() + 60_000).toISOString());
+      const oldNotice = (await f.notice())!;
+      const digest = getApprovalLock(f.ops, approvalId)?.sha256;
+      const newOwner = owner + 1;
+      f.settings.updateTelegram({ allowedUserId: String(newOwner) });
+      const wrongPreview = formatTelegramApproval(f.ops, approvalId, telegramAccount(token, newOwner));
+      expect(wrongPreview.text).not.toContain('归还图书');
+      expect(wrongPreview.review).toBeUndefined();
+      const staleCallback = f.send(oldNotice, 'apr:view');
+      await f.poll();
+      expect(f.gateway.responses.get(staleCallback)).toContain('停用');
+      expect(f.gateway.messages.size).toBe(1);
+      const approved = await f.decide({ decision: 'approved', expectedPayloadDigest: digest });
+      expect(approved.status).toBe(409);
+      expect(await approved.json()).toMatchObject({ error: 'reminder_telegram_account_changed' });
+      expect(f.ops.getApproval(approvalId)?.status).toBe('pending');
+      expect(f.tasks.listRunsByTask(taskId).filter(run => run.triggerKind === 'resume_child')).toEqual([]);
+      expect(f.ops.listSchedules()).toEqual([]);
+      expect(f.dispatch).not.toHaveBeenCalled();
+      f.settings.updateTelegram({ allowedUserId: String(owner) });
+      expect((await f.decide({ decision: 'approved', expectedPayloadDigest: digest })).status).toBe(200);
     });
   });
 

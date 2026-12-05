@@ -15,7 +15,7 @@ export const isTelegramReviewApproval = (id: string) => isWorkspaceEditApproval(
 export const telegramApprovalSubject = (id?: string | null) => !id ? '修改' : isReminderApproval(id) ? '提醒'
   : isExternalWriteApproval(id) ? '操作' : isProjectCommandApproval(id) ? '检查' : '修改';
 
-export function formatTelegramApproval(ops: OpsRepository, approvalId: string | null): { text: string; review?: TelegramApprovalReview } {
+export function formatTelegramApproval(ops: OpsRepository, approvalId: string | null, account?: string): { text: string; review?: TelegramApprovalReview } {
   const approval = approvalId && isTelegramReviewApproval(approvalId) ? ops.getApproval(approvalId) : null;
   const lock = approval && getApprovalLock(ops, approval.id);
   const subject = telegramApprovalSubject(approvalId ?? undefined);
@@ -28,8 +28,8 @@ export function formatTelegramApproval(ops: OpsRepository, approvalId: string | 
     let text: string;
     if (isReminderApproval(approval.id)) {
       const draft = ReminderDraftSchema.safeParse(preview);
-      if (!draft.success || hasApprovalBidiControls(draft.data.text)) return desktop;
-      const channel = draft.data.channel === 'telegram' ? '收件箱和 Telegram 私聊' : '收件箱';
+      if (!draft.success || !account || draft.data.recipient?.account !== account || hasApprovalBidiControls(draft.data.text)) return desktop;
+      const channel = draft.data.channel === 'telegram' ? `收件箱和 Telegram 私聊（用户 ${draft.data.recipient.ownerId}）` : '收件箱';
       text = `提醒内容：${draft.data.text}\n时间：${draft.data.at}\n送达：${channel}\n\n核对后可回复这条消息「批准」。`;
     } else if (isProjectCommandApproval(approval.id)) {
       const raw = approval.decisionContext?.rawDetail;
