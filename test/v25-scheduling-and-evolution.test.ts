@@ -373,6 +373,37 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
     }
   });
 
+  it('updates the seeded Lead guidance while retaining a user-edited Lead profile', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pegas-lead-profile-'));
+    try {
+      const previousTemplate = [
+        '---', 'id: lead', 'description: 跨领域复杂任务编排者，拆解 plan.md 并调度专业子 Worker 协作（禁止嵌套套娃）',
+        'preferredExecutor: auto', 'maxSteps: 30', 'maxDepth: 1',
+        'allowedTools: [list_profiles, spawn_worker, read_file, write_file, memory_search, schedule_followup]',
+        'mcpServers: [pegas_memory]', '---',
+        '你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。',
+      ].join('\n');
+      const previous = { version: '2.5.0', templates: { 'lead.md': previousTemplate } };
+      const stockHome = join(tmp, 'stock');
+      const customHome = join(tmp, 'custom');
+      new RoleProfileLoader(stockHome, previous);
+      const custom = new RoleProfileLoader(customHome, previous);
+      const editedBody = 'Preserve my review steps and final checklist.';
+      custom.saveOverride('lead', previousTemplate.slice(0, previousTemplate.lastIndexOf('\n')) + '\n' + editedBody);
+
+      const stock = new RoleProfileLoader(stockHome).load('lead');
+      expect(stock.systemPrompt).toContain('在同一轮执行中依序推进');
+      expect(stock.systemPrompt).not.toContain('调用专业 Profile');
+      const preserved = new RoleProfileLoader(customHome);
+      expect(preserved.load('lead').systemPrompt).toBe(editedBody);
+      expect(preserved.listDetailed().find((profile) => profile.id === 'lead')).toMatchObject({
+        isCustomized: true, defaultUpdated: true,
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('keeps enabled schedules live, scopes Bridge calls, and releases a failed Run slot', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-reg-'));
     try {

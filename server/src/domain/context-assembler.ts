@@ -77,7 +77,7 @@ export class ContextAssembler {
     const profileHeader = params.profile
       ? [
           params.profile.systemPrompt,
-          `Role Profile: ${params.profile.meta.id} (maxSteps=${params.profile.meta.maxSteps}, maxDepth=${params.profile.meta.maxDepth})`,
+          `Role Profile: ${params.profile.meta.id}`,
         ].filter(Boolean).join('\n')
       : [
           'You are a Pegas Worker.',
@@ -88,7 +88,8 @@ export class ContextAssembler {
     const systemPromptText = this.masker.mask(params.systemPromptText ?? profileHeader);
     const toolsAndMcpText = this.masker.mask(params.toolsAndMcpText ?? '');
     const manualAndPinnedText = this.masker.mask([
-      userPreferences ? `## User Memory (manual.md + pinned.md)\n${userPreferences}` : '',
+      userManual ? `## User Manual (manual.md)\n${userManual}` : '',
+      userPinned ? `## Pinned User Memory (pinned.md)\n${userPinned}` : '',
       projectSummary ? `## Project Context & Memory\n${projectSummary}` : '',
     ].filter(Boolean).join('\n\n'));
     const taskAndHistoryText = this.masker.mask([

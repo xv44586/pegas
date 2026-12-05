@@ -75,14 +75,14 @@ mcpServers: [pegas_memory]
 
   'lead.md': `---
 id: lead
-description: 跨领域复杂任务编排者，拆解 plan.md 并调度专业子 Worker 协作（禁止嵌套套娃）
+description: 跨领域复杂任务的分解和顺序推进
 preferredExecutor: auto
 maxSteps: 30
 maxDepth: 1
 allowedTools: [list_profiles, spawn_worker, read_file, write_file, memory_search, schedule_followup]
 mcpServers: [pegas_memory]
 ---
-你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。`,
+你是 Pegas Lead。先把复杂任务分解成可验证的步骤，在同一轮执行中依序推进。交付时汇总结果、依据和仍需用户决定的事项。`,
 };
 
 const DEFAULT_ADAPTERS_YAML = `# Pegas executor

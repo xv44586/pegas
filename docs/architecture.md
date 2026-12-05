@@ -96,7 +96,7 @@ Local Bridge 的项目读取按签发范围授权，纠偏和写操作只接受 
    - `GET /bridge/poll-steer`、`POST /bridge/schedule-followup` 和 `POST /bridge/handback` 校验目标事项及当前 Run。审批入口由执行器事件和服务端审批 API 承接。
 2. **凭据边界**。Run 使用范围有限的 Bridge 凭据，Run 结束时撤销。Pi RPC 按本轮模型绑定注入 provider 凭据，参见第 7.3 节。
 3. **Pi RPC 执行契约**。生产服务仅注册 Pi，设置中报告可用性及版本错误。RunManager 在派发前检查健康状态，无法启动时记录失败，供用户处理后重试。Run 的原始会话只有在归属仍匹配时才能继续。长事项的已完成项、剩余工作、决定和阻塞保存在事项的 `progress.md`，供无原会话时读取。待运行任务、定时派发与重启恢复沿用同一个 V3 权威入口。
-4. **Profile、Run 与工作区边界**。Worker Run 是独立实例。普通事项使用单一角色标识，技能按当前 Run 授权加载。Pi 工具注册表由当前 Run 的 Local Bridge 能力生成。Worker 提示与 Context 快照使用同一工具清单。Pi 可用性检查失败时，记录本轮失败以供用户处理。历史角色定义已保存的内容继续可读。
+4. **Profile、Run 与工作区边界**。Worker Run 是独立实例。普通事项使用单一角色标识，技能按当前 Run 授权加载。Pi 工具注册表由当前 Run 的 Local Bridge 能力生成。Worker 提示与 Context 快照使用同一工具清单。Pi 提示在用户手册之后接收当前角色的 Markdown 指引，并明确手册优先、工具须遵守当前授权。Pi 可用性检查失败时，记录本轮失败以供用户处理。历史角色定义已保存的内容继续可读。
 
 DSH、Claude Code、Codex、旧 Pi JSON 及其共享 CLI 启动器已退役。Pi RPC 继续使用受管的启动 PATH、私有会话和任务提示构建。见 [EX-06](tasks/ex-06-retire-cli-adapters.md)。
 
