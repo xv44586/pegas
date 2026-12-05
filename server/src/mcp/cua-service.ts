@@ -14,10 +14,13 @@ import { toolStartupMs, waitForToolOperation } from './tool-operation.js';
 
 export const cuaLeaseKey = 'cua.desktop.lease';
 const idleMs = 600_000;
-type LeaseRecord = { token: string; runId: string; serverPid: number; group?: number; proxy: 'none' | 'starting' | number };
+type ProcessMember = 'none' | number;
+type LeaseRecord = { token: string; runId: string; serverPid: number; group?: ProcessMember; proxy: ProcessMember | 'starting' };
 type Snapshot = { pid: number; windowId: number; buttons: Set<string>; revision?: number };
 type Driver = Pick<CuaDaemon, 'start' | 'stop' | 'pid' | 'pgid'>;
 interface Lease extends LeaseRecord {
+  group: ProcessMember;
+  proxy: ProcessMember;
   bundleId: string;
   directory: string;
   driver: Driver;
@@ -47,10 +50,11 @@ class CuaBusy extends Error {}
 class CuaStale extends Error {}
 
 const usablePid = (pid: number | undefined): pid is number => Number.isSafeInteger(pid) && typeof pid === 'number' && pid > 1;
+const groupStopped = (member: LeaseRecord['group'] | LeaseRecord['proxy']) =>
+  member === 'none' || (typeof member === 'number' && usablePid(member) && !processGroupExists(member));
 function stopped(previous: LeaseRecord | null) {
-  return !previous || (usablePid(previous.group) && usablePid(previous.serverPid)
-    && !cuaPidExists(previous.serverPid) && !processGroupExists(previous.group)
-    && (previous.proxy === 'none' || (typeof previous.proxy === 'number' && usablePid(previous.proxy) && !processGroupExists(previous.proxy))));
+  return !previous || (usablePid(previous.serverPid) && !cuaPidExists(previous.serverPid)
+    && groupStopped(previous.group) && groupStopped(previous.proxy));
 }
 
 export function cuaRunStillOwned(ops: OpsRepository, runId: string) {
@@ -73,13 +77,16 @@ export class CuaService {
   ownsRun(runId: string) { return this.#lease?.runId === runId || this.#appsByRun.has(runId); }
 
   processGroups() {
-    if (this.#lease) return [
-      ...(this.#lease.driverStopped ? [] : [this.#lease.driver.pgid]),
-      ...(this.#lease.proxy === 'none' || this.#lease.transport?.exitConfirmed ? [] : [this.#lease.transport?.pgid]),
+    const active = this.#lease;
+    if (active) return [
+      ...(active.driverStopped || active.group === 'none' ? [] : [active.group]),
+      ...(active.proxy === 'none' || active.transport?.exitConfirmed ? [] : [active.proxy]),
     ];
     const previous = this.ops.getKv<LeaseRecord>(cuaLeaseKey);
-    return stopped(previous) ? [] : [previous?.group, ...(previous?.proxy === 'none' ? []
-      : [typeof previous?.proxy === 'number' ? previous.proxy : undefined])];
+    if (stopped(previous)) return [];
+    return [previous?.group, previous?.proxy]
+      .filter(member => member !== 'none')
+      .map(member => typeof member === 'number' ? member : undefined);
   }
 
   #begin(runId: string, bundleId: string, allowButtons: boolean, signal: AbortSignal, live: () => void) {
@@ -92,14 +99,14 @@ export class CuaService {
       driver = this.createDriver(directory);
       this.ops.inTransaction(() => {
         if (!stopped(this.ops.getKv<LeaseRecord>(cuaLeaseKey))) throw new CuaBusy('CuaDriver is already owned.');
-        this.ops.setKv(cuaLeaseKey, { token, runId, serverPid: process.pid, proxy: 'none' });
+        this.ops.setKv(cuaLeaseKey, { token, runId, serverPid: process.pid, group: 'none', proxy: 'none' });
       });
     } catch (error) {
       rmSync(directory, { recursive: true, force: true });
       throw error;
     }
     const lease: Lease = {
-      token, serverPid: process.pid, runId, bundleId, directory, driver, proxy: 'none',
+      token, serverPid: process.pid, runId, bundleId, directory, driver, group: 'none', proxy: 'none',
       abort: new AbortController(), pending: false, client: new ExternalMcpClient({ name: 'Pegas', version: '3.0.0' }),
     };
     this.#lease = lease;
@@ -108,24 +115,31 @@ export class CuaService {
     return lease;
   }
 
-  #recordProcesses(lease: Lease, group: number | undefined, proxy: LeaseRecord['proxy']) {
+  #recordProcesses(lease: Lease, group: ProcessMember, proxy: ProcessMember) {
     this.ops.inTransaction(() => {
       if (this.ops.getKv<LeaseRecord>(cuaLeaseKey)?.token !== lease.token) throw new Error('CuaDriver lease changed.');
       this.ops.setKv(cuaLeaseKey, { token: lease.token, runId: lease.runId, serverPid: process.pid, group, proxy });
     });
+    lease.group = group;
     lease.proxy = proxy;
   }
 
   async #open(lease: Lease, allowButtons: boolean, signal: AbortSignal, live: () => void) {
     const startup = AbortSignal.any([signal, lease.abort.signal]);
-    const transport = await lease.driver.start(lease.bundleId, allowButtons, startup, group => this.#recordProcesses(lease, group, 'none'));
+    const record = (group: ProcessMember, proxy: ProcessMember) => {
+      startup.throwIfAborted();
+      live();
+      this.#recordProcesses(lease, group, proxy);
+    };
+    const transport = await lease.driver.start(lease.bundleId, allowButtons, startup,
+      group => record(group, 'none'), proxy => record(lease.group, proxy));
     lease.transport = transport;
     startup.throwIfAborted();
     live();
-    this.#recordProcesses(lease, lease.driver.pgid, 'starting');
     await waitForToolOperation(lease.client.connect(transport, { signal: startup, timeout: 1_200 }), startup);
-    if (!usablePid(transport.pgid)) throw new Error('CuaDriver MCP proxy process could not be verified.');
-    this.#recordProcesses(lease, lease.driver.pgid, transport.pgid);
+    if (!usablePid(transport.pgid) || transport.pgid !== lease.proxy) {
+      throw new Error('CuaDriver MCP proxy process could not be verified.');
+    }
     const access = permissions.parse(await this.#request(lease, 'check_permissions', { prompt: false }, startup));
     if (access.source.responsible_pid !== lease.driver.pid) throw new Error('CuaDriver permissions belong to a different process.');
   }

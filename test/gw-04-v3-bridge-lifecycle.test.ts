@@ -59,11 +59,12 @@ it.skipIf(!cuaApp || process.platform !== 'darwin')('starts the signed CuaDriver
   try {
     const beforeCall = performance.now();
     const startup = AbortSignal.timeout(toolStartupMs);
-    proxy = await driver.start('com.apple.calculator', false, startup, group => { daemonGroup = group; });
+    proxy = await driver.start('com.apple.calculator', false, startup,
+      group => { daemonGroup = group; }, group => { proxyGroup = group; });
     const client = new ExternalMcpClient({ name: 'Pegas lifecycle fixture', version: '1' });
     await waitForToolOperation(client.connect(proxy, { signal: startup, timeout: 1200 }), startup);
     expect(performance.now() - beforeCall).toBeLessThan(5000);
-    proxyGroup = proxy.pgid;
+    expect(proxy.pgid).toBe(proxyGroup);
     expect(daemonGroup).toBeGreaterThan(1);
     expect(proxyGroup).toBeGreaterThan(1);
     expect(driver.pid).toBeGreaterThan(1);

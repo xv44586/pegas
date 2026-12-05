@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { startGatedCua } from './cua-launch.js';
 import { cuaOfflineEnv, ManagedMcpStdio } from './managed-stdio.js';
 import { processGroupExists } from '../executor/process-group.js';
 
@@ -113,7 +114,8 @@ export class CuaDaemon {
   get pid() { return this.#pid; }
   get pgid() { return this.#launcher?.pid; }
 
-  async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, spawned: (pgid: number) => void) {
+  async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, daemonStarted: (pgid: number) => void,
+    proxyStarted: (pgid: number) => void) {
     if (await realpath(this.appPath) !== this.appPath || await realpath(this.#executable) !== this.#executable) {
       throw new Error('CuaDriver application path does not match.');
     }
@@ -128,12 +130,13 @@ export class CuaDaemon {
     });
     await writeFile(path, manifest, { flag: 'wx', mode: 0o600 });
     signal.throwIfAborted();
-    this.#launcher = spawn(this.#executable, ['serve',
+    const launcher = startGatedCua(this.#executable, ['serve',
       '--socket', this.socket, '--pid-file', this.#pidFile, '--permission-mode', 'bounded',
       '--capability-manifest', path, '--approve-capability-manifest', '--no-overlay', '--no-automation-prompts', '--no-permissions-gate',
-    ], { env: { ...env, HOME: dirname(this.socket), XDG_CONFIG_HOME: dirname(this.socket) }, detached: true, stdio: 'ignore' });
+    ], { env: { ...env, HOME: dirname(this.socket), XDG_CONFIG_HOME: dirname(this.socket) } }, ['ignore', 'ignore', 'ignore']);
+    this.#launcher = launcher.child;
     this.#launcher.on('error', () => { this.#spawnFailed = true; });
-    if (this.pgid) spawned(this.pgid);
+    launcher.release(daemonStarted);
     let fromFile: number | undefined;
     for (let i = 0; i < 32; i++) {
       signal.throwIfAborted();
@@ -155,7 +158,7 @@ export class CuaDaemon {
     if (policy.capability_manifest.sha256 !== hash) {
       throw new Error('CuaDriver is not running the authorized manifest.');
     }
-    return new ManagedMcpStdio(this.#executable, ['mcp', '--embedded', '--socket', this.socket], { cua: true });
+    return new ManagedMcpStdio(this.#executable, ['mcp', '--embedded', '--socket', this.socket], { cua: true, beforeLaunch: proxyStarted });
   }
 
   async #readPid() {

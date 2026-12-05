@@ -1,13 +1,13 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import type { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { startGatedCua } from './cua-launch.js';
 
 const maxBytes = 1024 * 1024;
 export const cuaOfflineEnv = { CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_TELEMETRY_ENABLED: '0', CUA_DRIVER_RS_UPDATE_CHECK: '0' };
@@ -16,7 +16,7 @@ export class ManagedMcpStdio implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
-  #child?: ChildProcessByStdio<Writable, Readable, null>;
+  #child?: ChildProcess;
   #closing?: Promise<void>;
   #closed = false;
   #stopAttempted = false;
@@ -27,7 +27,7 @@ export class ManagedMcpStdio implements Transport {
   constructor(
     private readonly executable: string,
     private readonly args: string[],
-    private readonly builtin?: { playwrightEndpoint: string } | { cua: true },
+    private readonly builtin?: { playwrightEndpoint: string } | { cua: true; beforeLaunch: (pgid: number) => void },
   ) {}
 
   get pid(): number | undefined { return this.#child?.pid; }
@@ -46,20 +46,24 @@ export class ManagedMcpStdio implements Transport {
     const env = process.platform === 'win32'
       ? { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, PATH: process.env.SystemRoot }
       : { HOME: home, PATH: '/usr/bin:/bin' };
-    const child = spawn(this.executable, this.args, {
+    const options = {
       cwd: home,
       env: { ...env, ...(this.builtin && 'cua' in this.builtin ? cuaOfflineEnv : this.builtin && {
         PEGAS_PLAYWRIGHT_ENDPOINT: this.builtin.playwrightEndpoint,
         ELECTRON_RUN_AS_NODE: process.versions.electron ? '1' : undefined,
       }) },
-      detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
+    };
+    const cua = this.builtin && 'cua' in this.builtin ? this.builtin : undefined;
+    const gated = cua && startGatedCua(this.executable, this.args, options, ['pipe', 'pipe', 'ignore']);
+    const child = gated?.child ?? spawn(this.executable, this.args, {
+      ...options, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
     });
     this.#child = child;
-    child.stdin.on('error', () => this.#fail());
-    child.stdout.on('error', () => this.#fail());
+    child.stdin?.on('error', () => this.#fail());
+    child.stdout?.on('error', () => this.#fail());
     child.on('error', () => this.#fail());
     child.on('exit', () => { void this.close().catch(() => this.onerror?.(new Error('MCP processes did not stop.'))); });
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       if (this.#closed) return;
       try {
         this.#buffer.append(chunk);
@@ -68,6 +72,7 @@ export class ManagedMcpStdio implements Transport {
         this.#fail();
       }
     });
+    if (gated && cua) gated.release(cua.beforeLaunch);
     await once(child, 'spawn');
   }
 
@@ -94,8 +99,8 @@ export class ManagedMcpStdio implements Transport {
   }
 
   async #stop(): Promise<void> {
-    this.#child?.stdin.end();
-    this.#child?.stdout.destroy();
+    this.#child?.stdin?.end();
+    this.#child?.stdout?.destroy();
     this.#buffer.clear();
     try {
       if (!this.#exitConfirmed) {
