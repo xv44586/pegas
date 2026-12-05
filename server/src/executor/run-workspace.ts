@@ -6,7 +6,7 @@ import type { SseHub } from '../api/sse-hub.js';
 import type { AttachmentToolScope } from '../bridge/attachment-tools.js';
 import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAttachment } from '../domain/uploaded-attachments.js';
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
-import { approvedFollowUpRunKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
+import { approvedFollowUpTaskKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
 import { checkBudget, type BudgetLimits } from '../domain/budget-guard.js';
 import { HttpError } from '../domain/errors.js';
@@ -142,7 +142,7 @@ export async function prepareRunWorkspace(params: {
   const previous = previousId ? tasks.getRun(previousId) : null;
   const previousBinding = previous ? ops.getKv<WorkspaceBinding>(`run.workspace.${previous.id}`) : null;
   const canReuse = previous && previousBinding?.stopped;
-  const followUp = ops.getKv<ApprovedFollowUp>(approvedFollowUpRunKey(runId));
+  const followUp = ops.getKv<ApprovedFollowUp>(approvedFollowUpTaskKey(task.id));
   const approvedWorkspace = followUp ? ops.getKv<WorkspaceBinding>(`run.workspace.${followUp.sourceRunId}`) : null;
   const validateFollowUp = (selected: WorkspaceSource, currentProject: Project | null) => {
     if (!followUp) return;
@@ -341,7 +341,8 @@ export async function prepareWorkspaceControls(params: {
   const policy = readPolicy();
   const run = config.piRpcBinary ? params.approvals.ledger.tasks.getRun(runId) : null;
   const parentPolicy = run?.triggerKind === 'resume_child' ? runWorkspacePolicy(ops, run.parentRunId) : null;
-  const approvalPolicy = config.piRpcBinary ? bindRunWorkspacePolicy(ops, runId, policy, parentPolicy) : policy;
+  const followUpPolicy = ops.getKv<ApprovedFollowUp>(approvedFollowUpTaskKey(task.id))?.policy;
+  const approvalPolicy = config.piRpcBinary ? bindRunWorkspacePolicy(ops, runId, policy, parentPolicy, followUpPolicy) : policy;
   const limits = { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd };
   const grantedAttachments = new Set(params.attachments?.map(({ id }) => id));
   const taintKey = taskExternalTaintKey(task.id);

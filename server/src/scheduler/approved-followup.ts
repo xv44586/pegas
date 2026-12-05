@@ -12,7 +12,7 @@ export interface ApprovedFollowUp {
 }
 
 export const approvedFollowUpKey = (scheduleId: string) => `schedule.approved_followup.${scheduleId}`;
-export const approvedFollowUpRunKey = (runId: string) => `run.approved_followup.${runId}`;
+export const approvedFollowUpTaskKey = (taskId: string) => `task.approved_followup.${taskId}`;
 
 export function followUpWorkspaceMatches(approval: ApprovedFollowUp, task: Task, project: Project | null): boolean {
   const primary = project?.workspacePaths.find(path => path.isPrimary)?.path ?? null;

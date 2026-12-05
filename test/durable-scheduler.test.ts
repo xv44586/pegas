@@ -12,7 +12,7 @@ import { BriefingService } from '../server/src/domain/briefing-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { buildWaitingQueue } from '../server/src/domain/waiting-queue.js';
 import { runWorkspacePolicy } from '../server/src/domain/workspace-policy.js';
-import { approvedFollowUpKey, approvedFollowUpRunKey, type ApprovedFollowUp } from '../server/src/scheduler/approved-followup.js';
+import { approvedFollowUpKey, approvedFollowUpTaskKey, type ApprovedFollowUp } from '../server/src/scheduler/approved-followup.js';
 import type { ExecutorEvent } from '../server/src/executor/adapter.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -278,7 +278,7 @@ describe('durable SQLite schedules', () => {
       const dispatcher = new ScheduledRunDispatcher(f.ops, f.tasks, f.projects, { startRun }, new SseHub(), () => 'pi', () => 'workspace_auto');
       await dispatcher.dispatch(event!);
       const [child, runId] = startRun.mock.calls[0]!;
-      expect(f.ops.getKv(approvedFollowUpRunKey(runId))).toBeTruthy();
+      expect(f.ops.getKv(approvedFollowUpTaskKey(child.id))).toBeTruthy();
       if (change === 'registered primary changed') {
         f.projects.upsert({ ...project, workspacePaths: [{ alias: 'main', path: alternate, isPrimary: true }] });
       } else {
@@ -286,10 +286,15 @@ describe('durable SQLite schedules', () => {
         mkdirSync(original);
       }
       expect(f.tasks.claimQueuedRun(child.id, runId)).toBe(true);
-      await expect(prepareRunWorkspace({
-        task: child, runId, homeDir: f.config.homeDir, candidateRoot: f.config.worktreesDir,
+      const prepare = (id: string) => prepareRunWorkspace({
+        task: child, runId: id, homeDir: f.config.homeDir, candidateRoot: f.config.worktreesDir,
         tasks: f.tasks, projects: f.projects, ops: f.ops,
-      })).rejects.toThrow('批准跟进时的事项或项目工作区已变化');
+      });
+      await expect(prepare(runId)).rejects.toThrow('批准跟进时的事项或项目工作区已变化');
+      expect(f.tasks.markRunFailed(runId, '批准跟进时的工作区已变化')).toBe(true);
+      const retry = f.tasks.claimTaskReopen(child.id, 'run-retry', { expectedActiveRunId: runId, requireFailed: true });
+      expect(retry.nextTask.activeRunId).toBe('run-retry');
+      await expect(prepare('run-retry')).rejects.toThrow('批准跟进时的事项或项目工作区已变化');
     } finally {
       f.close();
       rmSync(roots, { recursive: true, force: true });
