@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
+import { bindProjectCommandTicket, isProjectCommandApproval, skipAdditionalProjectChecks } from '../executor/project-command-approval.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { bindWorkspaceEditTicket, isWorkspaceEditApproval, workspaceApprovalTool } from '../executor/workspace-approval.js';
 import { dispatchQueuedResume, queueParkedResume } from '../scheduler/approval-resume.js';
@@ -68,10 +69,12 @@ export async function handleApprovalRoutes(
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
     }
     const workspaceEdit = isWorkspaceEditApproval(approvalId);
+    const projectCommand = isProjectCommandApproval(approvalId);
+    const parkedOperation = workspaceEdit || projectCommand;
     const resolutionNote = typeof body.note === 'string' ? body.note : null;
     const note = resolutionNote?.trim() ?? '';
-    const shouldResume = decision === 'approved' || (workspaceEdit && Boolean(note));
-    if (workspaceEdit && shouldResume && (!deps.config.piRpcBinary || !deps.runManager)) {
+    const shouldResume = decision === 'approved' || (parkedOperation && Boolean(note));
+    if (parkedOperation && shouldResume && (!deps.config.piRpcBinary || !deps.runManager)) {
       throw new HttpError(503, 'worker_unavailable', 'V3 审批续跑服务暂不可用。');
     }
 
@@ -94,7 +97,7 @@ export async function handleApprovalRoutes(
       const pendingBefore = ops.getApproval(approvalId);
       if (!pendingBefore) return null;
       if (pendingBefore.status !== 'pending') {
-        if (workspaceEdit || (config.piRpcBinary && pendingBefore.status === 'expired')) {
+        if (parkedOperation || (config.piRpcBinary && pendingBefore.status === 'expired')) {
           throw new HttpError(409, 'approval_already_resolved', '这项审批已经处理。请查看事项当前状态。');
         }
         return null;
@@ -108,8 +111,8 @@ export async function handleApprovalRoutes(
       let verifiedDigest: string | null = null;
       if (decision === 'approved') {
         const expectedDigest = body.expectedPayloadDigest ?? body.expectedPayloadSha256;
-        if (workspaceEdit && (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedDigest))) {
-          throw new HttpError(409, 'approval_digest_required', '请打开审批卡核对本次文件修改后再批准。');
+        if (parkedOperation && (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedDigest))) {
+          throw new HttpError(409, 'approval_digest_required', '请打开审批卡核对本次操作后再批准。');
         }
         const lockCheck = verifyApprovalLock(ops, pendingBefore, {
           expectedDigest: typeof expectedDigest === 'string' ? expectedDigest : null,
@@ -125,18 +128,24 @@ export async function handleApprovalRoutes(
 
       let resumed: ReturnType<typeof queueParkedResume> | null = null;
       if (shouldResume && runManager) {
-        const grantedDirs = workspaceEdit ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
+        const grantedDirs = parkedOperation ? [] : parseApprovalGrantPayload(pendingBefore.payloadPreview).grantedDirs;
         const dirNote = grantedDirs.length > 0 ? `（已额外授权可写目录：${grantedDirs.join(', ')}）` : '';
         const lockNote = verifiedDigest ? ` [lock:${verifiedDigest.slice(0, 12)}]` : '';
-        const resumeNote = workspaceEdit
+        let resumeNote = workspaceEdit
           ? decision === 'approved' ? '文件修改已获批准，由 Pegas 按绑定的操作执行。' : `前一轮的文件修改被拒绝。用户理由：${note}\n按该理由继续事项，原修改仍需审批。`
           : pendingBefore.actionKind === 'human_intervention'
             ? `人工介入已回复${resolutionNote ? `：${resolutionNote}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
             : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${resolutionNote ? `，备注：${resolutionNote}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+        if (projectCommand) resumeNote = decision === 'approved' ? '继续执行已批准的项目检查。'
+          : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
         resumed = queueParkedResume({ tasks, ops }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);
+        if (projectCommand) {
+          if (decision === 'approved') bindProjectCommandTicket(ops, pendingBefore, task, resumed.run.id);
+          else skipAdditionalProjectChecks(ops, parentRun.turnId ?? parentRun.id);
+        }
       }
 
       const appr = ops.resolveApproval(approvalId, decision, resolutionNote, resumed?.run.id ?? null);

@@ -153,6 +153,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         <div>
           <button
             type="button"
+            aria-expanded={showRaw}
             onClick={() => setShowRaw((v) => !v)}
             className="inline-flex items-center gap-1 t-sm hover-soft px-2 py-0.5 rounded-full tr-fast"
             style={{ color: 'var(--ink-3)' }}
@@ -183,7 +184,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             onChange={(e) => { setNote(e.target.value); setActionError(''); }}
             aria-label={noteLabel ? undefined : notePlaceholder}
             placeholder={notePlaceholder}
-            className="w-full px-3 py-2 rounded-[12px] t-sm studio-well outline-none"
+            className="w-full px-3 py-2 rounded-[12px] t-sm studio-well"
             style={{ color: 'var(--ink)' }}
           />
         </div>

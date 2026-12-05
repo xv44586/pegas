@@ -1,14 +1,15 @@
 import type { PegasConfig } from '../../config.js';
 import { getApprovalLock, verifyApprovalLock } from '../../domain/approval-lock.js';
 import type { EmergencyStop } from '../../domain/emergency-stop.js';
-import { isWorkspaceEditApproval } from '../../executor/workspace-approval.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
-import { formatTelegramApproval, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
+import { formatTelegramApproval, isTelegramReviewApproval, telegramApprovalSubject, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
 import { telegramLegacyAccountKey, type TelegramBotChannel, type TelegramCallback, type TelegramKeyboard } from './bot.js';
 
-const noticeButtons: TelegramKeyboard = [[
-  { text: '查看修改', callback_data: 'apr:view' }, { text: '中止', callback_data: 'apr:no' },
+export { isTelegramReviewApproval } from './approval-notice.js';
+
+const noticeButtons = (subject: string): TelegramKeyboard => [[
+  { text: `查看${subject}`, callback_data: 'apr:view' }, { text: '中止', callback_data: 'apr:no' },
 ]];
 const reviewButtons: TelegramKeyboard = [[
   { text: '批准', callback_data: 'apr:ok' }, { text: '中止', callback_data: 'apr:no' },
@@ -101,7 +102,7 @@ export class TelegramApprovalButtons {
   }
 
   #binding(approvalId: string): TelegramApprovalReview | undefined {
-    const approval = isWorkspaceEditApproval(approvalId) ? this.deps.ops.getApproval(approvalId) : null;
+    const approval = isTelegramReviewApproval(approvalId) ? this.deps.ops.getApproval(approvalId) : null;
     const lock = approval && getApprovalLock(this.deps.ops, approval.id);
     if (!approval || !lock) return;
     const card = { approvalId, taskId: approval.taskId, runId: approval.runId, digest: lock.sha256 };
@@ -111,7 +112,8 @@ export class TelegramApprovalButtons {
   async sendNotice(text: string, approvalId: string, urgent: boolean): Promise<number | undefined> {
     const card = this.#binding(approvalId);
     if (!this.#running || !this.deps.isAuthorized() || !card) return;
-    return this.#sendCard(text + '\n点「查看修改」，或回复这条消息「查看修改」。', urgent, messageId => {
+    const action = `查看${telegramApprovalSubject(approvalId)}`;
+    return this.#sendCard(`${text}\n点「${action}」，或回复这条消息「${action}」。`, urgent, messageId => {
       this.deps.ops.setKv(this.#openKey(messageId), { ...card, messageId, kind: 'notice', installed: false } satisfies Card);
     });
   }
@@ -152,14 +154,14 @@ export class TelegramApprovalButtons {
       if (!preview.review) return answer(preview.text);
       try {
         const sent = await this.sendReview(preview.text, preview.review, card);
-        await answer(sent ? '已发送修改预览。' : this.#resolvedText(card));
+        await answer(sent ? `已发送${telegramApprovalSubject(card.approvalId)}预览。` : this.#resolvedText(card));
       } catch {
         await answer('暂时无法发送预览，请重试。');
       }
       return;
     }
     const approved = data === 'apr:ok' && card.kind === 'review';
-    if (!approved && data !== 'apr:no') return answer('请先查看本次修改。');
+    if (!approved && data !== 'apr:no') return answer(`请先查看本次${telegramApprovalSubject(card.approvalId)}。`);
     if (approved && this.deps.emergencyStop?.paused) return answer('执行队列已暂停，请在桌面恢复后再批准。');
     try {
       const response = await telegramApiRequest(this.deps, `/v1/approvals/${encodeURIComponent(card.approvalId)}/resolve`, {
@@ -191,7 +193,7 @@ export class TelegramApprovalButtons {
       this.#cursor = key;
       const active = this.deps.isAuthorized() && this.#current(card);
       if (active && card.installed) continue;
-      const buttons = !active ? [] : card.kind === 'review' ? reviewButtons : noticeButtons;
+      const buttons = !active ? [] : card.kind === 'review' ? reviewButtons : noticeButtons(telegramApprovalSubject(card.approvalId));
       edits += 1;
       if (!await this.bot.setKeyboard(card.messageId, buttons) || !this.#running) continue;
       ops.inTransaction(() => {

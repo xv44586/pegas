@@ -6,6 +6,7 @@ import type { PegasConfig } from '../config.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ExecutorHandle } from './adapter.js';
+import type { projectCommandControl, ProjectCommandProfile } from './project-command-approval.js';
 import { snapshotProjectSource } from './check-source-snapshot.js';
 import { removeCheckContainer, runDockerProjectCheck, type DockerCheckLease } from './project-check-docker.js';
 
@@ -113,6 +114,7 @@ interface CheckContext {
   skipForBudget: (summary: string) => boolean;
   readOnlyWorkspaceUnchanged?: () => boolean;
   mayAutoRunAdditional?: () => boolean;
+  commandApproval?: ReturnType<typeof projectCommandControl>;
 }
 
 type CheckReport = {
@@ -135,7 +137,7 @@ function publishCheckProgress(context: CheckContext, text: string): void {
 }
 
 async function performCheck(
-  context: CheckContext, profile: Profile | AdditionalProfile, signal: AbortSignal, expectedSource?: string,
+  context: CheckContext, profile: ProjectCommandProfile, signal: AbortSignal, expectedSource?: string, approved = false,
 ): Promise<CheckReport> {
   const { config, ops, taskId, runId, projectId } = context;
   const began = Date.now();
@@ -161,7 +163,7 @@ async function performCheck(
       if (!current || JSON.stringify(findCheck(current, additional?.id)) !== JSON.stringify(profile)) {
         throw new Error('项目检查配置已变化，请重新运行。');
       }
-      if (additional && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
+      if (additional && !approved && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
       verifyRoot();
       signal.throwIfAborted();
     };
@@ -173,7 +175,7 @@ async function performCheck(
     if (expectedSource && report.sourceDigest !== expectedSource) throw new Error('各项检查必须验证同一份工作区版本，请重新运行。');
     const claim: DockerCheckLease = { name: `pegas-check-${randomUUID()}`, scratch, socket: engine.socket, owner: serviceInstance };
     const authorize = async () => {
-      if (additional) {
+      if (additional || expectedSource) {
         verifyRoot();
         if (await snapshotProjectSource(root, undefined, signal) !== report.sourceDigest) {
           throw new Error('额外项目检查开始前源码已变化，请重新运行。');
@@ -217,9 +219,11 @@ async function performCheck(
 }
 
 export async function enableProjectCheck(context: CheckContext): Promise<((worker: ExecutorHandle) => ExecutorHandle) | undefined> {
-  const project = await getProfile(context.config.homeDir, context.projectId);
-  if (!project) return;
-  const { additionalChecks, ...standard } = project;
+  const approval = context.commandApproval;
+  const project = await getProfile(context.config.homeDir, context.projectId).catch((error: unknown) => {
+    if (!approval?.resuming) throw error;
+  });
+  if (!project && !approval?.resuming) return;
   return (worker) => {
     const controller = new AbortController();
     let checking: Promise<CheckReport> | undefined;
@@ -243,27 +247,47 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
         }
       },
       async *events() {
-        for await (const event of worker.events()) {
+        const events = approval?.resuming ? [{ type: 'completed', summary: '' } as const] : worker.events();
+        for await (const event of events) {
           if (event.type !== 'completed' || context.skipForBudget(event.summary)) {
             yield event;
             continue;
           }
           if (controller.signal.aborted) return;
+          if (!project) throw new Error('获批的项目检查配置已失效，请重新运行事项。');
           if (context.readOnlyWorkspaceUnchanged) {
-            if (context.readOnlyWorkspaceUnchanged()) yield event;
+            if (!approval?.resuming && context.readOnlyWorkspaceUnchanged()) yield event;
             else yield { type: 'failed', error: '只读权限下无法确认项目改动已检查。已有改动保留在事项 Diff 中。' };
             continue;
           }
           context.revokeTools();
-          const additional = context.mayAutoRunAdditional?.() ? additionalChecks.filter(({ preauthorize }) => preauthorize) : [];
-          const checks = [standard, ...additional];
+          const { additionalChecks, ...standard } = project;
+          const automatic = context.mayAutoRunAdditional?.() === true;
+          const additional = approval?.skipped() ? [] : additionalChecks;
+          const plan = approval?.resuming ? approval.claim() : undefined;
+          const checks: ProjectCommandProfile[] = plan?.checks ?? [standard, ...additional.filter(({ preauthorize }) => automatic && preauthorize)];
+          if (plan) {
+            if (context.authorize() !== plan.root || checks.some((check) =>
+              JSON.stringify(findCheck(project, check.id)) !== JSON.stringify(check))) {
+              throw new Error('获批的项目检查或工作区已变化，请重新运行事项。');
+            }
+          } else if (approval && additional.some(({ preauthorize }) => !automatic || !preauthorize)) {
+            const root = context.authorize();
+            const sourceDigest = await snapshotProjectSource(root, undefined, controller.signal);
+            if (controller.signal.aborted) return;
+            yield { type: 'project_check_preview' };
+            if (controller.signal.aborted) return;
+            if (context.authorize() !== root) throw new Error('审批申请期间事项工作区已变化。');
+            approval.park({ summary: event.summary, root, sourceDigest, checks: [standard, ...additional] });
+            return;
+          }
           const passed: string[] = [];
-          let sourceDigest: string | undefined;
+          let sourceDigest = plan?.sourceDigest;
           for (const profile of checks) {
             yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
             if (controller.signal.aborted) return;
             checkFinished = false;
-            checking = performCheck(context, profile, controller.signal, sourceDigest).finally(() => { checkFinished = true; });
+            checking = performCheck(context, profile, controller.signal, sourceDigest, Boolean(plan)).finally(() => { checkFinished = true; });
             let report: CheckReport;
             try {
               report = await checking;
@@ -283,7 +307,7 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             passed.push(heading);
             sourceDigest = report.sourceDigest!;
           }
-          if (passed.length === checks.length) yield { type: 'completed', summary: `${passed.join('\n')}\n\n${event.summary}` };
+          if (passed.length === checks.length) yield { type: 'completed', summary: `${passed.join('\n')}\n\n${plan?.summary ?? event.summary}` };
         }
       },
     };

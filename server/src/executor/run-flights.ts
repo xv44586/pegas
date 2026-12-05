@@ -48,7 +48,7 @@ export class RunFlights {
       this.#frozen.set(flight.runId, flight);
       cancelled.add(flight.runId);
     }
-    return [...this.#frozen.values()].map(({ taskId, runId, handle }) => ({ taskId, runId, pgid: handle?.pgid }));
+    return [...this.#frozen.values()].map(({ taskId, runId, handle }) => ({ taskId, runId, pgid: handle?.pgid ?? undefined }));
   }
 
   holds(runId: string) { return this.#frozen.has(runId); }

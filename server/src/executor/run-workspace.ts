@@ -22,6 +22,7 @@ import { isUnchangedProjectTree, readLocalGit } from './controlled-git.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, type WorkerStepBudget } from './worker-step-budget.js';
 import { enableProjectCheck } from './project-checks.js';
+import { projectCommandControl } from './project-command-approval.js';
 import { parkWorkerClarification } from './worker-clarification.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
 import { installSkill, snapshotSkills } from '../domain/skill-store.js';
@@ -463,6 +464,7 @@ export async function prepareWorkspaceControls(params: {
       if (!project?.canEdit) throw new Error('项目检查需要有效的受管 Git 工作区和允许检查的执行权限。');
       return project.root;
     },
+    commandApproval: projectCommandControl(params.approvals.ledger, task, runId, () => noteWorkspaceStopped(ops, runId)),
     mayAutoRunAdditional: () => approvalPolicy === 'workspace_auto' && readPolicy() === 'workspace_auto' && !ops.getKv(taintKey),
     revokeTools: () => bridge?.revokeCapability(runId),
     publishProgress: params.publishProgress,

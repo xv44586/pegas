@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
+import { InlineConversationApproval, isProjectCommandApproval } from './ConversationApprovals.js';
 import { DecisionCard } from './DecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
@@ -57,7 +58,10 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
     return (
       <div className="max-w-[680px] space-y-4">
         {backButton}
-        {isWorkspaceEditApproval(activeItem.approval.id) ? (
+        {isProjectCommandApproval(activeItem.approval.id) ? (
+          <InlineConversationApproval key={activeItem.id} approval={activeItem.approval} task={activeItem.task ?? undefined}
+            onRefresh={onRefresh} onOpenTask={(task) => onOpenTask(task.id)} />
+        ) : isWorkspaceEditApproval(activeItem.approval.id) ? (
           <WorkspaceEditDecisionCard key={activeItem.id} approval={activeItem.approval} title={activeItem.title} onRefresh={onRefresh}
             onOpenArchive={activeItem.task ? () => onOpenTask(activeItem.task!.id) : undefined} />
         ) : activeItem.approval.actionKind === 'budget_override' && activeItem.approval.id.startsWith('budget:') ? (

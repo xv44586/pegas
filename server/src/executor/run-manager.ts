@@ -27,6 +27,7 @@ import type { PortAllocator } from './port-allocator.js';
 import type { ExecutorRegistry } from './registry.js';
 import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
+import { projectCommandWorker } from './project-command-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
 import { assembleRunContext, imageBindingCurrent, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
@@ -162,12 +163,13 @@ export class RunManager {
         this.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'running' });
       }
       this.#activeRunIds.set(task.id, runId);
-      const adapter = await selectRunExecutor(this.executors, execId, Boolean(this.config.piRpcBinary));
+      const commandWorker = projectCommandWorker(this.ops, runId);
+      const adapter = commandWorker ? undefined : await selectRunExecutor(this.executors, execId, Boolean(this.config.piRpcBinary));
       if (this.#cancelledRuns.has(runId)) {
         this.#cleanupRunState(task.id, runId);
         return;
       }
-      if (adapter.id !== execId) {
+      if (adapter && adapter.id !== execId) {
         execId = adapter.id;
         this.tasks.updateTaskExecutor(task.id, execId);
       }
@@ -206,17 +208,17 @@ export class RunManager {
         this.#cleanupRunState(task.id, runId);
         return;
       }
-      const assembled = assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
+      const assembled = commandWorker ? undefined : assembleRunContext({ config: this.config, ops: this.ops, tasks: this.tasks, alwaysOn: this.alwaysOn,
         contextAssembler: this.contextAssembler, profiles: this.profiles, task, runId, project, attachments,
         instruction: editOutcome ? [instruction, editOutcome].filter(Boolean).join('\n\n') : instruction,
         resumeFromRunId: runOpts?.resumeFromRunId, budgetInstruction: budget.instruction, attachmentCatalog: attachmentTools?.catalog });
       const executorStateDir = resolveExecutorStateDir(this.config.executorsDir ?? join(this.config.homeDir, 'executors'), execId, task.projectId);
-      mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
-      const capabilityFilePath = this.bridge?.issueCapability(runId, task.projectId, task.id,
-        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, externalMcp, askClarification }) ?? this.config.tmpDir;
+      if (!commandWorker) mkdirSync(executorStateDir, { recursive: true, mode: 0o700 });
+      const capabilityFilePath = (!commandWorker && this.bridge?.issueCapability(runId, task.projectId, task.id,
+        { requireLiveRun: Boolean(this.config.piRpcBinary), workspaceTools, attachmentTools, externalMcp, askClarification })) || this.config.tmpDir;
       const mcpHubUrl = `http://${this.config.host}:${this.config.port}/mcp/hub/${runId}`;
       const now = new Date().toISOString();
-      const worker = await adapter.startRun({
+      const worker = commandWorker ?? await adapter!.startRun({
         runId, taskId: task.id, workerProfile: task.workerProfile,
         executionMode: task.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding,
@@ -227,7 +229,7 @@ export class RunManager {
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
-        capabilityFilePath, mcpHubUrl, context: assembled.context,
+        capabilityFilePath, mcpHubUrl, context: assembled!.context,
         resumeSessionRef: runOpts?.resumeSessionRef ?? null,
         allowedConnectionIds: project?.allowedConnectionIds ?? [],
         managedToolsPath: this.config.toolsDir,
@@ -240,7 +242,7 @@ export class RunManager {
         id: runId, taskId: task.id, executorId: execId, executionMode: task.executionMode ?? 'standard', status: 'running',
         parentRunId: runOpts?.parentRunId ?? null, triggerKind: runOpts?.triggerKind ?? 'initial', triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null,
         pgid: handle.pgid, leaseExpiresAt: null, branchName, worktreePath: workDir, worktreeCleanedAt: null,
-        executorSessionRef: null, contextSnapshotPath: assembled.snapshotPath, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
+        executorSessionRef: null, contextSnapshotPath: assembled?.snapshotPath ?? null, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
       });
       this.sleepGuard?.acquire();
       sleepAcquired = true;
@@ -360,6 +362,7 @@ export class RunManager {
           if (cuaNeedsReview(this.ops, task.id, runId)) ev = { type: 'failed', error: cuaReviewMessage };
           else if (!this.config.piRpcBinary) ev = maybeConvertBlockedToIntervention(rawEv.summary) ?? rawEv;
         }
+        if (this.config.piRpcBinary && ev.type === 'project_check_preview') { preserveDiff(); continue; }
         if (ev.type === 'steer_deferred') {
           finishSteering(this.#followUpDeps(), { taskId: task.id, runId }, ev.eventIds);
         } else if (ev.type === 'session_bound') {

@@ -13,6 +13,7 @@ import { routeTelegramUpdate } from '../server/src/channels/telegram/routing.js'
 import { loadConfig } from '../server/src/config.js';
 import { EmergencyStop, readEmergencyStop, restoreEmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
+import { projectCommandTicketKey } from '../server/src/executor/project-command-approval.js';
 import { recordWorkerApproval } from '../server/src/executor/run-approval.js';
 import { WorkerSlotScheduler } from '../server/src/executor/slot-scheduler.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
@@ -270,6 +271,30 @@ describe('AO-10 emergency stop', () => {
       }
     },
   );
+
+  it.skipIf(process.platform === 'win32')('rechecks a process-free project continuation only after its check lease is reconciled', async () => {
+    const { deps, db, a, b } = await fixture();
+    const runId = a.activeRunId!;
+    try {
+      deps.ops.setKv(projectCommandTicketKey(runId), { approvalId: 'project-command:fixture', taskId: a.id, state: 'claimed' });
+      deps.ops.setKv('project-check.leases', [{ name: 'outstanding-check' }]);
+      const first = new EmergencyStop(deps);
+      expect(first.stop().phase).toBe('stopping');
+      await first.whenIdle();
+      expect(readEmergencyStop(deps.ops)?.groupProof).toMatchObject({ complete: true, groups: [] });
+      expect(first.status().phase).toBe('stop_failed');
+      const restarted = new EmergencyStop(deps);
+      await expect(restarted.recheckFromDesktop()).rejects.toThrow('Could not confirm that every project check stopped');
+      expect(deps.restoreQueue).not.toHaveBeenCalled();
+      deps.ops.deleteKv('project-check.leases');
+      await restarted.recheckFromDesktop();
+      expect(deps.tasks.getRun(runId)?.status).toBe('failed');
+      expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
+      expect(restarted.resumeFromDesktop().phase).toBe('running');
+    } finally {
+      db.close();
+    }
+  });
 
   it('records a user review only for the stopped matching CUA Run and never starts a retry', async () => {
     const { deps, db, a, b } = await fixture();

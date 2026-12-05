@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, ShieldAlert, Square, X } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { ApiError, pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
+import { InlineConversationApproval, isProjectCommandApproval } from './ConversationApprovals.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { cleanTaskTitle } from './conversation-feed.js';
@@ -134,6 +135,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     setApprovalFeedback(null);
   }, [taskApproval?.id]);
 
+  const isProjectCommand = Boolean(taskApproval && isProjectCommandApproval(taskApproval.id));
   const isWorkspaceEdit = Boolean(taskApproval && isWorkspaceEditApproval(taskApproval.id));
   const isBudgetApproval = Boolean(
     taskApproval && taskApproval.actionKind === 'budget_override' && taskApproval.id.startsWith('budget:'),
@@ -220,7 +222,10 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
       {taskApproval && isWorkspaceEdit && <WorkspaceEditDecisionCard key={taskApproval.id} approval={taskApproval}
         title={cleanTaskTitle(task.title)} onRefresh={onRefresh} />}
 
-      {taskApproval && !isBudgetApproval && !isWorkspaceEdit && (
+      {taskApproval && isProjectCommand && <InlineConversationApproval key={taskApproval.id} approval={taskApproval}
+        task={task} onRefresh={onRefresh} />}
+
+      {taskApproval && !isBudgetApproval && !isWorkspaceEdit && !isProjectCommand && (
         <div
           className="rounded-[14px] border p-3.5 space-y-2.5"
           style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-line)' }}

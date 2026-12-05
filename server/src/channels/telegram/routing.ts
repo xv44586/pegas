@@ -8,7 +8,7 @@ import { HttpError } from '../../domain/errors.js';
 import { parseStage0Command } from '../../domain/router.js';
 import { taskReadbackScope } from '../../domain/task-transition.js';
 import type { TaskRepository } from '../../storage/repositories/task-repo.js';
-import { formatTelegramApproval, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
+import { formatTelegramApproval, telegramApprovalSubject, telegramApprovalReviewKey, type TelegramApprovalReview } from './approval-notice.js';
 import { readTelegramRoutingResult, type TelegramBotChannel, type TelegramUpdate } from './bot.js';
 import { scopedTelegramMessage, telegramApiRequest, type TelegramApprovalButtons } from './approval-buttons.js';
 
@@ -121,13 +121,14 @@ export async function routeTelegramUpdate(
   }
   const redirects = candidate && !photo && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
   const approves = candidate && !photo && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
-  if ((approves || (candidate && !photo && !workerPromptId && text === '查看修改')) && approval?.approvalId?.startsWith('budget:')) {
+  const viewsApproval = candidate && !photo && !workerPromptId && (text === '查看修改' || text === '查看检查');
+  if ((approves || viewsApproval) && approval?.approvalId?.startsWith('budget:')) {
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId === approval.runId && task.status === 'waiting_continue') {
       return acknowledge('此事项在等待预算决定。请在桌面选择缩小范围、追加步数或接受部分结果。');
     }
   }
-  if (candidate && !photo && !workerPromptId && text === '查看修改') {
+  if (viewsApproval) {
     if (!approval) return acknowledge('请回复原审批消息，查看对应的修改。');
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId !== approval.runId || task.status !== 'waiting_approval') {
@@ -154,7 +155,7 @@ export async function routeTelegramUpdate(
   if (approves && (!approval?.approvalId || !digest)) {
     const task = approval && tasks.getTask(approval.taskId);
     return acknowledge(task?.activeRunId !== approval?.runId || task?.status !== 'waiting_approval'
-      ? '这项审批已经处理。请查看事项当前状态。' : '请先回复「查看修改」，核对后再批准。');
+      ? '这项审批已经处理。请查看事项当前状态。' : `请先回复「查看${telegramApprovalSubject(approval?.approvalId)}」，核对后再批准。`);
   }
   const notice = findReply(id => alwaysOn.findTaskReplyByExternalMessage(id))?.value;
   const replyToTaskId = approval?.taskId ?? replyRef?.taskId ?? notice?.taskId ?? null;
@@ -192,7 +193,7 @@ export async function routeTelegramUpdate(
   }
   if (approves && response.ok) {
     await response.json();
-    return acknowledge('已批准这次修改，Pegas 将继续处理。');
+    return acknowledge(`已批准这次${telegramApprovalSubject(approval?.approvalId)}，Pegas 将继续处理。`);
   }
   const imageStatus = photo && deps.canReadImages?.() === false
     ? '\n图片已保存。请在桌面为当前模型启用读图，再重试事项。' : '';

@@ -5,11 +5,13 @@ import { cleanTaskTitle } from './conversation-feed.js';
 import { DecisionCard, type DecisionAction } from './DecisionCard.js';
 import { approvalSourceLabel, isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 
+export const isProjectCommandApproval = (id: string) => id.startsWith('project-command:');
+
 export function InlineConversationApproval({ approval, task, onOpenTask, onRefresh }: {
-  approval: PendingApprovalItem; task?: Task; onOpenTask: (task: Task) => void; onRefresh: () => void;
+  approval: PendingApprovalItem; task?: Task; onOpenTask?: (task: Task) => void; onRefresh: () => void;
 }) {
   const title = task ? cleanTaskTitle(task.title) : '事项待确认';
-  const openTask = task ? () => onOpenTask(task) : undefined;
+  const openTask = task && onOpenTask ? () => onOpenTask(task) : undefined;
   if (isWorkspaceEditApproval(approval.id)) {
     return <WorkspaceEditDecisionCard approval={approval} title={title} onRefresh={onRefresh} onOpenArchive={openTask} />;
   }

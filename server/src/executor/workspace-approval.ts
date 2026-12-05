@@ -8,6 +8,7 @@ import { hasContinuationInput, resumePayloadKey, runInputKey, type ResumePayload
 import type { TransactionManager } from '../storage/db.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
+import { projectCommandTicketKey, type ProjectCommandTicket } from './project-command-approval.js';
 import { recordWorkerApproval } from './run-approval.js';
 import type { SkillWrite } from '../domain/skill-store.js';
 
@@ -131,26 +132,31 @@ export function applyWorkspaceEditTicket(
   return `Pegas 已执行经批准的文件操作「${masker.mask(operation.target)}」。请根据执行结果继续事项。`;
 }
 
-export function recoverWorkspaceEditRuns(tx: TransactionManager, ops: OpsRepository, tasks: TaskRepository): void {
+export function recoverWorkspaceEditRuns(
+  tx: TransactionManager, ops: OpsRepository, tasks: TaskRepository, interruptedRuns: ReadonlySet<string> = new Set(),
+): void {
   for (const run of tasks.listZombieRuns()) {
     if (run.status !== 'running' || run.triggerKind !== 'resume_child' || !run.taskId || run.pgid) continue;
     const task = tasks.getTask(run.taskId);
     if (task?.activeRunId !== run.id || task.status !== 'running') continue;
-    const key = workspaceEditTicketKey(run.id);
-    const ticket = ops.getKv<WorkspaceEditTicket>(key);
+    const projectTicket = ops.getKv<ProjectCommandTicket>(projectCommandTicketKey(run.id));
+    if (projectTicket && interruptedRuns.has(run.id)) continue;
+    const key = projectTicket ? projectCommandTicketKey(run.id) : workspaceEditTicketKey(run.id);
+    const ticket = projectTicket ?? ops.getKv<WorkspaceEditTicket>(key);
     const payload = ops.getKv<ResumePayload>(resumePayloadKey(run.id));
     const input = ops.getKv<RunInput>(runInputKey(run.id));
     if (ticket?.state === 'claimed' || ticket?.state === 'unknown') {
       ops.inTransaction(() => {
         ops.setKv(key, { ...ticket, state: 'unknown' });
-        tasks.markRunFailed(run.id, '审批操作在中断前已认领，结果待人工核对。Pegas 不会自动再次写入。');
+        tasks.markRunFailed(run.id, projectTicket ? '获批检查在中断前已认领，结果待人工核对。'
+          : '审批操作在中断前已认领，结果待人工核对。Pegas 不会自动再次写入。');
       });
     } else if (payload && (ticket?.state === 'ready' || ticket?.state === 'applied' || (!ticket && hasContinuationInput(input)))) {
       tx.run(() => {
-        const changed = tx.db.prepare(`UPDATE runs SET status = 'queued'
-          WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS NULL AND started_at IS NULL
+        const changed = tx.db.prepare(`UPDATE runs SET status = 'queued', started_at = NULL
+          WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS NULL AND (started_at IS NULL OR ? = 1)
             AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND active_run_id = runs.id AND status = 'running')`)
-          .run(run.id, task.id, task.id).changes;
+          .run(run.id, task.id, projectTicket ? 1 : 0, task.id).changes;
         if (changed) tasks.updateTaskStatusIfActiveRun(task.id, 'queued', run.id);
       });
     }

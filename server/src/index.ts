@@ -8,7 +8,7 @@ import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
 import { TelegramBotChannel, telegramLegacyAccountKey } from './channels/telegram/bot.js';
 import { routeTelegramUpdate, scopedTelegramMessage } from './channels/telegram/routing.js';
-import { TelegramApprovalButtons } from './channels/telegram/approval-buttons.js';
+import { isTelegramReviewApproval, TelegramApprovalButtons } from './channels/telegram/approval-buttons.js';
 import { canNotifyTelegramPhotoTask, telegramAccount } from './channels/telegram/account.js';
 import { recoverUnverifiedApprovals } from './domain/approval-lock.js';
 import { dispatchQueuedResume } from './scheduler/approval-resume.js';
@@ -32,7 +32,7 @@ import { MockExecutorAdapter } from './executor/adapters/mock-adapter.js';
 import { createPiAdapter } from './executor/adapters/pi-adapter.js';
 import { createPiRpcAdapter } from './executor/adapters/pi-rpc-adapter.js';
 import { SleepGuard } from './executor/caffeinate.js';
-import { isWorkspaceEditApproval, recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
+import { recoverWorkspaceEditRuns } from './executor/workspace-approval.js';
 import { PortAllocator } from './executor/port-allocator.js';
 import { projectCheckRecovery, recoverInterruptedProjectChecks } from './executor/project-checks.js';
 import { ExecutorRegistry } from './executor/registry.js';
@@ -189,7 +189,7 @@ async function startService(
   await recoverInterruptedProjectChecks(config, ops);
   const checkRecovery = projectCheckRecovery(config, ops);
 
-  if (config.piRpcBinary) recoverWorkspaceEditRuns(tx, ops, tasks);
+  if (config.piRpcBinary) recoverWorkspaceEditRuns(tx, ops, tasks, new Set(savedEmergency?.affected.map(({ runId }) => runId)));
   const outstandingRuns = tasks.listZombieRuns();
   const queuedResumedRuns = outstandingRuns.filter((z) => z.status === 'queued' && z.triggerKind === 'resume_child');
   for (const zombie of outstandingRuns) {
@@ -379,7 +379,7 @@ async function startService(
           const approvalId = allowApproval && dedupeKey?.startsWith('apr:') ? dedupeKey.slice(4) : undefined;
           const urgent = msg.priority === 'urgent';
           const hint = allowClarification ? '\n请直接回复这条消息。' : '';
-          const messageId = tgApprovalButtons && approvalId && isWorkspaceEditApproval(approvalId)
+          const messageId = tgApprovalButtons && approvalId && isTelegramReviewApproval(approvalId)
             ? await tgApprovalButtons.sendNotice(msg.summaryText, approvalId, urgent)
             : await channel.sendText(msg.summaryText + hint, { urgent });
           if (messageId !== undefined) {

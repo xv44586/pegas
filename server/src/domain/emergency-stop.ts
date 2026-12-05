@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SseHub } from '../api/sse-hub.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
+import { projectCommandTicketKey, type ProjectCommandTicket } from '../executor/project-command-approval.js';
 import { confirmProjectChecksStopped } from '../executor/project-checks.js';
 import { processGroupExists } from '../executor/process-group.js';
 import type { InterruptedRun } from '../executor/run-flights.js';
@@ -88,7 +89,7 @@ export class EmergencyStop {
       const affected = this.deps.runs.pauseForEmergencyStop();
       const toolGroups = this.deps.bridge.emergencyProcessGroups();
       const toolGroupsComplete = toolGroups.every(validProcessGroup);
-      const candidates = [...affected.map(run => run.pgid), ...toolGroups];
+      const candidates = [...affected.filter(run => !this.#checkOnlyRun(run)).map(run => run.pgid), ...toolGroups];
       const groups = candidates.filter(validProcessGroup);
       const complete = process.platform !== 'win32' && candidates.length === groups.length;
       stateToStop = { id: this.#state?.id ?? randomUUID(), phase: 'stopping', affected, groupProof: { groups, complete, toolGroupsComplete } };
@@ -132,12 +133,17 @@ export class EmergencyStop {
     if (this.#state === state) this.#finishStop({ ...state, groupProof: { ...state.groupProof, groups, complete: true } });
   }
 
+  #checkOnlyRun({ runId, taskId, pgid }: InterruptedRun): boolean {
+    // The durable project command ticket selects the continuation without a Pi process.
+    return pgid == null && this.deps.ops.getKv<ProjectCommandTicket>(projectCommandTicketKey(runId))?.taskId === taskId;
+  }
+
   #recoveryGroups(state: StopState): number[] | null {
     const proof = state.groupProof;
     if (!proof || process.platform === 'win32') return null;
     if (proof.complete) return proof.groups;
     if (!proof.toolGroupsComplete) return null;
-    const workers = state.affected.map(({ runId, taskId, pgid }) => {
+    const workers = state.affected.filter(run => !this.#checkOnlyRun(run)).map(({ runId, taskId, pgid }) => {
       if (validProcessGroup(pgid)) return pgid;
       const run = this.deps.tasks.getRun(runId);
       return run?.taskId === taskId ? run.pgid : null;

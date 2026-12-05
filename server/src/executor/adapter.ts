@@ -88,12 +88,13 @@ export type ExecutorEvent =
     }
   | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean; decisionContext?: DecisionContext }
   | { type: 'artifact_produced'; kind: ArtifactKind; title: string; filePath: string; mimeType: string }
+  | { type: 'project_check_preview' }
   | { type: 'steer_deferred'; eventIds: string[] }
   | { type: 'completed'; summary: string }
   | { type: 'failed'; error: string };
 
 export interface ExecutorHandle {
-  readonly pgid: number;
+  readonly pgid: number | null;
   readonly requiresStopConfirmation?: true;
   events(): AsyncIterable<ExecutorEvent>;
   steer(instruction: string, eventId?: string): Promise<void>;

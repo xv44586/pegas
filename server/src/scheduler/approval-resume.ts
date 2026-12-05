@@ -5,6 +5,7 @@ import { resolveUploadedAttachments, type UploadedAttachment } from '../api/uplo
 import type { PegasConfig } from '../config.js';
 import { HttpError } from '../domain/errors.js';
 import type { RunManager } from '../executor/run-manager.js';
+import { projectCommandTicketKey } from '../executor/project-command-approval.js';
 import { workspaceEditTicketKey } from '../executor/workspace-approval.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -68,7 +69,7 @@ export function claimDurableRun(ops: OpsRepository, tasks: TaskRepository, taskI
   return ops.inTransaction(() => {
     if (!tasks.claimQueuedRun(taskId, runId)) return false;
     if (trigger === 'resume_child' && !hasContinuationInput(ops.getKv<RunInput>(runInputKey(runId)))
-      && !ops.getKv(workspaceEditTicketKey(runId))) ops.deleteKv(resumePayloadKey(runId));
+      && !ops.getKv(workspaceEditTicketKey(runId)) && !ops.getKv(projectCommandTicketKey(runId))) ops.deleteKv(resumePayloadKey(runId));
     return true;
   });
 }
@@ -89,7 +90,9 @@ export async function dispatchQueuedResume(
   const input = ops.getKv<RunInput>(runInputKey(run.id));
   let attachments: UploadedAttachment[] | undefined;
   try {
-    attachments = input?.attachments?.length ? resolveUploadedAttachments(config.inboxFilesDir, input.attachments, ops) : undefined;
+    if (!ops.getKv(projectCommandTicketKey(run.id)) && input?.attachments?.length) {
+      attachments = resolveUploadedAttachments(config.inboxFilesDir, input.attachments, ops);
+    }
   } catch {
     if (tasks.markRunFailed(run.id, '续跑附件已失效。请重新上传后发起新的指令。')) {
       sse?.broadcast({ type: 'task_updated', taskId: task.id, status: 'failed' });
