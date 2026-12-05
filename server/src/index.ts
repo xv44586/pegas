@@ -349,6 +349,7 @@ async function startService(
   if (emergencyStop && browserSetupKey) {
     bridge.setEmergencyControl(browserSetupKey, (action, signal) => {
       if (action === 'status') return emergencyStop.status();
+      if (release.staged) throw new HttpError(503, 'release_staged', '候选尚未接管，暂不能修改全局急停状态。');
       if (action === 'stop') return emergencyStop.stop();
       return emergencyStop.resumeWhenVerifiedFromDesktop(signal, () => {
         if (isDraining()) throw new HttpError(409, 'server_draining', '维护期间无法恢复队列。');
@@ -436,11 +437,8 @@ async function startService(
     tgApprovalButtons?.stop();
     tgBot?.stop();
   };
-  let activate = release.activate;
   const startBackground = async () => {
     const epoch = backgroundEpoch;
-    activate?.();
-    activate = undefined;
     recoverQueuedRuns();
     reloadTelegramBot(true);
     for (let pendingTelegram: Promise<void> | undefined; pendingTelegram !== telegramHandoff;) {

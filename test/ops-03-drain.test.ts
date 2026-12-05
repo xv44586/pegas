@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request as httpRequest, type ServerResponse } from 'node:http';
@@ -156,6 +157,42 @@ describe('Upgrade drain and activation', () => {
       tx.close();
     }
   });
+  it('authorizes upgrade control only on a loopback socket', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pegas-loopback-drain-'));
+    tempDirs.push(dir);
+    const config = loadConfig({ PEGAS_HOME: dir, PEGAS_API_TOKEN: randomUUID() });
+    const tx = new TransactionManager(config.dbPath);
+    const executors = new ExecutorRegistry();
+    executors.register(new MockExecutorAdapter());
+    const onDrainChange = vi.fn();
+    const { server } = createApiServer({ config, tx, executors, onDrainChange, sse: new SseHub(),
+      tasks: new TaskRepository(tx, new PrivacyMasker()), projects: new ProjectRepository(tx) });
+    // Inject the peer address while keeping the fixture listener local to this machine.
+    server.prependListener('request', (req) => {
+      if (req.headers['x-fixture-peer'] === 'remote') {
+        Object.defineProperty(req.socket, 'remoteAddress', { value: '192.0.2.10', configurable: true });
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const auth = { authorization: 'Bearer ' + config.apiToken, 'content-type': 'application/json', connection: 'close' };
+    try {
+      const self = await fetch(base + '/internal/upgrade-status', { headers: auth });
+      const { instanceId } = await self.json();
+      expect(self.status).toBe(200);
+      const remoteHeaders = { ...auth, 'x-fixture-peer': 'remote' };
+      expect((await fetch(base + '/v1/projects', { headers: remoteHeaders })).status).toBe(200);
+      expect((await fetch(base + '/internal/upgrade-status', { headers: remoteHeaders })).status).toBe(403);
+      expect((await fetch(base + '/internal/drain', { method: 'POST', headers: remoteHeaders })).status).toBe(403);
+      expect((await fetch(base + '/internal/resume', { method: 'POST', headers: remoteHeaders,
+        body: JSON.stringify({ instanceId }) })).status).toBe(403);
+      expect(onDrainChange).not.toHaveBeenCalled();
+    } finally {
+      server.close();
+      tx.close();
+    }
+  });
+
   it('counts a starting worker and an already admitted write during drain', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pegas-drain-start-'));
     tempDirs.push(dir);

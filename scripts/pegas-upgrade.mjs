@@ -74,6 +74,12 @@ async function request(path, method = 'GET', body) {
   }
 }
 
+async function usesV3(status) {
+  if (typeof status?.routingV3 === 'boolean') return status.routingV3;
+  const settings = await request('/v1/settings').catch(() => null);
+  return settings?.status === 200 && settings.body.routingV3 === true;
+}
+
 async function waitFor(label, check) {
   let failure;
   for (let i = 0; i < attempts; i += 1) {
@@ -203,6 +209,7 @@ async function main() {
   let oldTarget;
   let oldService;
   let oldStatus;
+  let oldUsesV3 = false;
   let drainRequested = false;
   let oldStopped = false;
   let stageOwned = false;
@@ -216,7 +223,8 @@ async function main() {
     await waitFor('restored service health', async () => {
       const health = await request('/healthz');
       return health?.status === 200 && health.body.ok === true && health.body.draining !== true
-        && (health.body.releaseId ?? null) === (oldStatus?.releaseId ?? oldService.body.releaseId ?? null);
+        && (health.body.releaseId ?? null) === (oldStatus?.releaseId ?? oldService.body.releaseId ?? null)
+        && (!oldUsesV3 || await usesV3((await request('/internal/upgrade-status'))?.body));
     });
   };
   try {
@@ -227,6 +235,7 @@ async function main() {
     oldService = await request('/healthz');
     const status = oldService ? await request('/internal/upgrade-status') : null;
     if (status?.status === 200 && typeof status.body.instanceId === 'string') oldStatus = status.body;
+    if (oldService) oldUsesV3 = await usesV3(oldStatus);
     if (oldService && !oldTarget && !options.rollback) {
       throw new Error('Upgrade from an unmanaged service requires --rollback-cmd to recover the original process.');
     }
@@ -253,7 +262,7 @@ async function main() {
 
     candidateStarted = true;
     runHook(options.start, candidate.target);
-    await waitFor('staged candidate identity and health', async () => {
+    const staged = await waitFor('staged candidate identity and health', async () => {
       const health = await request('/healthz');
       if (!health || health.body.releaseId !== id || health.body.draining !== true) return null;
       const state = await request('/internal/upgrade-status');
@@ -262,15 +271,19 @@ async function main() {
       return health.status === 200 && health.body.ok === true
         && (!candidate.version || health.body.version === candidate.version) && state.body;
     });
+    if (oldUsesV3 && !await usesV3(staged)) {
+      throw new Error('Candidate did not retain the active V3 runtime.');
+    }
     if (oldTarget !== null) replacePointer(previous, oldTarget);
     activating = true;
     await waitFor('durable candidate activation', async () => {
       let state = await request('/internal/upgrade-status');
-      if (state?.status !== 200 || state.body.releaseId !== id) return null;
+      if (state?.status !== 200 || state.body.releaseId !== id || (oldUsesV3 && !await usesV3(state.body))) return null;
       if (state.body.draining === true && readStage()?.id === id) {
         state = await request('/internal/resume', 'POST', { instanceId: state.body.instanceId }).catch(() => null);
       }
-      return state?.status === 200 && state.body.releaseId === id && state.body.draining === false && !readStage();
+      return state?.status === 200 && state.body.releaseId === id && state.body.draining === false
+        && !readStage() && (!oldUsesV3 || await usesV3(state.body));
     });
     console.log(`[pegas-upgrade] promoted ${id} successfully.`);
   } catch (error) {

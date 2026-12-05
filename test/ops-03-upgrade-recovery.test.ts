@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { sendEmergencyControl } from '../desktop/src/browser-setup.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 const root = process.cwd();
 const upgradeScript = join(root, 'scripts', 'pegas-upgrade.mjs');
+const desktopKey = 'upgrade-rehearsal-desktop';
 const token = 'upgrade-test-bearer';
 const exec = promisify(execFile);
 const teardown: Array<() => Promise<void> | void> = [];
@@ -34,7 +36,7 @@ function close(server: Server) {
   return new Promise<void>((done) => server.close(() => done()));
 }
 
-async function fixture() {
+async function fixture(pinnedPi?: string) {
   const home = temporaryDirectory();
   const runtime = join(home, 'runtime');
   const database = join(home, 'pegas.sqlite');
@@ -56,6 +58,11 @@ async function fixture() {
     PEGAS_RELEASE_SHA: 'fixture', PEGAS_HEALTHZ_ATTEMPTS: '8', PEGAS_HEALTHZ_INTERVAL_MS: '35',
     PEGAS_UPGRADE_REQUEST_TIMEOUT_MS: '1000',
   };
+  if (pinnedPi) {
+    env.PEGAS_V3_PI_RPC = '1';
+    env.PEGAS_V3_PI_BIN = pinnedPi;
+    env.PEGAS_DESKTOP_BROWSER_SETUP = desktopKey;
+  }
   delete env.PEGAS_EXPECTED_VERSION;
   const request = (path: string, method = 'GET', body?: unknown) => fetch(base + path, {
     method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -93,7 +100,7 @@ async function fixture() {
     }, { timeout: 4000 });
   }
 
-  type LifecycleMode = 'normal' | 'no-launch' | 'wrong-release' | 'exit-before-listen' | 'stop-fails' | 'pretend-stop' | 'rollback-stop-fails';
+  type LifecycleMode = 'normal' | 'no-launch' | 'wrong-release' | 'wrong-executor' | 'exit-before-listen' | 'stop-fails' | 'pretend-stop' | 'rollback-stop-fails';
   let mode: LifecycleMode = 'normal';
   let candidateAttempted = false;
   const lifecycle = createServer(async (req, res) => {
@@ -125,7 +132,7 @@ async function fixture() {
             await start(payload.target, { PEGAS_PORT: '-1' });
           }
         }
-        await start(payload.target);
+        await start(payload.target, mode === 'wrong-executor' && payload.target !== root ? { PEGAS_V3_PI_RPC: '0' } : {});
         if (payload.target !== root) persist('staged candidate write');
       }
       res.end('ok');
@@ -233,6 +240,14 @@ describe('verified process upgrade and SQLite rollback', () => {
     const staged = await (await f.request('/internal/upgrade-status')).json();
     expect(staged.draining).toBe(true);
     expect(readRunStatus()).toBe('queued');
+    const stagedClaim = readFileSync(f.stage, 'utf8');
+    writeFileSync(f.stage, JSON.stringify({ id: running.releaseId, pid: 1 }));
+    const rejected = await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId });
+    expect(rejected.status).toBe(409);
+    expect((await (await f.request('/healthz')).json()).draining).toBe(true);
+    expect((await f.request('/v1/messages', 'POST', { text: 'Still staged' })).status).toBe(503);
+    expect(readRunStatus()).toBe('queued');
+    writeFileSync(f.stage, stagedClaim);
     const resumed = await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId });
     expect(await resumed.json()).toMatchObject({ draining: false, releaseId: running.releaseId });
     expect(existsSync(f.stage)).toBe(false);
@@ -240,6 +255,37 @@ describe('verified process upgrade and SQLite rollback', () => {
     await f.restartCurrent();
     expect(await (await f.request('/internal/upgrade-status')).json())
       .toMatchObject({ draining: false, releaseId: running.releaseId });
+  }, 30_000);
+
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('holds staged V3 emergency writes until its own activation', async () => {
+    const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
+    await f.upgrade();
+    const running = await (await f.request('/internal/upgrade-status')).json();
+    writeFileSync(f.stage, JSON.stringify({ id: running.releaseId }));
+    await f.restartCurrent();
+    const staged = await (await f.request('/internal/upgrade-status')).json();
+    expect(staged).toMatchObject({ draining: true });
+    expect((await f.request('/v1/ops/emergency-stop', 'POST')).status).toBe(503);
+    await expect(sendEmergencyControl(f.home, desktopKey, 'stop')).rejects.toThrow(/尚未接管/);
+    const status = await (await f.request('/v1/ops/emergency-stop')).json();
+    expect(status.phase).toBe('running');
+    expect((await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId })).status).toBe(200);
+    expect((await f.request('/internal/drain', 'POST')).status).toBe(200);
+    const stopped = await f.request('/v1/ops/emergency-stop', 'POST');
+    expect(stopped.status).toBe(202);
+    await vi.waitFor(async () => {
+      expect(await (await f.request('/v1/ops/emergency-stop')).json()).toMatchObject({ phase: 'stopped' });
+    });
+  }, 30_000);
+
+  it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('rolls back if a supervisor drops the selected V3 runtime', async () => {
+    const f = await fixture(process.env.PEGAS_TEST_REAL_PI!);
+    f.setMode('wrong-executor');
+    await expect(f.upgrade()).rejects.toMatchObject({ stderr: expect.stringContaining('Candidate did not retain the active V3 runtime') });
+    expect(readlinkSync(f.current)).toBe(root);
+    expect(await (await f.request('/internal/upgrade-status')).json())
+      .toMatchObject({ releaseId: null, routingV3: true, draining: false });
+    expect(f.queryDb()).toBe('last old write before stop');
   }, 30_000);
 
   it('refuses to promote when the start hook returns success without starting the candidate', async () => {

@@ -64,17 +64,20 @@ export interface ServerDeps {
   feedbackRepo?: FeedbackRepository;
   releaseId?: string | null;
   staged?: boolean;
+  activate?: () => void;
   telegramIngressToken?: string;
   onDrainChange?: (draining: boolean) => void;
   activeBackgroundWork?: () => number;
   emergencyStop?: EmergencyStop;
 }
 
+const UPGRADE_CONTROL_PATHS = new Set(['/internal/upgrade-status', '/internal/drain', '/internal/resume']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const LOCAL_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
 
 export function createApiServer(deps: ServerDeps): { server: Server; isDraining: () => boolean } {
-  let draining = deps.staged ?? false;
+  let staged = deps.staged ?? false;
+  let draining = staged;
   let activeWrites = 0;
   const instanceId = randomUUID();
   const upgradeStatus = () => {
@@ -83,7 +86,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       ? slots.activeRegular + slots.activeHumanEmergency + slots.queuedHuman + slots.queuedBackground
       : deps.tasks.listZombieRuns().length;
     return { instanceId, releaseId: deps.releaseId ?? null, pid: process.pid, draining, activeRuns, activeWrites,
-      activeBackground: deps.activeBackgroundWork?.() ?? 0 };
+      routingV3: Boolean(deps.config.piRpcBinary), activeBackground: deps.activeBackgroundWork?.() ?? 0 };
   };
   const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
 
@@ -119,6 +122,13 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         throw new HttpError(401, 'unauthorized', 'Valid Bearer token required.');
       }
 
+      if (UPGRADE_CONTROL_PATHS.has(url.pathname)) {
+        const peer = req.socket.remoteAddress;
+        if (peer !== '::1' && !peer?.replace(/^::ffff:/i, '').startsWith('127.')) {
+          throw new HttpError(403, 'upgrade_loopback_required', 'Upgrade control requires a local loopback connection.');
+        }
+      }
+
       if (req.method === 'GET' && url.pathname === '/v1/ops/desktop-activity' && deps.ops) {
         if (draining) throw new HttpError(503, 'server_draining', 'Desktop activity is unavailable while the server drains.');
         const activity: DesktopActivity = {
@@ -132,6 +142,9 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       }
 
       if (url.pathname === '/v1/ops/emergency-stop' && deps.emergencyStop && (req.method === 'GET' || req.method === 'POST')) {
+        if (staged && req.method === 'POST') {
+          throw new HttpError(503, 'release_staged', '候选尚未接管，暂不能修改全局急停状态。');
+        }
         const status = req.method === 'POST' ? deps.emergencyStop.stop() : deps.emergencyStop.status();
         res.writeHead(req.method === 'POST' && status.phase === 'stopping' ? 202 : 200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ...status, cuaOccupied: Boolean(deps.ops && cuaDesktopOccupied(deps.ops)) }));
@@ -158,9 +171,18 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       if (req.method === 'POST' && url.pathname === '/internal/resume') {
         const body = await readJson(req) as { instanceId?: string } | null;
         if (body?.instanceId !== instanceId) throw new HttpError(409, 'instance_changed', 'Service instance changed.');
+        if (staged) {
+          try {
+            if (!deps.activate) throw new Error('Staged release has no activation handler.');
+            deps.activate();
+          } catch {
+            throw new HttpError(409, 'release_activation_unconfirmed', '候选激活尚未确认，服务保持排空。');
+          }
+          staged = false;
+        }
         if (draining) {
-          deps.onDrainChange?.(false);
           draining = false;
+          deps.onDrainChange?.(false);
         }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify(upgradeStatus()));

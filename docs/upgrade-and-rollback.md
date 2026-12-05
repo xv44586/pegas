@@ -13,8 +13,8 @@
 
 1. 旧服务进入排空，拒绝新写入。默认等待正在运行或排队的 Run、已进入的 HTTP 写入和活跃后台工作归零。
 2. 停止旧服务，验证可识别的旧 PID 和 HTTP 监听已退出，并短暂取得同一数据目录的 Local Bridge 端点。此时通过 `VACUUM INTO` 写入 `$PEGAS_HOME/backups/pegas-<release-id>.sqlite`。
-3. 写入 `runtime/.staged-release`，将 `runtime/current` 指向 `runtime/releases/` 下的候选，再由进程管理器启动。候选健康时仍处于排空状态，保留排队任务，且后台工作未激活。
-4. 以 `/healthz` 和认证的 `/internal/upgrade-status` 核验发布 ID、进程实例和版本。候选持久确认激活后开放写入。成功日志包含 `promoted` 及发布 ID。
+3. 写入 `runtime/.staged-release`，将 `runtime/current` 指向 `runtime/releases/` 下的候选，再由进程管理器启动。候选健康时仍处于排空状态，保留排队任务。暂存期间急停状态只读。活动旧实例正常排空时仍可急停。
+4. 以 `/healthz` 和回环地址上的认证升级接口核验发布 ID、进程实例与版本。旧实例启用 V3 时核验候选也使用 V3。服务在开放写入和恢复队列前，先持久确认当前进程持有的激活证明。成功日志包含 `promoted` 及发布 ID。
 
 旧实例缺乏可恢复的排空接口时，可以显式使用 `--skip-drain` 走验证停机路径。确认旧实例退出后仍须取得 Bridge 才能备份和切换。`--force` 会跳过等待排空，停机校验和进程身份验证仍生效。
 
