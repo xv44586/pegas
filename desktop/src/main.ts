@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { approvalTaskUrl, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
+import { approvalTaskUrl, cancelApprovalNavigation, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
 import { requirePackagedPi } from './packaged-pi-runtime.js';
 import { createSetupDoctor } from './setup-doctor.js';
@@ -333,6 +333,17 @@ function bootstrap(): void {
     });
   }
 
+  function openApprovalTask(window: ElectronBrowserWindow, target: string): void {
+    void openApprovalWindow(window, target, () => !isQuitting).catch((error: unknown) => {
+      appendDesktopLog('ERROR', String(error), HOME_DIR);
+      if (mainWindow === window && !window.isDestroyed() && !window.isVisible() && !window.isMinimized()
+          && !isApprovalNavigationPending(window)) {
+        mainWindow = null;
+        window.destroy();
+      }
+    });
+  }
+
   function showOrCreateWindow(taskId?: string): void {
     if (isQuitting || !rendererUrl) return;
     const targetUrl = taskId ? approvalTaskUrl(rendererUrl, taskId) : rendererUrl;
@@ -343,8 +354,7 @@ function bootstrap(): void {
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (taskId) {
-        void openApprovalWindow(mainWindow, targetUrl, () => !isQuitting)
-          .catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
+        openApprovalTask(mainWindow, targetUrl);
       } else if (!isApprovalNavigationPending(mainWindow)) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
@@ -383,21 +393,25 @@ function bootstrap(): void {
       }
     });
 
-    const load = taskId ? openApprovalWindow(mainWindow, targetUrl, () => !isQuitting) : mainWindow.loadURL(targetUrl);
-    void load.catch((err: unknown) => appendDesktopLog('ERROR', String(err), HOME_DIR));
+    const window = mainWindow;
+    if (taskId) openApprovalTask(window, targetUrl);
+    else void window.loadURL(targetUrl).catch((error: unknown) => appendDesktopLog('ERROR', String(error), HOME_DIR));
 
-    mainWindow.on('close', (e: ElectronEvent) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        saveWindowBounds(mainWindow.getBounds(), HOME_DIR);
+    window.on('close', (e: ElectronEvent) => {
+      if (!window.isDestroyed()) {
+        saveWindowBounds(window.getBounds(), HOME_DIR);
       }
       if (!isQuitting) {
         e.preventDefault();
-        mainWindow?.hide();
+        cancelApprovalNavigation(window);
+        window.hide();
         // P1 Lightweight Mode (magpie-inspired): destroy renderer after 60s idle to free Chromium memory
+        if (idleDestroyTimer) clearTimeout(idleDestroyTimer);
         idleDestroyTimer = setTimeout(() => {
-          if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-            mainWindow.destroy();
+          idleDestroyTimer = null;
+          if (mainWindow === window && !window.isDestroyed() && !window.isVisible()) {
             mainWindow = null;
+            window.destroy();
             appendDesktopLog('INFO', 'Lightweight mode: destroyed idle BrowserWindow to reclaim memory.', HOME_DIR);
           }
         }, IDLE_DESTROY_MS);

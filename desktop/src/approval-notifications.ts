@@ -27,8 +27,6 @@ export function approvalTaskUrl(rendererUrl: string, taskId: string) {
 interface ApprovalWindow {
   isDestroyed(): boolean;
   isMinimized(): boolean;
-  isVisible(): boolean;
-  hide(): void;
   restore(): void;
   show(): void;
   focus(): void;
@@ -41,16 +39,21 @@ export function isApprovalNavigationPending(window: ApprovalWindow) {
   return approvalLoads.has(window);
 }
 
+export function cancelApprovalNavigation(window: ApprovalWindow): void {
+  approvalLoads.delete(window);
+}
+
 export async function openApprovalWindow(window: ApprovalWindow, target: string, canShow: () => boolean) {
   const load = Symbol();
   approvalLoads.set(window, load);
   try {
-    if (window.isVisible()) window.hide();
     await window.loadURL(target);
     if (approvalLoads.get(window) !== load || !canShow() || window.isDestroyed()) return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
+  } catch (error) {
+    if (approvalLoads.get(window) === load && canShow() && !window.isDestroyed()) throw error;
   } finally {
     if (approvalLoads.get(window) === load) approvalLoads.delete(window);
   }
@@ -62,26 +65,33 @@ export function createApprovalNotifier(
   onFailure: () => void,
 ) {
   const retained = new Set<NativeApprovalNotification>();
-  return (approval: ApprovalNotice) => {
-    const notice = create({ title: 'Pegas 待你拍板', body: approval.summary.slice(0, 256) });
-    retained.add(notice);
-    if (retained.size > 100) {
-      const oldest = retained.values().next().value;
-      if (oldest) {
-        retained.delete(oldest);
-        oldest.close();
-      }
-    }
-    notice.on('click', () => {
-      retained.delete(notice);
-      openTask(approval.taskId);
-    });
-    notice.on('failed', () => {
-      retained.delete(notice);
+  return (approval: ApprovalNotice, deliveryFailed: () => void = () => undefined) => {
+    let notice: NativeApprovalNotification | undefined;
+    const failed = () => {
+      if (notice && !retained.delete(notice)) return;
       onFailure();
-    });
-    if (process.platform !== 'win32') notice.on('close', () => { retained.delete(notice); });
-    notice.show();
+      deliveryFailed();
+    };
+    try {
+      const native = create({ title: 'Pegas 待你拍板', body: approval.summary.slice(0, 256) });
+      notice = native;
+      retained.add(native);
+      if (retained.size > 100) {
+        const oldest = retained.values().next().value;
+        if (oldest) {
+          retained.delete(oldest);
+          oldest.close();
+        }
+      }
+      native.on('click', () => {
+        if (retained.delete(native)) openTask(approval.taskId);
+      });
+      native.on('failed', failed);
+      if (process.platform !== 'win32') native.on('close', () => { retained.delete(native); });
+      native.show();
+    } catch {
+      failed();
+    }
   };
 }
 
@@ -104,10 +114,10 @@ function approvalSignal(line: string): boolean {
   }
 }
 
-export function startDesktopApprovalNotifications(endpoint: Endpoint, notify: (approval: ApprovalNotice) => void) {
+export function startDesktopApprovalNotifications(endpoint: Endpoint, notify: (approval: ApprovalNotice, failed: () => void) => void) {
   const application = new AbortController();
   let connection: AbortController | undefined;
-  const notifiedIds = new Set<string>();
+  const attempts = new Map<string, { count: number; failed: boolean }>();
   const headers = { authorization: `Bearer ${endpoint.apiToken}` };
   const request = (path: string, requestSignal: AbortSignal) =>
     fetch(`${endpoint.apiBaseUrl}${path}`, { headers, signal: requestSignal, redirect: 'error' });
@@ -123,13 +133,20 @@ export function startDesktopApprovalNotifications(endpoint: Endpoint, notify: (a
     if (signal.aborted) return;
     const approvals = data.approvals.filter(isApprovalNotice);
     const pendingIds = new Set(approvals.map((item) => item.id));
-    for (const id of notifiedIds) {
-      if (!pendingIds.has(id)) notifiedIds.delete(id);
+    for (const id of attempts.keys()) {
+      if (!pendingIds.has(id)) attempts.delete(id);
     }
     for (const approval of approvals) {
-      if (notifiedIds.has(approval.id)) continue;
-      notify(approval);
-      notifiedIds.add(approval.id);
+      if (signal.aborted) return;
+      const prior = attempts.get(approval.id);
+      if (prior && (!prior.failed || prior.count >= 2)) continue;
+      const attempt = { count: (prior?.count ?? 0) + 1, failed: false };
+      attempts.set(approval.id, attempt);
+      notify(approval, () => {
+        if (application.signal.aborted || attempts.get(approval.id) !== attempt || attempt.failed) return;
+        attempt.failed = true;
+        if (attempt.count === 1) queueMicrotask(() => connection?.abort());
+      });
     }
   };
 
