@@ -228,7 +228,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
       {tab === 'briefing' ? (
         <div className="flex-1 overflow-hidden">
-          <BriefingPage tasks={tasks} onOpenTask={(task) => onOpenTask(task.id)} />
+          <BriefingPage />
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-hidden">

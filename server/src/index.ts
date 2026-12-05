@@ -58,7 +58,6 @@ import { TransactionManager } from './storage/db.js';
 import { EmergencyStop, restoreEmergencyStop } from './domain/emergency-stop.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
-import { FeedbackRepository } from './storage/repositories/feedback-repo.js';
 import { MemoryRepository } from './storage/repositories/memory-repo.js';
 import { OpsRepository } from './storage/repositories/ops-repo.js';
 import { ProjectRepository } from './storage/repositories/project-repo.js';
@@ -127,7 +126,6 @@ async function startService(
   const cua = config.piRpcBinary ? new CuaService(ops) : undefined;
   const savedEmergency = cua ? restoreEmergencyStop(ops, tasks, cua.processGroups()) : null;
   const alwaysOn = new AlwaysOnRepository(tx);
-  const feedbackRepo = new FeedbackRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
   const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
   const startupSweep = memoryService.sweepExpiredAndRefresh();
@@ -136,7 +134,7 @@ async function startService(
   }
   const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
   const settings = new SettingsService(ops, process.env, config.piRpcBinary ? 'pi' : undefined);
-  const briefing = new BriefingService(projects, tasks, memories, ops, feedbackRepo);
+  const briefing = new BriefingService(projects, tasks, memories, ops);
   const searchAndUsage = new SearchAndUsageService(tx);
   const sse = new SseHub();
   const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
@@ -434,7 +432,7 @@ async function startService(
   const { server, isDraining } = createApiServer({
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
-    watchdog, feedbackRepo, emergencyStop, ...release,
+    watchdog, emergencyStop, ...release,
     onDrainChange: (draining) => draining ? stopBackground()
       : void startBackground().catch(() => console.error('[pegas] Could not restart background services.')),
     activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy)

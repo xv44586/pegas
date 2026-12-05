@@ -1,9 +1,7 @@
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
-import { FeedbackRepository } from '../storage/repositories/feedback-repo.js';
 import { tryHandleDeliveryFile, tryHandleTaskDelivery } from './routes-delivery-file.js';
-import { tryHandleFeedbackRoutes } from './routes-feedback.js';
 import { tryHandleV23Routes } from './routes-v23.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -55,7 +53,6 @@ export interface ServerDeps {
   profiles?: RoleProfileLoader;
   mcpHub?: LocalMcpHub;
   watchdog?: TaskWatchdog;
-  feedbackRepo?: FeedbackRepository;
   releaseId?: string | null;
   staged?: boolean;
   activate?: () => void;
@@ -82,7 +79,6 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
     return { instanceId, releaseId: deps.releaseId ?? null, pid: process.pid, draining, activeRuns, activeWrites,
       routingV3: Boolean(deps.config.piRpcBinary), activeBackground: deps.activeBackgroundWork?.() ?? 0 };
   };
-  const feedbackRepo = deps.feedbackRepo ?? new FeedbackRepository(deps.tx);
 
   const routerQueue = { tail: Promise.resolve<unknown>(undefined) };
   const getRouterService = (): PureRouterService | null => {
@@ -239,7 +235,6 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
-      if (await tryHandleFeedbackRoutes(req, res, url, { feedbackRepo, readJson })) return;
 
       if (req.method === 'GET' && url.pathname === '/v1/settings/telegram') {
         if (!deps.settings) throw new HttpError(503, 'unavailable', 'Settings service unavailable.');

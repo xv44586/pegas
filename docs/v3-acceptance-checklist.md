@@ -44,6 +44,7 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
   * UI-08 已拆除任务库和单事档案的图谱。任务列表与档案的历程、产物、审计继续使用主链路。[图谱退役](tasks/ui-08-retire-causal-maps.md)
 
   * EVO-01 已退役调度观察模式及旧日志入口。旧观察计划按关闭读取，旧表在最终切库移除。[观察模式退役](tasks/evo-01-retire-observe-mode.md)
+  * AO-08 已退役人工评分界面、API 和运行时数据库依赖。旧评分表随模块 0 最终切库移除。[评分退役](tasks/ao-08-retire-run-feedback.md)
 
   * 验证日期：
 

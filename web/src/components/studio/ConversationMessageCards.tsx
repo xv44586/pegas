@@ -6,7 +6,6 @@ import { MarkdownView } from '../MarkdownView.js';
 import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
 import { ReplyQuoteBar } from './ReplyQuoteBar.js';
 import { CompletedActivityDisclosure } from './RunActivityStream.js';
-import { RunFeedbackBar } from './RunFeedbackBar.js';
 
 export { UserMessageBubble } from './UserMessageBubble.js';
 
@@ -45,11 +44,13 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
   const activeIdx = idxOffset === null ? deliveries.length - 1 : Math.max(0, Math.min(idxOffset, deliveries.length - 1));
   const ev = pinnedEvent && muted ? pinnedEvent : deliveries[activeIdx]!;
   const long = ev.content.length > 260 || ev.content.split('\n').length > 6;
-  const runIdForFeedback = ev.runId ?? task?.activeRunId ?? `evt:${ev.id}`;
   const isBlocked = /^BLOCKED\b/i.test(ev.content.trim());
   const roundProgress = progressEvents.filter((p) => !ev.runId || !p.runId || p.runId === ev.runId);
   const evMeta = (ev.metadata ?? {}) as { durationMs?: number | null; toolCount?: number | null };
   const displayTitle = task ? cleanTaskTitle(task.title) : '任务交付完成';
+  const checks = ev.metadata?.turnChecks as { status?: string; flaggedCount?: number; checks?: Array<{ message: string }> } | undefined;
+  const flaggedCount = checks?.status === 'pass' ? 0 : checks?.flaggedCount ?? 0;
+  const receipt = ev.metadata?.usageReceipt as { line?: string } | undefined;
 
   // Prior completed round in a multi-turn task: render compact 1-2 line completed summary in place.
   if (muted) {
@@ -188,26 +189,17 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
           )}
         </div>
       )}
-      <div className="pt-0.5 flex flex-wrap items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
-        <RunFeedbackBar runId={runIdForFeedback} taskId={ev.taskId} eventId={ev.id} />
-        <div className="flex flex-wrap items-center gap-2">
-          {(() => {
-            const tc = ev.metadata?.turnChecks as { status?: string; flaggedCount?: number; checks?: Array<{ message: string }> } | undefined;
-            if (!tc || tc.status === 'pass' || !tc.flaggedCount) return null;
-            const tip = (tc.checks ?? []).map((c) => c.message).join(' | ');
-            return (
-              <span title={tip} className="px-2 py-0.5 rounded-full t-xs font-medium" style={{ background: 'var(--amber-bg, rgba(245,158,11,0.12))', color: 'var(--amber, #b45309)' }}>
-                ⚠ {tc.flaggedCount} 项自检提醒
-              </span>
-            );
-          })()}
-          {(() => {
-            const receipt = ev.metadata?.usageReceipt as { line?: string } | undefined;
-            if (!receipt?.line) return null;
-            return <span className="t-xs t-mono" style={{ color: 'var(--ink-3)' }}>{receipt.line}</span>;
-          })()}
+      {(flaggedCount > 0 || receipt?.line) && (
+        <div className="pt-0.5 flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          {flaggedCount > 0 && (
+            <span title={checks?.checks?.map((check) => check.message).join(' | ')} className="px-2 py-0.5 rounded-full t-xs font-medium"
+              style={{ background: 'var(--amber-bg, rgba(245,158,11,0.12))', color: 'var(--amber, #b45309)' }}>
+              ⚠ {flaggedCount} 项自检提醒
+            </span>
+          )}
+          {receipt?.line && <span className="t-xs t-mono" style={{ color: 'var(--ink-3)' }}>{receipt.line}</span>}
         </div>
-      </div>
+      )}
     </article>
   );
 };

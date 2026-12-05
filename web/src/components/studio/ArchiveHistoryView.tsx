@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, ChevronRight, CornerDownRight, FileText, GitBranch, MessageSquare } from 'lucide-react';
-import type { Run, RunFeedback, Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import type { Run, Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import type { TaskDetailPayload } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
@@ -12,7 +12,6 @@ import {
   type ActivityEntry,
 } from './run-activity-grouping.js';
 import { LiveActivityStream } from './RunActivityStream.js';
-import { RunFeedbackBar } from './RunFeedbackBar.js';
 
 interface ArchiveHistoryViewProps {
   task: Task;
@@ -21,8 +20,6 @@ interface ArchiveHistoryViewProps {
   liveActivity?: ActivityEntry[];
   liveDelta: string;
   activeSnap?: TaskLivenessSnapshot;
-  feedbacks: RunFeedback[];
-  onSavedFeedback: (fb: RunFeedback) => void;
 }
 
 const TRIGGER_LABELS: Record<NonNullable<Run['triggerKind']>, string> = {
@@ -114,7 +111,7 @@ function mergeRunActivity(
 }
 
 export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
-  task, detail, tools, liveActivity = [], liveDelta, activeSnap, feedbacks, onSavedFeedback,
+  task, detail, tools, liveActivity = [], liveDelta, activeSnap,
 }) => {
   const runs = detail?.runs ?? [];
   const nodes = useMemo(() => buildLineage(runs), [runs]);
@@ -137,7 +134,6 @@ export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
     ? Math.max(0, Date.parse(selectedRun.finishedAt ?? new Date().toISOString()) - Date.parse(selectedRun.startedAt))
     : null;
   const durationLabel = formatDurationChinese(durationMs);
-  const selectedFeedback = feedbacks.find((f) => f.runId === (selectedRun?.id ?? task.activeRunId)) ?? null;
 
   return (
     <div className="space-y-4">
@@ -307,17 +303,6 @@ export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
           )}
         </div>
       )}
-
-      {/* 6. Run Feedback */}
-      <div className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
-        <span className="t-sm" style={{ color: 'var(--ink-3)' }}>该轮人工评测（沉淀至简报复盘）</span>
-        <RunFeedbackBar
-          runId={selectedRun?.id ?? task.activeRunId ?? `task:${task.id}`}
-          taskId={task.id}
-          initialFeedback={selectedFeedback}
-          onSaved={onSavedFeedback}
-        />
-      </div>
     </div>
   );
 };

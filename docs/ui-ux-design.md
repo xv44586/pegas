@@ -2,6 +2,7 @@
 
 > 本文保留 V4 Task-First 设计与视觉交互参考。2.8.0 的页面职责、状态和跟进路径见 [V5 统一对话与单事聚焦](ui-ux-v5-unified-thread-architecture.md)。
 > V3 任务库使用列表，完整档案提供历程、产物和审计。本文与原型中的两层因果图记录 V4 设计。见 [V3 图谱退役](tasks/ui-08-retire-causal-maps.md)。V4 图示中的「书桌」入口已在 [V3 书桌退役](tasks/dsk-01-retire-desk.md)中移除。
+> 本文的人工评分与集中复盘也是 V4 设计记录。V3 保留交付自检与脱敏用量，见 [人工评分退役](tasks/ao-08-retire-run-feedback.md)。
 
 
 > 状态：Approved Design Spec（2026-11-30 定稿，取代旧版 v2.3 讨论稿）  

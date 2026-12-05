@@ -42,7 +42,7 @@ Pegas 是单用户常驻个人助理。用户在对话里委托工作，回来�
 | 数据 | 权威来源与界面用法 |
 | :--- | :--- |
 | 事项状态、当前执行 | SQLite 的 Task 及 `activeRunId`。审批、预算继续和重试按具体命令与当前轮次校验。 |
-| 轮次与执行过程 | Run 的 `turnId` 与谱系。由同一用户指令触发的审批续跑归在同一轮。旧数据兼容 `resume_child` 和父 Run 链。实时分片按 Task 和 Run 归属，反馈按 Run 单独读取和保存。 |
+| 轮次与执行过程 | Run 的 `turnId` 与谱系。由同一用户指令触发的审批续跑归在同一轮。旧数据兼容 `resume_child` 和父 Run 链。实时分片按 Task 和 Run 归属。自检和脱敏用量随交付保存，未通过的自检另写入 Run 审计。 |
 | 历史与实时 | 全局由 `GET /v1/timeline` 读取，聚焦读取 Task detail 及 `GET /v1/tasks/:id/events`。两个历史接口使用 `before` 和 `beforeId` 组成复合游标。旧分页响应只在任务和游标仍匹配时合入。SSE 用于增量更新和触发回补，持久状态由 HTTP 复核。 |
 | 归档 | `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at`。旧浏览器偏好逐事项迁移，服务端明确保存过的决定优先。匹配的事项在聚焦页成功跟进后可恢复活跃。 |
 | 已读和交付 | Outbox 的 `read_at` 属于单条消息。交付按 Run 去重并关联原指令。已读、UI 归档与任务执行各自保留生命周期。 |
@@ -58,7 +58,7 @@ Pegas 是单用户常驻个人助理。用户在对话里委托工作，回来�
 | 主对话到事项聚焦、历史与交付 | `ConversationPage`、`TaskFocusView`、`TaskRepository`、`task-timeline-queries.ts` | [V5 HTTP 端到端](../test/v5-server-e2e.test.ts)、[分页与客户端状态](../test/p2-frontend-state.test.ts) |
 | 当前轮次、审批续跑、实时归属 | `turn-aggregator.ts`、`live-task-store.ts`、`RunManager` | [轮次聚合](../test/turn-aggregator.test.ts)、[运行时不变量](../test/p0-runtime-invariants.test.ts) |
 | 归档、收件箱独立已读、过期审批 | `useArchivedTasks`、`routes-inbox.ts`、`routes-approvals.ts` | [V5 审计回归](../test/v5-audit-regressions.test.ts)、[收件箱与任务口径](../test/inbox-and-tasks-alignment.test.ts) |
-| 轮次反馈与可理解的状态提示 | `RunFeedbackBar`、`TaskFocusStatusBanner` | [反馈状态](../test/run-feedback-state.test.ts)、[卡片浏览器验收记录](tasks/ui-12-v280-card-hierarchy.md) |
+| 轮次状态、交付自检和脱敏用量 | `TaskFocusStatusBanner`、`DeliveryVersionCard` | [交付回归](../test/ui-12-delivery-receipts.test.ts)、[人工评分退役](tasks/ao-08-retire-run-feedback.md) |
 
 2.8.0 在 Chromium 中验证了从对话点击「详情」、查看两轮指令与交付、确认完成状态，以及活动条移出普通已完成事项。静态设计原型中的目标还包括：
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, RefreshCw, Send, CheckCircle2, RotateCcw, OctagonX, Maximize2 } from 'lucide-react';
-import type { Project, RunFeedback, Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import type { Project, Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import { pegasApi, type TaskArtifactPayload, type TaskDetailPayload } from '../../api/client.js';
 import { ArchiveAuditView } from './ArchiveAuditView.js';
 import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.js';
@@ -43,7 +43,6 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
 }) => {
   const [tab, setTab] = useState<ArchiveTab>('history');
   const [detail, setDetail] = useState<TaskDetailPayload | null>(null);
-  const [feedbacks, setFeedbacks] = useState<RunFeedback[]>([]);
   const [probedSnap, setProbedSnap] = useState<TaskLivenessSnapshot | null>(null);
   const [probing, setProbing] = useState(false);
   const [inputText, setInputText] = useState('');
@@ -51,9 +50,8 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   const [actionMsg, setActionMsg] = useState('');
   const [tickSec, setTickSec] = useState(0);
 
-  const loadAll = (id: string) => {
+  const reloadTaskDetail = (id: string) => {
     pegasApi.getTaskDetail(id).then(setDetail).catch(() => setDetail(null));
-    pegasApi.listTaskFeedback(id).then((r) => setFeedbacks(r.items ?? [])).catch(() => setFeedbacks([]));
   };
 
   useEffect(() => {
@@ -69,11 +67,6 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
       if (!cancelled) setDetail(d);
     }).catch(() => {
       if (!cancelled) setDetail(null);
-    });
-    pegasApi.listTaskFeedback(task.id).then((r) => {
-      if (!cancelled) setFeedbacks(r.items ?? []);
-    }).catch(() => {
-      if (!cancelled) setFeedbacks([]);
     });
     return () => {
       cancelled = true;
@@ -157,7 +150,7 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         await pegasApi.acceptTaskDelivery(activeTask.id, acceptanceRunId ?? undefined);
       } else await pegasApi.reopenTask(activeTask.id, undefined, kind === 'builtin' ? 'builtin' : undefined, activeTask.status === 'failed' ? (activeTask.activeRunId ?? '') : undefined);
       setActionMsg(kind === 'cancel' ? '已中止当前任务' : kind === 'accept' ? '已标记为已验收' : kind === 'builtin' ? '已切换 builtin 兜底重跑' : '已启动新一轮 Run');
-      loadAll(activeTask.id); onRefresh();
+      reloadTaskDetail(activeTask.id); onRefresh();
     } catch (err) { setActionMsg(err instanceof Error ? err.message : '操作失败，请重试'); } finally { setProbing(false); }
   };
 
@@ -179,10 +172,10 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         setActionMsg(newTask ? `已创建后续事项「${cleanTaskTitle(newTask.title)}」` : result.reply ?? '已发送。');
       }
       setInputText('');
-      loadAll(activeTask.id); onRefresh();
+      reloadTaskDetail(activeTask.id); onRefresh();
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : '发送失败，请重试');
-      loadAll(activeTask.id); onRefresh();
+      reloadTaskDetail(activeTask.id); onRefresh();
     } finally { setProbing(false); }
   };
 
@@ -292,8 +285,6 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             liveActivity={activity}
             liveDelta={liveDelta}
             activeSnap={activeSnap}
-            feedbacks={feedbacks}
-            onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
           />
         )}
 

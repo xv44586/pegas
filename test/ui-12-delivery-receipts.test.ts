@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import type { Run, Task, TimelineEvent } from '@pegas/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { ConversationFeedItem } from '../web/src/components/studio/ConversationFeedItem.js';
+import { DeliveryVersionCard } from '../web/src/components/studio/ConversationMessageCards.js';
 import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
 import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
@@ -110,6 +111,25 @@ describe('V3 conversation delivery receipts', () => {
   it('bounds the summary when the delivered report starts with a long paragraph', () => {
     const event = delivery('run-long', '甲'.repeat(150), '2026-12-04T12:00:00Z');
     expect(deliveryReceiptText(event).summary).toBe('甲'.repeat(96) + '…');
+  });
+
+  it('renders automatic self-check and masked usage on the full delivery card', () => {
+    const event = delivery('run-checked', '交付内容', '2026-12-04T12:00:00Z');
+    event.metadata = {
+      ...event.metadata,
+      turnChecks: { status: 'warn', flaggedCount: 1, checks: [{ message: '有未处理的工具错误' }] },
+      usageReceipt: { line: 'in=20 out=10' },
+    };
+    const markup = renderToStaticMarkup(createElement(DeliveryVersionCard, {
+      deliveries: [event],
+      onOpenTask: () => undefined,
+      onRefresh: () => undefined,
+    }));
+    expect(markup).toContain('1 项自检提醒');
+    expect(markup).toContain('有未处理的工具错误');
+    expect(markup).toContain('in=20 out=10');
+    expect(markup).not.toContain('满意，此次执行准确');
+    expect(markup).not.toContain('有偏差，填写反馈');
   });
 
   it('summarizes partial delivery without carrying embedded reports, images or link targets', () => {
