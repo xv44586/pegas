@@ -1,6 +1,6 @@
 # Pegas v2 Engineering Lessons & Automated Guardrails (`LESSONS.md`)
 
-> 记录 Pegas v2 开发与实测中真实踩过的每一类坑，并将每条教训固化为 `test/lesson-guard.test.ts`、`test/cli-adapters.test.ts` 与 `test/architecture-guard.test.ts` 中的自动化门禁，确保永不重蹈覆辙。
+> 记录 Pegas 开发与实测中的返工原因。仍适用的教训由 `test/lesson-guard.test.ts`、`test/pi-rpc-adapter.test.ts` 和 `test/architecture-guard.test.ts` 等回归守卫。
 
 ## LESSON-01: pnpm v10 `onlyBuiltDependencies` 双处配置冲突
 - **现象**：同时在根 `package.json` 和 `pnpm-workspace.yaml` 声明构建脚本策略，或混用 `neverBuiltDependencies`，触发 `ERR_PNPM_CONFIG_CONFLICT_BUILT_DEPENDENCIES`。
@@ -8,7 +8,7 @@
 - **自动化门禁**：`test/lesson-guard.test.ts` 校验根 `package.json` 无 `pnpm.onlyBuiltDependencies` 且 `pnpm-workspace.yaml` 包含 `esbuild`。
 
 ## LESSON-02: `child_process.spawn()` 漏绑 `error` 监听与漏读 `stderr`
-- **现象**：本机缺少 `pi` 等 CLI 时抛出 `Unhandled 'error' event (ENOENT)` 直接杀掉整个主进程；`dsh` 退出码 1 时因未采集 `stderr`，UI 只看到 `exited with code 1` 且审计为空。
+- **现象**：本机缺少 CLI 时曾因 `Unhandled 'error' event (ENOENT)` 退出主进程。旧 DSH 未采集 `stderr` 时只显示退出代码，审计缺少原因。
 - **规范**：所有 `spawn()` 调用必须在同文件绑定 `.on('error', ...)`，采集 `stderr` 写入审计日志与失败详情。`RunManager` 在启动 Pi 前检查可用性，检查失败时向当前 Run 报告失败。
 - **自动化门禁**：`test/lesson-guard.test.ts` 静态扫描 `server/src/` 所有含 `spawn(` 的文件，强制要求存在 `.on('error'`。
 
@@ -46,17 +46,14 @@
 - **规范**：Pi 按 RPC 消息的结构提取助手正文。忽略独立的思考、工具调用和原始工具结果。工具轨迹使用 Pegas 生成的回执。助手正文中的结构化产物随交付保留。
 - **自动化门禁**：`test/pi-rpc-probe.test.ts` 验证工具轨迹使用已授权读文件的回执，交付正文保留 JSON，事件投影排除结构化思考、工具参数和原始工具结果。
 
-## LESSON-10: 外部 CLI 必须采用「共享二进制 + `~/.pegas/executors/` 私有态 + 标准协议路由」
-- **现象**：直接调用本机 `dsh`/`pi` 时吃宿主全局配置与环境变量导致配置割裂；而为本地网关（如 Magpie）新造自定义 provider/插件名（如 `pegas-gateway`）又会在 `dsh` 中触发 `NO_ADAPTER`。
-- **规范**：
-  1. 共享全局二进制（自动将 `dirname(process.execPath)` 与 `~/.local/bin` 补入子进程 `PATH`），但运行时状态全部隔离到 `~/.pegas/executors/<id>/`（`DSH_HOME`、`PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`），并禁用 `pi` 全局扩展/技能/模板。
-  2. 本地网关与直连大模型必须完全同构：统一映射为标准协议 provider（`openai` / `anthropic` / `google`）和标准环境变量（`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`），`dsh` 直接 patch 内置 `- id: llm-pi-ai` + `agent-default-model`，`pi` 写入私有 `models.json`。
-- **自动化门禁**：`test/cli-adapters.test.ts` 验证 `dsh` `llm.patch.yml`、`pi` `models.json`、标准环境变量隔离与 `PATH` 补全。
+## LESSON-10: Pi RPC 必须显式绑定私有状态与模型
+- **现象**：使用全局 CLI 配置或隐式模型绑定会让同一个模型渠道在不同机器上得到不同的运行结果。
+- **规范**：在启动 PATH 中补齐当前 Node 目录和 `~/.local/bin`，用 `--agent-dir` 与 `--session-dir` 隔离项目和事项状态。Pi RPC 写入私有 `models.json`，只启用本轮登记的扩展和技能。生产模型绑定使用已验证的 OpenAI Chat Bearer 协议。
+- **自动化门禁**：`test/pi-rpc-adapter.test.ts` 验证 PATH、模型配置、项目隔离和会话归属。`test/pi-rpc-probe.test.ts` 验证 Pegas 与 Pi 使用同一网关地址。
 
-## LESSON-11: `dsh 0.2.2-rc.5` 真实 CLI 参数、`final` 事件与 SOCKS 代理告警
-- **现象**：猜测 `--format jsonl` 导致 `unknown option '--format'`；未处理 `dsh --json` 的 `{"type":"final","text":"..."}` 导致终态漏收；宿主 `all_proxy=socks5://...` 触发 `dsh` 告警干扰 stderr。
-- **规范**：`dsh` 必须使用 `--profile headless --patch <path> --json --approval-policy <policy> [--session-id <id>] <task>`；解析 `type === 'final'` 的成功文本与错误对象；子进程启动前剥离 `socks*` 的 `all_proxy` / `ALL_PROXY`。
-- **自动化门禁**：`test/cli-adapters.test.ts` 断言 `dsh` 参数列表、SOCKS 代理剥离及 `final` 成功/失败事件解析。
+## LESSON-11（历史）: DSH 0.2.2-rc.5 的参数、终止事件和 SOCKS 代理
+- **现象**：未验证的启动参数导致 DSH 拒绝启动，漏解析 `final` 事件会丢失终态，宿主 SOCKS 代理配置会干扰错误输出。
+- **退役记录**：V3 已移除 DSH 启动器及其专用命令和终态回归。Pi 的终态与不完整回复由 `test/pi-rpc-adapter.test.ts` 使用 RPC 进程验证。
 
 ## LESSON-12: 时间线取最近 N 条必须 `DESC LIMIT N` 再 `.reverse()`，且闲聊历史须与任务隔离
 - **现象**：`listTimelineEvents(12)` 写成 `ORDER BY created_at ASC LIMIT 12`，导致 Router 和 Chat Worker 每次取到的都是库里**最早**的 12 条陈年日志而非最新对话，且后台任务的报错/交付消息混入闲聊导致上下文串台。
