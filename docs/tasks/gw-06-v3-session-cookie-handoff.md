@@ -15,6 +15,7 @@
 
 ## 候选证据
 
-- `24e5c7f` 用 Electron 45.6.1 原生托盘菜单、生产服务、Pi 1.7.0 和固定 Chromium 登录公开演示站，浏览器使用隔离的测试凭据存储。登录窗口持有租约时 Worker 返回占用。关窗交接和完整重启桌面进程后，Worker 两次都经受控 HTTPS 获得受保护页面正文。重新打开浏览器并点击站点登出后，Worker 收到登录重定向并结束读取。三个 Worker Chromium 均从不透明空白页启动。 [演示站登录说明](https://practice.expandtesting.com/login)
-- 比较八次模型请求、事项详情，以及 SQLite、Pi Session、上下文快照和桌面日志中的测试凭据指纹。记录中没有命中明文密码或已捕获的 HttpOnly Cookie 值。
+- `423b1c0` 用 Electron 45.6.1 原生托盘菜单、生产服务、Pi 1.7.0 和有头 Chromium 验证公开演示站。测试从浏览器表单填写公开账号，使用系统钥匙串和独立资料。登录窗口持有租约时 Worker 返回占用。关窗交接和完整重启桌面进程后，两次受控 HTTPS 均返回 200，Pi 收到受保护正文。重新打开浏览器并点击站点登出后，Worker 收到 302 登录重定向并结束读取。三个 Worker Chromium 均从不透明空白页启动，退出后 SQLite 无浏览器租约。 [演示站登录说明](https://practice.expandtesting.com/login)
+- 比较八次模型请求、事项详情，以及 SQLite、Pi Session、上下文快照和桌面日志中的测试凭据指纹。记录中没有命中明文密码或已捕获的 HttpOnly Cookie 值。隔离测试凭据库的同一路径也通过。
 - macOS 默认钥匙串已解锁。覆盖 Chromium 子进程的用户目录时，系统凭据存储路径下连回环网页也加载超时。对照移除该覆盖后，保留临时目录与浏览器沙箱，回环页面恢复。托管资料仍由专属的 Chromium 用户数据目录管理，macOS 按账号解析原生钥匙串。
+- 独立复审在 `423b1c0` 使用原生钥匙串，连续两次重开同一资料。Chromium 保留两条 Express 会话 Cookie，排除路径不适用的 Cookie，后台从空白页启动并确认释放租约。启用真实 Pi、固定 Chromium、签名 CuaDriver 和隔离容器的全量门禁共 103 个文件，664 项通过，跳过 Windows 实包桥接与此前单独实测的 MCP 十分钟空闲回收。生产构建、源码及编译态 smoke、855 项静态检查通过，独立复审无新增 P1 或 P2。

@@ -119,13 +119,11 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
   * 2026-12-05 用生产 Pegas、Pi 1.7.0、真实 Chromium 及签名 CuaDriver 验证。纯开发轮和目录查询未启动外部进程。stdio、匿名 Chromium 和 CuaDriver 的私有连接首次调用均在五秒内就绪。不可达的 HTTP MCP 和握手超时与同 Run 的其他工具隔离。真实 stdio 在默认空闲满十分钟后自动退出。无凭据和旧凭据的调用均被拒绝。见 [GW-04 启动与回收](tasks/gw-04-v3-bridge-lifecycle.md#验证证据)、[GW-04 实际工具调用](tasks/gw-04-v3-external-mcp.md) 和 [GW-06 并发浏览器证据](tasks/gw-06-v3-playwright-browser.md#候选证据)。
 
-- [ ] **AC-3.2 Playwright 持久化登录态闭环**：从桌面端打开 Pegas 独立浏览器手动登录 1 个需鉴权网站 → 关闭窗口 → 要求 Pegas 抓取该站需登录页面成功，审计日志确认零明文密码进上下文。
+- [x] **AC-3.2 Playwright 持久化登录态闭环**：从桌面端打开 Pegas 独立浏览器手动登录 1 个需鉴权网站 → 关闭窗口 → 要求 Pegas 抓取该站需登录页面成功，审计日志确认零明文密码进上下文。
 
-  * macOS 候选已接入本地桌面菜单和 SQLite 租约。用隔离 Chromium 和合成登录表单验证账号会话可跨进程重开，登录期间另一 Run 无法使用资料，下一 Run 读取受保护正文，已发送 Cookie 的回显被移除。真实站点、用户系统钥匙串和桌面窗口交互留待实测。见 [GW-06](tasks/gw-06-v3-playwright-browser.md#登录资料验收证据)。
+  * 2026-12-05 用 macOS 原生托盘、生产服务、真实 Pi、有头 Chromium 和系统钥匙串验证公开演示站。测试程序通过浏览器表单登录。窗口持有资料时 Worker 返回占用，关窗交接和完整桌面重启后均读取到受保护正文，站点登出后再次读取收到登录重定向。模型请求、SQLite、Pi 会话及上下文快照均未出现测试密码或已捕获的 HttpOnly Cookie 明文。见 [GW-06 会话交接](tasks/gw-06-v3-session-cookie-handoff.md#候选证据)。
 
-  * 验证日期：
-
-  * 验证证据：
+  * 验证日期为 2026-12-05，候选为 `423b1c0`。
 
 - [ ] **AC-3.3 `cua-driver mcp` 降级与后台操控**：网页任务优先走 Playwright；无 API 本地 macOS 原生应用任务（如计算器/备忘录）走 `cua-driver mcp` 成功完成且不抢占当前鼠标光标。
 
