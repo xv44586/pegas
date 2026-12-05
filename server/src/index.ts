@@ -49,7 +49,7 @@ import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/schedu
 import { TransactionManager } from './storage/db.js';
 import { resetV2Database } from './storage/reset-v2.js';
 import { EmergencyStop, restoreEmergencyStop } from './domain/emergency-stop.js';
-import { executeWorkerHandback } from './domain/handback-service.js';
+import { recordWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
 import { MemoryRepository } from './storage/repositories/memory-repo.js';
 import { OpsRepository } from './storage/repositories/ops-repo.js';
@@ -292,7 +292,7 @@ async function startService(
     },
   });
   bridge.setHandlers({
-    onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
+    onHandback: (input, scope) => recordWorkerHandback({ tasks, ops, sse }, input, scope),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),
   });
   const queuedWorkspacePolicy = () => settings.getStored().approvalPolicy ?? 'ask' as const;

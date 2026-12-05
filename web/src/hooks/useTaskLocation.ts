@@ -50,7 +50,7 @@ function setTaskParams(params: URLSearchParams, taskId: string | null, deliveryI
   else params.delete('delivery');
 }
 
-export function taskDeliveryHref(taskId: string, deliveryId: string, search = '', hash = '') {
+export function taskHref(taskId: string, deliveryId?: string, search = '', hash = '') {
   const params = new URLSearchParams(search);
   setTaskParams(params, taskId, deliveryId);
   return `?${params}${hash}`;

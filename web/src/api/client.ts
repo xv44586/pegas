@@ -350,8 +350,6 @@ export const pegasApi = {
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>
     apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', { method: 'POST', body: JSON.stringify({ action, ids }) }),
-  handbackTask: (id: string, message: string, reason: string) =>
-    apiFetch<{ ok: boolean; result: unknown }>(`/v1/tasks/${encodeURIComponent(id)}/handback`, { method: 'POST', body: JSON.stringify({ message, reason }) }),
   probeTask: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),

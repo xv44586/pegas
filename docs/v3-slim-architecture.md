@@ -192,7 +192,7 @@ Local Bridge（Unix Domain Socket，`x-pegas-cap` 强鉴权 + `requireCurrentRun
 - `POST /bridge/request-approval`：在同一 SQLite 事务内提交挂起状态、审批记录、摘要数据和 Outbox；
 - `POST /bridge/ask-clarification`：同样在 SQLite 内提交挂起状态、澄清记录、摘要数据和 Outbox；
 - `POST /bridge/mcp/find-tools` 与 `POST /bridge/mcp/call-tool` 按当前 Run 的授权范围访问登记的工具。发现读取本地登记，合法调用由受管 MCP 连接派发，通用外部写入进入一次性审批。
-- `POST /bridge/handback`：Worker 发现用户追问超出当前 Task 范围时退回路由器。
+- `POST /bridge/handback` 按当前 Run 已确认送达的用户插话引用记录退回。主对话提示用户打开来源事项，重新发送时明确去向。归属和附件沿用原投递。见 [EVO-02](tasks/evo-02-worker-handback.md)。
 
 ### 4.3 专属扩展 `server/src/executor/extensions/pegas-extension.ts`
 挂载 Pi 官方 4 个生命周期 Hook：

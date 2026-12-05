@@ -226,7 +226,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, ops: deps.ops, runManager: deps.runManager, tasks: deps.tasks, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
 

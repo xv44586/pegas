@@ -57,13 +57,17 @@ function projectMessages(messages) {
     const text = (isString ? message.content : message.content[0].text).slice(prefix.length);
     candidates.push({ runId, eventId, digest: createHash('sha256').update(text).digest('hex') });
     const content = isString ? text : [{ ...message.content[0], text }, ...message.content.slice(1)];
-    return { eventId, message: { ...message, content } };
+    return { eventId, runId, message: { ...message, content } };
   });
   return {
     candidates,
-    select(admitted = []) {
+    select(admitted = [], includeReferences = false) {
       const ids = new Set(admitted);
-      return ordered.filter(({ eventId }) => !eventId || ids.has(eventId)).map(({ message }) => message);
+      return ordered.filter(({ eventId }) => !eventId || ids.has(eventId)).map(({ eventId, runId, message }) => {
+        if (!includeReferences || !eventId || runId !== capability.runId) return message;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return { ...message, content: [...content, { type: 'text', text: 'Pegas follow-up reference: ' + eventId }] };
+      });
     },
   };
 }
@@ -102,7 +106,7 @@ export default function (pi) {
     } catch {
       return;
     }
-    payload.messages = select(result.admitted);
+    payload.messages = select(result.admitted, true);
     if (result.observed.length > 0) current = { batch, eventIds: result.observed, received: false };
   });
   pi.on('after_provider_response', ({ status }) => {

@@ -9,7 +9,6 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { BriefingService } from '../server/src/domain/briefing-service.js';
-import { executeWorkerHandback } from '../server/src/domain/handback-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import type { ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../server/src/executor/adapter.js';
@@ -241,22 +240,15 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
     }
   });
 
-  it('supports LocalBridge POST /bridge/handback + GET /bridge/poll-steer and HTTP /v1/tasks/:id/handback', async () => {
+  it('polls live steering over the scoped Local Bridge', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-hb-'));
     try {
       const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v25-tok', PEGAS_PORT: '0' });
       const tx = new TransactionManager(config.dbPath);
       const masker = new PrivacyMasker();
-      const projects = new ProjectRepository(tx);
       const tasks = new TaskRepository(tx, masker);
       const memories = new MemoryRepository(tx, masker);
-      const ops = new OpsRepository(tx);
-      const sse = new SseHub();
-      const executors = new ExecutorRegistry();
       const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
-      bridge.setHandlers({
-        onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, sse }, input, runId),
-      });
       await bridge.start();
 
       const origTask = makeTask('task-orig', '重构登录页');
@@ -273,35 +265,6 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
         const pollEmpty = await socketRequest(config.bridgeSocketPath, 'GET', '/bridge/poll-steer?taskId=task-orig', cap.secret);
         expect(pollEmpty.json.items).toEqual([]);
 
-        // Worker handback over Unix socket -> re-routes out-of-scope request into a new Task
-        const hbRes = await socketRequest(config.bridgeSocketPath, 'POST', '/bridge/handback', cap.secret, {
-          taskId: 'task-orig',
-          message: '帮我写一个自动备份脚本',
-          reason: 'Out of scope for login page task',
-        });
-        expect(hbRes.status).toBe(200);
-        const result = hbRes.json.result as { handedBack: boolean; route: string; newTask: { id: string; upstreamTaskIds: string[] } };
-        expect(result.handedBack).toBe(true);
-        expect(result.route).toBe('task');
-        expect(result.newTask.upstreamTaskIds).toEqual(['task-orig']);
-
-        // Also verify HTTP /v1/tasks/:id/handback for non-actionable chat message
-        const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, sse });
-        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-        const port = (server.address() as { port: number }).port;
-        try {
-          const httpHb = await fetch(`http://127.0.0.1:${port}/v1/tasks/task-orig/handback`, {
-            method: 'POST',
-            headers: { authorization: 'Bearer v25-tok', 'content-type': 'application/json' },
-            body: JSON.stringify({ message: '今天天气不错', reason: 'Chit-chat outside coding task' }),
-          });
-          expect(httpHb.status).toBe(200);
-          const httpJson = (await httpHb.json()) as { result: { route: string; reply: string } };
-          expect(httpJson.result.route).toBe('chat');
-          expect(httpJson.result.reply).toContain('task-orig');
-        } finally {
-          await new Promise<void>((r) => server.close(() => r()));
-        }
       } finally {
         await bridge.close();
         tx.close();
@@ -491,7 +454,7 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
       const crossSteer = await socketRequest(config.bridgeSocketPath, 'GET', '/bridge/poll-steer?taskId=task-other', cap.secret);
       expect(crossSteer.status).toBe(403);
       const crossHb = await socketRequest(config.bridgeSocketPath, 'POST', '/bridge/handback', cap.secret, {
-        taskId: 'task-other', message: 'hi', reason: 'forge',
+        tool: 'pegas_ask_clarification', callId: 'unscoped', args: { eventId: 'ev-other' },
       });
       expect(crossHb.status).toBe(403);
       const onScheduleFollowUp = vi.fn();
