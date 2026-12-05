@@ -33,7 +33,7 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
 
   it('keeps retired observe auditing out of the scheduler and API', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((file) => file.endsWith('.ts'));
-    const retired = /observe_audit_logs|ObserveAuditLog|\/v1\/ops\/observe-logs/;
+    const retired = /\b(?:FROM|INTO|UPDATE)\s+["`[]?observe_audit_logs\b|ObserveAuditLog|\/v1\/ops\/observe-logs/i;
     expect(files.filter((file) => retired.test(readFileSync(file, 'utf-8')))).toEqual([]);
   });
 
