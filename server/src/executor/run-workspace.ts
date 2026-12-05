@@ -13,6 +13,7 @@ import { HttpError } from '../domain/errors.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import type { ApprovalPolicy } from '../domain/settings-service.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
+import { externalWriteControl } from '../mcp/external-write-approval.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -433,9 +434,9 @@ export async function prepareWorkspaceControls(params: {
   };
   const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
     runId, taskId: task.id, profile: task.workerProfile,
-    mayControlCua: () => approvalPolicy !== 'read_only' && readPolicy() !== 'read_only',
+    mayControlCua: canDraftSkill, write: externalWriteControl(params.approvals.ledger, task, runId, config.homeDir, canDraftSkill, params.approvals.stop),
     assertRunning: () => {
-      if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
+      if (!checkRunning() || bridge?.toolsPaused) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
     },
     reserve: () => reserveToolStep(ops, budget, limits),
     markTainted: (source) => ops.setKv(taintKey, source),

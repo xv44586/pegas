@@ -2,20 +2,23 @@ import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { ExternalMcpManager } from './external-mcp-manager.js';
-import type { ExternalMcpRegistry } from './external-mcp-registry.js';
+import { externalMcpServerDigest, type ExternalMcpRegistry, type ExternalMcpServer } from './external-mcp-registry.js';
 import { cuaDescriptions } from './cua-policy.js';
 import { cuaReviewMessage } from './cua-receipt.js';
+import { registeredExternalWrite, type ExternalWriteControl } from './external-write-approval.js';
 
 export const taskExternalTaintKey = (taskId: string) => `task.external_taint.${taskId}`;
 export type ExternalMcpTaint = { serverId: string; tool: string };
 export type ExternalMcpToolName = 'find_tools' | 'call_tool';
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
+const toolArgs = z.unknown().refine((value) => !value || typeof value !== 'object' || !Object.hasOwn(value, '__proto__'))
+  .pipe(z.record(z.unknown())).default({});
 const input = z.discriminatedUnion('tool', [
   z.object({ callId: id, tool: z.literal('find_tools'), args: z.object({ query: z.string().trim().max(160) }).strict() }).strict(),
   z.object({
     callId: id, tool: z.literal('call_tool'),
-    args: z.object({ name: z.string().max(200), arguments: z.record(z.unknown()).default({}) }).strict(),
+    args: z.object({ name: z.string().max(200), arguments: toolArgs }).strict(),
   }).strict(),
 ]);
 
@@ -28,6 +31,7 @@ export interface ExternalMcpRunScope {
   profile: string;
   reserve: () => void;
   mayControlCua?: () => boolean;
+  write?: ExternalWriteControl;
   assertRunning: () => void;
   markTainted: (source: ExternalMcpTaint) => void;
 }
@@ -39,14 +43,15 @@ export interface ExternalMcpReceipt {
   outputPreview: string;
 }
 
-type Outcome = { ok: boolean; message?: string; data?: unknown };
+type Outcome = { ok: boolean; parked?: true; message?: string; data?: unknown };
 
 export class ExternalMcpRun {
   readonly #abort = new AbortController();
   readonly #calls = new Map<string, { fingerprint: string; result: Promise<Outcome>; receipt?: ExternalMcpReceipt }>();
-  readonly #names: Map<string, { serverId: string; tool: string; description: string }>;
+  readonly #names: Map<string, { serverId: string; tool: string; description: string; approval: boolean }>;
 
-  constructor(private readonly manager: ExternalMcpManager, private readonly registry: ExternalMcpRegistry, private readonly scope: ExternalMcpRunScope) {
+  constructor(private readonly manager: ExternalMcpManager, private readonly registry: ExternalMcpRegistry,
+    private readonly scope: ExternalMcpRunScope, private readonly currentRegistry = () => registry) {
     const allowed = registry.profiles.get(scope.profile) ?? new Set();
     this.#names = new Map([...allowed].flatMap((serverId) => {
       const server = registry.servers.get(serverId);
@@ -55,16 +60,33 @@ export class ExternalMcpRun {
           || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile' && server.transport.kind !== 'cua')) return [];
       const authorized = server.config.readTools.filter(tool => !server.config.writeTools.includes(tool));
       if (server.transport.kind === 'cua' && scope.mayControlCua?.()) authorized.push(...server.config.writeTools);
-      return authorized.map(tool => [
-        `${serverId}__${tool}`, { serverId, tool, description: masker.mask(
+      const writes = scope.write?.mayWrite() ? server.config.writeTools.filter(tool => registeredExternalWrite(server, tool)) : [];
+      return [...authorized, ...writes].map(tool => [
+        `${serverId}__${tool}`, { serverId, tool, approval: writes.includes(tool), description: masker.mask(
           (server.transport.kind === 'cua' ? cuaDescriptions[tool] ?? server.config.description : server.config.description).slice(0, 240)) },
       ] as const);
     }));
   }
 
-  get available() { return this.#names.size > 0; }
+  get available() { return this.#names.size > 0 || Boolean(this.scope.write?.resuming); }
+
+  get resumeWrite() {
+    const write = this.scope.write;
+    if (write?.resuming) return (signal: AbortSignal) => write.resume(this.manager,
+      AbortSignal.any([signal, this.#abort.signal]), this.scope.assertRunning, this.scope.markTainted);
+  }
 
   receipt(id: string) { return this.#calls.get(id)?.receipt; }
+
+  #permitted(server: ExternalMcpServer, tool: string, approval: boolean, current?: ExternalMcpRegistry) {
+    if (server.transport.kind !== 'stdio' && server.transport.kind !== 'streamable_http') return true;
+    const registry = current ?? this.currentRegistry();
+    const found = registry.servers.get(server.id);
+    if (!found || !registry.profiles.get(this.scope.profile)?.has(server.id)) return false;
+    if (approval) return externalMcpServerDigest(found) === externalMcpServerDigest(server) && registeredExternalWrite(found, tool);
+    return found.config.exclusiveResource === server.config.exclusiveResource && JSON.stringify(found.transport) === JSON.stringify(server.transport)
+      && found.config.readTools.includes(tool) && !found.config.writeTools.includes(tool);
+  }
 
   close() {
     this.#abort.abort();
@@ -92,11 +114,15 @@ export class ExternalMcpRun {
     }
 
     this.scope.reserve();
-    const result = Promise.resolve().then(async () => {
+    const result = Promise.resolve().then(async (): Promise<Outcome> => {
+      live();
       if (parsed.data.tool === 'find_tools') {
         const q = parsed.data.args.query.toLowerCase();
-        const data = [...this.#names].filter(([name, item]) => name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q))
-          .slice(0, 12).map(([name, item]) => ({ name, description: item.description }));
+        const registry = this.currentRegistry();
+        const data = [...this.#names].filter(([name, item]) => (!item.approval || this.scope.write?.mayWrite())
+          && this.#permitted(this.registry.servers.get(item.serverId)!, item.tool, item.approval, registry)
+          && (name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)))
+          .slice(0, 12).map(([name, item]) => ({ name, description: item.description, ...(item.approval ? { requiresApproval: true } : {}) }));
         return { ok: true, data };
       }
 
@@ -104,8 +130,13 @@ export class ExternalMcpRun {
       const match = this.#names.get(requested.name);
       const server = match && this.registry.servers.get(match.serverId);
       if (!match || !server) return failure('External tool is not authorized for this Run.');
+      if (match.approval) return this.scope.write?.request(server, match.tool, requested.arguments) ?? failure('External write is unavailable.');
+      const requireReadAccess = () => {
+        live();
+        if (!this.#permitted(server, match.tool, false)) throw new HttpError(409, 'external_mcp_changed', '外部工具登记已变化。');
+      };
       const output = await this.manager.call(this.scope.runId, server, match.tool, requested.arguments,
-        AbortSignal.any([this.#abort.signal, connection]), live, this.scope.mayControlCua, this.scope.taskId);
+        AbortSignal.any([this.#abort.signal, connection]), requireReadAccess, this.scope.mayControlCua, this.scope.taskId);
       live();
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
@@ -121,6 +152,7 @@ export class ExternalMcpRun {
       this.scope.markTainted({ serverId: match.serverId, tool: match.tool });
       return { ok: true, data: { text: masker.mask(output.content), taintsRun: true, risk: output.risk ?? 'read' } };
     }).then(outcome => {
+      if (outcome.parked) return outcome;
       live();
       const entry = this.#calls.get(callId);
       const localUi = parsed.data.tool === 'call_tool' && parsed.data.args.name === 'pegas-cua__press_calculator_button';

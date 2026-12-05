@@ -148,7 +148,7 @@ async function startService(
     const registry = loadExternalMcpRegistry(config.homeDir);
     const runtime = new PlaywrightRuntime(config.homeDir);
     const profile = new PlaywrightProfile(config.homeDir, runtime, ops);
-    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, new CuaService(ops)), registry);
+    bridge.setExternalMcp(new ExternalMcpManager(runtime, profile, new CuaService(ops)), registry, () => loadExternalMcpRegistry(config.homeDir));
     if (browserSetupKey && profile.supported) {
       let opening: AbortController | undefined;
       bridge.setBrowserSetup(browserSetupKey, async action => {

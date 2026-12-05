@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, Inbox, ArrowRight } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
-import { InlineConversationApproval, isProjectCommandApproval } from './ConversationApprovals.js';
+import { InlineConversationApproval, isBoundOperationApproval } from './ConversationApprovals.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 
@@ -170,7 +170,7 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
               )}
               {approvals.map((a) => {
                 const linked = tasks.find((t) => t.id === a.taskId);
-                if (isProjectCommandApproval(a.id)) {
+                if (isBoundOperationApproval(a.id)) {
                   return <InlineConversationApproval key={a.id} approval={a} task={linked} onRefresh={onRefresh}
                     onOpenTask={(task) => { setOpen(false); onOpenTask(task); }} />;
                 }

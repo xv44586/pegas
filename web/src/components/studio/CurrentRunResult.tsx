@@ -29,7 +29,9 @@ export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
   onOpenDelivery?: () => void;
 }) {
   const result = readCurrentRunResult(detail, runId);
-  if (!result && !onOpenDelivery) return null;
+  const receipt = detail?.externalWriteReceipt;
+  const externalWrite = receipt?.runId === runId ? receipt : undefined;
+  if (!result && !onOpenDelivery && !externalWrite) return null;
   return (
     <section aria-label="本轮结果" className="space-y-2 text-[var(--ink-2)]">
       {onOpenDelivery && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={onOpenDelivery}>查看本轮交付</button>}
@@ -45,6 +47,14 @@ export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
         </details>
       )}
       {result && result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
+      {externalWrite && <details className="t-sm">
+        <summary className="cursor-pointer">查看外部操作回执</summary>
+        <p className="mt-2 t-sm break-words">{externalWrite.tool} 已执行</p>
+        {externalWrite.result && <pre aria-label="外部操作回执" tabIndex={0}
+          className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-soft)] p-2 t-mono t-xs">
+          <code>{externalWrite.result}</code>
+        </pre>}
+      </details>}
     </section>
   );
 }

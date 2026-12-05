@@ -19,6 +19,7 @@ export interface DecisionCardProps {
   fallbackDecision?: string;
   fallbackImpact?: string;
   rawCommand?: string;
+  previewLabel?: string;
   notePlaceholder?: string;
   noteLabel?: string;
   deferRejectionNote?: boolean;
@@ -37,6 +38,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   fallbackDecision,
   fallbackImpact,
   rawCommand,
+  previewLabel = '查看原始命令与细节',
   notePlaceholder,
   noteLabel,
   deferRejectionNote,
@@ -159,7 +161,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
             style={{ color: 'var(--ink-3)' }}
           >
             {showRaw ? <ChevronDown size={14} strokeWidth={1.6} /> : <ChevronRight size={14} strokeWidth={1.6} />}
-            <span>查看原始命令与细节</span>
+            <span>{previewLabel}</span>
           </button>
           {showRaw && (
             <pre

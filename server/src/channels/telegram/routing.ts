@@ -121,7 +121,7 @@ export async function routeTelegramUpdate(
   }
   const redirects = candidate && !photo && !workerPromptId && /^(?:确认改方向|放弃这次申请并按新指令继续)$/u.test(text);
   const approves = candidate && !photo && !workerPromptId && /^(?:批准|同意审批)$/u.test(text);
-  const viewsApproval = candidate && !photo && !workerPromptId && (text === '查看修改' || text === '查看检查');
+  const viewsApproval = candidate && !photo && !workerPromptId && /^(?:查看修改|查看检查|查看操作)$/u.test(text);
   if ((approves || viewsApproval) && approval?.approvalId?.startsWith('budget:')) {
     const task = tasks.getTask(approval.taskId);
     if (task?.activeRunId === approval.runId && task.status === 'waiting_continue') {

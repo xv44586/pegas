@@ -10,6 +10,7 @@ import { routingSource } from './routes-v3-clarification.js';
 import type { ServerDeps } from './server.js';
 import { telegramAccount } from '../channels/telegram/account.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
+import { bindExternalWriteTicket, isExternalWriteApproval, skipExternalWrite } from '../mcp/external-write-approval.js';
 
 function decodeApprovalId(raw: string): string {
   try {
@@ -70,7 +71,8 @@ export async function handleApprovalRoutes(
     }
     const workspaceEdit = isWorkspaceEditApproval(approvalId);
     const projectCommand = isProjectCommandApproval(approvalId);
-    const parkedOperation = workspaceEdit || projectCommand;
+    const externalWrite = isExternalWriteApproval(approvalId);
+    const parkedOperation = workspaceEdit || projectCommand || externalWrite;
     const resolutionNote = typeof body.note === 'string' ? body.note : null;
     const note = resolutionNote?.trim() ?? '';
     const shouldResume = decision === 'approved' || (parkedOperation && Boolean(note));
@@ -138,10 +140,16 @@ export async function handleApprovalRoutes(
             : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${resolutionNote ? `，备注：${resolutionNote}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
         if (projectCommand) resumeNote = decision === 'approved' ? '继续执行已批准的项目检查。'
           : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
+        if (externalWrite) resumeNote = decision === 'approved' ? 'Pegas 将按绑定的请求执行外部操作，收到回执后继续本事项。'
+          : `用户拒绝了外部操作。理由：${note}\n请按理由继续原事项。`;
         resumed = queueParkedResume({ tasks, ops }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);
+        if (externalWrite) {
+          if (decision === 'approved') bindExternalWriteTicket(ops, pendingBefore, task, resumed.run.id);
+          else skipExternalWrite(ops, pendingBefore, task, parentRun.turnId ?? parentRun.id);
+        }
         if (projectCommand) {
           if (decision === 'approved') bindProjectCommandTicket(ops, pendingBefore, task, resumed.run.id);
           else skipAdditionalProjectChecks(ops, parentRun.turnId ?? parentRun.id);

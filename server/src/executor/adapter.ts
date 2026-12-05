@@ -1,4 +1,5 @@
 import type { ExternalMcpReceipt } from '../mcp/external-mcp-run.js';
+import type { ConfirmedExternalWrite } from '../mcp/external-write-approval.js';
 import type { AttachmentCatalogItem, AttachmentToolReceipt } from '../bridge/attachment-tools.js';
 import type { WorkspaceToolReceipt } from '../bridge/workspace-tools.js';
 import type { SkillSnapshot } from '../domain/skill-store.js';
@@ -53,6 +54,7 @@ export interface ExecutionRequest {
   managedToolsPath: string;
   attachmentToolReceipt?: (callId: string) => AttachmentToolReceipt | undefined;
   externalMcpReceipt?: (callId: string) => ExternalMcpReceipt | undefined;
+  resumeExternalWrite?: (signal: AbortSignal) => Promise<ConfirmedExternalWrite>;
   workspaceToolReceipt?: (callId: string) => WorkspaceToolReceipt | undefined;
   skills?: { files: SkillSnapshot[]; allowProposals: boolean; receipt: (callId: string) => WorkspaceToolReceipt | undefined };
   workspaceAliases?: string[];

@@ -300,6 +300,8 @@ export const pegasApi = {
     apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ clarificationRunId }) }),
   confirmCuaReview: (id: string, runId: string) =>
     apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/cua-reviewed`, { method: 'POST', body: JSON.stringify({ runId }) }),
+  confirmExternalWriteReview: (id: string, runId: string) =>
+    apiFetch<{ ok: boolean }>(`/v1/tasks/${encodeURIComponent(id)}/mcp-write-reviewed`, { method: 'POST', body: JSON.stringify({ runId }) }),
   reopenTask: (
     id: string,
     instruction?: string,

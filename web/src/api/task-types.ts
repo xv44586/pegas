@@ -29,6 +29,8 @@ export interface TaskDetailPayload {
   acceptanceRunId?: string | null;
   retryRunId?: string | null;
   cuaReview?: { runId: string; reviewed: boolean };
+  externalWriteReview?: { runId: string; tool: string; destination: string };
+  externalWriteReceipt?: { runId: string; tool: string; result: string };
   approvalHistory?: ResolvedApproval[];
   pendingWorkerQuestion?: TimelineEvent | null;
   runs: Run[];

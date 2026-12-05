@@ -9,6 +9,8 @@ import type { TransactionManager } from '../storage/db.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { projectCommandTicketKey, type ProjectCommandTicket } from './project-command-approval.js';
+import { processGroupExists } from './process-group.js';
+import { externalWriteReviewMessage, externalWriteTicketKey, type ExternalWriteTicket } from '../mcp/external-write-approval.js';
 import { recordWorkerApproval } from './run-approval.js';
 import type { SkillWrite } from '../domain/skill-store.js';
 
@@ -136,13 +138,26 @@ export function recoverWorkspaceEditRuns(
   tx: TransactionManager, ops: OpsRepository, tasks: TaskRepository, interruptedRuns: ReadonlySet<string> = new Set(),
 ): void {
   for (const run of tasks.listZombieRuns()) {
-    if (run.status !== 'running' || run.triggerKind !== 'resume_child' || !run.taskId || run.pgid) continue;
+    if (run.status !== 'running' || run.triggerKind !== 'resume_child' || !run.taskId) continue;
     const task = tasks.getTask(run.taskId);
     if (task?.activeRunId !== run.id || task.status !== 'running') continue;
     const projectTicket = ops.getKv<ProjectCommandTicket>(projectCommandTicketKey(run.id));
-    if (projectTicket && interruptedRuns.has(run.id)) continue;
+    const writeTicket = ops.getKv<ExternalWriteTicket>(externalWriteTicketKey(run.id));
+    if (writeTicket && (writeTicket.state === 'claimed' || writeTicket.state === 'unknown')) {
+      ops.inTransaction(() => {
+        ops.setKv(externalWriteTicketKey(run.id), { ...writeTicket, state: 'unknown' });
+        if (!interruptedRuns.has(run.id)) tasks.markRunFailed(run.id, externalWriteReviewMessage);
+      });
+      continue;
+    }
+    if (writeTicket?.state === 'applied' && writeTicket.continuationStarted) {
+      if (!interruptedRuns.has(run.id)) tasks.markRunFailed(run.id, '外部操作已完成，后续对话在重启前已开始。请查看本轮操作回执后继续。');
+      continue;
+    }
+    if ((projectTicket || writeTicket) && interruptedRuns.has(run.id)) continue;
+    if (run.pgid && (!writeTicket || process.platform === 'win32' || run.pgid < 2 || processGroupExists(run.pgid))) continue;
     const key = projectTicket ? projectCommandTicketKey(run.id) : workspaceEditTicketKey(run.id);
-    const ticket = projectTicket ?? ops.getKv<WorkspaceEditTicket>(key);
+    const ticket = writeTicket ?? projectTicket ?? ops.getKv<WorkspaceEditTicket>(key);
     const payload = ops.getKv<ResumePayload>(resumePayloadKey(run.id));
     const input = ops.getKv<RunInput>(runInputKey(run.id));
     if (ticket?.state === 'claimed' || ticket?.state === 'unknown') {
@@ -153,10 +168,10 @@ export function recoverWorkspaceEditRuns(
       });
     } else if (payload && (ticket?.state === 'ready' || ticket?.state === 'applied' || (!ticket && hasContinuationInput(input)))) {
       tx.run(() => {
-        const changed = tx.db.prepare(`UPDATE runs SET status = 'queued', started_at = NULL
-          WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS NULL AND (started_at IS NULL OR ? = 1)
+        const changed = tx.db.prepare(`UPDATE runs SET status = 'queued', started_at = NULL, pgid = NULL
+          WHERE id = ? AND task_id = ? AND status = 'running' AND pgid IS ? AND (started_at IS NULL OR ? = 1)
             AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND active_run_id = runs.id AND status = 'running')`)
-          .run(run.id, task.id, projectTicket ? 1 : 0, task.id).changes;
+          .run(run.id, task.id, run.pgid, projectTicket || writeTicket ? 1 : 0, task.id).changes;
         if (changed) tasks.updateTaskStatusIfActiveRun(task.id, 'queued', run.id);
       });
     }

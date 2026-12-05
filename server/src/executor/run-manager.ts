@@ -224,7 +224,7 @@ export class RunManager {
         workingDirectory: workDir, executorStateDir, llmBinding,
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, skills: skillRuntime, workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
-        externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined,
+        externalMcpReceipt: externalMcp ? (callId) => this.bridge?.getExternalMcpReceipt(runId, callId) : undefined, resumeExternalWrite: externalMcp?.resumeWrite,
         attachmentToolReceipt: attachmentTools ? (callId) => this.bridge?.getAttachmentToolReceipt(runId, callId) : undefined,
         workspaceAliases: workspaceTools ? workspace.externalAliases : undefined,
         grantedDirs: runOpts?.grantedDirs,

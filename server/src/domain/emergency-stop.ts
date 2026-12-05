@@ -12,6 +12,7 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { HttpError } from './errors.js';
 import { cuaNeedsReview, cuaReviewMessage } from '../mcp/cua-receipt.js';
+import { externalWriteNeedsReview, externalWriteReviewMessage } from '../mcp/external-write-approval.js';
 
 const stateKey = 'ops.emergency_stop';
 const interrupted = '全局急停已中断此轮。已完成的外部动作需先核对，再决定是否逐件重试。';
@@ -72,12 +73,14 @@ export class EmergencyStop {
 
   status() {
     const phase = this.#state?.phase ?? 'running';
+    const remotePending = this.#state?.affected.some(({ taskId, runId }) => externalWriteNeedsReview(this.deps.ops, taskId, runId));
     const message = phase === 'running' ? '队列正在运行。'
       : phase === 'stopping' ? '已暂停派发，正在确认执行端退出。'
+      : phase === 'stopped' && remotePending ? '已确认本机执行端停止。待运行队列仍暂停，需在桌面恢复。'
       : phase === 'stopped' ? '已确认执行端停止。待运行队列仍暂停，需在桌面恢复。'
       : this.#restartUnverified ? '旧执行端未完成核验。队列保持暂停，请在桌面核对。'
       : '尚未确认所有执行端退出。队列保持暂停。';
-    return { phase, message, affectedRuns: this.#state?.affected.length ?? 0 };
+    return { phase, message: remotePending ? `${message} 已发出的远程操作结果仍待核对。` : message, affectedRuns: this.#state?.affected.length ?? 0 };
   }
 
   stop(messageKey?: string) {
@@ -180,7 +183,9 @@ export class EmergencyStop {
     this.deps.ops.inTransaction(() => {
       for (const { runId, taskId } of state.affected) {
         noteWorkspaceStopped(this.deps.ops, runId);
-        const reason = cuaNeedsReview(this.deps.ops, taskId, runId) ? `全局急停已中断此轮。${cuaReviewMessage}` : interrupted;
+        const review = externalWriteNeedsReview(this.deps.ops, taskId, runId) ? externalWriteReviewMessage
+          : cuaNeedsReview(this.deps.ops, taskId, runId) ? cuaReviewMessage : null;
+        const reason = review ? `全局急停已中断此轮。${review}` : interrupted;
         if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, reason)) interruptedTasks.push(taskId);
       }
       this.#persist({ ...state, phase: 'stopped' });

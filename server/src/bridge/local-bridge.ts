@@ -70,7 +70,7 @@ export class LocalBridgeServer {
   readonly #caps = new Map<string, RunCapability>();
   readonly #steerQueues = new Map<string, string[]>();
   #handlers: LocalBridgeHandlers = {};
-  #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry };
+  #externalMcp?: { manager: ExternalMcpManager; registry: ExternalMcpRegistry; currentRegistry?: () => ExternalMcpRegistry };
   #browserSetup?: { digest: Buffer; run: (action: BrowserSetupAction) => Promise<void> };
   #emergencyControl?: { digest: Buffer; run: (action: EmergencyAction) => unknown };
   #toolsPaused = false;
@@ -93,8 +93,8 @@ export class LocalBridgeServer {
     this.#handlers = { ...this.#handlers, ...handlers };
   }
 
-  setExternalMcp(manager: ExternalMcpManager, registry: ExternalMcpRegistry) {
-    this.#externalMcp = { manager, registry };
+  setExternalMcp(manager: ExternalMcpManager, registry: ExternalMcpRegistry, currentRegistry?: () => ExternalMcpRegistry) {
+    this.#externalMcp = { manager, registry, currentRegistry };
   }
 
   setBrowserSetup(key: string, run: (action: BrowserSetupAction) => Promise<void>) {
@@ -120,7 +120,7 @@ export class LocalBridgeServer {
   }
   createExternalMcpRun(scope: ExternalMcpRunScope) {
     if (!this.#externalMcp) return;
-    const run = new ExternalMcpRun(this.#externalMcp.manager, this.#externalMcp.registry, scope);
+    const run = new ExternalMcpRun(this.#externalMcp.manager, this.#externalMcp.registry, scope, this.#externalMcp.currentRegistry);
     if (run.available) return run;
   }
 
@@ -338,7 +338,7 @@ export class LocalBridgeServer {
           const disconnected = new AbortController();
           res.once('close', () => { if (!res.writableEnded) disconnected.abort(); });
           const result = await session.run(body, live, disconnected.signal);
-          live();
+          if (!result.parked) live();
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
           return;
         }

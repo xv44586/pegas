@@ -3,7 +3,7 @@ import { Archive, ArchiveRestore, ArrowLeft, MailOpen } from 'lucide-react';
 import { ApiError, pegasApi } from '../../api/client.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { UNVERIFIED_APPROVAL_NOTICE } from './useApprovalAction.js';
-import { InlineConversationApproval, isProjectCommandApproval } from './ConversationApprovals.js';
+import { InlineConversationApproval, isBoundOperationApproval } from './ConversationApprovals.js';
 import { DecisionCard } from './DecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 import { InboxDeliveryContent } from './InboxDeliveryContent.js';
@@ -58,7 +58,7 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
     return (
       <div className="max-w-[680px] space-y-4">
         {backButton}
-        {isProjectCommandApproval(activeItem.approval.id) ? (
+        {isBoundOperationApproval(activeItem.approval.id) ? (
           <InlineConversationApproval key={activeItem.id} approval={activeItem.approval} task={activeItem.task ?? undefined}
             onRefresh={onRefresh} onOpenTask={(task) => onOpenTask(task.id)} />
         ) : isWorkspaceEditApproval(activeItem.approval.id) ? (

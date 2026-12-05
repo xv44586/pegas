@@ -5,7 +5,7 @@ import { cleanTaskTitle } from './conversation-feed.js';
 import { DecisionCard, type DecisionAction } from './DecisionCard.js';
 import { approvalSourceLabel, isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
 
-export const isProjectCommandApproval = (id: string) => id.startsWith('project-command:');
+export const isBoundOperationApproval = (id: string) => id.startsWith('project-command:') || id.startsWith('mcp-write:');
 
 export function InlineConversationApproval({ approval, task, onOpenTask, onRefresh }: {
   approval: PendingApprovalItem; task?: Task; onOpenTask?: (task: Task) => void; onRefresh: () => void;
@@ -46,6 +46,7 @@ export function InlineConversationApproval({ approval, task, onOpenTask, onRefre
     fallbackImpact={approval.approvalLockMissing
       ? '缺少可验证的操作摘要。请中止后重新发起事项。' : '批准后执行已核对的操作。拒绝或中止将结束该事项。'}
     rawCommand={approval.payloadPreview}
+    previewLabel={approval.id.startsWith('mcp-write:') ? '查看完整目标和参数' : undefined}
     noteLabel="拒绝理由"
     deferRejectionNote
     actions={actions}

@@ -155,6 +155,28 @@ describe('GW-04 external MCP', () => {
     expect(scope.markTainted).not.toHaveBeenCalled();
   });
 
+  it.each(['before connection', 'during handshake'])('revokes a tool reclassified as write %s', async (when) => {
+    const home = root();
+    const fixture = stdioFixture(home, 400);
+    const file = join(home, 'registry.yaml');
+    const readRegistry = () => loadExternalMcpRegistry(home);
+    writeFileSync(file, registryText({ fixture: { ...fixture.config, readTools: ['read_info', 'read_other'] } }, ['fixture']), { mode: 0o600 });
+    const revoke = () => writeFileSync(file, registryText({ fixture: { ...fixture.config, readTools: ['read_other'], writeTools: ['read_info'],
+      writeRequiresApproval: true } }, ['fixture']), { mode: 0o600 });
+    const scope = { runId: 'registry-change', profile: 'general', reserve: vi.fn(), markTainted: vi.fn(), assertRunning: live };
+    const session = new ExternalMcpRun(manager(), readRegistry(), scope, readRegistry);
+    if (when === 'before connection') revoke();
+    const call = session.run({ callId: 'call', tool: 'call_tool', args: { name: 'fixture__read_info' } }, live, signal);
+    if (when === 'during handshake') {
+      await vi.waitFor(() => expect(existsSync(fixture.launches)).toBe(true));
+      revoke();
+    }
+    expect((await call).ok).toBe(false);
+    expect(existsSync(fixture.actions)).toBe(false);
+    expect(existsSync(fixture.launches)).toBe(when === 'during handshake');
+    expect(await session.run({ callId: 'list', tool: 'find_tools', args: { query: '' } }, live, signal)).toMatchObject({ ok: true, data: [{ name: 'fixture__read_other' }] });
+  });
+
   it('gates the real bridge by Run capability and persists taint before external content returns', async () => {
     const home = root();
     const fixture = stdioFixture(home);

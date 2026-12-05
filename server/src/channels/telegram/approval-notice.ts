@@ -2,14 +2,15 @@ import { getApprovalLock, verifyApprovalLock } from '../../domain/approval-lock.
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import { isProjectCommandApproval } from '../../executor/project-command-approval.js';
 import { isWorkspaceEditApproval } from '../../executor/workspace-approval.js';
+import { isExternalWriteApproval } from '../../mcp/external-write-approval.js';
 import type { OpsRepository } from '../../storage/repositories/ops-repo.js';
 
 const masker = new PrivacyMasker();
 export const telegramApprovalReviewKey = (externalMessageId: string) => `telegram.approval.review.${externalMessageId}`;
 export interface TelegramApprovalReview { approvalId: string; taskId: string; runId: string; digest: string }
 
-export const isTelegramReviewApproval = (id: string) => isWorkspaceEditApproval(id) || isProjectCommandApproval(id);
-export const telegramApprovalSubject = (id?: string | null) => id && isProjectCommandApproval(id) ? '检查' : '修改';
+export const isTelegramReviewApproval = (id: string) => isWorkspaceEditApproval(id) || isProjectCommandApproval(id) || isExternalWriteApproval(id);
+export const telegramApprovalSubject = (id?: string | null) => !id ? '修改' : isExternalWriteApproval(id) ? '操作' : isProjectCommandApproval(id) ? '检查' : '修改';
 
 export function formatTelegramApproval(ops: OpsRepository, approvalId: string | null): { text: string; review?: TelegramApprovalReview } {
   const approval = approvalId && isTelegramReviewApproval(approvalId) ? ops.getApproval(approvalId) : null;
@@ -26,6 +27,10 @@ export function formatTelegramApproval(ops: OpsRepository, approvalId: string | 
       const raw = approval.decisionContext?.rawDetail;
       if (!raw || typeof preview.sourceDigest !== 'string') return desktop;
       text = `项目检查\n${raw}\n\n检查在无网络的隔离副本中运行。\n核对后可回复这条消息「批准」。`;
+    } else if (isExternalWriteApproval(approval.id)) {
+      const raw = approval.decisionContext?.rawDetail;
+      if (!raw || typeof preview.operationDigest !== 'string') return desktop;
+      text = `外部操作\n${raw}\n\n核对后可回复这条消息「批准」。`;
     } else {
       const { target, before, after } = preview;
       if (typeof target !== 'string' || typeof before !== 'string' || typeof after !== 'string') return desktop;

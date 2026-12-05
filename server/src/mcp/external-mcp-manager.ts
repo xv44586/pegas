@@ -138,7 +138,7 @@ export class ExternalMcpManager {
   }
 
   async call(runId: string, server: ExternalMcpServer, tool: string, args: Record<string, unknown>,
-    signal: AbortSignal, assertCurrent: () => void, mayControlCua = () => false, taskId?: string): Promise<McpCallResult> {
+    signal: AbortSignal, assertCurrent: () => void, mayControlCua = () => false, taskId?: string, beforeDispatch?: () => void): Promise<McpCallResult> {
     if (this.#paused) return { ok: false, state: 'unavailable' };
     if (server.transport.kind === 'cua') {
       if (this.#closed || !this.cua || !taskId) return { ok: false, state: 'cua_unavailable' };
@@ -204,6 +204,7 @@ export class ExternalMcpManager {
       connected = true;
       requestSignal.throwIfAborted();
       assertCurrent();
+      beforeDispatch?.();
       sent = true;
       const options = { timeout: 25_000, signal: requestSignal };
       let response = CallToolResultSchema.parse(await client.client.callTool({ name: tool, arguments: args }, CallToolResultSchema, options));

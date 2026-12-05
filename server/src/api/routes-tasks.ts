@@ -14,6 +14,7 @@ import { handleApprovalRoutes } from './routes-approvals.js';
 import { canRetryStoredRun, dispatchRoutedSteer, handleStoredRunRetry, type TaskReopenInput } from './routes-message-followups.js';
 import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { readCuaAction } from '../mcp/cua-receipt.js';
+import { externalWriteReviewKey, externalWriteReviewMessage, externalWriteTicketKey, type ExternalWriteReview, type ExternalWriteTicket } from '../mcp/external-write-approval.js';
 import { handleCuaReview } from './routes-cua-review.js';
 import type { ServerDeps } from './server.js';
 
@@ -57,6 +58,7 @@ export async function handleExtendedRoutes(
     const runs = deps.tasks.listRunsByTask(task.id);
     const retryRunId = task.status === 'failed' && task.activeRunId && canRetryStoredRun(deps, task.activeRunId) ? task.activeRunId : null;
     const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
+    const currentWrite = deps.config.piRpcBinary && task.activeRunId ? deps.ops?.getKv<ExternalWriteTicket>(externalWriteTicketKey(task.activeRunId)) : null;
     let contextSnapshot: unknown = null;
     const latestSnapPath = runs.find((r) => r.contextSnapshotPath)?.contextSnapshotPath;
     if (latestSnapPath && existsSync(latestSnapPath)) {
@@ -79,6 +81,8 @@ export async function handleExtendedRoutes(
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
         retryRunId,
         cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
+        externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
+        externalWriteReceipt: currentWrite?.state === 'applied' && currentWrite.receipt ? { runId: task.activeRunId, ...currentWrite.receipt } : undefined,
         approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
         runs,
         events: eventPage.events,
@@ -275,6 +279,7 @@ export async function handleExtendedRoutes(
     }
 
     if (action === 'reopen') {
+      if (deps.config.piRpcBinary && deps.ops?.getKv(externalWriteReviewKey(taskId))) throw new HttpError(409, 'external_write_unknown', externalWriteReviewMessage);
       const body = (await readJson(req)) as TaskReopenInput;
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const isFailedRetry = body.expectedFailedRunId !== undefined;

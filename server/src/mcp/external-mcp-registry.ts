@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { parse } from 'yaml';
@@ -24,6 +25,8 @@ export interface ExternalMcpRegistry {
   servers: Map<string, ExternalMcpServer>;
   profiles: Map<string, Set<string>>;
 }
+
+export const externalMcpServerDigest = (server: ExternalMcpServer) => createHash('sha256').update(JSON.stringify(server)).digest('hex');
 
 const emptyRegistry = (): ExternalMcpRegistry => ({ servers: new Map(), profiles: new Map() });
 
