@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Project, Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
@@ -75,7 +76,13 @@ export function protectedProjectRoot(raw: string, root: string, homeDir: string)
     return child === '' || (!child.startsWith(`..${sep}`) && child !== '..' && !isAbsolute(child));
   };
   const system = ['/etc', '/private/etc', '/System', '/usr', '/proc', '/sys', '/dev', '/private/var/db'];
+  if (process.platform === 'darwin') {
+    for (const library of ['/Library', join(homedir(), 'Library')]) {
+      system.push(library);
+      if (existsSync(library)) system.push(realpathSync(library));
+    }
+  }
   return root === dirname(root) || contains(data, root) || contains(root, data)
     || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
-    || system.some((path) => contains(path, root) || contains(root, path));
+    || system.some((path) => [raw, root].some((candidate) => contains(path, candidate) || contains(candidate, path)));
 }

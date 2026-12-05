@@ -12,6 +12,7 @@ import { PortAllocator } from '../server/src/executor/port-allocator.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { prepareRunWorkspace } from '../server/src/executor/run-workspace.js';
+import { protectedProjectRoot } from '../server/src/executor/run-workspace-source.js';
 import { WorktreeManager } from '../server/src/executor/worktree-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
@@ -153,6 +154,63 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
       }
       expect(create).not.toHaveBeenCalled();
     } finally {
+      tx.close();
+      rmSync(area, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === 'darwin')('keeps macOS Library roots out of main and secondary workspace grants', async () => {
+    const area = realpathSync(mkdtempSync(join(tmpdir(), 'pegas-v3-library-policy-')));
+    const userHome = join(area, 'user');
+    const preferences = join(userHome, 'Library', 'Preferences');
+    const prefsLink = join(area, 'linked-assets');
+    const source = join(area, 'source');
+    const ordinaryAssets = join(area, 'assets');
+    for (const path of [preferences, source, ordinaryAssets]) mkdirSync(path, { recursive: true });
+    symlinkSync(preferences, prefsLink);
+    const config = loadConfig({ PEGAS_HOME: join(area, 'data'), PEGAS_API_TOKEN: 'fixture' });
+    const tx = new TransactionManager(config.dbPath);
+    vi.stubEnv('HOME', userHome);
+    try {
+      expect(protectedProjectRoot('/Library/Preferences', '/Library/Preferences', config.homeDir)).toBe(true);
+      expect(protectedProjectRoot('/library', '/library', config.homeDir)).toBe(true);
+      const tasks = new TaskRepository(tx, new PrivacyMasker());
+      const projects = new ProjectRepository(tx);
+      const ops = new OpsRepository(tx);
+      const worktrees = new WorktreeManager(config.worktreesDir);
+      const workspace = { homeDir: config.homeDir, candidateRoot: config.worktreesDir, tasks, projects, ops, worktrees };
+      for (const [id, targetPath] of [['direct', preferences], ['linked', prefsLink]]) {
+        const runId = `run-${id}`;
+        const task: Task = { ...makeTask(id, runId), workspaceMode: { kind: 'directory', targetPath } };
+        tasks.insertTask(task);
+        tasks.insertRun(makeRun(runId, id));
+        await expect(prepareRunWorkspace({ ...workspace, task, runId })).rejects.toThrow('受保护');
+        expect(ops.getKv(`run.workspace.${runId}`)).toBeNull();
+      }
+      execFileSync('git', ['-C', source, 'init', '-qb', 'main']);
+      execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        'commit', '--allow-empty', '-qm', 'Initial']);
+      const now = new Date().toISOString();
+      const project = projects.upsert({
+        id: 'library-test', name: 'Library test', description: '', defaultExecutor: 'pi', mergePolicy: 'manual',
+        worktreeBootstrapCmd: null, allowedConnectionIds: [], archivedAt: null, createdAt: now, updatedAt: now,
+        workspacePaths: [
+          { alias: 'source', path: source, isPrimary: true },
+          { alias: 'ordinary', path: ordinaryAssets, isPrimary: false },
+          { alias: 'restricted', path: prefsLink, isPrimary: false },
+        ],
+      });
+      const runId = 'run-project';
+      const task: Task = { ...makeTask('project', runId), projectId: project.id, workspaceMode: { kind: 'none' } };
+      tasks.insertTask(task);
+      tasks.insertRun(makeRun(runId, task.id));
+      const prepared = await prepareRunWorkspace({ ...workspace, task, runId });
+      expect(prepared?.branchName).toBeTruthy();
+      expect(prepared?.externalAliases).toEqual(['ordinary']);
+      expect(prepared?.authorizeExternal?.('ordinary')).toBe(ordinaryAssets);
+      expect(() => prepared?.authorizeExternal?.('restricted')).toThrow('registered secondary directory');
+    } finally {
+      vi.unstubAllEnvs();
       tx.close();
       rmSync(area, { recursive: true, force: true });
     }

@@ -208,6 +208,8 @@ Worker 端口成对申请，失败撤销已占用端口。Git 工作区隔离初
 
 V3 Pi RPC 候选为绑定 Git 项目的新事项从项目已提交的 HEAD 创建受管 worktree。明确指定基线的 Git 事项沿用指定基线。工作区初始化禁用 Git hooks、过滤器和项目 bootstrap，项目检查由受控工具入口发起。SQLite 记录工作区、项目、创建基线及执行器关闭确认。审批续跑核验这些归属与磁盘上的目录和分支。事项改绑或原工作区失效时，普通重开从当前项目重新分配，历史工作区保留。候选 Diff 只采集这个 worktree，成功或失败都可审阅。当工作区后续恢复到初始提交时，详情汇总更新为无改动。
 
+macOS 上，主工作区和已登记次目录都不能与 `/Library`、`~/Library` 或其真实路径重叠。候选创建、运行中授权复查及审批续跑共用这条 L0 校验。[macOS 工作区边界](tasks/ao-05-v3-macos-library-boundary.md)
+
 用户可在 `$PEGAS_HOME/v3-project-checks.json` 的 `projects` 下以项目 ID 登记 `name`、本地镜像 ID `image`（`sha256:` 加 64 位十六进制）、`command`（容器内绝对可执行路径和参数数组）及可选的 `timeoutSeconds`（默认 120 秒）。候选进程通过 `PEGAS_V3_CHECKS_SOCKET` 和 `PEGAS_V3_CHECKS_DOCKER_BIN` 连接明确信任的本机 Docker 环境。镜像须提前准备好依赖、`/bin/sh` 与 `/bin/cp`。项目源码来自受管 worktree 的普通文件副本，过滤 Git 元数据、受保护路径、软硬链接和未跟踪的忽略文件。Linux 容器只读挂载这份副本，在无网络和只读根文件系统下以非 root 用户将项目文件复制到容量上限为 512 MiB 的可写临时盘，`/tmp` 上限为 256 MiB。检查产物随容器清理。
 
 项目也可登记最多五条有序的 `additionalChecks`。每条额外检查需要项目内唯一的 `id`，沿用相同镜像和命令字段。配置 `preauthorize: true` 时，有效权限和实时权限都为 `workspace_auto` 且事项无外部污点，Pegas 才可自动运行该检查。候选的自动路径复用 EX-08 容器与租约，在创建容器、启动和发布结果之前校验配置和权限。交付中的各项检查对应同一份源摘要。默认档、缺少预授权或受外部污点影响时，Pegas 将整组检查与源码摘要提交审批。批准在同一事务登记一次性续跑，复用原轮输出，不重新请求模型。附理由拒绝和改方向由 Pi 处理当前新指令，当前逻辑轮只保留必需检查。已认领且中断的票据等待人工核对。见 [项目命令任务单](tasks/ex-08-v3-project-commands.md)。
