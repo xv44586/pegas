@@ -74,6 +74,17 @@ const definitions = {
     },
     required: ['name', 'content'],
   },
+  propose_reminder: {
+    label: 'Propose a timed reminder',
+    description: 'Use when the user asks to be reminded once. Freeze a relative time with delaySeconds, or provide at with an explicit UTC offset. If the time zone is unclear, ask. Use Telegram only when the user requests it. Pegas asks for approval before creating the reminder.',
+    properties: {
+      text: { type: 'string', maxLength: 360 },
+      at: { type: 'string', description: 'Absolute ISO 8601 timestamp with UTC offset. Omit if using delaySeconds.' },
+      delaySeconds: { type: 'integer', minimum: 1, maximum: 604800 },
+      channel: { type: 'string', enum: ['inbox', 'telegram'] },
+    },
+    required: ['text'],
+  },
 } satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {

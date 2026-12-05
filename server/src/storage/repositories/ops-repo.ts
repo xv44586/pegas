@@ -289,6 +289,7 @@ export class OpsRepository {
   createSchedule(input: {
     id?: string;
     projectId?: string | null;
+    taskId?: string | null;
     kind: string;
     title: string;
     cronOrRunAt: string;
@@ -303,12 +304,13 @@ export class OpsRepository {
     const dispatchMode = input.dispatchMode ?? defaultMode;
     this.tx.db
       .prepare(`
-        INSERT INTO schedules (id, project_id, kind, title, cron_or_run_at, payload_json, enabled, next_run_at, created_at, dispatch_mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO schedules (id, project_id, task_id, kind, title, cron_or_run_at, payload_json, enabled, next_run_at, created_at, dispatch_mode)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         id,
         input.projectId ?? null,
+        input.taskId ?? null,
         input.kind,
         input.title,
         input.cronOrRunAt,
@@ -326,8 +328,9 @@ export class OpsRepository {
     return Number(info.changes) > 0;
   }
 
-  cancelSchedule(id: string): boolean {
-    const info = this.tx.db.prepare('UPDATE schedules SET enabled = 0 WHERE id = ? AND enabled = 1').run(id);
+  cancelSchedule(id: string, kind?: string): boolean {
+    const info = this.tx.db.prepare('UPDATE schedules SET enabled = 0 WHERE id = ? AND enabled = 1 AND (? IS NULL OR kind = ?)')
+      .run(id, kind ?? null, kind ?? null);
     return Number(info.changes) > 0;
   }
 

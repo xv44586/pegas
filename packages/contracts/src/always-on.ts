@@ -105,6 +105,7 @@ export const OutboxPayloadSchema = z.object({
   title: z.string().optional(),
   markdown: z.string(),
   actions: z.array(OutboxInlineActionSchema).max(4).default([]),
+  reminderTelegramAccount: z.string().optional(),
 });
 
 export const EnqueueOutboxMessageInputSchema = z.object({
@@ -172,6 +173,15 @@ export const ScheduleFollowUpToolInputSchema = z.object({
   prompt: z.string().min(1),
   priority: OutboxPrioritySchema.default('normal'),
 });
+
+const reminderContents = { text: z.string().trim().min(1).max(360), channel: z.enum(['inbox', 'telegram']).default('inbox') };
+export const ReminderDraftSchema = z.object({ ...reminderContents, at: z.string().datetime({ offset: true }) }).strict();
+export const ReminderProposalSchema = z.union([
+  ReminderDraftSchema, z.object({ ...reminderContents, delaySeconds: z.number().int().min(1).max(7 * 86_400) }).strict(),
+]);
+export const ReminderApprovalPrefix = 'reminder:';
+export const ReminderScheduleKind = 'reminder_notification';
+export type ReminderProposal = z.infer<typeof ReminderProposalSchema>;
 
 export type InboxSourceChannel = z.infer<typeof InboxSourceChannelSchema>;
 export type InboxEventType = z.infer<typeof InboxEventTypeSchema>;

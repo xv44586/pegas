@@ -11,6 +11,8 @@ import type { ServerDeps } from './server.js';
 import { telegramAccount } from '../channels/telegram/account.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import { bindExternalWriteTicket, isExternalWriteApproval, skipExternalWrite } from '../mcp/external-write-approval.js';
+import { bindReminderTicket, isReminderApproval } from '../executor/reminder-approval.js';
+import { runWorkspacePolicy } from '../domain/workspace-policy.js';
 
 function decodeApprovalId(raw: string): string {
   try {
@@ -72,7 +74,8 @@ export async function handleApprovalRoutes(
     const workspaceEdit = isWorkspaceEditApproval(approvalId);
     const projectCommand = isProjectCommandApproval(approvalId);
     const externalWrite = isExternalWriteApproval(approvalId);
-    const parkedOperation = workspaceEdit || projectCommand || externalWrite;
+    const reminder = isReminderApproval(approvalId);
+    const parkedOperation = workspaceEdit || projectCommand || externalWrite || reminder;
     const resolutionNote = typeof body.note === 'string' ? body.note : null;
     const note = resolutionNote?.trim() ?? '';
     const shouldResume = decision === 'approved' || (parkedOperation && Boolean(note));
@@ -142,11 +145,23 @@ export async function handleApprovalRoutes(
           : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
         if (externalWrite) resumeNote = decision === 'approved' ? 'Pegas 将按绑定的请求执行外部操作，收到回执后继续本事项。'
           : `用户拒绝了外部操作。理由：${note}\n请按理由继续原事项。`;
+        if (reminder) resumeNote = decision === 'approved' ? 'Pegas 将按批准的参数保存提醒，收到回执后向用户确认。'
+          : `用户拒绝了原提醒。理由：${note}\n请按理由继续，原提醒未保存。`;
         const policy = deps.config.piRpcBinary ? deps.settings?.getStored().approvalPolicy ?? 'ask' : undefined;
         resumed = queueParkedResume({ tasks, ops, policy }, task, parentRun, {
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);
+        if (reminder && decision === 'approved') {
+          if (deps.emergencyStop?.paused || policy === 'read_only' || runWorkspacePolicy(ops, parentRun.id) === 'read_only') {
+            throw new HttpError(409, 'reminder_write_unavailable', '当前权限或全局暂停状态不允许保存提醒。');
+          }
+          const telegram = deps.settings?.getTelegramStored();
+          const owner = Number(telegram?.allowedUserId);
+          const account = telegram?.enabled && telegram.botToken && Number.isSafeInteger(owner) && owner > 0
+            ? telegramAccount(telegram.botToken, owner) : null;
+          bindReminderTicket(ops, pendingBefore, task, resumed.run.id, account);
+        }
         if (externalWrite) {
           if (decision === 'approved') bindExternalWriteTicket(ops, pendingBefore, task, resumed.run.id);
           else skipExternalWrite(ops, pendingBefore, task, parentRun.turnId ?? parentRun.id);

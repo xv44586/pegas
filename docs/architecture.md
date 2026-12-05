@@ -190,6 +190,8 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 1. **入站分流与逐条确认**。Web 与 Telegram 交互经消息路由，定时和异步执行使用持久 Inbox。租约超期可以回收并按稳定身份重试。接收、执行与外部投递的去重分别依赖对应数据记录。
 2. **Scheduler 单事务原子推进与试跑模式**。Scheduler 启动即扫描，此后定时检查到期计划。读到期行、按 `timer:<scheduleId>:<scheduledFor>` 去重写 Inbox 或简报 Outbox、推进计划或关闭一次性计划共用 SQLite 事务。提交后主动唤醒 AlwaysOnRuntime，周期轮询负责兜底。cron 可指定 IANA 时区，默认 UTC。错过多个周期时最多补发一次，下次按当前时间后的首个 cron 发生点计算。一次性跟进保留来源 Task 和 Project，生成关联的独立后台任务。已投递、尚未物化的事件在消费时再次检查 `auto`，`observe` 只记审计，`off` 跳过。
+
+   V3 的一次提醒通过当前 Run 提案、L1 参数锁和续跑票据保存。相对时间在提案时换算为绝对时间，绝对时间须带时区。获批的同一份提醒由 SQLite 同事务创建计划、消费票据和保存审计。到期时关闭计划与登记原文 Outbox 共用发生键和事务，不派发 Worker。提示送达应用收件箱，选定 Telegram 时校验批准时绑定的账户。配置切换后仍可从应用收件箱查看。
 3. **Pure Router \+ 双类 Worker \+ 按需 TeamWorker**：  
    * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / direct_reply / create_task / continue_task / manage_meta`。Web 与 Telegram 统一进入 `/v1/messages`；明确 `taskId`/回复目标在 Stage 0 零 Token 直连。`manage_meta` 由 API 显式执行 `/tasks`、`/stop` 等任务管理动作，低置信或两次 JSON/schema 解析失败时向用户展示确认提示且不派发 Worker。审批与预算挂起任务只能通过各自决策卡恢复，普通消息不会创建新 Run。
    * **即时问答**。由消息入口使用 Chat 模型生成回复，读取受限对话历史。V3 在模型调用前持久认领带稳定标识的闲聊请求。Web 主对话通过请求级 SSE 接收脱敏后的增量，到达终态后回读持久反馈。回复与已知用量和对话事件同事务提交。同标识的重发等待当前结果或回读已提交回执。服务重启后若仅有认领记录，同标识回报中断。Telegram 继续使用终态 JSON，报出中断后继续轮询。

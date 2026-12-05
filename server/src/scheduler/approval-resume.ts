@@ -8,6 +8,7 @@ import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from 
 import type { RunManager } from '../executor/run-manager.js';
 import { projectCommandTicketKey } from '../executor/project-command-approval.js';
 import { workspaceEditTicketKey } from '../executor/workspace-approval.js';
+import { reminderTicketKey } from '../executor/reminder-approval.js';
 import { externalWriteTicketKey } from '../mcp/external-write-approval.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -73,6 +74,7 @@ export function claimDurableRun(ops: OpsRepository, tasks: TaskRepository, taskI
     if (!tasks.claimQueuedRun(taskId, runId)) return false;
     if (trigger === 'resume_child' && !hasContinuationInput(ops.getKv<RunInput>(runInputKey(runId)))
       && !ops.getKv(workspaceEditTicketKey(runId)) && !ops.getKv(projectCommandTicketKey(runId))
+      && !ops.getKv(reminderTicketKey(runId))
       && !ops.getKv(externalWriteTicketKey(runId))) ops.deleteKv(resumePayloadKey(runId));
     return true;
   });

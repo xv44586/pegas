@@ -73,6 +73,7 @@ const SseSeqSchema = z.number().int().positive().optional();
 export const SseMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('heartbeat'), at: z.string(), seq: SseSeqSchema }),
   z.object({ type: z.literal('timeline_updated'), eventId: z.string(), taskId: z.string().nullable(), seq: SseSeqSchema }),
+  z.object({ type: z.literal('inbox_updated'), seq: SseSeqSchema }),
   z.object({ type: z.literal('approval_requested'), approvalId: z.string(), taskId: z.string(), summary: z.string(), seq: SseSeqSchema }),
   z.object({ type: z.literal('task_updated'), taskId: z.string(), status: z.string(), seq: SseSeqSchema }),
   z.object({ type: z.literal('run_delta'), taskId: z.string().nullable(), runId: z.string(), text: z.string(), seq: SseSeqSchema }),

@@ -22,6 +22,7 @@ import { draftSkill } from '../server/src/domain/skill-store.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { parkWorkspaceEdit } from '../server/src/executor/workspace-approval.js';
+import { parkReminder, reminderTicketKey } from '../server/src/executor/reminder-approval.js';
 import { parkWorkerClarification } from '../server/src/executor/worker-clarification.js';
 import { runInputKey } from '../server/src/scheduler/approval-resume.js';
 import { TransactionManager } from '../server/src/storage/db.js';
@@ -176,6 +177,12 @@ async function fixture(home: string) {
     return approvalId;
   };
   return { gateway, tasks, ops, settings, dispatch, poll, decide, seed, send, reply, makeBot, bot,
+    seedReminder: (at: string) => {
+      parkReminder({ tasks, ops, sse, artifactsDir: config.artifactsDir }, task, runId,
+        { at, text: '归还图书', channel: 'telegram' }, () => {});
+      approvalId = ops.listPendingApprovals()[0]!.id;
+      return approvalId;
+    },
     photo: (messageId: number, replyTo?: number, fileId = 'picture01', sender = owner) => gateway.updates.push({
       update_id: ++updateId, message: { message_id: messageId, from: { id: sender }, chat: { id: owner, type: 'private' },
         photo: [{ file_id: fileId, file_size: png.length, width: 1, height: 1 }],
@@ -220,6 +227,29 @@ async function exercise(test: (f: Awaited<ReturnType<typeof fixture>>) => Promis
 }
 
 describe('OPS-01 V3 Telegram approval callbacks', () => {
+  it('requires the owner to view a reminder and binds the approved ticket to that account', async () => {
+    await exercise(async f => {
+      const at = new Date(Date.now() + 60_000).toISOString();
+      const approvalId = f.seedReminder(at);
+      const notice = (await f.notice())!;
+      f.send(notice, 'apr:view', owner + 1);
+      await f.poll();
+      expect(f.gateway.messages.size).toBe(1);
+      f.send(notice, 'apr:view');
+      await f.poll();
+      const preview = f.gateway.messages.get(2);
+      expect(preview?.text).toContain('归还图书');
+      expect(preview?.text).toContain(at);
+      expect(preview?.text).toContain('Telegram 私聊');
+      f.send(2, 'apr:ok');
+      await f.poll();
+      const resume = f.tasks.listRunsByTask(taskId).find(run => run.triggerKind === 'resume_child');
+      expect(resume).toBeDefined();
+      expect(f.ops.getKv(reminderTicketKey(resume!.id))).toMatchObject({ state: 'ready', approvalId, telegramAccount: f.bot.account });
+      expect(f.ops.listSchedules()).toEqual([]);
+    });
+  });
+
   it('gates the preview by owner and exact message and closes old keyboards across a failed edit and restart', async () => {
     await exercise(async f => {
       f.seed('保存文章核验步骤。 https://example.com/private-draft');

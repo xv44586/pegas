@@ -374,7 +374,8 @@ async function startService(
         if (!channel && telegramHandoffsPending && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           throw new OutboxDeliveryError('Telegram 配置切换中。');
         }
-        if (channel && canNotifyTelegramPhotoTask(ops, msg.taskId, channel.account) && (allowApproval || allowDelivery || allowOther || allowClarification)) {
+        if (channel && (!msg.payload.reminderTelegramAccount || msg.payload.reminderTelegramAccount === channel.account) &&
+            canNotifyTelegramPhotoTask(ops, msg.taskId, channel.account) && (allowApproval || allowDelivery || allowOther || allowClarification)) {
           const dedupeKey = msg.dedupeKey;
           const approvalId = allowApproval && dedupeKey?.startsWith('apr:') ? dedupeKey.slice(4) : undefined;
           const urgent = msg.priority === 'urgent';
@@ -403,8 +404,7 @@ async function startService(
         summaryText: text, payload: { markdown: text, actions: [] },
       });
     }
-  }, alwaysOn, memoryService, undefined, () => alwaysOnRuntime.wake());
-
+  }, alwaysOn, memoryService, undefined, () => { alwaysOnRuntime.wake(); sse.broadcast({ type: 'inbox_updated' }); });
   const deskRepo = new DeskRepository(tx);
   recoverUnverifiedApprovals(tasks, ops, deskRepo, alwaysOn);
   const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);

@@ -110,7 +110,7 @@ export function outboxKindLabel(kind: OutboxMessageKind): string {
     case 'clarification_question':
       return '需要澄清';
     case 'followup_nudge':
-      return '巡检提醒';
+      return '提醒';
     case 'briefing_digest':
       return '每日简报';
     case 'assistant_reply':

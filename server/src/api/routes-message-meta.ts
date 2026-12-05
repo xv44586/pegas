@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { WorkspaceMode } from '@pegas/contracts';
+import { ReminderApprovalPrefix, ReminderScheduleKind, type WorkspaceMode } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { buildWaitingQueue, formatWaitingQueueMarkdown } from '../domain/waiting-queue.js';
@@ -33,6 +33,10 @@ export async function executeMetaDecision(
   }
   if (operation === 'cancel_task') {
     if (!taskId) return '请提供要停止的任务 ID。';
+    if (deps.config?.piRpcBinary && taskId.startsWith(ReminderApprovalPrefix)) {
+      if (!deps.ops) throw new HttpError(503, 'reminder_unavailable', '暂时无法取消提醒。');
+      return deps.ops.cancelSchedule(taskId, ReminderScheduleKind) ? '已取消提醒。' : '未找到待触发的提醒。';
+    }
     const task = deps.tasks.getTask(taskId);
     if (!task) return `找不到任务 ${taskId}。`;
     if (task.status === 'completed' || (['cancelled', 'failed'].includes(task.status) && !deps.runManager?.hasActiveHandle?.(task.id))) {

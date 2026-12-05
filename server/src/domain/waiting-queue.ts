@@ -1,4 +1,4 @@
-import type { OutboxMessageRecord, Task } from '@pegas/contracts';
+import { ReminderScheduleKind, type OutboxMessageRecord, type Task } from '@pegas/contracts';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -125,7 +125,9 @@ export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
   if (q.schedules.length > 0) {
     lines.push(`\n**定时 / Follow-up（${q.schedules.length}）**`);
     for (const s of q.schedules) {
-      lines.push(`- \`${s.id}\` [${s.kind}] ${s.title}（下次：${s.nextRunAt || s.cronOrRunAt}）`);
+      const time = s.nextRunAt || s.cronOrRunAt;
+      if (s.kind === ReminderScheduleKind) lines.push(`- 提醒：${s.title}（${time}）。取消：\`/cancel ${s.id}\``);
+      else lines.push(`- \`${s.id}\` [${s.kind}] ${s.title}（下次：${time}）`);
     }
   }
   if (q.outbox.length > 0) {

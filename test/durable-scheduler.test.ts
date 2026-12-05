@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { Task } from '../packages/contracts/src/index.js';
+import { ReminderScheduleKind, type Task } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
@@ -82,6 +82,29 @@ function recurring(ops: OpsRepository, dispatchMode: 'auto' | 'observe' = 'auto'
 }
 
 describe('durable SQLite schedules', () => {
+  it('commits a reminder and its schedule completion together, without starting another Run', async () => {
+    const f = fixture();
+    try {
+      const task = parentTask();
+      f.tasks.insertTask(task);
+      const schedule = f.ops.createSchedule({ taskId: task.id, kind: ReminderScheduleKind, title: '核对交接清单',
+        cronOrRunAt: due, nextRunAt: due, dispatchMode: 'auto', payload: { reminderTelegramAccount: 'approved-owner' } });
+      const disable = vi.spyOn(f.ops, 'disableSchedule').mockImplementationOnce(() => { throw new Error('rollback fixture'); });
+      expect(await f.scheduler.tick(due)).toBe(0);
+      expect(f.inbox.listInboxOutbox()).toEqual([]);
+      disable.mockRestore();
+      expect(await f.scheduler.tick(late)).toBe(1);
+      expect(await f.scheduler.tick(late)).toBe(0);
+      expect(f.inbox.listInboxOutbox()).toEqual([expect.objectContaining({ taskId: task.id,
+        targetChannel: 'all', dedupeKey: 'timer:' + schedule.id + ':' + due, summaryText: '核对交接清单',
+        payload: expect.objectContaining({ reminderTelegramAccount: 'approved-owner' }),
+      })]);
+      expect(f.tasks.listTasks(10).map(row => row.id)).toEqual([task.id]);
+    } finally {
+      f.close();
+    }
+  });
+
   it('advances cron in its own time zone even when the tick is late', async () => {
     const f = fixture();
     try {

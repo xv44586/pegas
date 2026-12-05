@@ -4,6 +4,7 @@ import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { nextCronRun, nextDailyRun, normalizeScheduleInstant } from './schedule-time.js';
+import { ReminderScheduleKind } from '@pegas/contracts';
 
 type DueSchedule = ReturnType<OpsRepository['listDueSchedules']>[number];
 
@@ -62,7 +63,7 @@ export class SingleProcessScheduler {
   }
 
   #dispatch(item: DueSchedule, now: string): number {
-    type SchedulePayload = { prompt?: unknown; timezone?: unknown };
+    type SchedulePayload = { prompt?: unknown; timezone?: unknown; runId?: unknown; reminderTelegramAccount?: unknown };
     let raw: SchedulePayload | null = null;
     try {
       raw = JSON.parse(item.payloadJson) as SchedulePayload | null;
@@ -116,6 +117,14 @@ export class SingleProcessScheduler {
       });
     } else if (item.kind === 'daily_briefing') {
       this.enqueueBriefing(this.briefing.buildDailyBriefing(), occurrenceId);
+    } else if (item.kind === ReminderScheduleKind) {
+      if (!this.alwaysOn) throw new Error('Reminder Outbox is unavailable.');
+      const account = typeof raw?.reminderTelegramAccount === 'string' ? raw.reminderTelegramAccount : undefined;
+      this.alwaysOn.enqueueOutbox({
+        targetChannel: account ? 'all' : 'web', priority: 'normal', kind: 'followup_nudge', taskId: item.taskId,
+        runId: typeof raw?.runId === 'string' ? raw.runId : null, timelineEventId: null, dedupeKey: occurrenceId,
+        summaryText: item.title, payload: { markdown: item.title, actions: [], reminderTelegramAccount: account },
+      });
     } else {
       if (!this.alwaysOn) throw new Error('Event Inbox is unavailable.');
       this.alwaysOn.enqueueInbox({

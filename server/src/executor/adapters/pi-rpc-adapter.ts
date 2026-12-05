@@ -87,6 +87,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   const skillTools: WorkspaceToolName[] = [];
   if (skills.length) skillTools.push('read');
   if (request.skills?.allowProposals && request.approvalPolicy !== 'read_only') skillTools.push('propose_skill');
+  if (request.canAskClarification && request.approvalPolicy !== 'read_only') skillTools.push('propose_reminder');
   const externalTools: ExternalMcpToolName[] = request.externalMcpReceipt ? ['find_tools', 'call_tool'] : [];
   const tools = [...workspaceTools, ...skillTools, ...externalTools, ...(request.canAskClarification ? ['pegas_ask_clarification' as const] : []),
     ...(request.attachmentToolReceipt ? ['read_attachment' as const] : [])];
@@ -376,7 +377,7 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
               ? request.attachmentToolReceipt?.(finished.toolCallId)
               : finished.toolName === 'find_tools' || finished.toolName === 'call_tool'
                 ? request.externalMcpReceipt?.(finished.toolCallId)
-                : finished.toolName === 'read' || finished.toolName === 'propose_skill'
+                : finished.toolName === 'read' || finished.toolName === 'propose_skill' || finished.toolName === 'propose_reminder'
                   ? request.skills?.receipt(finished.toolCallId) : request.workspaceToolReceipt?.(finished.toolCallId);
             if (receipt && receipt.toolName !== finished.toolName) throw new Error('The workspace tool result does not match its receipt.');
             const ok = receipt?.ok === true;

@@ -197,6 +197,10 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         scheduleTasks();
         return;
       }
+      if (msg.type === 'inbox_updated') {
+        scheduleApprovals();
+        return;
+      }
       if (msg.type === 'run_delta' && msg.taskId) {
         liveTaskStore.appendDelta(msg.taskId, msg.text, msg.runId);
         return;

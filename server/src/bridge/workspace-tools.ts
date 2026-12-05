@@ -5,6 +5,7 @@ import {
   realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
+import { ReminderProposalSchema, type ReminderProposal } from '@pegas/contracts';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
@@ -32,6 +33,7 @@ const toolSchema = z.discriminatedUnion('tool', [
     path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
   }).strict() }).strict(),
   z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
+  z.object({ callId, tool: z.literal('propose_reminder'), args: ReminderProposalSchema }).strict(),
   z.object({ callId, tool: z.literal('read'), args: z.object({ path: pathSchema }).strict() }).strict(),
   z.object({ callId, tool: z.literal('propose_skill'), args: z.object({
     name: skillName, content: z.string().min(1).max(skillDraftLimit), expectedVersion: skillVersion.optional(),
@@ -54,6 +56,7 @@ export interface WorkspaceToolScope {
   parkEdit?: (operation: WorkspaceEdit) => void;
   requiresReview?: () => boolean;
   abortPark?: () => void;
+  reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal) => void };
   reserve: () => void;
   skills?: {
     home: string;
@@ -329,13 +332,14 @@ export class WorkspaceToolSession {
     if (!parsed.success) throw new HttpError(400, 'workspace_tool_input', 'The workspace tool request is invalid.');
     const input = parsed.data;
     const skillCall = input.tool === 'read' || input.tool === 'propose_skill';
+    const reminderCall = input.tool === 'propose_reminder';
     const authorize = () => workspaceTarget(this.scope, 'root' in input.args ? input.args.root : undefined);
-    const scope = skillCall ? undefined : authorize();
+    const scope = skillCall || reminderCall ? undefined : authorize();
     const requestDigest = digest(JSON.stringify(input));
     const previous = this.#calls.get(input.callId);
     if (previous) {
       if (previous.digest !== requestDigest) throw new HttpError(409, 'workspace_call_changed', 'Tool call ID already used with different input.');
-      const stillWritable = input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
+      const stillWritable = reminderCall ? this.scope.reminders?.canDraft() : input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
         : input.tool !== 'edit_file' || scope?.canEdit;
       if (stillWritable) return previous.result;
       return { ok: false, error: 'workspace_read_only', message: 'This Run is read-only.' };
@@ -344,11 +348,16 @@ export class WorkspaceToolSession {
 
     let result: ToolResult;
     const args = input.args;
-    const path = input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : args.name)
+    const path = input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : 'name' in args ? args.name : '')
       .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
-      if (skillCall) {
+      if (reminderCall) {
+        const reminders = this.scope.reminders;
+        if (!reminders?.canDraft()) throw new HttpError(403, 'reminder_write_unavailable', '当前权限不允许申请提醒。');
+        outputPreview = '提醒申请正在等待批准。';
+        result = this.#park(() => reminders.park(input.args), outputPreview);
+      } else if (skillCall) {
         result = this.#useSkill(input);
         outputPreview = result.ok ? 'Read the selected Skill.' : result.message;
       } else if (input.tool === 'list_dir') {

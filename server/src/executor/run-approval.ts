@@ -20,7 +20,7 @@ export function recordWorkerApproval(
   runId: string,
   ev: Extract<ExecutorEvent, { type: 'approval_needed' }>,
   completedSteps: string[],
-  operation?: { persist: () => void; afterCommit: () => void },
+  operation?: { persist?: () => void; afterCommit: () => void },
 ): void {
   const nowIso = new Date().toISOString();
   const isCircuitTripped = Boolean(
@@ -67,7 +67,7 @@ export function recordWorkerApproval(
         || !deps.tasks.updateTaskStatusIfActiveRun(task.id, 'waiting_approval', runId)) {
       throw new Error('Could not persist the Worker approval state.');
     }
-    operation?.persist();
+    operation?.persist?.();
     if (cgEvId) {
       deps.tasks.insertTimelineEvent({
         id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,

@@ -26,9 +26,9 @@ import { enableProjectCheck } from './project-checks.js';
 import { projectCommandControl } from './project-command-approval.js';
 import { parkWorkerClarification } from './worker-clarification.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
+import { applyReminderTicket, parkReminder } from './reminder-approval.js';
 import { installSkill, snapshotSkills } from '../domain/skill-store.js';
 import type { WorktreeManager } from './worktree-manager.js';
-
 interface Workspace {
   workDir: string;
   branchName: string | null;
@@ -38,7 +38,6 @@ interface Workspace {
   authorizeLegacyTicketRoot?: (alias: string) => string;
   externalAliases?: string[];
 }
-
 interface WorkspaceSource {
   path: string;
   gitCommonDir: string | null;
@@ -450,7 +449,7 @@ export async function prepareWorkspaceControls(params: {
         source?.serverId === 'attachment' && source.tool === 'read_attachment' ? '该事项已读取用户发送的图片。'
           : source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。` : undefined);
     },
-    abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，文件修改未执行。'),
+    abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，待审批操作未执行。'),
     limits,
   }) : undefined;
   const decorate = task.projectId && config.piRpcBinary ? await enableProjectCheck({
@@ -472,7 +471,7 @@ export async function prepareWorkspaceControls(params: {
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
-  const editOutcome = applyWorkspaceEditTicket(
+  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canDraftSkill) ?? applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,
     config.piRpcBinary ? (operation) => {
       requireSkillWrite();
@@ -487,7 +486,8 @@ export async function prepareWorkspaceControls(params: {
       parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop, '该 Skill 将用于后续事项。');
     },
   } : undefined;
-  const workspaceTools = scope && { ...scope, skills };
+  const workspaceTools: WorkspaceToolScope | undefined = scope && { ...scope, skills, reminders: skills && { canDraft: canDraftSkill,
+    park: (proposal) => parkReminder(params.approvals.ledger, task, runId, proposal, params.approvals.stop) } };
   const skillRuntime = skills && {
     files: skills.snapshot, allowProposals: skills.canDraft(), receipt: (callId: string) => bridge?.getWorkspaceToolReceipt(runId, callId),
   };
