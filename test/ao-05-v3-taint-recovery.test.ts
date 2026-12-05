@@ -18,6 +18,7 @@ const chromium = process.env.PEGAS_TEST_CHROMIUM;
 const docker = process.env.PEGAS_TEST_CHECK_DOCKER;
 const dockerSocket = process.env.PEGAS_TEST_CHECK_SOCKET;
 const dockerRoot = process.env.PEGAS_TEST_CHECK_ROOT;
+const runtime = pi && chromium && docker && dockerSocket && dockerRoot ? { pi, chromium, docker, dockerSocket, dockerRoot } : undefined;
 const origin = 'https://forms.pegas.test';
 const browserFields = { note: 'approved form note' };
 const mcpFields = { note: 'approved MCP note' };
@@ -93,7 +94,8 @@ function modelReply(response: ServerResponse, model: string, action?: { tool: st
   response.end('data: [DONE]\n\n');
 }
 
-if (pi && chromium && docker && dockerSocket && dockerRoot) it('keeps one task tainted across real browser, MCP, service restart and project approvals', async () => {
+it.skipIf(!runtime)('keeps one task tainted across real browser, MCP, service restart and project approvals', async () => {
+  const { pi, chromium, docker, dockerSocket, dockerRoot } = runtime!;
   const root = await realpath(await mkdtemp(join(dockerRoot, 'pegas-l2-cross-')));
   const home = join(root, 'data');
   const source = join(root, 'source');
@@ -362,7 +364,8 @@ process.exit(child.status ?? 1);
       expect.objectContaining({ runId: checkRun, status: 'passed', outputPreview: expect.stringContaining('isolated check standard') }),
       expect.objectContaining({ runId: checkRun, status: 'passed', outputPreview: expect.stringContaining('isolated check extra') }),
     ]));
-    expect(new Set(outputs.map((output: { sourceDigest: string }) => output.sourceDigest)).size).toBe(1);
+    const approvedSource = JSON.parse(checks.payloadPreview).sourceDigest;
+    expect(outputs.map((output: { sourceDigest: string }) => output.sourceDigest)).toEqual([approvedSource, approvedSource]);
     expect(await commandStarts()).toHaveLength(4);
     expect(result.events.filter((event: { kind: string }) => event.kind === 'delivery_card')).toHaveLength(1);
     expect(modelCalls).toHaveLength(callsBeforeChecks);

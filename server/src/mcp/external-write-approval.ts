@@ -110,22 +110,23 @@ function payload(request: WriteRequest): string {
   });
 }
 
-function loadRequest(ops: OpsRepository, approval: ApprovalRecord, task: Task): WriteRequest {
+function loadRequest(ops: OpsRepository, approval: ApprovalRecord, task: Task) {
   const request = ops.getKv<WriteRequest>(requestKey(approval.id));
   if (request?.taskId !== task.id || request.projectId !== task.projectId || request.parentRunId !== approval.runId
       || request.profile !== task.workerProfile) throw changed();
   const preview = payload(request);
-  if (hasApprovalBidiControls(preview) || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: preview } }).ok) throw changed();
-  return request;
+  if (!verifyApprovalLock(ops, approval, { candidate: { payloadPreview: preview } }).ok) throw changed();
+  return { request, preview };
 }
 
 export function bindExternalWriteTicket(ops: OpsRepository, approval: ApprovalRecord, task: Task, runId: string) {
-  loadRequest(ops, approval, task);
+  if (hasApprovalBidiControls(loadRequest(ops, approval, task).preview)) throw changed();
   ops.setKv(externalWriteTicketKey(runId), { approvalId: approval.id, state: 'ready' } satisfies ExternalWriteTicket);
 }
 
 export function skipExternalWrite(ops: OpsRepository, approval: ApprovalRecord, task: Task, turnId: string) {
-  ops.setKv(effectKey(turnId, loadRequest(ops, approval, task)), 'declined');
+  // A reasoned rejection identifies the requested operation without authorizing its dispatch.
+  ops.setKv(effectKey(turnId, loadRequest(ops, approval, task).request), 'declined');
 }
 
 export function externalWriteControl(deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string,
@@ -194,7 +195,7 @@ export function externalWriteControl(deps: Parameters<typeof recordWorkerApprova
         const { current, run } = currentRun();
         const approval = ops.getApproval(ticket.approvalId);
         if (approval?.status !== 'approved' || approval.consumedByRunId !== runId || run.parentRunId !== approval.runId) throw changed();
-        return { request: loadRequest(ops, approval, current), turnId: run.turnId ?? runId };
+        return { ...loadRequest(ops, approval, current), turnId: run.turnId ?? runId };
       };
       const confirmed = (receipt: ConfirmedExternalWrite['receipt']) => ({ receipt, beginContinuation: () => ops.inTransaction(() => {
         verify();
@@ -202,15 +203,17 @@ export function externalWriteControl(deps: Parameters<typeof recordWorkerApprova
         if (current?.state !== 'applied' || current.continuationStarted || digest(current.receipt ?? null) !== digest(receipt)) throw changed();
         ops.setKv(ticketKey, { ...current, continuationStarted: true });
       }) });
-      const { request, turnId } = verify();
+      const { request, preview, turnId } = verify();
       if (ticket.state === 'applied' && ticket.receipt !== undefined && !ticket.continuationStarted) return confirmed(ticket.receipt);
       if (ticket.state !== 'ready') throw new HttpError(409, 'external_write_unavailable', externalWriteReviewMessage);
+      if (hasApprovalBidiControls(preview)) throw changed();
       const server = authorize(request);
       const onceKey = effectKey(turnId, request);
       let claimed = false;
       let receipt: ConfirmedExternalWrite['receipt'] | undefined;
       const assertCurrent = () => {
         const live = verify();
+        if (hasApprovalBidiControls(live.preview)) throw changed();
         authorize(live.request);
       };
       const claim = () => {

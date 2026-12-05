@@ -14,6 +14,8 @@
 
 项目必需检查的只读保证作用于真实工作区、宿主和外部状态。它在固定镜像的无网络容器内读取过滤后的只读源快照，临时输出仅留在隔离容器。项目额外检查受独立权限和污点审批控制。审批预览的控制字符规则适用于项目命令及外部操作。回退前确认合成服务、浏览器及容器均已退出。候选使用独立测试数据，不需要迁移 SQLite。
 
+包含双向控制字符的操作保持禁止批准。已有摘要仍匹配时，用户可以附理由拒绝并继续事项。拒绝只记录当前操作的决定。
+
 ## 联测入口
 
 设置 `PEGAS_TEST_REAL_PI`、`PEGAS_TEST_CHROMIUM`、`PEGAS_TEST_CHECK_DOCKER` 和 `PEGAS_TEST_CHECK_SOCKET` 指向本机隔离运行端。将 `PEGAS_TEST_CHECK_ROOT` 指向容器引擎可见的专用临时挂载目录，使用现有本地 `node:24-alpine` 镜像。运行 `pnpm exec vitest run test/ao-05-v3-taint-recovery.test.ts`。默认从源码启动服务，可设置 `PEGAS_TEST_SERVER_ENTRY` 为编译后的服务入口。

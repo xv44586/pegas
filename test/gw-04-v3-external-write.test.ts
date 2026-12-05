@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createServer, request, type Server } from 'node:http';
@@ -12,6 +12,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { formatTelegramApproval } from '../server/src/channels/telegram/approval-notice.js';
 import { loadConfig } from '../server/src/config.js';
+import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { EmergencyStop } from '../server/src/domain/emergency-stop.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
@@ -192,7 +193,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     expect(current?.status, error ?? undefined).toBe(status);
   }, { timeout: 4000 });
   return {
-    tasks, ops, operations, attempts, modelReceipts, requests, toolResponses, get, post, waitForStatus,
+    tasks, ops, tx, operations, attempts, modelReceipts, requests, toolResponses, get, post, waitForStatus,
     emergencyStop,
     start: () => manager.startRun(task, parentRunId),
     changeRegistry: () => writeFile(registryPath, registry(`${origin}/changed`), { mode: 0o600 }),
@@ -319,13 +320,26 @@ it.each(['uncertain', 'disconnect'] as const)('retains unknown after %s and requ
   } finally { await f.dispose(); }
 });
 
-it('recovers an applied write when continuation has not started', async () => {
+function legacyBidiApproval({ ops, tx }: { ops: OpsRepository; tx: TransactionManager }, approval: { id: string; payloadPreview: string }) {
+  const key = `approval.mcp_write.${approval.id}`;
+  const stored = ops.getKv<{ args: typeof args }>(key)!;
+  stored.args.recipient = 'local fixture\u061c';
+  ops.setKv(key, stored);
+  const payload = JSON.parse(approval.payloadPreview);
+  payload.decisionContext.rawDetail = payload.decisionContext.rawDetail.replace('local fixture', stored.args.recipient);
+  payload.operationDigest = createHash('sha256').update(JSON.stringify(stored)).digest('hex');
+  tx.db.prepare('UPDATE approvals SET payload_preview = ? WHERE id = ?').run(JSON.stringify(payload), approval.id);
+  return recordApprovalLock(ops, approval.id, ops.getApproval(approval.id)!);
+}
+
+it.each([false, true])('recovers an applied write when continuation has not started, legacy preview=%s', async legacy => {
   const f = await setup('ask', 'pause-before-prompt');
   try {
     await f.start();
     const a = await f.approval();
     const { resumedRunId } = await (await a.decide('approved', a.payloadDigest)).json();
     await vi.waitFor(() => expect(f.ops.getKv(externalWriteTicketKey(resumedRunId))).toMatchObject({ state: 'applied' }));
+    if (legacy) legacyBidiApproval(f, a);
     await f.recoverInterrupted(resumedRunId, 'applied');
     await f.waitForStatus('queued');
     await f.dispatch(resumedRunId);
@@ -369,6 +383,26 @@ it.each([undefined, '仅阅读'] as const)('never sends the rejected operation, 
     await f.waitForStatus(note ? 'completed' : 'cancelled');
     expect(f.attempts).toEqual([]);
     expect(f.ops.getKv(externalWriteTicketKey(resumedRunId))).toBeNull();
+  } finally { await f.dispose(); }
+});
+
+it('blocks legacy bidi approval while allowing a reasoned rejection', async () => {
+  const f = await setup();
+  try {
+    await f.start();
+    const approval = await f.approval();
+    const lock = legacyBidiApproval(f, approval);
+    expect(formatTelegramApproval(f.ops, approval.id).review).toBeUndefined();
+    expect((await approval.decide('approved', lock.sha256)).status).toBe(409);
+    const rejected = await approval.decide('rejected', undefined, '仅阅读');
+    expect(rejected.status).toBe(200);
+    const { resumedRunId } = await rejected.json();
+    expect(resumedRunId).toBeTruthy();
+    await f.waitForStatus('waiting_approval');
+    expect((await f.approval()).id).not.toBe(approval.id);
+    expect(f.requests[1]?.context.taskBrief).toContain('仅阅读');
+    expect(f.ops.getKv(externalWriteTicketKey(resumedRunId))).toBeNull();
+    expect(f.attempts).toEqual([]);
   } finally { await f.dispose(); }
 });
 
