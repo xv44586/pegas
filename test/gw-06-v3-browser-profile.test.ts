@@ -226,14 +226,15 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
   it('accepts only the desktop capability on the private socket', async () => {
     const dir = await home();
     const command = vi.fn().mockResolvedValue(undefined);
-    const bridge = new LocalBridgeServer(join(dir, 'run-bridge.sock'), dir);
+    const socketPath = join(dir, 'run-bridge.sock');
+    const bridge = new LocalBridgeServer(socketPath, dir);
     bridge.setBrowserSetup('fixture-desktop-capability', command);
     try {
       await bridge.start();
-      await expect(sendBrowserSetup(dir, 'fixture-run-capability', 'open')).rejects.toThrow('local desktop capability');
+      await expect(sendBrowserSetup(socketPath, 'fixture-run-capability', 'open')).rejects.toThrow('local desktop capability');
       expect(command).not.toHaveBeenCalled();
-      await sendBrowserSetup(dir, 'fixture-desktop-capability', 'open');
-      await sendBrowserSetup(dir, 'fixture-desktop-capability', 'finish');
+      await sendBrowserSetup(socketPath, 'fixture-desktop-capability', 'open');
+      await sendBrowserSetup(socketPath, 'fixture-desktop-capability', 'finish');
       expect(command.mock.calls).toEqual([['open'], ['finish']]);
     } finally {
       await bridge.close();

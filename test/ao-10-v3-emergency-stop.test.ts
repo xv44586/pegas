@@ -103,17 +103,17 @@ describe('AO-10 emergency stop', () => {
           return emergency.resumeWhenVerifiedFromDesktop(signal, () => {});
         });
         await deps.bridge.start();
-        await expect(sendEmergencyControl(home, desktopKey, 'resume')).rejects.toThrow('未完成核验');
+        await expect(sendEmergencyControl(deps.config.bridgeSocketPath, desktopKey, 'resume')).rejects.toThrow('未完成核验');
         expect(processGroupExists(record.group)).toBe(true);
         formerServer.kill('SIGTERM');
         await serverExit;
 
         deps.ops.setKv(cuaLeaseKey, { ...record, manifestHash: '0'.repeat(64) });
-        await expect(sendEmergencyControl(home, desktopKey, 'resume')).rejects.toThrow('未完成核验');
+        await expect(sendEmergencyControl(deps.config.bridgeSocketPath, desktopKey, 'resume')).rejects.toThrow('未完成核验');
         expect(processGroupExists(record.group)).toBe(true);
         expect(deps.restoreQueue).not.toHaveBeenCalled();
         deps.ops.setKv(cuaLeaseKey, record);
-        await expect(sendEmergencyControl(home, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
+        await expect(sendEmergencyControl(deps.config.bridgeSocketPath, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
         expect(processGroupExists(record.group)).toBe(true);
         await cuaControl(driver.socket, 'revoke_authorization', AbortSignal.timeout(1500), { all: true });
         await Promise.all([emergency.recheckFromDesktop(), emergency.recheckFromDesktop()]);
@@ -124,8 +124,8 @@ describe('AO-10 emergency stop', () => {
         expect(deps.bridge.toolsPaused).toBe(true);
         expect(deps.tasks.getRun(b.activeRunId!)?.status).toBe('queued');
         expect(deps.restoreQueue).not.toHaveBeenCalled();
-        const saved = await sendEmergencyControl(home, desktopKey, 'resume');
-        const replay = await sendEmergencyControl(home, desktopKey, 'resume');
+        const saved = await sendEmergencyControl(deps.config.bridgeSocketPath, desktopKey, 'resume');
+        const replay = await sendEmergencyControl(deps.config.bridgeSocketPath, desktopKey, 'resume');
         expect(saved.phase).toBe('running');
         expect(replay.phase).toBe('running');
         expect(deps.restoreQueue).toHaveBeenCalledOnce();
@@ -507,9 +507,9 @@ describe('AO-10 emergency stop', () => {
       const { originEventId } = await response.json();
       expect(deps.tasks.getTimelineEventById(originEventId)?.metadata.clientMessageId).toBe('stop-request');
       await stop.whenIdle();
-      await expect(sendEmergencyControl(home, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
+      await expect(sendEmergencyControl(deps.config.bridgeSocketPath, deps.config.apiToken, 'resume')).rejects.toThrow('local desktop capability');
       expect(stop.status().phase).toBe('stopped');
-      const resumed = await sendEmergencyControl(home, 'test-desktop-capability', 'resume');
+      const resumed = await sendEmergencyControl(deps.config.bridgeSocketPath, 'test-desktop-capability', 'resume');
       expect(resumed.phase).toBe('running');
       await fetch(url + '/v1/messages', { headers, method: 'POST', body: JSON.stringify({ text: '/stop', mode: 'chat', clientMessageId: 'stop-request' }) });
       expect(stop.status().phase).toBe('running');

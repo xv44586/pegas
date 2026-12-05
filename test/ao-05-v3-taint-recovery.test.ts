@@ -344,8 +344,8 @@ process.exit(child.status ?? 1);
     await api('/v1/projects', 'POST', { id: standardProjectId, name: 'PermissionFixture', defaultExecutor: 'pi',
       workspacePaths: [{ alias: 'source', path: source, isPrimary: true }, { alias: 'secondary', path: secondary, isPrimary: false }],
       createdAt: now, updatedAt: now }, 201);
-    await sendBrowserSetup(home, desktopToken, 'open');
-    await sendBrowserSetup(home, desktopToken, 'finish');
+    await sendBrowserSetup(join(home, 'run-bridge.sock'), desktopToken, 'open');
+    await sendBrowserSetup(join(home, 'run-bridge.sock'), desktopToken, 'finish');
     const clean = await task('Run clean project checks');
     const control = await complete(clean.id);
     expect(control.audit.filter((row: { entryType: string }) => row.entryType === 'project_check')).toHaveLength(2);

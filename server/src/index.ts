@@ -484,7 +484,7 @@ async function startService(
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
-  if (process.connected) process.send?.('pegas:server-listening', (error) => {
+  if (process.connected) process.send?.({ type: 'pegas:server-listening', bridgeAddress: config.bridgeSocketPath }, (error) => {
     if (error) console.warn('[pegas-v2] Could not announce desktop startup:', error.message);
   });
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);

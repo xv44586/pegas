@@ -279,7 +279,7 @@ function bootstrap(): void {
     return event.sender === mainWindow?.webContents && frame?.parent === null && isAllowedNavigationUrl(frame.url, allowedOrigins);
   }
 
-  async function startLocalServer(): Promise<void> {
+  async function startLocalServer(): Promise<string | undefined> {
     if (endpoint.mode === 'remote') return;
     const serverEntry = resolveServerEntry();
     if (!existsSync(serverEntry)) {
@@ -299,7 +299,7 @@ function bootstrap(): void {
     serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));
     serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
     serverChild.stderr?.on('data', (d: Buffer) => appendDesktopLog('ERROR', d.toString('utf-8').trim(), HOME_DIR));
-    await waitForLocalBackend(serverChild, startup.signal);
+    return waitForLocalBackend(serverChild, startup.signal);
   }
 
   function stopLocalServer(): void {
@@ -439,13 +439,13 @@ function bootstrap(): void {
     });
   }
 
-  function setupMenuAndTray(): void {
+  function setupMenuAndTray(bridgeAddress: string | undefined): void {
     const browserItems: ElectronMenuTemplateItem[] = [];
     const emergencyItems: ElectronMenuTemplateItem[] = [];
-    if (browserSetupKey) {
+    if (browserSetupKey && bridgeAddress) {
       const perform = (action: 'open' | 'finish') => {
         tray?.setToolTip(action === 'open' ? 'Pegas 正在准备登录浏览器' : 'Pegas 正在关闭登录浏览器');
-        void sendBrowserSetup(HOME_DIR, browserSetupKey, action).catch((error: unknown) => {
+        void sendBrowserSetup(bridgeAddress, browserSetupKey, action).catch((error: unknown) => {
           if (!isQuitting) dialog.showErrorBox('Pegas 浏览器', error instanceof Error ? error.message : '浏览器暂时不可用。');
         }).finally(() => tray?.setToolTip('Pegas — Personal AI Agent'));
       };
@@ -459,12 +459,12 @@ function bootstrap(): void {
       };
       const emergency = async (action: 'stop' | 'resume') => {
         try {
-          let state = await sendEmergencyControl(HOME_DIR, browserSetupKey, action);
+          let state = await sendEmergencyControl(bridgeAddress, browserSetupKey, action);
           report(state.message);
           if (action !== 'stop' || state.phase !== 'stopping') return;
           for (let i = 0; i < 20 && state.phase === 'stopping' && !isQuitting; i++) {
             await delay(250);
-            state = await sendEmergencyControl(HOME_DIR, browserSetupKey, 'status');
+            state = await sendEmergencyControl(bridgeAddress, browserSetupKey, 'status');
           }
           if (!isQuitting && state.phase !== 'stopping') report(state.message);
         } catch (error) {
@@ -566,7 +566,7 @@ function bootstrap(): void {
   void app.whenReady().then(async () => {
     if (isQuitting) return;
     appendDesktopLog('INFO', `Pegas Desktop starting (mode=${endpoint.mode}, url=${endpoint.apiBaseUrl})`, HOME_DIR);
-    await startLocalServer();
+    const bridgeAddress = await startLocalServer();
     if (isQuitting) return;
     if (devWebUrl) {
       rendererUrl = devWebUrl;
@@ -594,7 +594,7 @@ function bootstrap(): void {
       );
       approvalNotifications = startDesktopApprovalNotifications(endpoint, notifyApproval);
     }
-    setupMenuAndTray();
+    setupMenuAndTray(bridgeAddress);
     showOrCreateWindow();
     powerMonitor.on('resume', () => {
       trayActivity?.refresh();

@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -20,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { requirePackagedPi } from '../desktop/src/packaged-pi-runtime.js';
+import { sendEmergencyControl } from '../desktop/src/browser-setup.js';
 import { startRendererServer } from '../desktop/src/renderer-server.js';
 import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort, waitForLocalBackend } from '../desktop/src/shell-helpers.js';
 import noExplicitAnyRule from '../scripts/checks/ratchets/no-explicit-any.mjs';
@@ -227,19 +229,46 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
 
     const fixtureToken = 'desktop-integration';
     const base = `http://127.0.0.1:${port}`;
+    const desktopCapability = 'desktop-integration-control';
     const launch = (home: string, apiPort: number) => spawn(process.execPath, [path.join(resources, 'index.mjs')], {
       cwd: root,
-      env: { ...process.env, PEGAS_HOME: path.join(root, home), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(apiPort), PEGAS_API_TOKEN: fixtureToken },
+      env: { ...process.env, PEGAS_HOME: path.join(root, home), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(apiPort), PEGAS_API_TOKEN: fixtureToken,
+        PEGAS_V3_PI_RPC: '1', PEGAS_DESKTOP_BROWSER_SETUP: desktopCapability, PEGAS_TELEGRAM_BOT_TOKEN: '' },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
-    const child = launch('h', port);
+    const unix = process.platform !== 'win32';
+    const homeName = unix ? '长'.repeat(40) : 'h';
+    const child = launch(homeName, port);
     const exited = once(child, 'exit');
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += String(chunk); });
 
+    let bridgeAddress: string | undefined;
     try {
-      await waitForLocalBackend(child, new AbortController().signal, 5000);
+      bridgeAddress = await waitForLocalBackend(child, new AbortController().signal, 5000);
       expect(child.exitCode, stderr).toBeNull();
+      if (unix) {
+        const home = path.join(root, homeName);
+        expect(lstatSync(path.join(home, 'run-bridge.sock')).isSocket()).toBe(true);
+        expect(realpathSync(path.dirname(bridgeAddress))).toBe(realpathSync(home));
+        expect(Buffer.byteLength(bridgeAddress)).toBeLessThanOrEqual(103);
+        await expect(sendEmergencyControl(bridgeAddress, desktopCapability, 'status')).resolves.toMatchObject({ phase: 'running' });
+        await expect(sendEmergencyControl(bridgeAddress, 'other-capability', 'status')).rejects.toThrow('local desktop capability');
+
+        symlinkSync(home, path.join(root, 'short'));
+        const contender = launch('short', 0);
+        const closed = once(contender, 'close');
+        let contenderError = '';
+        contender.stderr.on('data', (chunk) => { contenderError += String(chunk); });
+        try {
+          await expect(waitForLocalBackend(contender, new AbortController().signal, 5000)).rejects.toThrow(/就绪/);
+          expect(await closed).toEqual([1, null]);
+          expect(contenderError).toContain('already owns Local Bridge socket');
+        } finally {
+          if (contender.exitCode === null && contender.signalCode === null) contender.kill('SIGTERM');
+          await closed;
+        }
+      }
       const response = await fetch(`${base}/healthz`);
       expect(await response.json()).toMatchObject({ ok: true, schemaVersion });
       const origin = new URL(renderer.url).origin;
@@ -256,8 +285,9 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
       expect(sse.headers.get('content-type')).toContain('text/event-stream');
       await sse.body?.cancel();
     } finally {
-      child.kill('SIGTERM');
-      expect(await exited).toEqual([0, null]);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      expect(await exited, stderr).toEqual([0, null]);
+      if (unix && bridgeAddress) unlinkSync(path.dirname(bridgeAddress));
     }
 
     const collision = launch('collision', Number(new URL(renderer.url).port));
@@ -276,19 +306,20 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
   }, 15_000);
 
   it('keeps waiting after an unrelated IPC message and releases listeners when the owned child is ready', async () => {
+    const address = path.resolve('bridge.sock');
     const child = spawn(process.execPath, ['-e', `
       process.send('diagnostic');
-      process.once('message', () => process.send('pegas:server-listening'));
-    `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      process.once('message', () => process.send({ type: 'pegas:server-listening', bridgeAddress: process.argv[1] }));
+    `, address], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const exited = once(child, 'exit');
     const diagnostic = once(child, 'message', { signal: AbortSignal.timeout(1500) });
     let ready = false;
-    const waiting = waitForLocalBackend(child, new AbortController().signal, 2500).then(() => { ready = true; });
+    const waiting = waitForLocalBackend(child, new AbortController().signal, 2500).then((value) => { ready = true; return value; });
     try {
       expect((await diagnostic)[0]).toBe('diagnostic');
       expect(ready).toBe(false);
       child.send('continue');
-      await waiting;
+      expect(await waiting).toBe(address);
       expect(ready).toBe(true);
       expect(child.listenerCount('message')).toBe(0);
       expect(child.listenerCount('disconnect')).toBe(0);
@@ -303,6 +334,7 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
     ['disconnect', 'process.disconnect(); setInterval(() => {}, 1000)', /通道.*断开/],
     ['timeout', 'setInterval(() => {}, 1000)', /超时/],
     ['quit', 'setInterval(() => {}, 1000)', /取消/],
+    ['bridge address', "process.send({ type: 'pegas:server-listening', bridgeAddress: './untrusted' }); setInterval(() => {}, 1000)", /控制地址无效/],
   ] as const)('rejects startup after %s and removes readiness listeners', async (kind, script, message) => {
     const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const exited = once(child, 'exit');

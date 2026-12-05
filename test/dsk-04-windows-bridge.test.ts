@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { getBridgeAddress } from '../server/src/bridge/transport.js';
 import { loadConfig } from '../server/src/config.js';
@@ -21,6 +21,35 @@ it('derives one named pipe per Windows data directory and keeps the Unix socket 
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === 'win32')('reuses only the correct short alias and leaves a conflicting entry intact', () => {
+  const root = mkdtempSync('/tmp/pegas-bridge-test-');
+  const home = join(root, '目录'.repeat(30));
+  let alias: string | undefined;
+  try {
+    mkdirSync(home);
+    const address = getBridgeAddress(home);
+    alias = dirname(address);
+    expect(Buffer.byteLength(address)).toBeLessThanOrEqual(103);
+    expect(readlinkSync(alias)).toBe(realpathSync.native(home));
+    expect(getBridgeAddress(home)).toBe(address);
+
+    const longSpelling = join(root, '别名'.repeat(30));
+    symlinkSync(root, longSpelling);
+    expect(getBridgeAddress(longSpelling)).toBe(join(realpathSync.native(root), 'run-bridge.sock'));
+
+    unlinkSync(alias);
+    writeFileSync(alias, 'keep this entry');
+    expect(() => getBridgeAddress(home)).toThrow('alias has an unexpected target');
+    unlinkSync(alias);
+    symlinkSync(root, alias);
+    expect(() => getBridgeAddress(home)).toThrow('alias has an unexpected target');
+    expect(readlinkSync(alias)).toBe(root);
+  } finally {
+    if (alias) rmSync(alias, { force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

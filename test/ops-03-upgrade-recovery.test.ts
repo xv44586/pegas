@@ -3,11 +3,12 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { sendEmergencyControl } from '../desktop/src/browser-setup.js';
+import { getBridgeAddress } from '../server/src/bridge/transport.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
@@ -36,8 +37,7 @@ function close(server: Server) {
   return new Promise<void>((done) => server.close(() => done()));
 }
 
-async function fixture(pinnedPi?: string) {
-  const home = temporaryDirectory();
+async function fixture(pinnedPi?: string, home = temporaryDirectory()) {
   const runtime = join(home, 'runtime');
   const database = join(home, 'pegas.sqlite');
   const current = join(runtime, 'current');
@@ -171,7 +171,14 @@ afterEach(async () => {
 
 describe('verified process upgrade and SQLite rollback', () => {
   it('builds an isolated release and promotes the new process of the same version', async () => {
-    const f = await fixture();
+    const parent = temporaryDirectory();
+    const home = process.platform === 'win32' ? parent : join(parent, '长'.repeat(40));
+    mkdirSync(home, { recursive: true });
+    if (process.platform !== 'win32') {
+      const alias = dirname(getBridgeAddress(home));
+      teardown.push(() => rmSync(alias, { force: true }));
+    }
+    const f = await fixture(undefined, home);
     const original = await (await f.request('/internal/upgrade-status')).json();
     await expect(f.upgrade()).resolves.toMatchObject({ stdout: expect.stringContaining('promoted') });
     const running = await (await f.request('/internal/upgrade-status')).json();
@@ -266,7 +273,7 @@ describe('verified process upgrade and SQLite rollback', () => {
     const staged = await (await f.request('/internal/upgrade-status')).json();
     expect(staged).toMatchObject({ draining: true });
     expect((await f.request('/v1/ops/emergency-stop', 'POST')).status).toBe(503);
-    await expect(sendEmergencyControl(f.home, desktopKey, 'stop')).rejects.toThrow(/尚未接管/);
+    await expect(sendEmergencyControl(getBridgeAddress(f.home), desktopKey, 'stop')).rejects.toThrow(/尚未接管/);
     const status = await (await f.request('/v1/ops/emergency-stop')).json();
     expect(status.phase).toBe('running');
     expect((await f.request('/internal/resume', 'POST', { instanceId: staged.instanceId })).status).toBe(200);

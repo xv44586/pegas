@@ -1,20 +1,18 @@
 import { request } from 'node:http';
-import { join } from 'node:path';
-
-export function sendBrowserSetup(home: string, capability: string, action: 'open' | 'finish') {
-  return requestDesktopControl(home, capability, `/bridge/browser-profile/${action}`, action === 'open' ? 180_000 : 8_000);
+export function sendBrowserSetup(socketPath: string, capability: string, action: 'open' | 'finish') {
+  return requestDesktopControl(socketPath, capability, `/bridge/browser-profile/${action}`, action === 'open' ? 180_000 : 8_000);
 }
 
-export async function sendEmergencyControl(home: string, capability: string, action: 'stop' | 'resume' | 'status') {
-  const result = await requestDesktopControl(home, capability, `/bridge/emergency/${action}`, action === 'resume' ? 20_000 : 5_000) as { phase?: string; message?: string } | null;
+export async function sendEmergencyControl(socketPath: string, capability: string, action: 'stop' | 'resume' | 'status') {
+  const result = await requestDesktopControl(socketPath, capability, `/bridge/emergency/${action}`, action === 'resume' ? 20_000 : 5_000) as { phase?: string; message?: string } | null;
   if (!result?.phase || !result.message) throw new Error('无法确认 Pegas 的急停状态。');
   return { phase: result.phase, message: result.message };
 }
 
-function requestDesktopControl(home: string, capability: string, path: string, timeoutMs: number) {
+function requestDesktopControl(socketPath: string, capability: string, path: string, timeoutMs: number) {
   return new Promise<unknown>((resolve, reject) => {
     const command = request({
-      socketPath: join(home, 'run-bridge.sock'),
+      socketPath,
       method: 'POST',
       path,
       headers: { 'x-pegas-browser-setup': capability },
