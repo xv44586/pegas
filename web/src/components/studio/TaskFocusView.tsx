@@ -113,10 +113,20 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
       .then((res) => {
         if (isCancelled?.()) return;
         setDetailUnavailable(res.task.id !== task.id);
-        if (res.task.id === task.id) setDetail((prev) => mergeTaskDetail(prev, res, task.id));
+        if (res.task.id !== task.id) return;
+        setDetail((prev) => mergeTaskDetail(prev, res, task.id));
+        return res;
       })
       .catch(() => { if (!isCancelled?.()) setDetailUnavailable(true); }),
   [task.id]);
+
+  const checkCuaSetup = async (trigger: HTMLButtonElement) => {
+    const runId = displayedTask.activeRunId;
+    if (!runId) return;
+    const latest = await refreshDetail(() => !trigger.isConnected);
+    if (latest?.task.activeRunId === runId && latest.cuaSetup?.runId === runId
+        && trigger === trigger.ownerDocument.activeElement) onOpenCuaSetup?.();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -246,7 +256,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             isRunning={isRunning}
             recovery={activeDetail ?? undefined}
             onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
-            onOpenCuaSetup={onOpenCuaSetup}
+            onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined}
             taskApproval={taskApproval}
             approvalRedirect={webRedirect && <ApprovalRedirectCard key={webRedirect.id} event={webRedirect}
               task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />}

@@ -4,7 +4,7 @@ import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { currentWorkerQuestion } from '../executor/worker-clarification.js';
-import { readCuaAction, readCuaSetupRequired } from '../mcp/cua-receipt.js';
+import { readCuaAction, readCuaSetup } from '../mcp/cua-receipt.js';
 import { externalWriteReviewKey, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
 import { queryTaskArtifacts, queryTaskDiffPath } from '../storage/repositories/task-artifact-reads.js';
 import { queryTaskDelivery } from '../storage/repositories/task-timeline-queries.js';
@@ -69,16 +69,14 @@ function readTaskDetail(res: ServerResponse, deps: ServerDeps, task: Task, compa
   }
   const artifacts = taskArtifacts(deps, task.id, compact ? 'focus' : 'full');
   const eventPage = deps.tasks.listTaskEventsPage(task.id, 100);
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({
+  sendPrivateJson(res, {
     task,
     acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
     currentDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'current') : undefined,
     previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
     retryRunId,
     cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
-    cuaSetup: deps.config.piRpcBinary && task.activeRunId && readCuaSetupRequired(deps.tasks, task.id, task.activeRunId)
-      ? { runId: task.activeRunId } : undefined,
+    cuaSetup: deps.config.piRpcBinary && deps.ops ? readCuaSetup(deps.ops, deps.config.homeDir, task) : undefined,
     externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
     externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
     approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],
@@ -92,5 +90,5 @@ function readTaskDetail(res: ServerResponse, deps: ServerDeps, task: Task, compa
     audit: deps.tasks.listAuditByTask(task.id, 100).map(row => row.entryType === 'mcp_write_applied' && row.runId !== task.activeRunId
       ? { ...row, externalWriteReceipt: writeReceipt(row.runId) } : row),
     contextSnapshot,
-  }));
+  });
 }

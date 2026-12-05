@@ -43,7 +43,7 @@ export interface ExternalMcpRunScope {
   write?: ExternalWriteControl;
   assertRunning: () => void;
   markTainted: (source: ExternalMcpTaint) => void;
-  recordCuaSetup?: (required: boolean) => void;
+  recordCuaSetup?: (bundleId: string | null) => void;
 }
 
 export interface ExternalMcpReceipt {
@@ -184,7 +184,7 @@ export class ExternalMcpRun {
       if (!toolAvailable()) return failure(permissionChanged);
       if (server.transport.kind === 'cua' && (output.ok || output.state === 'cua_permission_required')) {
         signal.throwIfAborted();
-        this.scope.recordCuaSetup?.(!output.ok);
+        this.scope.recordCuaSetup?.(output.ok ? null : output.bundleId);
       }
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');

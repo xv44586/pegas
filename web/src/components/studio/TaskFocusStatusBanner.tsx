@@ -68,7 +68,7 @@ export interface TaskFocusStatusBannerProps {
   isRunning: boolean;
   recovery?: Pick<TaskDetailPayload, 'retryRunId' | 'cuaReview' | 'cuaSetup' | 'externalWriteReview'>;
   onRevise?: () => void;
-  onOpenCuaSetup?: () => void;
+  onOpenCuaSetup?: (trigger: HTMLButtonElement) => void;
   taskApproval: PendingApprovalItem | null;
   approvalRedirect?: React.ReactNode;
   onRefresh: () => void;
@@ -336,7 +336,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
         <div className="flex flex-wrap items-center gap-2 text-[var(--ink-2)]">
           <p className="t-sm">桌面操控需要开启 CuaDriver 的辅助功能权限。{!onOpenCuaSetup && '请在运行 Pegas 的本机桌面检查。'}</p>
           {onOpenCuaSetup && (
-            <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={onOpenCuaSetup}>检查桌面操控权限</button>
+            <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={(event) => onOpenCuaSetup(event.currentTarget)}>检查桌面操控权限</button>
           )}
         </div>
       )}

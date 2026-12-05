@@ -282,7 +282,7 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
   * macOS arm64 解包候选用 Electron 45.6.1 内置的 Node 和 Pi 1.7.0 跑通无全局 `pi` 的开发事项。操作真实项目副本，只修改本轮 worktree，单条交付含本地 Diff 和 SQLite 用量。见 [内置运行时任务单](tasks/dsk-04-v3-bundled-pi-runtime.md)。2026-12-05 在干净路径实际冷装和恢复半装的 Chromium。无 CuaDriver 时，包内服务和 Pi 经本轮扩展读取公开测试页并交付一次。Setup Doctor 设置卡提供实际接受的签名版 0.67.0。真实 TCC 授权待验收。见 [桌面浏览器分发](tasks/dsk-04-v3-bundled-browser.md#候选证据) 和 [Setup Doctor](tasks/dsk-04-v3-setup-doctor.md)。
 
-  * 在真实 Chromium、隔离 SQLite 和驱动协议与 IPC 夹具中验证了从事项进入只读体检、显式授权触发、状态刷新和焦点返回。见 [首次权限引导](tasks/dsk-04-cua-first-use.md)。
+  * 在真实 Chromium、隔离 SQLite 和驱动协议与 IPC 夹具中验证了从事项进入只读体检、显式授权触发、状态刷新、焦点返回及撤权后收起入口。见 [首次权限引导](tasks/dsk-04-cua-first-use.md)。
 
   * 验证日期：
 
