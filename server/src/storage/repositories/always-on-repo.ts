@@ -463,8 +463,8 @@ export class AlwaysOnRepository {
         .prepare(
           `INSERT INTO schedules (
             id, project_id, kind, title, cron_or_run_at, payload_json,
-            enabled, last_run_at, next_run_at, created_at, created_by, task_id, metadata_json
-          ) VALUES (?, NULL, 'follow_up', ?, ?, ?, 1, NULL, ?, ?, 'agent', ?, ?)`,
+            enabled, last_run_at, next_run_at, created_at, created_by, task_id, metadata_json, dispatch_mode
+          ) VALUES (?, NULL, 'follow_up', ?, ?, ?, 1, NULL, ?, ?, 'agent', ?, ?, 'auto')`,
         )
         .run(
           id,

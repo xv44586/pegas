@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const AutomationDispatchModeSchema = z.enum(['off', 'observe', 'auto']);
+export const AutomationDispatchModeSchema = z.enum(['off', 'auto']);
 export const RunPrioritySchema = z.enum(['human', 'background']);
 
 export const BridgeHandbackInputSchema = z.object({
@@ -17,16 +17,6 @@ export const WorkerSlotStatusSchema = z.object({
   activeHumanEmergency: z.number().int().min(0),
   queuedHuman: z.number().int().min(0),
   queuedBackground: z.number().int().min(0),
-});
-
-export const ObserveAuditLogSchema = z.object({
-  id: z.string().min(1),
-  sourceKind: z.enum(['schedule', 'desk', 'webhook']),
-  sourceId: z.string().min(1),
-  decision: z.string().min(1),
-  summary: z.string(),
-  detail: z.record(z.unknown()).default({}),
-  createdAt: z.string().min(1),
 });
 
 export const ProfileDiffLineSchema = z.object({
@@ -60,7 +50,6 @@ export type AutomationDispatchMode = z.infer<typeof AutomationDispatchModeSchema
 export type RunPriority = z.infer<typeof RunPrioritySchema>;
 export type BridgeHandbackInput = z.infer<typeof BridgeHandbackInputSchema>;
 export type WorkerSlotStatus = z.infer<typeof WorkerSlotStatusSchema>;
-export type ObserveAuditLog = z.infer<typeof ObserveAuditLogSchema>;
 export type ProfileDiffLine = z.infer<typeof ProfileDiffLineSchema>;
 export type RoleProfileSummaryV25 = z.infer<typeof RoleProfileSummaryV25Schema>;
 export type UpdateProfileInput = z.infer<typeof UpdateProfileInputSchema>;

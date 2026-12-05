@@ -280,7 +280,7 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
     await exercise(async f => {
       const at = new Date(Date.now() + 60_000).toISOString();
       const oldest = 'reminder:oldest';
-      const plan = { kind: ReminderScheduleKind, cronOrRunAt: at, nextRunAt: at,
+      const plan = { kind: ReminderScheduleKind, cronOrRunAt: at, nextRunAt: at, dispatchMode: 'auto' as const,
         payload: { reminderTelegramAccount: f.bot.account } };
       f.ops.createSchedule({ ...plan, id: oldest, title: '最早的提醒' });
       for (let i = 0; i < 50; i++) {

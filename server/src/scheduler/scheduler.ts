@@ -107,15 +107,7 @@ export class SingleProcessScheduler {
     // Keep a pre-upgrade occurrence's original key if its ISO value used an offset.
     const occurrenceStamp = recordedInstant === null ? scheduledFor : item.nextRunAt;
     const occurrenceId = `timer:${item.id}:${occurrenceStamp}`;
-    if (item.dispatchMode === 'observe') {
-      this.ops.recordObserveAudit({
-        sourceKind: 'schedule',
-        sourceId: item.id,
-        decision: 'would accept',
-        summary: `[observe] Schedule "${item.title}" (${item.kind}) matched — would accept without creating Task`,
-        detail: { scheduleId: item.id, kind: item.kind, projectId: item.projectId, prompt, scheduledFor },
-      });
-    } else if (item.kind === 'daily_briefing') {
+    if (item.kind === 'daily_briefing') {
       this.enqueueBriefing(this.briefing.buildDailyBriefing(), occurrenceId);
     } else if (item.kind === ReminderScheduleKind) {
       if (!this.alwaysOn) throw new Error('Reminder Outbox is unavailable.');
@@ -146,7 +138,7 @@ export class SingleProcessScheduler {
 
     if (nextRunAt === null) this.ops.disableSchedule(item.id, now);
     else this.ops.markScheduleRun(item.id, now, nextRunAt);
-    return item.dispatchMode === 'auto' ? 1 : 0;
+    return 1;
   }
 
   stop(): void {

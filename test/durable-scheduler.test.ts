@@ -74,11 +74,11 @@ function worker(f: ReturnType<typeof fixture>) {
   return { sse, executors, runManager, dispatcher, runtime };
 }
 
-function recurring(ops: OpsRepository, dispatchMode: 'auto' | 'observe' = 'auto') {
+function recurring(ops: OpsRepository) {
   return ops.createSchedule({
     id: 'sched-ny', kind: 'schedule', title: 'Morning check',
     cronOrRunAt: '0 9 * * *', nextRunAt: due,
-    payload: { prompt: 'Check the workspace', timezone: 'America/New_York' }, dispatchMode,
+    payload: { prompt: 'Check the workspace', timezone: 'America/New_York' }, dispatchMode: 'auto',
   }).id;
 }
 
@@ -87,9 +87,10 @@ describe('durable SQLite schedules', () => {
     const f = fixture();
     try {
       const original = f.ops.createSchedule({ id: 'reminder:original', kind: ReminderScheduleKind, title: '未到期的提醒',
-        cronOrRunAt: due, nextRunAt: due, payload: { reminderTelegramAccount: 'original-account' } });
+        cronOrRunAt: due, nextRunAt: due, dispatchMode: 'auto', payload: { reminderTelegramAccount: 'original-account' } });
       for (let i = 0; i < 50; i++) {
-        f.ops.createSchedule({ kind: ReminderScheduleKind, title: '已关闭的提醒', cronOrRunAt: due, nextRunAt: due, enabled: false });
+        f.ops.createSchedule({ kind: ReminderScheduleKind, title: '已关闭的提醒', cronOrRunAt: due, nextRunAt: due,
+          enabled: false, dispatchMode: 'auto' });
       }
       f.tx.db.prepare('UPDATE schedules SET created_at = ? WHERE id = ?').run('2026-03-01T00:00:00.000Z', original.id);
       expect(f.ops.listSchedules().some(row => row.id === original.id)).toBe(false);
@@ -292,7 +293,8 @@ describe('durable SQLite schedules', () => {
         body: JSON.stringify({ taskId: parent.id, delaySeconds: 10, prompt: 'Check after deployment' }),
       });
       expect(response.status).toBe(201);
-      const { followUp } = await response.json() as { followUp: { nextFireAt: string } };
+      const { followUp } = await response.json() as { followUp: { id: string; nextFireAt: string } };
+      expect(f.ops.getScheduleTarget(followUp.id)?.dispatchMode).toBe('auto');
       expect(await f.scheduler.tick(followUp.nextFireAt)).toBe(1);
       const [firstClaim] = f.inbox.claimInboxBatch('crashed-worker', 0);
       if (!firstClaim) throw new Error('Test timer did not fire');
@@ -409,19 +411,20 @@ describe('durable SQLite schedules', () => {
     }
   });
 
-  it('records observe audit without creating a task when plan switches to observe before consumption', async () => {
+  it('consumes a legacy observe event without a task or an observe audit table', async () => {
     const f = fixture();
     try {
       const id = recurring(f.ops);
       await f.scheduler.tick(late);
-      f.ops.updateScheduleDispatchMode(id, 'observe');
+      f.tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(id);
+      f.tx.db.exec('DROP TABLE observe_audit_logs');
       const { runtime } = worker(f);
       expect(await runtime.drainInboxOnce()).toBe(1);
       expect(f.tasks.listTasks()).toHaveLength(0);
-      const audits = f.ops.listObserveAuditLogs(10);
-      expect(audits).toHaveLength(1);
-      expect(audits[0]?.sourceId).toBe(id);
-      expect(audits[0]?.decision).toBe('would accept');
+      expect(f.tasks.listZombieRuns()).toHaveLength(0);
+      expect(f.tx.db.prepare('SELECT status, attempt_count FROM event_inbox').all()).toEqual([
+        { status: 'done', attempt_count: 1 },
+      ]);
     } finally {
       f.close();
     }

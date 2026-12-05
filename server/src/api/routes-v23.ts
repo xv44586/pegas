@@ -155,18 +155,6 @@ export async function tryHandleV23Routes(
     return true;
   }
 
-  // v2.5 Observe mode "would accept" audit logs
-  if (req.method === 'GET' && url.pathname === '/v1/ops/observe-logs' && deps.ops) {
-    const rawKind = url.searchParams.get('sourceKind');
-    const sourceKind = rawKind === 'schedule' || rawKind === 'desk' || rawKind === 'webhook' ? rawKind : undefined;
-    const rawLimit = Number(url.searchParams.get('limit') ?? '50');
-    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 50;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ logs: deps.ops.listObserveAuditLogs(limit, sourceKind) }));
-    return true;
-  }
-
-  // v2.5 Schedules list & dispatch_mode switcher (off | observe | auto)
   if (req.method === 'GET' && url.pathname === '/v1/schedules' && deps.ops) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ schedules: deps.ops.listSchedules(50) }));
@@ -178,7 +166,7 @@ export async function tryHandleV23Routes(
     const parsed = AutomationDispatchModeSchema.safeParse(body?.dispatchMode);
     if (!parsed.success) {
       res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'dispatchMode must be off, observe, or auto.' }));
+      res.end(JSON.stringify({ error: 'dispatchMode must be off or auto.' }));
       return true;
     }
     const ok = deps.ops.updateScheduleDispatchMode(schedModeMatch[1], parsed.data);

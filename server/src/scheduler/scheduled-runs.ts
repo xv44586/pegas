@@ -34,25 +34,7 @@ export class ScheduledRunDispatcher {
       const existing = this.tasks.getTask(taskId);
       if (existing) return { task: existing, originId: null };
       const plan = this.ops.getScheduleTarget(payload.scheduleId);
-      if (!plan) return null;
-      if (plan.dispatchMode === 'observe') {
-        this.ops.recordObserveAudit({
-          sourceKind: 'schedule',
-          sourceId: payload.scheduleId,
-          decision: 'would accept',
-          summary: `[observe] Queued timer event for schedule "${payload.scheduleId}" matched — would accept without creating Task`,
-          detail: {
-            scheduleId: payload.scheduleId,
-            timerKind: payload.timerKind,
-            projectId: payload.projectId ?? plan.projectId,
-            prompt: payload.prompt,
-            scheduledFor: payload.scheduledFor,
-            deferredCheck: true,
-          },
-        });
-        return null;
-      }
-      if (plan.dispatchMode !== 'auto') return null;
+      if (plan?.dispatchMode !== 'auto') return null;
 
       const sourceId = event.taskId ?? plan.taskId;
       const source = sourceId ? this.tasks.getTask(sourceId) : null;

@@ -79,8 +79,8 @@ function makeTask(id: string, title = id): Task {
   };
 }
 
-describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot / profile base tracking)', () => {
-  it('defaults recurring schedules to observe and exposes their audit', async () => {
+describe('Scheduling, handback, human-priority slots and profile base tracking', () => {
+  it('keeps legacy observe schedules off and retires the audit API without opening dispatch', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-obs-'));
     try {
       const config = loadConfig({ PEGAS_HOME: join(tmp, 'home'), PEGAS_API_TOKEN: 'v25-tok', PEGAS_PORT: '0' });
@@ -94,7 +94,6 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       const briefing = new BriefingService(projects, tasks, memories, ops);
       const sse = new SseHub();
 
-      // Recurring schedule defaults to 'observe': logs "would accept", does NOT enqueue inbox
       const sched = ops.createSchedule({
         kind: 'schedule',
         title: '夜间仓库健康巡检',
@@ -102,28 +101,38 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
         nextRunAt: new Date(Date.now() - 10_000).toISOString(),
         payload: { prompt: '检查所有仓库 CI 状态' },
       });
-      expect(sched.dispatchMode).toBe('observe');
-
-      const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, alwaysOn);
-      const executedInObserve = await scheduler.tick(new Date().toISOString());
-      expect(executedInObserve).toBe(0);
-      expect(alwaysOn.claimInboxBatch('w1')).toHaveLength(0);
-      const schedLogs = ops.listObserveAuditLogs(10, 'schedule');
-      expect(schedLogs).toHaveLength(1);
-      expect(schedLogs[0]?.decision).toBe('would accept');
-      expect(schedLogs[0]?.summary).toContain('夜间仓库健康巡检');
+      tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(sched.id);
+      const originalDue = ops.listSchedules().find((row) => row.id === sched.id)?.nextRunAt;
+      tx.db.exec('DROP TABLE observe_audit_logs');
 
       const executors = new ExecutorRegistry();
       const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, sse, alwaysOn });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const port = (server.address() as { port: number }).port;
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/v1/ops/observe-logs`, {
-          headers: { authorization: 'Bearer v25-tok' },
+        const base = `http://127.0.0.1:${port}`;
+        const auth = { authorization: 'Bearer v25-tok' };
+        expect((await fetch(`${base}/v1/ops/observe-logs`, { headers: auth })).status).toBe(404);
+        const scheduleList = await fetch(`${base}/v1/schedules`, { headers: auth });
+        expect(scheduleList.status).toBe(200);
+        expect(await scheduleList.json()).toMatchObject({ schedules: [{ id: sched.id, dispatchMode: 'off' }] });
+        expect(sched.dispatchMode).toBe('off');
+        expect(ops.listSchedules(50, { enabledOnly: true })).toEqual([]);
+        const modeUrl = `${base}/v1/schedules/${sched.id}/mode`;
+        const setMode = (dispatchMode: string) => fetch(modeUrl, {
+          method: 'PUT', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ dispatchMode }),
         });
-        expect(res.status).toBe(200);
-        const json = (await res.json()) as { logs: Array<{ decision: string }> };
-        expect(json.logs).toEqual([expect.objectContaining({ decision: 'would accept', sourceKind: 'schedule', sourceId: sched.id })]);
+        expect((await setMode('observe')).status).toBe(400);
+
+        const scheduler = new SingleProcessScheduler(ops, briefing, () => undefined, alwaysOn);
+        const tickAt = new Date().toISOString();
+        expect(ops.listDueSchedules(tickAt)).toEqual([]);
+        expect(await scheduler.tick(tickAt)).toBe(0);
+        expect(ops.listSchedules()[0]?.nextRunAt).toBe(originalDue);
+        expect(alwaysOn.claimInboxBatch('w1')).toHaveLength(0);
+        expect((await setMode('auto')).status).toBe(200);
+        expect(await scheduler.tick(tickAt)).toBe(1);
+        expect(alwaysOn.claimInboxBatch('w1')).toHaveLength(1);
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
         tx.close();
@@ -379,10 +388,12 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       const briefing = new BriefingService(projects, tasks, memories, ops);
       const sse = new SseHub();
 
-      // P0-3: 25 past-due 'off' schedules MUST NOT starve an 'auto' schedule
+      // Paused and legacy observe rows must not use slots in the due batch.
       const pastIso = new Date(Date.now() - 60_000).toISOString();
       for (let i = 0; i < 25; i += 1) {
         ops.createSchedule({ kind: 'schedule', title: `off-${i}`, cronOrRunAt: '0 * * * *', nextRunAt: pastIso, dispatchMode: 'off' });
+        const legacy = ops.createSchedule({ kind: 'schedule', title: `legacy-${i}`, cronOrRunAt: '0 * * * *', nextRunAt: pastIso });
+        tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(legacy.id);
       }
       ops.createSchedule({ kind: 'schedule', title: 'live-auto', cronOrRunAt: '0 * * * *', nextRunAt: pastIso, dispatchMode: 'auto', payload: { prompt: 'Run auto check' } });
       const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, alwaysOn);
