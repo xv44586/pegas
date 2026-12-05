@@ -38,10 +38,16 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(sources.filter((file) => retired.includes(basename(file)))).toEqual([]);
   });
 
-  it('keeps retired manual Run scoring out of the runtime', () => {
-    const retired = ['RunFeedbackBar.tsx', 'RunLineageList.tsx', 'routes-feedback.ts', 'feedback-repo.ts', 'feedback.ts'];
+  it('keeps retired V3 routes and manual Run scoring out of the runtime', () => {
+    const retired = ['RunFeedbackBar.tsx', 'RunLineageList.tsx', 'routes-feedback.ts', 'feedback-repo.ts', 'feedback.ts', 'routes-message-edit.ts'];
     const paths = [...walk('web/src'), ...walk('server/src'), ...walk('packages/contracts/src')];
     expect(paths.filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
+  it('keeps retired Team Worker and Team Bus out of the runtime and command suggestions', () => {
+    const retired = ['team-worker.ts', 'team-bus-mcp.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+    expect(readFileSync('web/src/components/ComposerBar.tsx', 'utf-8')).not.toContain("token: '/team'");
   });
 
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {

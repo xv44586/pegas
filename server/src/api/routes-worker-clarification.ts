@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WorkerClarificationAnswerSchema } from '@pegas/contracts';
 import { workspaceSelectionDigest } from '../domain/workspace-selection.js';
 import { HttpError } from '../domain/errors.js';
+import { rejectRetiredTeamCommand } from '../domain/router.js';
 import { bindTelegramTaskAccount, telegramAccount } from '../channels/telegram/account.js';
 import { telegramLegacyAccountKey } from '../channels/telegram/bot.js';
 import { canSendTelegramWorkerQuestion, readTelegramWorkerNotice, telegramMessageMatchesAccount } from '../channels/telegram/worker-clarification-notice.js';
@@ -22,6 +23,7 @@ export function answerWorkerClarification(req: IncomingMessage, res: ServerRespo
   if (!parsed.success) throw new HttpError(400, 'invalid_worker_clarification_answer', '请从原卡提交有效的答复。');
   const body = parsed.data;
   const source = routingSource(req, deps, body.sourceChannel);
+  rejectRetiredTeamCommand(body.text);
   const account = routingAccount(source, body.telegramChatId);
   let telegram: { account: string; owner: string } | undefined;
   if (source === 'telegram') {

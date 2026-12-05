@@ -6,6 +6,7 @@ import { listCurrentApprovalRequests } from '../domain/approval-lock.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { assertTaskTransitionAllowed, TERMINAL_TASK_STATUSES } from '../domain/task-transition.js';
 import { HttpError } from '../domain/errors.js';
+import { rejectRetiredTeamCommand } from '../domain/router.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy } from '../domain/workspace-policy.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
 import { handleApprovalRoutes } from './routes-approvals.js';
@@ -146,6 +147,7 @@ export async function handleExtendedRoutes(
     if (action === 'steer') {
       const body = (await readJson(req)) as { instruction?: string; mode?: 'append' | 'steer' | 'supersede'; expectedRunId?: string | null };
       const instruction = (body.instruction ?? '').trim();
+      rejectRetiredTeamCommand(instruction);
       if (!instruction) throw new HttpError(400, 'validation_error', 'instruction is required.');
       const mode = body.mode ?? 'steer';
       const candidate = Boolean(deps.config.piRpcBinary);
@@ -229,6 +231,7 @@ export async function handleExtendedRoutes(
     if (action === 'reopen') {
       if (deps.config.piRpcBinary && deps.ops?.getKv(externalWriteReviewKey(taskId))) throw new HttpError(409, 'external_write_unknown', externalWriteReviewMessage);
       const body = (await readJson(req)) as TaskReopenInput;
+      rejectRetiredTeamCommand(body.instruction ?? '');
       const triggerKind = deps.config.piRpcBinary ? v3ReopenTrigger(body) : body.mode ?? (body.instruction?.trim() ? 'rework_child' : 'retry_sibling');
       const newRunId = `run-${randomUUID().slice(0, 8)}`;
       const isFailedRetry = body.expectedFailedRunId !== undefined;

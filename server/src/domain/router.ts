@@ -1,4 +1,4 @@
-import { Stage0CommandSchema, type Project, type RouterDecision, type Stage0Command, type Task } from '@pegas/contracts';
+import { isRetiredTeamCommand, retiredTeamCommandMessage, Stage0CommandSchema, type Project, type RouterDecision, type Stage0Command, type Task } from '@pegas/contracts';
 import { HttpError } from './errors.js';
 
 export interface InboundMessage {
@@ -16,6 +16,10 @@ export interface Stage0Result {
 }
 
 const taskReference = /(^|[\s(（【「])#([^\s#，。！？、；：,.!?;:()\[\]（）【】「」<>]+)/gu;
+
+export function rejectRetiredTeamCommand(text: string): void {
+  if (isRetiredTeamCommand(text)) throw new HttpError(410, 'team_command_retired', retiredTeamCommandMessage);
+}
 
 export function taskReferencesInText(text: string): string[] {
   return [...new Set(Array.from(
@@ -75,6 +79,7 @@ export function runStage0Router(
   activeTasks: Task[],
 ): Stage0Result {
   const clean = input.text.trim();
+  rejectRetiredTeamCommand(clean);
 
   if (clean === '/tasks') {
     return {
@@ -94,30 +99,6 @@ export function runStage0Router(
       decision: { action: 'manage_meta', operation: 'stop_all', taskId: null, targetProjectId: null, confidence: 1 },
     };
   }
-  if (clean.startsWith('/team ')) {
-    const goal = clean.slice(6).trim();
-    if (goal) {
-      return {
-        handled: true,
-        decision: {
-          action: 'create_task',
-          needsClarification: false,
-          clarificationQuestions: [],
-          projectId: null,
-          title: goal.slice(0, 80),
-          clarifiedGoal: goal,
-          workspaceHint: { kind: 'none' },
-          workerProfile: 'coding',
-          executionMode: 'team',
-          preferredCore: 'auto',
-          suggestedSkills: [],
-          upstreamTaskIds: [],
-          confidence: 1,
-        },
-      };
-    }
-  }
-
   const target = resolveTaskTarget(input, activeTasks);
   if (target) {
     const subAction = target.status === 'clarifying' ? 'answer_clarification' : 'steer_running';

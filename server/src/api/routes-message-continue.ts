@@ -80,7 +80,7 @@ export async function executeMessageContinuation(
       clarifiedGoal: `${target.clarifiedGoal ?? target.intent}\n\n[后续跟进] ${instruction}`,
       workspaceMode: suppliedDir && !matchedByPath ? { kind: 'directory', targetPath: suppliedDir } : target.workspaceMode,
       workerProfile: target.workerProfile,
-      executionMode: target.executionMode,
+      executionMode: 'standard',
       executorId: execId,
       status: 'running',
       mergedAt: null,

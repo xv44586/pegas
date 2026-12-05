@@ -15,7 +15,7 @@ const task: Task = {
 const successor: Task = { ...task, id: 'task-followup', title: '后续核对事项', activeRunId: 'run-followup' };
 
 async function withComposer(
-  scenario: boolean | 'successor' | 'running-conversation' | 'retired-desk',
+  scenario: boolean | 'successor' | 'running-conversation' | 'retired-desk' | 'legacy-conversation',
   test: (fixture: {
     page: import('../server/node_modules/playwright').Page;
     browser: import('../server/node_modules/playwright').BrowserContext;
@@ -59,7 +59,7 @@ async function withComposer(
         const path = new URL(request.url()).pathname;
         apiPaths.push(path);
         const reply = (json: object) => route.fulfill({ json });
-        if (path === '/v1/settings') return reply({ routingV3: scenario !== 'retired-desk', executors: [],
+        if (path === '/v1/settings') return reply({ routingV3: scenario !== 'retired-desk' && scenario !== 'legacy-conversation', executors: [],
           settings: { approvalPolicy: 'ask', hasApiKey: true, defaultExecutor: 'pi' } });
         if (path === '/v1/timeline') return reply({ events });
         if (path === '/v1/tasks/' + task.id) return reply({ task: opened, events: [], runs: [], artifacts: [], audit: [] });
@@ -133,6 +133,37 @@ it.skipIf(!executablePath)('targets a running task without loading its earlier s
       text: '本轮结束后补边界检查', taskId: task.id, expectedRunId: task.activeRunId, deliveryIntent: 'append',
     })]));
     await target.waitFor({ state: 'hidden' });
+  });
+}, 30_000);
+
+it.skipIf(!executablePath).each([
+  { mode: 'legacy', scenario: 'legacy-conversation' },
+  { mode: 'V3', scenario: false },
+] as const)('keeps a retired Team command editable in $mode and offers no Team completion', async ({ scenario }) => {
+  await withComposer(scenario, async ({ page, requests }) => {
+    const input = page.getByRole('textbox', { name: '对话输入' });
+    await input.fill('/');
+    await page.getByText('/tasks', { exact: true }).waitFor();
+    expect(await page.getByText('/team', { exact: true }).count()).toBe(0);
+    await input.fill('/team 检查交付');
+    await input.press('Enter');
+    await page.getByRole('status').filter({ hasText: '团队模式已下线' }).waitFor();
+    expect(await input.inputValue()).toBe('/team 检查交付');
+    expect(requests).toEqual([]);
+    await input.fill('检查交付');
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({ text: '检查交付' })]));
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('keeps the retired Team command editable in a focused task', async () => {
+  await withComposer(true, async ({ page, requests }) => {
+    const input = page.getByRole('textbox', { name: '事项指令' });
+    await input.fill('/team 检查交付');
+    await input.press('Enter');
+    await page.getByRole('status').filter({ hasText: '团队模式已下线' }).waitFor();
+    expect(await input.inputValue()).toBe('/team 检查交付');
+    expect(requests).toEqual([]);
   });
 }, 30_000);
 

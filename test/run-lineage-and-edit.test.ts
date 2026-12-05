@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '../packages/contracts/src/index.js';
-import { handleEditMessage } from '../server/src/api/routes-message-edit.js';
 import { handleExtendedRoutes } from '../server/src/api/routes-tasks.js';
-import type { ServerDeps } from '../server/src/api/server.js';
+import { createApiServer, type ServerDeps } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
@@ -73,7 +73,73 @@ function makeEnv() {
   return { tx, tasks, ops, runManager, deps };
 }
 
-describe('UI-09 Run lineage tree and user message edit-and-resend', () => {
+describe('UI-09 Run lineage and read-only message history', () => {
+  it.each([false, true])('rejects the retired edit route without rewriting history or running work (V3: %s)', async (routingV3) => {
+    const { tx, tasks, ops, deps, runManager } = makeEnv();
+    if (routingV3) deps.config.piRpcBinary = 'pi';
+    const settings = deps.settings = new SettingsService(ops, {});
+    const getProvider = vi.spyOn(settings, 'getActiveProvider');
+    const start = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
+    const cancel = vi.spyOn(runManager, 'cancel').mockResolvedValue(undefined);
+    const broadcast = vi.spyOn(deps.sse, 'broadcast');
+    const { server } = createApiServer(deps);
+    try {
+      const at = '2026-12-04T12:00:00.000Z';
+      for (const [id, status, mergedAt] of [['running', 'running', null], ['accepted', 'completed', at]] as const) {
+        const task: Task = {
+          id, title: 'Existing task', intent: 'Original goal', clarifiedGoal: 'Original goal',
+          projectId: null, workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+          executorId: 'mock', status, mergedAt, reopenedCount: 0, upstreamTaskIds: [],
+          activeRunId: `run-${id}`, createdAt: at, updatedAt: at,
+        };
+        tasks.insertTask(task);
+        tasks.writeAheadQueuedRun(task, `run-${id}`, { triggerKind: 'edit_origin', triggerInstruction: 'Original goal' });
+        if (mergedAt) tasks.finishRun(`run-${id}`, 'succeeded', 'Previously accepted result', null);
+      }
+      for (const [id, taskId, content, metadata] of [
+        ['chat', null, 'Original conversation', { supersededByEventId: 'chat-v2' }],
+        ['chat-v2', null, 'Preserved revision', { editGroupId: 'chat', editVersion: 2 }],
+        ['msg-running', 'running', 'Running instruction', { taskOrigin: true }],
+        ['msg-accepted', 'accepted', 'Accepted instruction', { taskOrigin: true }],
+      ] as const) {
+        tasks.insertTimelineEvent({ id, taskId, runId: null, sourceChannel: 'web', externalMessageId: null,
+          kind: 'user_message', content, steerConsumedByRunId: null, metadata, createdAt: at });
+      }
+      tasks.insertTimelineEvent({ id: 'chat-reply', taskId: null, runId: null, sourceChannel: 'web', externalMessageId: null,
+        kind: 'assistant_reply', content: 'Preserved response', steerConsumedByRunId: null,
+        metadata: { replyToEventId: 'chat-v2' }, createdAt: at });
+      const before = { events: tasks.listTimelineEvents(), tasks: tasks.listTasks(),
+        running: tasks.listRunsByTask('running'), accepted: tasks.listRunsByTask('accepted') };
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const headers = { authorization: `Bearer ${deps.config.apiToken}`, 'content-type': 'application/json' };
+      for (const eventId of ['chat-v2', 'msg-running', 'msg-accepted', '%E0%A4%A']) {
+        const response = await fetch(`${base}/v1/messages/${eventId}/edit`, {
+          method: 'POST', headers, body: JSON.stringify({ text: 'Do not dispatch this revision' }),
+        });
+        expect.soft(response.status).toBe(404);
+      }
+      expect.soft(tasks.listTimelineEvents()).toEqual(before.events);
+      expect.soft(tasks.listTasks()).toEqual(before.tasks);
+      expect.soft(tasks.listRunsByTask('running')).toEqual(before.running);
+      expect.soft(tasks.listRunsByTask('accepted')).toEqual(before.accepted);
+      expect.soft(getProvider).not.toHaveBeenCalled();
+      expect.soft(start).not.toHaveBeenCalled();
+      expect.soft(cancel).not.toHaveBeenCalled();
+      expect.soft(broadcast).not.toHaveBeenCalled();
+
+      const timeline = await (await fetch(`${base}/v1/timeline`, { headers })).json();
+      expect(timeline.events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'chat', content: 'Original conversation', metadata: { supersededByEventId: 'chat-v2' } }),
+        expect.objectContaining({ id: 'chat-v2', content: 'Preserved revision', metadata: { editGroupId: 'chat', editVersion: 2 } }),
+        expect.objectContaining({ id: 'chat-reply', content: 'Preserved response', metadata: { replyToEventId: 'chat-v2' } }),
+      ]));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tx.close();
+    }
+  });
+
   it('requires a new instruction for V3 rework and binds retries to the failed Run policy', async () => {
     const { tx, tasks, ops, deps, runManager } = makeEnv();
     try {
@@ -111,48 +177,6 @@ describe('UI-09 Run lineage tree and user message edit-and-resend', () => {
       await reopen(retry, { mode: 'retry_sibling', baseRunId: previous });
       expect(ops.getKv(`run.workspace_policy.${retry.result().json.runId}`)).toBe('read_only');
     } finally {
-      tx.close();
-    }
-  });
-
-  it('keeps a V3 edit read-only while the superseded Run is stopping', async () => {
-    const { tx, tasks, ops, deps, runManager } = makeEnv();
-    const stopped = Promise.withResolvers<void>();
-    try {
-      deps.config.piRpcBinary = 'pi';
-      const settings = deps.settings = new SettingsService(ops, {});
-      settings.update({ approvalPolicy: 'read_only' });
-      const cancelling = Promise.withResolvers<void>();
-      vi.spyOn(runManager, 'cancel').mockImplementation(async () => {
-        cancelling.resolve();
-        await stopped.promise;
-      });
-      const start = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
-      const now = new Date().toISOString();
-      tasks.insertTask({
-        id: 'task-edit-policy', title: 'Read a test summary', intent: 'Read the summary', clarifiedGoal: null,
-        projectId: null, workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
-        executorId: 'pi', status: 'running', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
-        activeRunId: 'run-edit-policy', createdAt: now, updatedAt: now,
-      });
-      tasks.insertTimelineEvent({
-        id: 'event-edit-policy', taskId: 'task-edit-policy', runId: null, sourceChannel: 'web',
-        externalMessageId: null, kind: 'user_message', content: 'Read the summary',
-        steerConsumedByRunId: null, metadata: { taskOrigin: true }, createdAt: now,
-      });
-      const mock = createMockRes();
-      const edit = handleEditMessage({} as IncomingMessage, mock.res, deps,
-        async () => ({ text: 'Read the revised test summary' }), 'event-edit-policy');
-      await cancelling.promise;
-      settings.update({ approvalPolicy: 'workspace_auto' });
-      stopped.resolve();
-      await edit;
-      const { runId } = mock.result().json;
-      expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-edit-policy' }), runId, undefined, undefined,
-        'human', expect.objectContaining({ triggerKind: 'edit_origin' }));
-      expect(ops.getKv(`run.workspace_policy.${runId}`)).toBe('read_only');
-    } finally {
-      stopped.resolve();
       tx.close();
     }
   });
@@ -203,87 +227,6 @@ describe('UI-09 Run lineage tree and user message edit-and-resend', () => {
       expect(reworkRun.parentRunId).toBe(retryRunId);
       expect(reworkRun.triggerKind).toBe('rework_child');
       expect(reworkRun.triggerInstruction).toBe('补充错误处理');
-    } finally {
-      tx.close();
-    }
-  });
-
-  it('versions pure chat edits locally and marks old user/assistant events superseded', async () => {
-    const { tx, tasks, deps } = makeEnv();
-    try {
-      const now = new Date().toISOString();
-      tasks.insertTimelineEvent({
-        id: 'ev-u1', taskId: null, runId: null, sourceChannel: 'web', externalMessageId: null,
-        kind: 'user_message', content: '什么是 WAL？', steerConsumedByRunId: null, metadata: {}, createdAt: now,
-      });
-      tasks.insertTimelineEvent({
-        id: 'ev-a1', taskId: null, runId: null, sourceChannel: 'web', externalMessageId: null,
-        kind: 'assistant_reply', content: '旧回答', steerConsumedByRunId: null, metadata: { replyToEventId: 'ev-u1' }, createdAt: now,
-      });
-
-      const mock = createMockRes();
-      await handleEditMessage({} as IncomingMessage, mock.res, deps, async () => ({ text: '什么是 SQLite WAL 模式？' }), 'ev-u1');
-      expect(mock.result().status).toBe(200);
-      const payload = mock.result().json;
-      expect(payload).toMatchObject({ route: 'chat', editGroupId: 'ev-u1', editVersion: 2 });
-
-      const oldUser = tasks.getTimelineEventById('ev-u1')!;
-      const oldReply = tasks.getTimelineEventById('ev-a1')!;
-      const newUser = tasks.getTimelineEventById(payload.eventId)!;
-      expect(oldUser.metadata.supersededByEventId).toBe(payload.eventId);
-      expect(oldReply.metadata.supersededByEventId).toBe(payload.replyEventId);
-      expect(newUser.content).toBe('什么是 SQLite WAL 模式？');
-      expect(newUser.metadata.editGroupId).toBe('ev-u1');
-      expect(newUser.metadata.editVersion).toBe(2);
-    } finally {
-      tx.close();
-    }
-  });
-
-  it('launches edit_origin sibling Run for unmerged task, guards paused tasks, and derives new Task for merged task', async () => {
-    const { tx, tasks, deps } = makeEnv();
-    try {
-      const now = new Date().toISOString();
-      tasks.insertTask({
-        id: 'task-edit', projectId: null, title: 'Orig', intent: 'orig', clarifiedGoal: 'orig',
-        workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
-        executorId: 'mock', status: 'completed', mergedAt: null, reopenedCount: 0,
-        upstreamTaskIds: [], activeRunId: 'run-orig', createdAt: now, updatedAt: now,
-      });
-      tasks.insertTimelineEvent({
-        id: 'ev-task-u1', taskId: 'task-edit', runId: null, sourceChannel: 'web', externalMessageId: null,
-        kind: 'user_message', content: 'orig', steerConsumedByRunId: null, metadata: { taskOrigin: true }, createdAt: now,
-      });
-
-      // Unmerged edit -> edit_origin sibling Run on same task
-      const editUnmerged = createMockRes();
-      await handleEditMessage({} as IncomingMessage, editUnmerged.res, deps, async () => ({ text: 'revised goal' }), 'ev-task-u1');
-      expect(editUnmerged.result().status).toBe(200);
-      const editRunId = editUnmerged.result().json.runId as string;
-      await vi.waitFor(() => expect(tasks.getTask('task-edit')?.status).toBe('completed'));
-      expect(tasks.getTask('task-edit')?.clarifiedGoal).toBe('revised goal');
-      const editRun = tasks.listRunsByTask('task-edit').find((r) => r.id === editRunId)!;
-      expect(editRun.parentRunId).toBeNull();
-      expect(editRun.triggerKind).toBe('edit_origin');
-      expect(editRun.triggerInstruction).toBe('revised goal');
-
-      // Paused task guard -> 409
-      tasks.updateTaskStatus('task-edit', 'waiting_continue');
-      const editPaused = createMockRes();
-      await expect(
-        handleEditMessage({} as IncomingMessage, editPaused.res, deps, async () => ({ text: 'should block' }), 'ev-task-u1'),
-      ).rejects.toMatchObject({ statusCode: 409, code: 'budget_decision_required' });
-
-      // Merged task edit -> derives a new Task with upstreamTaskIds
-      tasks.updateTaskStatus('task-edit', 'completed');
-      tasks.markTaskMerged('task-edit');
-      const editMerged = createMockRes();
-      await handleEditMessage({} as IncomingMessage, editMerged.res, deps, async () => ({ text: 'follow-up after merge' }), 'ev-task-u1');
-      expect(editMerged.result().status).toBe(201);
-      const derivedTask = editMerged.result().json.task;
-      expect(derivedTask.id).not.toBe('task-edit');
-      expect(derivedTask.upstreamTaskIds).toEqual(['task-edit']);
-      await vi.waitFor(() => expect(tasks.getTask(derivedTask.id)?.status).toBe('completed'));
     } finally {
       tx.close();
     }

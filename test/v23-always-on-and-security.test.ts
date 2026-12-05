@@ -233,7 +233,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
     }
   });
 
-  it('closes full v2.3 wiring loop: Scheduler follow_up -> AlwaysOnRuntime -> ContextAssembler -> Park-and-Resume -> /mcp/team & call_tool', async () => {
+  it('closes full v2.3 wiring loop: Scheduler follow_up -> AlwaysOnRuntime -> ContextAssembler -> Park-and-Resume', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-loop-'));
     try {
       const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v23-tok', PEGAS_PORT: '0' });
@@ -390,25 +390,10 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
         expect(capturedRequests[1]?.context.sections?.taskAndHistory).toContain('Previously reported step 1');
         expect(tasks.getTask('task-park')?.status).toBe('completed');
 
-        // 6. Streamable HTTP Team Bus: POST /mcp/team/:runId
-        const teamList = await fetch(`http://127.0.0.1:${port}/mcp/team/run-p1?taskId=task-park`, {
+        const retiredBus = await fetch(`http://127.0.0.1:${port}/mcp/team/run-p1?taskId=task-park`, {
           method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
         });
-        expect(teamList.status).toBe(200);
-        const teamListJson = (await teamList.json()) as { result: { tools: Array<{ name: string }> } };
-        expect(teamListJson.result.tools.some((t) => t.name === 'team_send_message')).toBe(true);
-
-        const teamSend = await fetch(`http://127.0.0.1:${port}/mcp/team/run-p1?taskId=task-park`, {
-          method: 'POST', headers,
-          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'team_send_message', arguments: { from: 'lead', to: 'coding', round: 1, text: 'hello' } } }),
-        });
-        expect(teamSend.status).toBe(200);
-        const teamRead = await fetch(`http://127.0.0.1:${port}/mcp/team/run-p1?taskId=task-park`, {
-          method: 'POST', headers,
-          body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'team_read_inbox', arguments: { member: 'coding' } } }),
-        });
-        const teamReadJson = (await teamRead.json()) as { result: { content: Array<{ text: string }> } };
-        expect(teamReadJson.result.content[0]?.text).toContain('hello');
+        expect(retiredBus.status).toBe(404);
 
         // Verify outbox flush works cleanly
         const outRes = await runtime.dispatchOutboxOnce();
@@ -425,7 +410,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
     }
   });
 
-  it('persists routed workerProfile & executionMode via POST /v1/messages and wires BuiltinAgentAdapter taskAndHistory + circuitTripped', async () => {
+  it('wires BuiltinAgentAdapter taskAndHistory and logs RunManager circuit trips', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-r2fix-'));
     try {
       const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v23-tok', PEGAS_PORT: '0' });
@@ -437,12 +422,9 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
       const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
       const ops = new OpsRepository(tx);
       const settings = new SettingsService(ops);
-      const briefing = new BriefingService(projects, tasks, memories, ops);
-      const searchAndUsage = new SearchAndUsageService(tx);
       const alwaysOn = new AlwaysOnRepository(tx);
       const profiles = new RoleProfileLoader(config.homeDir);
       const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
-      const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks, searchAndUsage);
       const sse = new SseHub();
       const executors = new ExecutorRegistry();
       executors.register(new MockExecutorAdapter());
@@ -450,29 +432,6 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
         config, projects, tasks, ops, executors, sse, contextAssembler,
         undefined, undefined, undefined, settings, undefined, alwaysOn, profiles,
       );
-
-      // P0-1: POST /v1/messages with /team must persist workerProfile='lead' & executionMode='agent_team'
-      const { server } = createApiServer({
-        config, tx, projects, tasks, memories, memoryService, ops, settings, briefing, searchAndUsage,
-        executors, runManager, sse, alwaysOn, profiles, mcpHub,
-      });
-      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-      const port = (server.address() as { port: number }).port;
-      try {
-        const headers = { authorization: 'Bearer v23-tok', 'content-type': 'application/json' };
-        const res = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
-          method: 'POST', headers, body: JSON.stringify({ text: '/team 协同完成架构评审', mode: 'auto' }),
-        });
-        expect(res.status).toBe(201);
-        const json = (await res.json()) as { task: { id: string; workerProfile: string; executionMode: string } };
-        expect(json.task.workerProfile).toBe('coding');
-        expect(json.task.executionMode).toBe('team');
-        const persisted = tasks.getTask(json.task.id);
-        expect(persisted?.workerProfile).toBe('coding');
-        expect(persisted?.executionMode).toBe('team');
-      } finally {
-        await new Promise<void>((r) => server.close(() => r()));
-      }
 
       // P1-1: BuiltinAgentAdapter injects sections.taskAndHistory (progress.md + Past Messages) into LLM user message
       const capturedUserPrompts: string[] = [];

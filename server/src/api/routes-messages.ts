@@ -4,7 +4,7 @@ import type { Task, TimelineEvent } from '@pegas/contracts';
 import { DeliveryIntentSchema } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
-import { parseStage0Command, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
+import { parseStage0Command, rejectRetiredTeamCommand, runStage0Router, runV3Stage0Router, taskReferencesInText, type Stage0Result } from '../domain/router.js';
 import { taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
 import type { PureRouterService, RouterTrace, V3Classifier } from '../domain/router-service.js';
 import {
@@ -73,6 +73,7 @@ export async function handlePostMessage(
     sendRoutingReceipt(res, await recorded);
     return;
   }
+  rejectRetiredTeamCommand(rawText);
   if (stopCommand) {
     sendRoutingReceipt(res, stopFromMessage(deps, { source: sourceChannel, account, identity,
       externalMessageId: body.externalMessageId, request: clarificationRequest }));
@@ -185,7 +186,6 @@ export async function handlePostMessage(
   let routedGoal = stage0.decision?.action === 'create_task' ? (stage0.decision.clarifiedGoal ?? text) : text;
   let routedUpstreamTaskIds: string[] = [];
   let routedWorkerProfile: string = stage0.decision?.action === 'create_task' ? stage0.decision.workerProfile : 'general';
-  let routedExecutionMode: Task['executionMode'] = stage0.decision?.action === 'create_task' ? stage0.decision.executionMode : 'standard';
   const suppliedDirAtCreate = candidate ? null : extractExistingDirFromText(rawText);
   if (suppliedDirAtCreate && !routedProjectId) {
     routedProjectId = findProjectByPath(suppliedDirAtCreate, activeProjects)?.id ?? null;
@@ -362,7 +362,6 @@ export async function handlePostMessage(
             routedUpstreamTaskIds = dec.upstreamTaskIds.filter((id) => candidateTasks.some((t) => t.id === id));
           }
           if (dec.workerProfile) routedWorkerProfile = dec.workerProfile;
-          if (dec.executionMode) routedExecutionMode = dec.executionMode;
         } else {
           const recentUnmerged = findRecentUnmergedDeliveryTask(priorEvents, candidateTasks, nowMs);
           if (recentUnmerged && REFERENTIAL_FOLLOWUP_RE.test(rawText) && !FOLLOWUP_HINT_RE.test(rawText) && !suppliedDirAtCreate) {
@@ -470,7 +469,7 @@ export async function handlePostMessage(
       clarifiedGoal: enrichedGoal,
       workspaceMode,
       workerProfile: routedWorkerProfile,
-      executionMode: routedExecutionMode,
+      executionMode: 'standard',
       executorId: execId,
       status: 'running',
       mergedAt: null,

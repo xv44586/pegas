@@ -7,6 +7,7 @@ export type ExecutorId = z.infer<typeof ExecutorIdSchema>;
 export const WorkerProfileIdSchema = z.string().min(1);
 export type WorkerProfileId = z.infer<typeof WorkerProfileIdSchema>;
 
+// Historical Task and Run metadata. New execution uses standard mode.
 export const ExecutionModeSchema = z.enum(['standard', 'team']);
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 

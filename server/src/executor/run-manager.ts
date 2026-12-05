@@ -220,7 +220,6 @@ export class RunManager {
       const now = new Date().toISOString();
       const worker = commandWorker ?? await adapter!.startRun({
         runId, taskId: task.id, workerProfile: task.workerProfile,
-        executionMode: task.executionMode ?? 'standard',
         workingDirectory: workDir, executorStateDir, llmBinding,
         steeringEvidence: Boolean(this.config.piRpcBinary && this.bridge), canAskClarification: Boolean(askClarification),
         approvalPolicy, skills: skillRuntime, workspaceToolReceipt: workspace.authorizeToolWorkspace ? (callId) => this.bridge?.getWorkspaceToolReceipt(runId, callId) : undefined,
@@ -239,7 +238,7 @@ export class RunManager {
       const handle = flight.handle = decorate?.(worker) ?? worker;
       this.#activeHandles.set(task.id, handle);
       this.tasks.insertRun({
-        id: runId, taskId: task.id, executorId: execId, executionMode: task.executionMode ?? 'standard', status: 'running',
+        id: runId, taskId: task.id, executorId: execId, executionMode: 'standard', status: 'running',
         parentRunId: runOpts?.parentRunId ?? null, triggerKind: runOpts?.triggerKind ?? 'initial', triggerInstruction: runOpts?.triggerInstruction ?? instruction ?? null,
         pgid: handle.pgid, leaseExpiresAt: null, branchName, worktreePath: workDir, worktreeCleanedAt: null,
         executorSessionRef: null, contextSnapshotPath: assembled?.snapshotPath ?? null, summary: null, errorMessage: null, startedAt: now, finishedAt: null, createdAt: now,
