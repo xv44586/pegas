@@ -114,7 +114,8 @@ describe('EX-09 V3 Skill lifecycle', () => {
       const controls = await prepareControls();
       const tools = piRunTools({ ...controls, skills: controls.skillRuntime, canAskClarification: true });
       expect(tools).toContain('read');
-      expect(tools).toContain('propose_reminder');
+      expect(tools).toContain('pegas_schedule_followup');
+      expect(tools).not.toContain('propose_reminder');
       expect(tools).not.toContain('propose_skill');
       expect(controls.workspaceTools?.reminders?.canDraft()).toBe(true);
       const [entry] = controls.skillRuntime!.files;

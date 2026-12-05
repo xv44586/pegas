@@ -223,7 +223,11 @@ describe('RT-06 attachment reads bound to a V3 Run', () => {
       const inventory: string = JSON.parse(snapshot).sections.toolsAndMcp;
       expect(inventory).toBe(worker.context.sections?.toolsAndMcp);
       expect(inventory).toMatch(/^Registered Pegas tools: [a-z_, ]*read_attachment\.$/);
-      expect(inventory).not.toMatch(/read_file|edit_file|memory_save|schedule_followup/);
+      const registered = inventory.slice('Registered Pegas tools: '.length, -1).split(', ');
+      expect(registered).toContain('pegas_schedule_followup');
+      for (const ungranted of ['read_file', 'edit_file', 'memory_save', 'schedule_followup']) {
+        expect(registered).not.toContain(ungranted);
+      }
       for (const privateValue of [contentA, contentB, a.path, b.path]) {
         expect(snapshot).not.toContain(privateValue);
         expect(JSON.stringify(receipt)).not.toContain(privateValue);
