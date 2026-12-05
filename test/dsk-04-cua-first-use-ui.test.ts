@@ -6,7 +6,7 @@ import { TaskSchema } from '../packages/contracts/src/index.js';
 const executablePath = process.env.PEGAS_TEST_CHROMIUM;
 const webRoot = new URL('../web/', import.meta.url);
 
-it.skipIf(!executablePath)('opens the existing permission check from the current task, waits for explicit grant, and returns focus', async () => {
+it.skipIf(!executablePath)('opens the current task’s permission check and keeps it usable while native guidance waits', async () => {
   const { chromium } = createRequire(new URL('../server/package.json', import.meta.url))('playwright') as typeof import('../server/node_modules/playwright');
   const vitePackage = createRequire(new URL('package.json', webRoot)).resolve('vite/package.json');
   const { createServer } = await import(new URL('dist/node/index.js', pathToFileURL(vitePackage)).href) as typeof import('../web/node_modules/vite');
@@ -46,12 +46,13 @@ it.skipIf(!executablePath)('opens the existing permission check from the current
       const local = await browser.newPage({ viewport: { width: 960, height: 690 } });
       local.setDefaultTimeout(5_000);
       const calls: string[] = [];
-      let granted = false;
-      const status = () => ({ state: granted ? 'granted' : 'missing_permissions', version: '0.67.0', accessibility: granted, screenRecording: granted });
+      let accessibility = false;
+      let screenRecording = false;
+      const status = () => ({ state: accessibility && screenRecording ? 'granted' : 'missing_permissions', version: '0.67.0', accessibility, screenRecording });
+      const grantReply = Promise.withResolvers<ReturnType<typeof status>>();
       await local.exposeFunction('fixtureCuaSetupIpc', (channel: string) => {
         calls.push(channel);
-        if (channel === 'pegas:setup-grant') granted = true;
-        return status();
+        return channel === 'pegas:setup-grant' ? grantReply.promise : status();
       });
       await local.addInitScript(() => {
         const scope = window as Window & { fixtureCuaSetupIpc: (channel: string) => Promise<unknown>; pegasDesktop?: unknown };
@@ -79,11 +80,39 @@ it.skipIf(!executablePath)('opens the existing permission check from the current
       expect(new URL(local.url()).searchParams.get('task')).toBe(task.id);
 
       await check.click();
-      await settings.getByRole('button', { name: '打开授权引导' }).waitFor();
+      const openGuide = settings.getByRole('button', { name: '打开授权引导' });
+      const recheck = settings.getByRole('button', { name: '重新检查权限' });
+      const initialCheck = settings.getByText('请在 macOS 系统设置中开启所缺的权限。');
+      const grantedStatus = settings.getByText('CuaDriver 的两项系统权限已授权。');
+      await openGuide.waitFor();
       expect(calls.every(channel => channel === 'pegas:setup-status')).toBe(true);
-      await settings.getByRole('button', { name: '打开授权引导' }).click();
-      await settings.getByText('CuaDriver 的两项系统权限已授权。').waitFor();
-      expect(calls.filter(channel => channel === 'pegas:setup-grant')).toHaveLength(1);
+      await openGuide.click();
+      await vi.waitFor(() => expect(calls.at(-1)).toBe('pegas:setup-grant'));
+
+      accessibility = true;
+      await recheck.click();
+      await settings.getByText('已授权', { exact: true }).waitFor();
+      expect(calls.at(-1)).toBe('pegas:setup-status');
+      expect(await settings.getByText('待授权', { exact: true }).count()).toBe(1);
+
+      // Not Now closes the native panel without settling the driver's CLI.
+      const returnToPegas = () => local.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      const beforeDismissal = calls.length;
+      await returnToPegas();
+      await vi.waitFor(() => expect(calls.slice(beforeDismissal)).toEqual(['pegas:setup-status']));
+      await initialCheck.waitFor();
+      expect(await settings.getByRole('button', { name: '正在引导授权…' }).count()).toBe(0);
+      await openGuide.waitFor();
+
+      const staleGrantStatus = status();
+      screenRecording = true;
+      await returnToPegas();
+      await grantedStatus.waitFor();
+
+      const beforeGrantReply = calls.length;
+      grantReply.resolve(staleGrantStatus);
+      await vi.waitFor(() => expect(calls.slice(beforeGrantReply)).toEqual(['pegas:setup-status']));
+      await grantedStatus.waitFor();
       await local.keyboard.press('Escape');
       await settings.waitFor({ state: 'hidden' });
       await vi.waitFor(async () => expect(await check.evaluate(el => el === document.activeElement)).toBe(true));
