@@ -15,6 +15,7 @@ import { EmergencyStop, readEmergencyStop } from '../server/src/domain/emergency
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
+import { buildPiWorkspaceExtension } from '../server/src/executor/adapters/pi-workspace-extension.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { CuaService, cuaDesktopOccupied, cuaLeaseKey } from '../server/src/mcp/cua-service.js';
@@ -150,8 +151,6 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       expect(JSON.stringify(view)).toContain('Visible heading');
       await expect(first.call('another-app', 'observe_window', { bundleId: notes })).resolves.toMatchObject({ ok: false, message: expect.stringContaining('one authorized') });
       const waiting = second.call('wait', 'observe_window', observe);
-      const release = Promise.withResolvers<void>();
-      candidate.stop.mockImplementationOnce(() => release.promise);
       await expect(first.call('wrong-button', 'press_calculator_button', { ...press, button: 's1234abcd:3' })).resolves.toMatchObject({ ok: false });
       mayPress = false;
       await expect(first.call('downgraded', 'press_calculator_button', press)).resolves.toMatchObject({ ok: false });
@@ -175,6 +174,8 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
         ui_tree_revision: 7, delivery_mode: 'background', action: 'press', button: 'left', post_action_wait: 'none' });
       expect(candidate.start).toHaveBeenCalledOnce();
       expect(second.markTainted).not.toHaveBeenCalled();
+      const release = Promise.withResolvers<void>();
+      candidate.stop.mockImplementationOnce(() => release.promise);
       const retire = candidate.service.closeRun('active');
       try {
         await vi.waitFor(() => expect(candidate.stop).toHaveBeenCalledOnce());
@@ -241,9 +242,9 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
         const waiting = next.call('wait', 'observe_window', view);
         await vi.waitFor(() => expect(candidate.manager.hasRun('next')).toBe(true));
         if (event === 'emergency stop') {
-          candidate.manager.pauseForEmergencyStop();
-          await candidate.manager.stopForEmergency();
+          const stopping = candidate.manager.stopForEmergency();
           await expect(candidate.run('late').call('after-stop', 'observe_window', view)).resolves.toMatchObject({ ok: false });
+          await stopping;
         } else {
           candidate.stop.mockRejectedValueOnce(new Error('Daemon still running'));
           await expect(candidate.service.closeRun('owner')).rejects.toThrow('has not been confirmed stopped');
@@ -256,6 +257,12 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
         expect(candidate.start).toHaveBeenCalledOnce();
       } finally { await candidate.close(); }
     });
+
+  it('gives only native observation the Pi Run timeout in the generated Bridge extension', () => {
+    const extension = buildPiWorkspaceExtension(['call_tool', 'find_tools', 'read_file'], 'ready', 114_000);
+    expect(extension).toContain("tool === 'call_tool' && args?.name === 'pegas-cua__observe_window'");
+    expect(extension).toContain('req.setTimeout(canWaitForDesktop ? 114000 : mcpRoute ? 35000 : 12000,');
+  });
 
   it.skipIf(!process.env.PEGAS_TEST_REAL_PI)('completes two real Pi tasks without interleaving native actions', async () => {
     const candidate = await fixture();
@@ -443,7 +450,6 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
     `);
     await writeFile(entry, `
       import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
       import { writeFileSync } from 'node:fs';
       import { resolve } from 'node:path';
       import { pathToFileURL } from 'node:url';

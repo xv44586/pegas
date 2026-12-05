@@ -208,11 +208,11 @@ export class CuaService {
     const owned = current?.runId === runId ? current : undefined;
     const boundApp = this.#appsByRun.get(runId);
     if (boundApp && boundApp !== input.bundleId) return { ok: false, state: 'cua_app_bound' };
-    if (this.#paused || owned?.pending || (current?.abort.signal.aborted && !current.stopping)
-        || owned?.abort.signal.aborted || (input.kind === 'press' && current && !owned)) {
+    if (this.#paused || owned?.pending || owned?.abort.signal.aborted
+        || (current?.abort.signal.aborted && !current.stopping)) {
       return { ok: false, state: 'cua_busy' };
     }
-    if (input.kind === 'press' && !owned) return { ok: false, state: 'failed' };
+    if (input.kind === 'press' && !owned) return { ok: false, state: current ? 'cua_busy' : 'failed' };
     const acquire = () => {
       const startup = AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
       const lease = this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', startup, live);

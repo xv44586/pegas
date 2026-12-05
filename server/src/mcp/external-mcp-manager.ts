@@ -95,6 +95,7 @@ export class ExternalMcpManager {
   }
 
   async stopForEmergency() {
+    this.pauseForEmergencyStop();
     const stopped = await Promise.allSettled([
       ...[...this.#connections].map(([key, connection]) => this.#retire(key, connection)),
       this.browserProfile?.stopForEmergency(), this.browser?.cancelInstallation(),
