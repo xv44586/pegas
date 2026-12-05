@@ -260,6 +260,44 @@ describe('V3 conversation delivery receipts', () => {
     expect(missing).not.toContain('查看本轮交付');
   });
 
+  it('bounds initial V3 history cards and preserves an older current round and its previous report link', () => {
+    const task: Task = {
+      id: 'task-long-history', projectId: null, title: '长期配送维护', intent: '更新配送规则', clarifiedGoal: null,
+      workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard',
+      executorId: 'pi', status: 'waiting_approval', mergedAt: null, reopenedCount: 299, upstreamTaskIds: [],
+      activeRunId: 'run-120', createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:06:00Z',
+    };
+    const runs: Run[] = Array.from({ length: 300 }, (_, index) => {
+      const number = index + 1;
+      const at = new Date(Date.parse(task.createdAt) + index * 1000).toISOString();
+      return {
+        id: `run-${number}`, taskId: task.id, executorId: 'pi', executionMode: 'standard',
+        status: number === 120 ? 'waiting_approval' : 'succeeded',
+        triggerInstruction: `轮次指令 ${number}。`, pgid: null, leaseExpiresAt: null, branchName: null,
+        worktreePath: null, worktreeCleanedAt: null, executorSessionRef: null, contextSnapshotPath: null,
+        summary: `专属报告 ${number}。\n\n${'**已验证** [详情](https://example.test/report)\n\n'.repeat(6)}`,
+        errorMessage: null, startedAt: at, finishedAt: at, createdAt: at,
+      };
+    });
+    const noop = () => undefined;
+    const markup = renderToStaticMarkup(createElement(TaskFocusView, {
+      task, initialDetail: { task, events: [], runs, artifacts: [], audit: [],
+        previousDelivery: { id: 'older-delivery', runId: 'run-118' } },
+      projects: [], approvals: [{ id: 'approve-120', taskId: task.id, runId: task.activeRunId!,
+        actionKind: 'system_change', summary: '第 120 轮要批准', payloadPreview: '', createdAt: task.updatedAt }],
+      archived: false, routingV3: true, backLabel: '返回', onBack: noop, onOpenOtherTask: noop,
+      onToggleArchive: noop, onUnarchive: noop, onRefresh: noop, onOpenDelivery: noop,
+    }));
+    expect(markup).not.toContain('专属报告 1。');
+    expect(markup).not.toContain('专属报告 292。');
+    expect(markup).toContain('轮次指令 120。');
+    expect(markup).toContain('第 120 轮要批准');
+    expect(markup).toContain('查看第 118 轮交付');
+    expect(markup).toContain('专属报告 293。');
+    expect(markup).toContain('专属报告 300。');
+    expect(markup).toContain('查看更早轮次');
+  });
+
   it('leaves the approval preview and rejection input collapsed on the initial decision card', () => {
     const markup = renderToStaticMarkup(createElement(WorkspaceEditDecisionCard, {
       title: '更新配送说明', onRefresh: () => undefined,

@@ -106,6 +106,15 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
     for (const url of [path('other-task', delivery.id), path(task.id, 'message-0'), path(task.id, 'unrelated-run-delivery')]) {
       expect((await fetch(url, { headers })).status).toBe(404);
     }
+    const partialId = 'budget-accepted:partial-run';
+    tasks.insertTimelineEvent({ ...delivery, id: partialId, runId: 'partial-run',
+      createdAt: '2026-12-04T00:00:01.500Z', metadata: { partial: true } });
+    tasks.updateTaskStatus(task.id, 'completed', 'partial-run');
+    const completed = await (await fetch(`${base}/${task.id}`, { headers })).json();
+    expect(completed.events.some((event: TimelineEvent) => event.id === partialId)).toBe(false);
+    expect(completed.acceptanceRunId).toBeNull();
+    expect(completed.currentDelivery).toEqual({ id: partialId, runId: 'partial-run' });
+
     const failedRunId = 'failed-without-replay-inputs';
     tasks.insertRun({ ...run, id: failedRunId, status: 'failed' });
     tasks.updateTaskStatus(task.id, 'failed', failedRunId);

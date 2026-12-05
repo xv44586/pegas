@@ -14,6 +14,8 @@ import { WorkerClarificationCard } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, collectPendingApprovalRedirects } from './ApprovalRedirectCard.js';
 import { TaskInstructionComposer } from './TaskInstructionComposer.js';
 
+const FOCUS_HISTORY_PAGE_SIZE = 8;
+
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
   if (!prev || prev.task.id !== taskId || prev.events.length <= res.events.length) return res;
   const prevNewest = prev.events[prev.events.length - 1];
@@ -92,6 +94,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [detailUnavailable, setDetailUnavailable] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
+  const [earliestExpandedTurnId, setEarliestExpandedTurnId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -154,6 +157,13 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
   const { isRunning, needsAnswer, headline, deliveryId, deliveryLabel, currentTurnIndex } =
     readFocusRunSummary(displayedTask, activeDetail, turns, taskApproval, routingV3);
+  const recentStart = Math.max(0, turns.length - FOCUS_HISTORY_PAGE_SIZE);
+  const expandedStart = earliestExpandedTurnId ? turns.findIndex((turn) => turn.id === earliestExpandedTurnId) : -1;
+  const historyStart = expandedStart >= 0 ? Math.min(recentStart, expandedStart) : recentStart;
+  const visibleTurns = routingV3
+    ? turns.filter((turn, index) => index >= historyStart || turn.index === currentTurnIndex)
+    : turns;
+  const hiddenTurnCount = turns.length - visibleTurns.length;
   const pendingQuestion = needsAnswer && activeDetail?.pendingWorkerQuestion?.runId === displayedTask.activeRunId
     ? activeDetail.pendingWorkerQuestion : null;
   const redirects = collectPendingApprovalRedirects(displayedTask, activeDetail?.events);
@@ -253,6 +263,19 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             </div>
           ) : (
             <div className="space-y-8 pb-4">
+              {(hiddenTurnCount > 0 || (routingV3 && earliestExpandedTurnId)) && (
+                <div className="flex justify-center">
+                  <button type="button" aria-disabled={hiddenTurnCount === 0}
+                    onClick={() => {
+                      if (hiddenTurnCount > 0) {
+                        setEarliestExpandedTurnId(turns[Math.max(0, historyStart - FOCUS_HISTORY_PAGE_SIZE)]!.id);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium aria-disabled:opacity-50">
+                    {hiddenTurnCount > 0 ? `查看更早轮次（${hiddenTurnCount}）` : '已显示全部轮次'}
+                  </button>
+                </div>
+              )}
               {activeDetail?.hasMoreEvents && (
                 <div className="flex justify-center">
                   <button type="button" disabled={loadingOlder} onClick={() => void handleLoadOlderEvents()} className="px-3.5 py-1.5 rounded-full btn-sec t-xs font-medium disabled:opacity-50">
@@ -263,7 +286,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               {olderPageError === task.id && (
                 <p role="status" className="text-center t-xs" style={{ color: 'var(--ink-3)' }}>加载失败，请重试。</p>
               )}
-              {turns.map((turn) => (
+              {visibleTurns.map((turn) => (
                 <FocusTurnCard
                   key={turn.id}
                   turn={turn}

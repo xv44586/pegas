@@ -17,7 +17,7 @@ import { handleProjectArtifactRoute } from './routes-project-artifacts.js';
 import { readCuaAction } from '../mcp/cua-receipt.js';
 import { externalWriteReviewKey, externalWriteReviewMessage, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
 import { handleCuaReview } from './routes-cua-review.js';
-import { queryPreviousDelivery } from '../storage/repositories/task-timeline-queries.js';
+import { queryTaskDelivery } from '../storage/repositories/task-timeline-queries.js';
 import type { ServerDeps } from './server.js';
 export { assertTaskTransitionAllowed } from '../domain/task-transition.js';
 
@@ -78,7 +78,8 @@ export async function handleExtendedRoutes(
       JSON.stringify({
         task,
         acceptanceRunId: deps.config.piRpcBinary ? deps.tasks.getSuccessfulDeliveryRunId(task) : undefined,
-        previousDelivery: deps.config.piRpcBinary ? queryPreviousDelivery(deps.tx, task) : undefined,
+        currentDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'current') : undefined,
+        previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
         retryRunId,
         cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
         externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,

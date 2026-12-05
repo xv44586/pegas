@@ -45,8 +45,10 @@ export function readFocusRunSummary(
     || liveProgress || direction?.content
     || (routingV3 && isRunning && (activeTurn?.primaryRun?.triggerInstruction?.trim() || activeTurn?.userText))
     || task.clarifiedGoal || task.intent;
+  const currentDelivery = detail?.task.id === task.id && detail.currentDelivery?.runId === runId
+    ? detail.currentDelivery : null;
   const currentDeliveryId = task.status === 'completed' && runId
-    ? detail?.events.findLast((event) => event.kind === 'delivery_card' && event.taskId === task.id && event.runId === runId)?.id
+    ? currentDelivery?.id ?? detail?.events.findLast((event) => event.kind === 'delivery_card' && event.taskId === task.id && event.runId === runId)?.id
       ?? (detail?.acceptanceRunId === runId ? `delivery:${runId}` : null)
     : null;
   const previousDelivery = routingV3 && !currentDeliveryId && detail?.task.activeRunId === runId ? detail?.previousDelivery : null;

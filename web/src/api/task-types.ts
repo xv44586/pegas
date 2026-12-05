@@ -29,6 +29,7 @@ export interface ExternalWriteReceipt { runId: string; tool: string; result: str
 export interface TaskDetailPayload {
   task: Task;
   acceptanceRunId?: string | null;
+  currentDelivery?: { id: string; runId: string } | null;
   previousDelivery?: { id: string; runId: string } | null;
   retryRunId?: string | null;
   cuaReview?: { runId: string; reviewed: boolean };
