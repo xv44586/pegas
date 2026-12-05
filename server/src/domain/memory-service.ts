@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   parseMemoryUntil,
@@ -246,9 +247,18 @@ export class MemoryService {
     const dir = scope === 'user' ? this.memoryDir : join(this.projectsDir, projectId ?? 'default');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const target = join(dir, 'pinned.md');
-    const tmp = `${target}.tmp.${process.pid}`;
-    writeFileSync(tmp, `${header}\n${body}\n`, { mode: 0o600 });
-    renameSync(tmp, target);
+    const tmp = `${target}.tmp.${randomUUID()}`;
+    const fd = openSync(tmp, 'wx', 0o600);
+    try {
+      try {
+        writeFileSync(fd, `${header}\n${body}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, target);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
     return target;
   }
 

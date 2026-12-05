@@ -8,7 +8,10 @@ import { expect, it } from 'vitest';
 import { waitForLocalBackend } from '../desktop/src/shell-helpers.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { getBridgeAddress } from '../server/src/bridge/transport.js';
+import { MemoryService } from '../server/src/domain/memory-service.js';
+import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
+import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 
 it('rejects an existing V2 version-one database without writing to it', () => {
   const home = mkdtempSync(join(tmpdir(), 'pegas-old-v2-'));
@@ -89,6 +92,23 @@ it('creates one clean V3 schema and preserves rows on repeated startup', () => {
       reopened.close();
     }
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('preserves an existing file at the old temporary projection path', () => {
+  const home = mkdtempSync(join(tmpdir(), 'pegas-pinned-stage-'));
+  const database = new TransactionManager(':memory:');
+  try {
+    const masker = new PrivacyMasker();
+    const service = new MemoryService(new MemoryRepository(database, masker), masker, home, home);
+    const usedTempPath = join(home, `pinned.md.tmp.${process.pid}`);
+    writeFileSync(usedTempPath, 'different existing file');
+    const projection = service.renderPinnedFile('user', null);
+    expect(readFileSync(projection, 'utf8')).toContain('0/15');
+    expect(readFileSync(usedTempPath, 'utf8')).toBe('different existing file');
+  } finally {
+    database.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

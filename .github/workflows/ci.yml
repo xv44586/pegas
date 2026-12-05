@@ -78,7 +78,7 @@ jobs:
       - name: Create unsigned unpacked desktop app
         run: pnpm --filter @pegas/desktop exec electron-builder --win --dir --publish never '-c.win.signAndEditExecutable=false'
 
-      - name: Verify packaged Windows backend and Pi RPC
+      - name: Verify packaged Windows backend, Pi RPC and SQLite reset
         env:
           PEGAS_TEST_WINDOWS_PACKAGE: '1'
-        run: pnpm exec vitest run test/dsk-04-windows-bridge.test.ts
+        run: pnpm exec vitest run test/dsk-04-windows-bridge.test.ts test/eng-01-v3-clean-schema.test.ts
