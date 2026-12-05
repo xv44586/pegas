@@ -4,7 +4,7 @@ import type { Task } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import { readParsedDiffArtifact } from '../executor/git-diff-collector.js';
 import { currentWorkerQuestion } from '../executor/worker-clarification.js';
-import { readCuaAction } from '../mcp/cua-receipt.js';
+import { readCuaAction, readCuaSetupRequired } from '../mcp/cua-receipt.js';
 import { externalWriteReviewKey, readExternalWriteReceipt, type ExternalWriteReview } from '../mcp/external-write-approval.js';
 import { queryTaskArtifacts, queryTaskDiffPath } from '../storage/repositories/task-artifact-reads.js';
 import { queryTaskDelivery } from '../storage/repositories/task-timeline-queries.js';
@@ -77,6 +77,8 @@ function readTaskDetail(res: ServerResponse, deps: ServerDeps, task: Task, compa
     previousDelivery: deps.config.piRpcBinary ? queryTaskDelivery(deps.tx, task, 'previous') : undefined,
     retryRunId,
     cuaReview: cuaAction ? { runId: cuaAction.runId, reviewed: cuaAction.state === 'reviewed' } : undefined,
+    cuaSetup: deps.config.piRpcBinary && task.activeRunId && readCuaSetupRequired(deps.tasks, task.id, task.activeRunId)
+      ? { runId: task.activeRunId } : undefined,
     externalWriteReview: deps.config.piRpcBinary ? deps.ops?.getKv<ExternalWriteReview>(externalWriteReviewKey(task.id)) ?? undefined : undefined,
     externalWriteReceipt: task.activeRunId ? writeReceipt(task.activeRunId) : undefined,
     approvalHistory: deps.ops?.listResolvedApprovalsForTask(task.id) ?? [],

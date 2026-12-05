@@ -278,9 +278,11 @@ RT-06 与 AC-2.5 的候选联测验证真实 Pi 在两个独立事项之间无�
 
 - [x] **桌面托盘后台状态（§7.3）**。macOS 的实际 Electron 窗口销毁后，原生托盘继续显示正在运行的事项、当前待审批和桌面操控占用。菜单提供直接登录独立浏览器的入口。验证服务不可用、唤醒恢复及远端归属。 [DSK-04 托盘候选证据](tasks/dsk-04-v3-tray-activity.md#候选证据)
 
-- [ ] **AC-5.4 锁版本内置与 Setup Doctor 真实 TCC 权限检测**：在无全局 `pi` 的干净环境启动桌面端，内置 `pi`、`pegas-extension.ts` 与 Playwright 均可正常拉起；未装/未授 `cua-driver` 权限时聊天与网页能力正常可用（优雅降级）；开启 CUA 开关时 Setup Doctor 调用 `cua-driver permissions status` 准确反映 `CuaDriver.app` 真实权限状态（不因 `Pegas.app` 自身权限产生假阳性），点击一键引导授权后自动变绿生效。
+- [ ] **AC-5.4 锁版本内置与 Setup Doctor 真实 TCC 权限检测**。在无全局 `pi` 的干净环境启动桌面端，验证内置 Pi、每轮扩展和 Playwright。未装或未授 `cua-driver` 权限时聊天与网页仍可用。以已登记应用触发一次缺权限的窗口观察，从当前事项打开 Setup Doctor，确认状态读取的是 `CuaDriver.app` 权限。主动点击授权引导后，在系统设置授权并返回，状态自动刷新。
 
   * macOS arm64 解包候选用 Electron 45.6.1 内置的 Node 和 Pi 1.7.0 跑通无全局 `pi` 的开发事项。操作真实项目副本，只修改本轮 worktree，单条交付含本地 Diff 和 SQLite 用量。见 [内置运行时任务单](tasks/dsk-04-v3-bundled-pi-runtime.md)。2026-12-05 在干净路径实际冷装和恢复半装的 Chromium。无 CuaDriver 时，包内服务和 Pi 经本轮扩展读取公开测试页并交付一次。Setup Doctor 设置卡提供实际接受的签名版 0.67.0。真实 TCC 授权待验收。见 [桌面浏览器分发](tasks/dsk-04-v3-bundled-browser.md#候选证据) 和 [Setup Doctor](tasks/dsk-04-v3-setup-doctor.md)。
+
+  * 在真实 Chromium、隔离 SQLite 和驱动协议与 IPC 夹具中验证了从事项进入只读体检、显式授权触发、状态刷新和焦点返回。见 [首次权限引导](tasks/dsk-04-cua-first-use.md)。
 
   * 验证日期：
 

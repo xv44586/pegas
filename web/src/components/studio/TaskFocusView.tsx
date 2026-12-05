@@ -83,13 +83,14 @@ export interface TaskFocusViewProps {
   onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenArchive?: (task: Task) => void;
+  onOpenCuaSetup?: () => void;
   onToggleArchive: (taskId: string) => void;
   onUnarchive: (taskId: string) => void;
   onRefresh: () => void;
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, initialDetail, selectedApprovalId, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onToggleArchive, onUnarchive, onRefresh,
+  task, initialDetail, selectedApprovalId, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onOpenCuaSetup, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(initialDetail ?? null);
   const [loading, setLoading] = useState(!initialDetail);
@@ -245,6 +246,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             isRunning={isRunning}
             recovery={activeDetail ?? undefined}
             onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
+            onOpenCuaSetup={onOpenCuaSetup}
             taskApproval={taskApproval}
             approvalRedirect={webRedirect && <ApprovalRedirectCard key={webRedirect.id} event={webRedirect}
               task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />}

@@ -66,8 +66,9 @@ export interface TaskFocusStatusBannerProps {
   headline: string;
   archived: boolean;
   isRunning: boolean;
-  recovery?: Pick<TaskDetailPayload, 'retryRunId' | 'cuaReview' | 'externalWriteReview'>;
+  recovery?: Pick<TaskDetailPayload, 'retryRunId' | 'cuaReview' | 'cuaSetup' | 'externalWriteReview'>;
   onRevise?: () => void;
+  onOpenCuaSetup?: () => void;
   taskApproval: PendingApprovalItem | null;
   approvalRedirect?: React.ReactNode;
   onRefresh: () => void;
@@ -83,6 +84,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   isRunning,
   recovery,
   onRevise,
+  onOpenCuaSetup,
   taskApproval,
   approvalRedirect,
   onRefresh,
@@ -94,7 +96,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const statusRef = useRef<HTMLParagraphElement>(null);
   const [accepting, setAccepting] = useState(false);
   const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
-  const { retryRunId, cuaReview, externalWriteReview } = recovery ?? {};
+  const { retryRunId, cuaReview, cuaSetup, externalWriteReview } = recovery ?? {};
   const statusMeta = STATUS_META[task.status];
   const canAccept = !isRunning && !task.mergedAt && task.status === 'completed'
     && Boolean(acceptanceRunId && acceptanceRunId === task.activeRunId);
@@ -113,6 +115,8 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   );
   const pendingReview = externalWriteReview ?? (cuaReview?.reviewed === false ? cuaReview : undefined);
   const reviewedCua = cuaReview?.reviewed && cuaReview.runId === task.activeRunId;
+  const needsCuaSetup = cuaSetup && cuaSetup.runId === task.activeRunId && !pendingReview && !task.mergedAt
+    && !taskApproval && !approvalRedirect && ['running', 'failed', 'completed'].includes(task.status);
   const inlineWorkspaceSummary = isWorkspaceEdit && currentTurnIndex !== undefined && task.status === 'waiting_approval'
     && taskApproval?.runId === task.activeRunId && taskApproval?.payloadDigest
     && taskApproval.operationTool !== null && !taskApproval.approvalLockMissing
@@ -327,6 +331,15 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
           </button>
         )}
       </div>
+
+      {needsCuaSetup && (
+        <div className="flex flex-wrap items-center gap-2 text-[var(--ink-2)]">
+          <p className="t-sm">桌面操控需要开启 CuaDriver 的辅助功能权限。{!onOpenCuaSetup && '请在运行 Pegas 的本机桌面检查。'}</p>
+          {onOpenCuaSetup && (
+            <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={onOpenCuaSetup}>检查桌面操控权限</button>
+          )}
+        </div>
+      )}
 
       {/* Inline Decision Card when Blocked: reuse BudgetDecisionCard for budget_override */}
       {approvalRedirect}

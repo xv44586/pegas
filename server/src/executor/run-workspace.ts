@@ -13,6 +13,7 @@ import { HttpError } from '../domain/errors.js';
 import type { StoredTelegramSettings } from '../domain/settings-service.js';
 import { bindRunWorkspacePolicy, runWorkspacePolicy, type ApprovalPolicy } from '../domain/workspace-policy.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
+import { recordCuaSetup } from '../mcp/cua-receipt.js';
 import { externalWriteControl } from '../mcp/external-write-approval.js';
 import type { LocalBridgeServer } from '../bridge/local-bridge.js';
 import type { PegasConfig } from '../config.js';
@@ -382,6 +383,7 @@ export async function prepareWorkspaceControls(params: {
     },
     reserve: () => reserveToolStep(ops, budget, limits),
     markTainted: (source) => ops.setKv(taintKey, source),
+    recordCuaSetup: (required) => recordCuaSetup(params.approvals.ledger, task.id, runId, required),
   }) : undefined;
   const scope = bridge && (workspace.authorizeToolWorkspace || config.piRpcBinary) ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace ?? (() => {

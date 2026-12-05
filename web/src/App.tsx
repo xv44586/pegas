@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeft, Search } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
+import { getDesktopBridge } from './api/client.js';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
 import { useArchivedTasks } from './hooks/useArchivedTasks.js';
 import { readTaskLocation, useTaskLocation } from './hooks/useTaskLocation.js';
@@ -137,6 +138,7 @@ export const App: React.FC = () => {
     setPrefsSection(sec);
     setPrefsOpen(true);
   }, []);
+  const openCuaSetup = useCallback(() => openPreferences('channels'), [openPreferences]);
 
   const openTaskFocus = useCallback((task: Task) => navigate(task.id), [navigate]);
   const openOtherTaskFocus = useCallback((id: string, snapshot?: Task) => {
@@ -296,6 +298,7 @@ export const App: React.FC = () => {
                 onOpenOtherTask={openOtherTaskFocus}
                 onOpenDelivery={openDelivery}
                 onOpenArchive={setArchiveModalTask}
+                onOpenCuaSetup={getDesktopBridge()?.setupDoctor ? openCuaSetup : undefined}
                 onToggleArchive={toggleArchiveTask}
                 onUnarchive={unarchiveTask}
                 onRefresh={refresh}

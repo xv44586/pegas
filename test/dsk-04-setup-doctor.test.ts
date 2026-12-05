@@ -1,6 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSetupDoctor } from '../desktop/src/setup-doctor.js';
 
@@ -31,6 +33,30 @@ function permissionReport(binary: string, accessibility: boolean, screenRecordin
 }
 
 describe('DSK-04 Setup Doctor', () => {
+  it('exposes only the opted-in preload IPC operations and keeps status and explicit grant separate', async () => {
+    const source = readFileSync(new URL('../desktop/src/preload.ts', import.meta.url), 'utf8');
+    const preload = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+    const invoke = vi.fn(async (channel: string) => ({ channel }));
+    function load(setupDoctor: boolean) {
+      let desktop: { setupDoctor?: { status: () => Promise<unknown>; grant: () => Promise<unknown> } } = {};
+      runInNewContext(preload, {
+        process: { platform: 'darwin' },
+        require: () => ({
+          contextBridge: { exposeInMainWorld: (_key: string, api: typeof desktop) => { desktop = api; } },
+          ipcRenderer: { sendSync: () => ({ setupDoctor }), invoke },
+        }),
+      });
+      return desktop.setupDoctor;
+    }
+    expect(load(false)).toBeUndefined();
+    const doctor = load(true);
+    expect(invoke).not.toHaveBeenCalled();
+    await doctor?.status();
+    expect(invoke.mock.calls).toEqual([['pegas:setup-status']]);
+    await doctor?.grant();
+    expect(invoke.mock.calls).toEqual([['pegas:setup-status'], ['pegas:setup-grant']]);
+  });
+
   it('reports an absent standalone app without invoking any program', async () => {
     const { app } = fixture(false);
     const run = vi.fn();
