@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { DecisionContext, Task } from '@pegas/contracts';
-import { verifyApprovalLock } from '../domain/approval-lock.js';
+import { hasApprovalBidiControls, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { recordWorkerApproval } from '../executor/run-approval.js';
@@ -113,8 +113,9 @@ function payload(request: WriteRequest): string {
 function loadRequest(ops: OpsRepository, approval: ApprovalRecord, task: Task): WriteRequest {
   const request = ops.getKv<WriteRequest>(requestKey(approval.id));
   if (request?.taskId !== task.id || request.projectId !== task.projectId || request.parentRunId !== approval.runId
-      || request.profile !== task.workerProfile
-      || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: payload(request) } }).ok) throw changed();
+      || request.profile !== task.workerProfile) throw changed();
+  const preview = payload(request);
+  if (hasApprovalBidiControls(preview) || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: preview } }).ok) throw changed();
   return request;
 }
 
@@ -169,7 +170,7 @@ export function externalWriteControl(deps: Parameters<typeof recordWorkerApprova
       if (prior) return { ok: false, message: prior === 'declined' ? '用户已拒绝这次操作。请按理由继续。' : '本轮已处理该操作。请使用已记录的回执。' };
       const preview = payload(request);
       if (Buffer.byteLength(preview) > 12_000 || masker.mask(preview) !== preview
-          || /[\u202a-\u202e\u2066-\u2069]/u.test(preview)) {
+          || hasApprovalBidiControls(preview)) {
         throw new HttpError(413, 'external_write_preview_invalid', '请移除敏感值并简化参数，让审批完整展示本次外部操作。');
       }
       const approvalId = prefix + randomUUID();

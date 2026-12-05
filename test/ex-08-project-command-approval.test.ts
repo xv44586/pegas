@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -14,8 +14,9 @@ import { formatTelegramApproval } from '../server/src/channels/telegram/approval
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
+import { recordApprovalLock } from '../server/src/domain/approval-lock.js';
 import type { ExecutionRequest, ExecutorEvent } from '../server/src/executor/adapter.js';
-import { projectCommandTicketKey } from '../server/src/executor/project-command-approval.js';
+import { projectCommandTicketKey, type ProjectCommandPlan } from '../server/src/executor/project-command-approval.js';
 import * as docker from '../server/src/executor/project-check-docker.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
@@ -27,11 +28,11 @@ import { ProjectRepository } from '../server/src/storage/repositories/project-re
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
 async function withCommandApproval(test: (fixture: {
-  task: Task; ops: OpsRepository; tasks: TaskRepository;
+  task: Task; ops: OpsRepository; tasks: TaskRepository; tx: TransactionManager;
   approval: { id: string; payloadDigest: string; payloadPreview: string };
   decide: (decision: 'approved' | 'rejected', digest?: string, note?: string) => Promise<Response>;
   forwarded: ExecutionRequest[]; commands: string[];
-}) => Promise<void>) {
+}) => Promise<void>, invalidArgument?: string) {
   const area = await realpath(await mkdtemp(join(tmpdir(), 'pegas-project-command-')));
   const config = loadConfig({
     PEGAS_HOME: join(area, 'data'), PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1',
@@ -75,7 +76,7 @@ async function withCommandApproval(test: (fixture: {
     const image = `sha256:${'a'.repeat(64)}`;
     await writeFile(join(config.homeDir, 'v3-project-checks.json'), JSON.stringify({ projects: { project: {
       name: 'Standard', image, command: ['/bin/echo', 'standard'],
-      additionalChecks: [{ id: 'extra', name: 'Extra', image, command: ['/bin/echo', 'enrolled'], preauthorize: true }],
+      additionalChecks: [{ id: 'extra', name: 'Extra', image, command: ['/bin/echo', invalidArgument ?? 'enrolled'], preauthorize: true }],
     } } }));
     const now = new Date().toISOString();
     const task: Task = {
@@ -92,6 +93,13 @@ async function withCommandApproval(test: (fixture: {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/approvals`;
     const headers = { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' };
     await manager.startRun(task, 'run-parent');
+    if (invalidArgument !== undefined) {
+      await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('failed'));
+      expect(tasks.getRun('run-parent')?.errorMessage).toContain('完整展示');
+      expect((await (await fetch(base, { headers })).json()).approvals).toEqual([]);
+      expect(commands).toEqual([]);
+      return;
+    }
     await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe('waiting_approval'), { timeout: 6_000 });
     const { approvals: [approval] } = await (await fetch(base, { headers })).json();
     expect(approval.id).toMatch(/^project-command:/);
@@ -99,7 +107,7 @@ async function withCommandApproval(test: (fixture: {
     expect(approval.payloadDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(commands).toEqual([]);
     expect(tasks.listArtifactsByTask(task.id)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'diff', runId: 'run-parent' })]));
-    await test({ task, ops, tasks, approval, forwarded, commands,
+    await test({ task, ops, tasks, tx, approval, forwarded, commands,
       decide: (decision, expectedPayloadDigest, note) => fetch(`${base}/${encodeURIComponent(approval.id)}/resolve`, {
         method: 'POST', headers, body: JSON.stringify({ decision, expectedPayloadDigest, note }),
       }),
@@ -114,6 +122,32 @@ async function withCommandApproval(test: (fixture: {
 }
 
 describe('EX-08 project command approval', () => {
+  it.each([['right-to-left override', '\u202e'], ['Arabic letter mark', '\u061c']])(
+    'rejects a command preview containing %s before launch', async (_name, control) => {
+    await withCommandApproval(async () => { throw new Error('Invalid preview created an approval.'); }, `left${control}right`);
+  });
+
+  it('revokes approval of legacy bidi previews even if the original digest matches', async () => {
+    await withCommandApproval(async ({ tx, ops, approval, decide, commands, tasks, task }) => {
+      const key = `approval.project_command.${approval.id}`;
+      const stored = ops.getKv<{ plan: ProjectCommandPlan }>(key)!;
+      const argument = 'left\u202eright';
+      stored.plan.checks[1]!.command[1] = argument;
+      ops.setKv(key, stored);
+      const body = JSON.parse(approval.payloadPreview);
+      body.decisionContext.rawDetail = body.decisionContext.rawDetail.replace('enrolled', argument);
+      body.planDigest = createHash('sha256').update(JSON.stringify(stored.plan)).digest('hex');
+      const payloadPreview = JSON.stringify(body);
+      tx.db.prepare('UPDATE approvals SET payload_preview = ? WHERE id = ?').run(payloadPreview, approval.id);
+      const current = ops.getApproval(approval.id)!;
+      const lock = recordApprovalLock(ops, approval.id, current);
+      expect(formatTelegramApproval(ops, approval.id).review).toBeUndefined();
+      expect((await decide('approved', lock.sha256)).status).toBe(409);
+      expect(tasks.getTask(task.id)?.status).toBe('waiting_approval');
+      expect(commands).toEqual([]);
+    });
+  });
+
   it('binds one decision to the original worktree and delivers without replaying the model', async () => {
     await withCommandApproval(async ({ task, ops, tasks, approval, decide, forwarded, commands }) => {
       const preview = formatTelegramApproval(ops, approval.id);

@@ -1,4 +1,4 @@
-import { getApprovalLock, verifyApprovalLock } from '../../domain/approval-lock.js';
+import { getApprovalLock, hasApprovalBidiControls, verifyApprovalLock } from '../../domain/approval-lock.js';
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import { isProjectCommandApproval } from '../../executor/project-command-approval.js';
 import { isWorkspaceEditApproval } from '../../executor/workspace-approval.js';
@@ -25,11 +25,11 @@ export function formatTelegramApproval(ops: OpsRepository, approvalId: string | 
     let text: string;
     if (isProjectCommandApproval(approval.id)) {
       const raw = approval.decisionContext?.rawDetail;
-      if (!raw || typeof preview.sourceDigest !== 'string') return desktop;
+      if (!raw || typeof preview.sourceDigest !== 'string' || hasApprovalBidiControls(raw)) return desktop;
       text = `项目检查\n${raw}\n\n检查在无网络的隔离副本中运行。\n核对后可回复这条消息「批准」。`;
     } else if (isExternalWriteApproval(approval.id)) {
       const raw = approval.decisionContext?.rawDetail;
-      if (!raw || typeof preview.operationDigest !== 'string') return desktop;
+      if (!raw || typeof preview.operationDigest !== 'string' || hasApprovalBidiControls(raw)) return desktop;
       text = `外部操作\n${raw}\n\n核对后可回复这条消息「批准」。`;
     } else {
       const { target, before, after } = preview;

@@ -289,6 +289,8 @@ export const McpServerConfigSchema = z.object({
 
 `manual.md` 由用户维护，各档仅允许 Agent 阅读和起草建议。Skill、能力配置和定时任务仍可按 L1 提交给用户确认。
 
+V3 在 SQLite 按事项保存污点来源。浏览器、MCP 或图片内容交给模型前，服务端先登记来源。项目必需检查在固定镜像的无网络容器中使用只读源快照。带污点的事项须审批额外命令，即使项目已预授权。恢复或批准不会清除污点。V3 用确定性规则执行这条门控。见 [AO-05 联验](tasks/ao-05-v3-taint-recovery.md)。
+
 ### 6.2 审批闭环与防死循环状态机（`POST /v1/approvals/:id/resolve`）
 | 用户动作 | 条件 | 状态迁移与行为 |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DecisionContext, Task } from '@pegas/contracts';
-import { verifyApprovalLock } from '../domain/approval-lock.js';
+import { hasApprovalBidiControls, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
@@ -62,11 +62,11 @@ function payload({ plan, projectId }: CommandRequest): string {
 }
 
 function loadRequest(ops: OpsRepository, approval: ApprovalRecord, task: Task): CommandRequest {
+  const changed = () => new HttpError(409, 'project_command_changed', '原项目检查申请已无法核对，请重新运行事项。');
   const request = ops.getKv<CommandRequest>(requestKey(approval.id));
-  if (request?.taskId !== task.id || request.projectId !== task.projectId || request.parentRunId !== approval.runId
-    || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: payload(request) } }).ok) {
-    throw new HttpError(409, 'project_command_changed', '原项目检查申请已无法核对，请重新运行事项。');
-  }
+  if (request?.taskId !== task.id || request.projectId !== task.projectId || request.parentRunId !== approval.runId) throw changed();
+  const preview = payload(request);
+  if (hasApprovalBidiControls(preview) || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: preview } }).ok) throw changed();
   return request;
 }
 
@@ -87,7 +87,7 @@ export function projectCommandControl(deps: Parameters<typeof recordWorkerApprov
     park(plan: ProjectCommandPlan) {
       const request: CommandRequest = { taskId: task.id, projectId: task.projectId, parentRunId: runId, plan };
       const preview = payload(request);
-      if (Buffer.byteLength(preview) > 12_000 || masker.mask(preview) !== preview
+      if (Buffer.byteLength(preview) > 12_000 || masker.mask(preview) !== preview || hasApprovalBidiControls(preview)
         || plan.checks.some(({ command }) => command.some((arg) => /[\x00-\x1f\x7f]/.test(arg)))) {
         throw new HttpError(413, 'project_command_preview_invalid', '请简化项目检查参数，让审批卡能完整展示本次操作。');
       }

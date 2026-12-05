@@ -17,6 +17,8 @@ export interface StoredApprovalLock {
   createdAt: string;
 }
 
+export const hasApprovalBidiControls = (value: string) => /\p{Bidi_Control}/u.test(value);
+
 function canonicalizeValue(val: unknown): unknown {
   if (Array.isArray(val)) return val.map(canonicalizeValue);
   if (val && typeof val === 'object') {
