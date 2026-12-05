@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   parseMemoryUntil,
@@ -250,6 +250,18 @@ export class MemoryService {
     writeFileSync(tmp, `${header}\n${body}\n`, { mode: 0o600 });
     renameSync(tmp, target);
     return target;
+  }
+
+  refreshExistingPinnedFiles(): void {
+    if (!lstatSync(this.memoryDir).isDirectory() || !lstatSync(this.projectsDir).isDirectory()) {
+      throw new Error('Pegas memory projection folders must be real directories.');
+    }
+    if (existsSync(join(this.memoryDir, 'pinned.md'))) this.renderPinnedFile('user', null);
+    for (const entry of readdirSync(this.projectsDir, { withFileTypes: true })) {
+      if (!existsSync(join(this.projectsDir, entry.name, 'pinned.md'))) continue;
+      if (!entry.isDirectory()) throw new Error('Cannot reconcile a non-directory Pegas project memory.');
+      this.renderPinnedFile('project', entry.name);
+    }
   }
 
   #readManualLines(scope: MemoryScope, projectId: string | null): string[] {

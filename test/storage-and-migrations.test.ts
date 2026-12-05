@@ -1,7 +1,6 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
 import { BriefingService } from '../server/src/domain/briefing-service.js';
@@ -25,30 +24,16 @@ function makeDb(): { tx: TransactionManager; dbPath: string } {
   return { tx: new TransactionManager(dbPath), dbPath };
 }
 
-function makeLegacyDb(version: number): { db: DatabaseSync; dbPath: string } {
-  const dbPath = makeDbPath();
-  const db = new DatabaseSync(dbPath);
-  const migrations = new URL('../server/src/storage/migrations/', import.meta.url);
-  for (const file of readdirSync(migrations).filter((name) => name.endsWith('.sql')).sort()) {
-    const migrationVersion = Number(file.split('_')[0]);
-    if (migrationVersion > version) break;
-    db.exec(readFileSync(new URL(file, migrations), 'utf8'));
-    db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-      .run(migrationVersion, new Date().toISOString());
-  }
-  return { db, dbPath };
-}
-
 afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
 describe('Storage, Migrations & Transactions', () => {
-  it('applies all migrations up to 012_perf_indexes.sql and reopens the database', () => {
+  it('creates the current V3 migration and reopens the database', () => {
     const { tx, dbPath } = makeDb();
-    expect(tx.currentSchemaVersion()).toBe(12);
+    expect(tx.currentSchemaVersion()).toBe(1);
 
-    // Verify 006_memory_expiry.sql columns, default NULL backward compatibility, and partial index
+    // Verify optional memory expiry fields and their partial index
     const cols = tx.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
     const colNames = cols.map((c) => c.name);
     expect(colNames).toContain('expires_at');
@@ -59,35 +44,10 @@ describe('Storage, Migrations & Transactions', () => {
       .get() as { name: string } | undefined;
     expect(idx?.name).toBe('idx_memories_expires_active');
 
-    // Verify 007_run_feedback.sql table, columns, and indexes
-    const fbCols = tx.db.prepare('PRAGMA table_info(run_feedback)').all() as Array<{ name: string }>;
-    const fbColNames = fbCols.map((c) => c.name);
-    expect(fbColNames).toEqual(
-      expect.arrayContaining([
-        'id',
-        'run_id',
-        'task_id',
-        'event_id',
-        'rating',
-        'reasons_json',
-        'note',
-        'executor_id',
-        'worker_profile',
-        'router_trace_json',
-        'context_snapshot_path',
-        'created_at',
-        'updated_at',
-      ]),
-    );
-    const fbIndexes = tx.db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'run_feedback'")
-      .all() as Array<{ name: string }>;
-    const fbIndexNames = fbIndexes.map((i) => i.name);
-    expect(fbIndexNames).toContain('idx_run_feedback_rating_created');
-    expect(fbIndexNames).toContain('idx_run_feedback_task_id');
-    expect(fbIndexNames).toContain('idx_run_feedback_event_id');
+    const retired = tx.db.prepare("SELECT name FROM sqlite_schema WHERE tbl_name IN ('desks', 'desk_snapshots', 'observe_audit_logs', 'run_feedback')").all();
+    expect(retired).toEqual([]);
 
-    // Verify 008_run_lineage.sql columns and index
+    // Verify Run lineage columns and index
     const runCols = tx.db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
     expect(runCols.map((c) => c.name)).toEqual(
       expect.arrayContaining(['parent_run_id', 'trigger_kind', 'trigger_instruction']),
@@ -97,7 +57,7 @@ describe('Storage, Migrations & Transactions', () => {
       .get() as { name: string } | undefined;
     expect(runIdx?.name).toBe('idx_runs_task_parent');
 
-    // Verify 009_outbox_read_state.sql columns and index
+    // Verify Outbox read status and index
     const outboxCols = tx.db.prepare('PRAGMA table_info(outbox_messages)').all() as Array<{ name: string }>;
     expect(outboxCols.map((c) => c.name)).toEqual(expect.arrayContaining(['read_at', 'archived_at']));
     const outboxIdx = tx.db
@@ -125,21 +85,22 @@ describe('Storage, Migrations & Transactions', () => {
     tx.close();
 
     const tx2 = new TransactionManager(dbPath);
-    expect(tx2.currentSchemaVersion()).toBe(12);
+    expect(tx2.currentSchemaVersion()).toBe(1);
     tx2.close();
   });
 
-  it('preserves old artifact rows on upgrade and lets old code write without project metadata', () => {
-    const { db, dbPath } = makeLegacyDb(9);
+  it('preserves optional project metadata on artifacts across reopen', () => {
+    const { tx, dbPath } = makeDb();
+    const db = tx.db;
     const legacyInsert = `
       INSERT INTO artifacts (id, direction, kind, title, file_path, mime_type, sha256, created_at)
       VALUES (?, 'outbound', 'diff', 'existing diff', 'old.diff', 'text/x-diff', 'old-hash', '2026-12-02')
     `;
     db.prepare(legacyInsert).run('pre-upgrade');
-    db.close();
+    tx.close();
 
     const upgraded = new TransactionManager(dbPath);
-    expect(upgraded.currentSchemaVersion()).toBe(12);
+    expect(upgraded.currentSchemaVersion()).toBe(1);
     upgraded.db.prepare(legacyInsert).run('legacy-writer');
     expect(upgraded.db.prepare('SELECT id, project_json FROM artifacts ORDER BY id').all()).toEqual([
       { id: 'legacy-writer', project_json: null },
@@ -148,8 +109,9 @@ describe('Storage, Migrations & Transactions', () => {
     upgraded.close();
   });
 
-  it('preserves existing tasks, runs and messages when upgrading schema 010 to 011', () => {
-    const { db, dbPath } = makeLegacyDb(10);
+  it('preserves tasks, Run lineage, messages and archive state on V3 reopen', () => {
+    const { tx, dbPath } = makeDb();
+    const db = tx.db;
     db.exec(`
       INSERT INTO tasks (id, title, intent, workspace_mode_json, executor_id, status, active_run_id, created_at, updated_at)
         VALUES ('legacy-task', 'Existing task', 'Existing request', '{"kind":"none"}', 'mock', 'completed', 'legacy-run', '2026-12-02', '2026-12-02');
@@ -158,11 +120,11 @@ describe('Storage, Migrations & Transactions', () => {
       INSERT INTO timeline_events (id, task_id, run_id, source_channel, kind, content, created_at)
         VALUES ('legacy-event', 'legacy-task', 'legacy-run', 'web', 'user_message', 'Existing request', '2026-12-02');
     `);
-    db.close();
+    tx.close();
 
     const upgraded = new TransactionManager(dbPath);
     const tasks = new TaskRepository(upgraded, new PrivacyMasker());
-    expect(upgraded.currentSchemaVersion()).toBe(12);
+    expect(upgraded.currentSchemaVersion()).toBe(1);
     expect(tasks.getTask('legacy-task')).toMatchObject({ status: 'completed', uiArchivedAt: null });
     expect(tasks.listRunsByTask('legacy-task')).toEqual([expect.objectContaining({ id: 'legacy-run', turnId: null })]);
     expect(tasks.getTimelineEventById('legacy-event')).toMatchObject({ runId: 'legacy-run', content: 'Existing request' });
@@ -172,14 +134,15 @@ describe('Storage, Migrations & Transactions', () => {
 
     const reopened = new TransactionManager(dbPath);
     const reopenedTasks = new TaskRepository(reopened, new PrivacyMasker());
-    expect(reopened.currentSchemaVersion()).toBe(12);
+    expect(reopened.currentSchemaVersion()).toBe(1);
     expect(reopenedTasks.getTask('legacy-task')?.uiArchivedAt).toBe(archivedAt);
     expect(reopenedTasks.setTaskUiArchived('legacy-task', false)?.uiArchivedAt).toBeNull();
     reopened.close();
   });
 
-  it('upgrades schema 011 without rewriting schedule occurrence stamps or invalid legacy text', async () => {
-    const { db, dbPath } = makeLegacyDb(11);
+  it('reopens the current schema without rewriting schedule occurrence stamps', async () => {
+    const { tx, dbPath } = makeDb();
+    const db = tx.db;
     const schedules = [
       ['due', '2026-04-01T09:00:00-05:00'],
       ['future', '2026-04-01 15:00:00'],
@@ -194,13 +157,13 @@ describe('Storage, Migrations & Transactions', () => {
       `);
       for (const [id, stamp] of schedules) insert.run(id!, stamp!);
     } finally {
-      db.close();
+      tx.close();
     }
 
     for (let boot = 0; boot < 2; boot += 1) {
       const upgraded = new TransactionManager(dbPath);
       try {
-        expect(upgraded.currentSchemaVersion()).toBe(12);
+        expect(upgraded.currentSchemaVersion()).toBe(1);
         expect(upgraded.db.prepare('SELECT id, next_run_at FROM schedules ORDER BY rowid').all())
           .toEqual(schedules.map(([id, next_run_at]) => ({ id, next_run_at })));
         const due = new OpsRepository(upgraded).listDueSchedules('2026-04-01T14:00:00.000Z');

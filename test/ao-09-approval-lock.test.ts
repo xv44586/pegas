@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -317,7 +317,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     }
   });
 
-  it('recovers unverified approvals on repeated service startup without activating retired Desk rules', async () => {
+  it('recovers unverified approvals on repeated V3 startup without Desk tables', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-apr-recovery-'));
     tempDirs.push(home);
     const listener = createServer().listen(0, '127.0.0.1');
@@ -333,15 +333,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     const tasks = new TaskRepository(tx, new PrivacyMasker());
     const ops = new OpsRepository(tx);
     const outbox = new AlwaysOnRepository(tx);
-    const dir = join(home, 'desk');
-    mkdirSync(dir);
-    writeFileSync(join(dir, 'DESK.md'), 'Fixture legacy rules');
-    const timestamp = Date.now();
-    tx.db.prepare(`
-      INSERT INTO desks (id, name, dir_path, enabled, dispatch_mode, trigger_mode, created_at, updated_at)
-      VALUES ('desk-legacy', 'Legacy Desk', ?, 1, 'auto', 'fs_watch', ?, ?)
-    `).run(dir, timestamp, timestamp);
-    const now = new Date(timestamp).toISOString();
+    const now = new Date().toISOString();
     for (const fixture of ['legacy', 'valid', 'budget']) {
       const taskId = `task-${fixture}`;
       const runId = `run-${fixture}`;
@@ -359,13 +351,6 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       taskId: 'task-legacy', runId: 'run-legacy', timelineEventId: null,
       summaryText: 'Old pending approval', payload: { markdown: 'Sample notification', actions: [] },
     });
-    tx.db.prepare(`
-      INSERT INTO desk_snapshots (
-        desk_id, subdir, rule_hash, rule_snapshot, files_hash, files_manifest_json,
-        status, progress, last_run_id, last_checked_at, updated_at
-      ) VALUES ('desk-legacy', '.', 'rule', '', 'files', '{}', 'in_progress', 'waiting_approval', 'run-legacy', ?, ?)
-    `).run(timestamp, timestamp);
-
     try {
       for (let boot = 0; boot < 2; boot += 1) {
         const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -385,8 +370,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
           expect(ops.getKv('approval.lock.apr-legacy')).toBeNull();
           expect(tasks.getTask('task-legacy')).toMatchObject({ status: 'failed', activeRunId: 'run-legacy' });
           expect(tasks.getRun('run-legacy')).toMatchObject({ status: 'failed' });
-          expect(tx.db.prepare("SELECT status, progress, updated_at FROM desk_snapshots WHERE desk_id = 'desk-legacy'").get())
-            .toEqual({ status: 'in_progress', progress: 'waiting_approval', updated_at: timestamp });
+          expect(tx.db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('desks', 'desk_snapshots')").all()).toEqual([]);
           const base = `http://127.0.0.1:${port}`;
           const headers = { authorization: `Bearer ${env.PEGAS_API_TOKEN}` };
           expect((await fetch(`${base}/v1/desks`, { headers })).status).toBe(404);

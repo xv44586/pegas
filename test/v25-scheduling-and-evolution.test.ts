@@ -80,7 +80,7 @@ function makeTask(id: string, title = id): Task {
 }
 
 describe('Scheduling, handback, human-priority slots and profile base tracking', () => {
-  it('keeps legacy observe schedules off and retires the audit API without opening dispatch', async () => {
+  it('starts ordinary schedules off with no observe mode or observe audit API', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-obs-'));
     try {
       const config = loadConfig({ PEGAS_HOME: join(tmp, 'home'), PEGAS_API_TOKEN: 'v25-tok', PEGAS_PORT: '0' });
@@ -101,9 +101,8 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
         nextRunAt: new Date(Date.now() - 10_000).toISOString(),
         payload: { prompt: '检查所有仓库 CI 状态' },
       });
-      tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(sched.id);
       const originalDue = ops.listSchedules().find((row) => row.id === sched.id)?.nextRunAt;
-      tx.db.exec('DROP TABLE observe_audit_logs');
+      expect(() => tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(sched.id)).toThrow();
 
       const executors = new ExecutorRegistry();
       const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, sse, alwaysOn });
@@ -388,12 +387,10 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
       const briefing = new BriefingService(projects, tasks, memories, ops);
       const sse = new SseHub();
 
-      // Paused and legacy observe rows must not use slots in the due batch.
+      // Paused rows must not use slots in the due batch.
       const pastIso = new Date(Date.now() - 60_000).toISOString();
       for (let i = 0; i < 25; i += 1) {
         ops.createSchedule({ kind: 'schedule', title: `off-${i}`, cronOrRunAt: '0 * * * *', nextRunAt: pastIso, dispatchMode: 'off' });
-        const legacy = ops.createSchedule({ kind: 'schedule', title: `legacy-${i}`, cronOrRunAt: '0 * * * *', nextRunAt: pastIso });
-        tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(legacy.id);
       }
       ops.createSchedule({ kind: 'schedule', title: 'live-auto', cronOrRunAt: '0 * * * *', nextRunAt: pastIso, dispatchMode: 'auto', payload: { prompt: 'Run auto check' } });
       const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, alwaysOn);

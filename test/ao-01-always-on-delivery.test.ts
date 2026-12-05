@@ -365,7 +365,7 @@ describe('Wave 2 Batch 2B: Always-On reliability & SQLite hot-path performance',
   it('uses idx_schedules_due_instant for listDueSchedules and idx_events_pending_followup for listPendingFollowUpRows', () => {
     const { tx, ops, tasks } = createFixture();
     try {
-      expect(tx.currentSchemaVersion()).toBe(12);
+      expect(tx.currentSchemaVersion()).toBe(1);
 
       // Verify timezone-offset normalization on schedule creation
       const created = ops.createSchedule({

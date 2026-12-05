@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { loadConfig } from './config.js';
+import { loadConfig, pegasHomeDir } from './config.js';
 import { createApiServer } from './api/server.js';
 import { SseHub } from './api/sse-hub.js';
 import { LocalBridgeServer } from './bridge/local-bridge.js';
@@ -48,6 +48,7 @@ import { queuedStartKey, recoverQueuedStart } from './scheduler/queued-start.js'
 import { isQueuedRoutedRun, recoverCompletedFollowUps, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
+import { resetV2Database } from './storage/reset-v2.js';
 import { EmergencyStop, restoreEmergencyStop } from './domain/emergency-stop.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
@@ -90,6 +91,15 @@ function getReleaseState(homeDir: string): { releaseId: string | null; staged: b
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'reset-v2') {
+    if (process.argv[3] !== '--confirm' || process.argv.length !== 4) {
+      throw new Error('Stop Pegas and use pnpm reset-v2 --confirm to discard the V2 database in PEGAS_HOME.');
+    }
+    const home = pegasHomeDir(process.env);
+    await resetV2Database(home);
+    console.log(`No V2 database remains in ${home}. Start Pegas to initialize V3.`);
+    return;
+  }
   const config = loadConfig({ ...process.env, PEGAS_V3_PI_RPC: '1' });
   const browserSetupKey = process.env.PEGAS_DESKTOP_BROWSER_SETUP;
   delete process.env.PEGAS_DESKTOP_BROWSER_SETUP;
@@ -121,6 +131,10 @@ async function startService(
   const alwaysOn = new AlwaysOnRepository(tx);
   const profiles = new RoleProfileLoader(config.homeDir);
   const memoryService = new MemoryService(memories, masker, config.memoryDir, config.projectsDir);
+  if (!ops.getKv('storage.v3.pinned-projection-reconciled')) {
+    memoryService.refreshExistingPinnedFiles();
+    ops.setKv('storage.v3.pinned-projection-reconciled', true);
+  }
   const startupSweep = memoryService.sweepExpiredAndRefresh();
   if (startupSweep.archivedCount > 0) {
     console.log(`[pegas-v2] archived ${startupSweep.archivedCount} expired memories on startup.`);

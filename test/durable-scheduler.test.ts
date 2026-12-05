@@ -406,22 +406,6 @@ describe('durable SQLite schedules', () => {
       expect(await runtime.drainInboxOnce()).toBe(1);
       expect(f.tasks.listTasks()).toHaveLength(0);
       expect(f.tasks.listZombieRuns()).toHaveLength(0);
-    } finally {
-      f.close();
-    }
-  });
-
-  it('consumes a legacy observe event without a task or an observe audit table', async () => {
-    const f = fixture();
-    try {
-      const id = recurring(f.ops);
-      await f.scheduler.tick(late);
-      f.tx.db.prepare("UPDATE schedules SET dispatch_mode = 'observe' WHERE id = ?").run(id);
-      f.tx.db.exec('DROP TABLE observe_audit_logs');
-      const { runtime } = worker(f);
-      expect(await runtime.drainInboxOnce()).toBe(1);
-      expect(f.tasks.listTasks()).toHaveLength(0);
-      expect(f.tasks.listZombieRuns()).toHaveLength(0);
       expect(f.tx.db.prepare('SELECT status, attempt_count FROM event_inbox').all()).toEqual([
         { status: 'done', attempt_count: 1 },
       ]);

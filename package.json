@@ -16,6 +16,7 @@
     "dev": "pnpm --parallel --filter @pegas/server --filter @pegas/web dev",
     "build": "pnpm --filter @pegas/contracts build && pnpm -r build",
     "upgrade": "node scripts/pegas-upgrade.mjs",
+    "reset-v2": "tsx --env-file-if-exists=.env server/src/index.ts reset-v2",
     "ratchets:check": "node scripts/checks/ratchets.mjs --check",
     "ratchets:tighten": "node scripts/checks/ratchets.mjs --tighten",
     "smoke": "node scripts/smoke.mjs",

@@ -110,7 +110,7 @@ Web 和 Telegram 识别作为首个词的 `/team`，并提示团队模式已退�
 
 ```
 ~/.pegas/
-├── pegas.sqlite                  # 权威状态库（WAL、迁移 001–012、FTS5）
+├── pegas.sqlite                  # 权威状态库（V3 初始 schema、WAL、FTS5）
 ├── adapters.yaml                 # 可选 WorkerAdapter 注册配置
 ├── run-bridge.sock               # macOS / Linux Local Bridge（Windows 使用命名管道）
 ├── chat-workspace/               # 独立聊天工作目录
@@ -170,9 +170,9 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 # **6. SQLite 存储与迁移**
 
-`TransactionManager` 打开 WAL 数据库，[迁移目录](../server/src/storage/migrations/)是表、索引和兼容逻辑的权威来源。核心状态包含事项与 Run、时间线、审批、交付与已读、常驻调度、记忆及用量账本。三张 FTS5 虚表分别索引记忆、时间线与任务产物。
+`TransactionManager` 在启用 WAL 之前校验数据库谱系。[V3 初始 schema](../server/src/storage/migrations/001_v3_initial.sql)定义事项与 Run、时间线、审批、交付与已读、常驻调度、记忆及用量账本。三张 FTS5 虚表分别索引记忆、时间线与任务产物。
 
-011 新增 `runs.turn_id`、`timeline_events.turn_id` 和 `tasks.ui_archived_at`，这些字段可空以兼容旧记录。012 增加计划到期和查询相关的索引，不重写已有计划发生键。回归证据见 [SQLite 迁移测试](../test/storage-and-migrations.test.ts)。
+V3 以明确的应用标识区分两代都使用过的 schema 版本 1。普通启动拒绝旧库并提示显式重置。操作者停止服务后可在同一路径执行重置，Local Bridge 和 SQLite 独占保护旧文件处理。V3 首次启动从新库刷新派生的 `pinned.md`，后续启动保留已写入的事项与用量。回归证据见 [SQLite 边界](../test/eng-01-v3-clean-schema.test.ts)和[运行手册](upgrade-and-rollback.md)。
 
 ## **6.1 v2.3 常驻原语核心表摘要（完整 DDL 见 `003_always_on_primitives.sql`）**
 

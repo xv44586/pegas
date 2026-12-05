@@ -235,11 +235,10 @@ export class OpsRepository {
   }
 
   listDueSchedules(nowIso: string) {
-    // Keep the historical partial-index predicate until the consolidated schema ships.
     const rows = this.tx.db
       .prepare(`
         SELECT * FROM schedules
-        WHERE enabled = 1 AND dispatch_mode != 'off' AND dispatch_mode = 'auto' AND ${SCHEDULE_DUE_INSTANT} <= julianday(?)
+        WHERE enabled = 1 AND dispatch_mode = 'auto' AND ${SCHEDULE_DUE_INSTANT} <= julianday(?)
         ORDER BY ${SCHEDULE_DUE_INSTANT}, next_run_at ASC LIMIT 20
       `)
       .all(normalizeNextRunAt(nowIso)) as Array<Record<string, unknown>>;

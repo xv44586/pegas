@@ -2,6 +2,30 @@
 
 适用于由外部进程管理器启动的 Pegas 后端。升级器位于 [scripts/pegas-upgrade.mjs](../scripts/pegas-upgrade.mjs)。桌面包的构建与验证见[桌面运行指南](desktop-client-guide.md)。
 
+## 从 V2 测试数据切到 V3
+
+退出桌面应用并停止服务及其自动重启。确认目标 `PEGAS_HOME` 后，在 V3 源码目录执行 `PEGAS_HOME=/path/to/data pnpm reset-v2 --confirm`。该操作需要独占 Local Bridge 和 SQLite，只接受已识别的 V2 数据库，成功后丢弃 V2 的事项、提醒、调度、记忆和设置。若需以后取回测试数据，操作前将停机后的 V2 数据库备份到其他位置。
+
+已安装的 macOS 应用可以用随包运行时执行同一个命令。替换应用路径和数据目录后执行。
+
+```bash
+ELECTRON_RUN_AS_NODE=1 PEGAS_HOME=/path/to/data \
+  /Applications/Pegas.app/Contents/MacOS/Pegas \
+  /Applications/Pegas.app/Contents/Resources/server/dist/index.mjs reset-v2 --confirm
+```
+
+Windows 在停止应用后可从 PowerShell 调用安装目录的同一入口。
+
+```powershell
+$install = 'C:\Path\To\Pegas'
+$env:PEGAS_HOME = 'C:\Path\To\Data'
+$env:ELECTRON_RUN_AS_NODE = '1'
+& "$install\Pegas.exe" "$install\resources\server\dist\index.mjs" reset-v2 --confirm
+Remove-Item Env:ELECTRON_RUN_AS_NODE
+```
+
+成功后正常启动 V3，再配置模型和通道。手写 `manual.md`、技能、工具、`registry.yaml` 和项目文件保留。V3 会从新 SQLite 刷新派生的固定记忆。遇到未知数据库、占用或恢复标记时，先根据错误处理原文件和服务归属。后续 V3 版本沿用下述备份升级流程。
+
 ## 升级前
 
 - 在拟发布的代码目录使用仓库支持的 Node.js 与 pnpm。确认启动配置与现有服务共用正确的 `PEGAS_HOME`，并在升级器的环境中提供该实例的 `PEGAS_API_TOKEN`。升级器使用进程环境中的令牌。
@@ -14,7 +38,7 @@
 1. 旧服务进入排空，拒绝新写入。默认等待正在运行或排队的 Run、已进入的 HTTP 写入和活跃后台工作归零。
 2. 停止旧服务，验证可识别的旧 PID 和 HTTP 监听已退出，并短暂取得同一数据目录的 Local Bridge 端点。此时通过 `VACUUM INTO` 写入 `$PEGAS_HOME/backups/pegas-<release-id>.sqlite`。
 3. 写入 `runtime/.staged-release`，将 `runtime/current` 指向 `runtime/releases/` 下的候选，再由进程管理器启动。候选健康时仍处于排空状态，保留排队任务。暂存期间急停状态只读。活动旧实例正常排空时仍可急停。
-4. 以 `/healthz` 和回环地址上的认证升级接口核验发布 ID、进程实例与版本。先确认旧实例的执行模式再排空。旧实例启用 V3 时，候选和回滚后的实例都须保持 V3。服务在开放写入和恢复队列前，先持久确认当前进程持有的激活证明。成功日志包含 `promoted` 及发布 ID。
+4. 以 `/healthz` 和回环地址上的认证升级接口核验发布 ID、进程实例与版本。候选在接管前后均须报告 V3，旧实例的执行模式用于验证回滚结果。服务在开放写入和恢复队列前，先持久确认当前进程持有的激活证明。成功日志包含 `promoted` 及发布 ID。
 
 旧实例缺乏可恢复的排空接口时，可以显式使用 `--skip-drain` 走验证停机路径。确认旧实例退出后仍须取得 Bridge 才能备份和切换。`--force` 会跳过等待排空，停机校验和进程身份验证仍生效。
 
