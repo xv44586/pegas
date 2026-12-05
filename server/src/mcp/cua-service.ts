@@ -50,7 +50,8 @@ const acknowledgedPress = z.object({ path: z.literal('ax'), effect: z.enum(['con
 
 export type CuaResult =
   | { ok: true; content: string; risk?: 'local_ui' }
-  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_permission_required' | 'cua_app_bound' | 'cua_review' | 'cua_stale'
+  | { ok: false; state: 'cua_permission_required'; bundleId: string }
+  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_app_bound' | 'cua_review' | 'cua_stale'
     | 'cua_app_closed' | 'cua_app_ambiguous' | 'cua_window_missing' };
 class CuaBusy extends Error {}
 class CuaStale extends Error {}
@@ -264,7 +265,7 @@ export class CuaService {
         return { ok: false, state: 'cua_stale' };
       }
       void this.#retire(lease).catch(() => console.warn('Could not confirm CuaDriver stopped.'));
-      if (error instanceof CuaPermissionRequired) return { ok: false, state: 'cua_permission_required' };
+      if (error instanceof CuaPermissionRequired) return { ok: false, state: 'cua_permission_required', bundleId: lease.bundleId };
       return { ok: false, state: sentAction ? 'unknown' : 'cua_unavailable' };
     } finally {
       lease.pending = false;

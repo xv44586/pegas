@@ -383,7 +383,7 @@ export async function prepareWorkspaceControls(params: {
     },
     reserve: () => reserveToolStep(ops, budget, limits),
     markTainted: (source) => ops.setKv(taintKey, source),
-    recordCuaSetup: (required) => recordCuaSetup(params.approvals.ledger, task.id, runId, required),
+    recordCuaSetup: (bundleId) => recordCuaSetup(params.approvals.ledger, task.id, runId, task.workerProfile, bundleId),
   }) : undefined;
   const scope = bridge && (workspace.authorizeToolWorkspace || config.piRpcBinary) ? createWorkspaceToolScope({
     authorizeToolWorkspace: workspace.authorizeToolWorkspace ?? (() => {

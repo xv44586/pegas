@@ -22,7 +22,8 @@ it.skipIf(!executablePath)('opens the existing permission check from the current
         clarifiedGoal: null, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
         status: 'failed', activeRunId: 'run-cua-current', createdAt: now, updatedAt: now,
       });
-      let neededBy = 'run-cua-current';
+      let neededBy: string | undefined = 'run-cua-current';
+      const staleIntent = '查看旧轮检查计算器的回执';
       const target = vite.resolvedUrls!.local[0]! + `?task=${task.id}`;
       const attachApi = (page: Awaited<ReturnType<typeof browser.newPage>>) => page.route('**/v1/**', async route => {
         const path = new URL(route.request().url()).pathname;
@@ -34,7 +35,9 @@ it.skipIf(!executablePath)('opens the existing permission check from the current
           return route.fulfill({ json: { telegram: { enabled: false, hasBotToken: false, allowedUserId: '' } } });
         }
         if (path === '/v1/tasks/' + task.id) {
-          return route.fulfill({ json: { task, cuaSetup: { runId: neededBy }, runs: [], events: [], artifacts: [], audit: [] } });
+          const runId = neededBy;
+          const detailTask = runId === 'run-cua-previous' ? { ...task, intent: staleIntent } : task;
+          return route.fulfill({ json: { task: detailTask, cuaSetup: runId ? { runId } : undefined, runs: [], events: [], artifacts: [], audit: [] } });
         }
         return route.fulfill({ json: { tasks: [task], events: [], projects: [], items: [], approvals: [],
           snapshots: [], briefing: { yesterdaySpendUsd: 0 } } });
@@ -90,12 +93,15 @@ it.skipIf(!executablePath)('opens the existing permission check from the current
       await web.goto(target, { waitUntil: 'domcontentloaded' });
       await web.getByText(/请在运行 Pegas 的本机桌面检查/).waitFor();
       expect(await web.getByRole('button', { name: '检查桌面操控权限' }).count()).toBe(0);
+      neededBy = undefined;
+      await check.click();
+      await check.waitFor({ state: 'hidden' });
+      expect(await settings.count()).toBe(0);
+      expect(calls.filter(channel => channel === 'pegas:setup-grant')).toHaveLength(1);
+
       neededBy = 'run-cua-previous';
-      const nextDetail = local.waitForResponse(response => new URL(response.url()).pathname === '/v1/tasks/' + task.id);
       await local.reload({ waitUntil: 'domcontentloaded' });
-      expect(await (await nextDetail).json()).toMatchObject({ cuaSetup: { runId: 'run-cua-previous' } });
-      await local.getByText('检查计算器窗口', { exact: true }).first().waitFor();
-      await local.getByText('加载事项线程…').waitFor({ state: 'hidden' });
+      await local.getByText(staleIntent, { exact: true }).first().waitFor();
       expect(await check.count()).toBe(0);
     } finally { await browser.close(); }
   } finally { await vite.close(); }

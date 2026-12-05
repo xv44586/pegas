@@ -22,7 +22,7 @@ import { RunManager } from '../server/src/executor/run-manager.js';
 import { CuaService, cuaDesktopOccupied, cuaLeaseKey } from '../server/src/mcp/cua-service.js';
 import { cuaActionKey, recordCuaSetup } from '../server/src/mcp/cua-receipt.js';
 import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
-import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
+import { loadExternalMcpRegistry, parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
 import { ExternalMcpRun } from '../server/src/mcp/external-mcp-run.js';
 import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { processGroupExists } from '../server/src/executor/process-group.js';
@@ -89,10 +89,11 @@ async function fixture(options: { wrongPermissionPid?: boolean; missingAccessibi
   const runningPids = vi.fn(async (_bundleId: string) => [pid]);
   const service = new CuaService(ops, true, () => ({ start, stop, pgid: undefined, pid: 44 }), runningPids);
   const manager = new ExternalMcpManager(undefined, undefined, service);
-  const registry = parseExternalMcpRegistry(JSON.stringify({
+  const registryConfig = {
     version: 3, cua: { apps: [calculator, notes, 'com.apple.Passwords'], calculatorButtons: true },
     profiles: { general: { mcp: ['pegas-cua'] } },
-  }));
+  };
+  const registry = parseExternalMcpRegistry(JSON.stringify(registryConfig));
   const run = (runId: string, mayControlCua = () => true, taskId = runId, currentRegistry = () => registry) => {
     const markTainted = vi.fn();
     const scope = new ExternalMcpRun(manager, registry, { runId, taskId, profile: 'general', reserve: live, assertRunning: live,
@@ -101,7 +102,7 @@ async function fixture(options: { wrongPermissionPid?: boolean; missingAccessibi
       callId, tool: 'call_tool', args: { name: 'pegas-cua__' + tool, arguments: args },
     }, live, connection) };
   };
-  return { directory, db, service, manager, registry, run, start, stop, runningPids, ops, dbPath: join(directory, 'pegas.db'),
+  return { directory, db, service, manager, registry, registryConfig, run, start, stop, runningPids, ops, dbPath: join(directory, 'pegas.db'),
     authorizeAccessibility: () => rm(missingAccessibility, { force: true }),
     requests: async () => (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line)),
     close: async () => {
@@ -122,7 +123,8 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
         if (transport.kind !== 'cua') throw new Error('Missing test CUA registration.');
         const output = await fixtureDriver.service.call('run-setup', transport.config,
           'observe_window', { bundleId: calculator }, signal, live, live, 'task-setup');
-        expect(output).toEqual({ ok: false, state: wrongPermissionPid ? 'cua_unavailable' : 'cua_permission_required' });
+        expect(output).toEqual(wrongPermissionPid ? { ok: false, state: 'cua_unavailable' }
+          : { ok: false, state: 'cua_permission_required', bundleId: calculator });
         expect(await fixtureDriver.requests()).toEqual([{ name: 'check_permissions', arguments: { prompt: false } }]);
       } finally {
         await fixtureDriver.close();
@@ -149,11 +151,13 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
     const ops = f.ops;
     const sse = new SseHub();
     const broadcast = vi.spyOn(sse, 'broadcast');
-    let registry = f.registry;
+    const registryPath = join(config.homeDir, 'registry.yaml');
+    const restoreRegistry = () => writeFile(registryPath, JSON.stringify(f.registryConfig), { mode: 0o600 });
+    await restoreRegistry();
     const scope = new ExternalMcpRun(f.manager, f.registry, {
       taskId: task.id, runId: task.activeRunId!, profile: task.workerProfile, reserve: live, assertRunning: live,
-      markTainted: vi.fn(), recordCuaSetup: (required) => recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, required),
-    }, () => registry);
+      markTainted: vi.fn(), recordCuaSetup: (bundleId) => recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, task.workerProfile, bundleId),
+    }, () => loadExternalMcpRegistry(config.homeDir));
     const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(f.db), tasks);
     const { server } = createApiServer({ config, tx: f.db, tasks, projects, ops, executors: new ExecutorRegistry(), sse });
     try {
@@ -175,14 +179,14 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       const realCall = f.manager.call.bind(f.manager);
       vi.spyOn(f.manager, 'call').mockImplementationOnce(async (...args) => {
         const result = await realCall(...args);
-        registry = parseExternalMcpRegistry('{ "version": 3 }');
+        await writeFile(registryPath, '{ "version": 3 }');
         return result;
       });
       expect(await call('revoked-during-permission-check')).toMatchObject({ result: { ok: false } });
       expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
       expect(broadcast).not.toHaveBeenCalled();
 
-      registry = f.registry;
+      await restoreRegistry();
       await vi.waitFor(() => expect(cuaDesktopOccupied(ops)).toBe(false));
       const first = await call('missing-accessibility');
       expect(first).toMatchObject({ status: 200, result: { ok: false, message: expect.stringContaining('accessibility permission') } });
@@ -190,12 +194,28 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       expect(await detail(task.id)).toMatchObject({ cuaSetup: { runId: task.activeRunId } });
       expect(await detail('cua-other-task')).not.toHaveProperty('cuaSetup');
       expect(broadcast).toHaveBeenCalledExactlyOnceWith({ type: 'timeline_updated', eventId: 'cua-setup:run-cua-first', taskId: task.id });
+      for (const [reason, registry] of [
+        ['only a different app', { ...f.registryConfig, cua: { apps: [notes] } }],
+        ['only a differently cased bundle ID', { ...f.registryConfig, cua: { apps: ['com.apple.Calculator'] } }],
+        ['former app explicitly blocked', { ...f.registryConfig, cua: { ...f.registryConfig.cua, blockedBundleIds: [calculator] } }],
+        ['a different profile', { ...f.registryConfig, profiles: { builder: { mcp: ['pegas-cua'] } } }],
+        ['no CUA registration', { version: 3 }],
+      ] as const) {
+        await writeFile(registryPath, JSON.stringify(registry));
+        expect(await detail(task.id), reason).not.toHaveProperty('cuaSetup');
+      }
+      await writeFile(registryPath, '[');
+      expect(await detail(task.id), 'invalid registry').not.toHaveProperty('cuaSetup');
+      await rm(registryPath);
+      expect(await detail(task.id), 'missing registry').not.toHaveProperty('cuaSetup');
+      await restoreRegistry();
+      expect(await detail(task.id)).toMatchObject({ cuaSetup: { runId: task.activeRunId } });
 
       await vi.waitFor(() => expect(cuaDesktopOccupied(ops)).toBe(false));
       await f.authorizeAccessibility();
       expect(await call('authorized-observation')).toMatchObject({ status: 200, result: { ok: true } });
       expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
-      recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, true);
+      recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, task.workerProfile, calculator);
       tasks.writeAheadQueuedRun(task, 'run-cua-next');
       expect(await call('old-capability')).toMatchObject({ status: 409 });
       expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
