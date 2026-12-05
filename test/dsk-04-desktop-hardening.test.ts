@@ -18,10 +18,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { requirePackagedPi } from '../desktop/src/packaged-pi-runtime.js';
 import { startRendererServer } from '../desktop/src/renderer-server.js';
-import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort } from '../desktop/src/shell-helpers.js';
+import { isAllowedNavigationUrl, loadRendererPort, resolveDesktopEndpoint, saveRendererPort, waitForLocalBackend } from '../desktop/src/shell-helpers.js';
 import noExplicitAnyRule from '../scripts/checks/ratchets/no-explicit-any.mjs';
 import noTsSuppressRule from '../scripts/checks/ratchets/no-ts-suppress.mjs';
 
@@ -227,21 +227,21 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
 
     const fixtureToken = 'desktop-integration';
     const base = `http://127.0.0.1:${port}`;
-    const child = spawn(process.execPath, [path.join(resources, 'index.mjs')], {
+    const launch = (home: string, apiPort: number) => spawn(process.execPath, [path.join(resources, 'index.mjs')], {
       cwd: root,
-      env: { ...process.env, PEGAS_HOME: path.join(root, 'h'), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(port), PEGAS_API_TOKEN: fixtureToken },
-      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, PEGAS_HOME: path.join(root, home), PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(apiPort), PEGAS_API_TOKEN: fixtureToken },
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
+    const child = launch('h', port);
     const exited = once(child, 'exit');
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += String(chunk); });
 
     try {
-      await vi.waitFor(async () => {
-        expect(child.exitCode, stderr).toBeNull();
-        const response = await fetch(`${base}/healthz`);
-        expect(await response.json()).toMatchObject({ ok: true, schemaVersion });
-      }, { timeout: 2500 });
+      await waitForLocalBackend(child, new AbortController().signal, 5000);
+      expect(child.exitCode, stderr).toBeNull();
+      const response = await fetch(`${base}/healthz`);
+      expect(await response.json()).toMatchObject({ ok: true, schemaVersion });
       const origin = new URL(renderer.url).origin;
       const preflight = await fetch(`${base}/v1/settings`, {
         method: 'OPTIONS',
@@ -259,7 +259,65 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
       child.kill('SIGTERM');
       expect(await exited).toEqual([0, null]);
     }
-  }, 7000);
+
+    const collision = launch('collision', Number(new URL(renderer.url).port));
+    const collisionExited = once(collision, 'exit');
+    let collisionError = '';
+    collision.stderr.on('data', (chunk) => { collisionError += String(chunk); });
+    try {
+      await expect(waitForLocalBackend(collision, new AbortController().signal, 5000)).rejects.toThrow(/就绪/);
+      expect(await collisionExited).toEqual([1, null]);
+      expect(collisionError).toContain('EADDRINUSE');
+      expect(await (await fetch(renderer.url)).text()).toBe('<main>Pegas</main>');
+    } finally {
+      if (collision.exitCode === null && collision.signalCode === null) collision.kill('SIGTERM');
+      await collisionExited;
+    }
+  }, 15_000);
+
+  it('keeps waiting after an unrelated IPC message and releases listeners when the owned child is ready', async () => {
+    const child = spawn(process.execPath, ['-e', `
+      process.send('diagnostic');
+      process.once('message', () => process.send('pegas:server-listening'));
+    `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(child, 'exit');
+    const diagnostic = once(child, 'message', { signal: AbortSignal.timeout(1500) });
+    let ready = false;
+    const waiting = waitForLocalBackend(child, new AbortController().signal, 2500).then(() => { ready = true; });
+    try {
+      expect((await diagnostic)[0]).toBe('diagnostic');
+      expect(ready).toBe(false);
+      child.send('continue');
+      await waiting;
+      expect(ready).toBe(true);
+      expect(child.listenerCount('message')).toBe(0);
+      expect(child.listenerCount('disconnect')).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await exited;
+    }
+  });
+
+  it.each([
+    ['exit', 'process.exit(1)', /就绪/],
+    ['disconnect', 'process.disconnect(); setInterval(() => {}, 1000)', /通道.*断开/],
+    ['timeout', 'setInterval(() => {}, 1000)', /超时/],
+    ['quit', 'setInterval(() => {}, 1000)', /取消/],
+  ] as const)('rejects startup after %s and removes readiness listeners', async (kind, script, message) => {
+    const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exited = once(child, 'exit');
+    const startup = new AbortController();
+    const waiting = waitForLocalBackend(child, startup.signal, kind === 'timeout' ? 20 : 2500);
+    if (kind === 'quit') startup.abort();
+    try {
+      await expect(waiting).rejects.toThrow(message);
+      expect(child.listenerCount('message')).toBe(0);
+      expect(child.listenerCount('disconnect')).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await exited;
+    }
+  });
 
   it('enforces sandbox: true, will-navigate, CSP dedup, IPC senderFrame checks, permission handler, single-instance exit(0), and zero explicit any in desktop/src/main.ts', () => {
     const mainSrc = readFileSync(path.join(REPO_ROOT, 'desktop', 'src', 'main.ts'), 'utf-8');

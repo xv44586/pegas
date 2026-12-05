@@ -22,6 +22,7 @@ import {
   saveRendererPort,
   saveWindowBounds,
   validateWindowBounds,
+  waitForLocalBackend,
   type DisplayWorkArea,
   type WindowBounds,
 } from './shell-helpers.js';
@@ -263,6 +264,7 @@ function bootstrap(): void {
   let rendererUrl: string | undefined;
   let rendererServer: Server | undefined;
   let approvalNotifications: ReturnType<typeof startDesktopApprovalNotifications> | undefined;
+  const startup = new AbortController();
   const failedApprovalLoads = new WeakMap<ElectronBrowserWindow, symbol>();
   const allowedOrigins = new Set<string>();
   const apiOrigin = tryParseOrigin(endpoint.apiBaseUrl);
@@ -273,32 +275,33 @@ function bootstrap(): void {
     return event.sender === mainWindow?.webContents && frame?.parent === null && isAllowedNavigationUrl(frame.url, allowedOrigins);
   }
 
-  function startLocalServer(): void {
+  async function startLocalServer(): Promise<void> {
     if (endpoint.mode === 'remote') return;
     const serverEntry = resolveServerEntry();
     if (!existsSync(serverEntry)) {
-      appendDesktopLog('ERROR', `Server bundle missing at ${serverEntry}`, HOME_DIR);
-      return;
+      throw new Error(`缺少本地服务文件 ${serverEntry}。请重新安装 Pegas。`);
     }
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
     env.PEGAS_DESKTOP_BROWSER_SETUP = browserSetupKey;
     delete env.PEGAS_V3_PI_ENTRY;
     if (app.isPackaged && process.platform === 'darwin' && env.PEGAS_V3_PI_RPC === '1') {
-      try {
-        if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
-        env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath);
-      } catch (err) {
-        dialog.showErrorBox('Pegas 无法启动', err instanceof Error ? err.message : String(err));
-        throw err;
-      }
+      if (!resourcesPath) throw new Error('找不到应用安装资源。请重新安装 Pegas。');
+      env.PEGAS_V3_PI_ENTRY = requirePackagedPi(resourcesPath);
       delete env.PEGAS_V3_PI_BIN;
       delete env.NODE_OPTIONS;
       delete env.NODE_PATH;
     }
-    serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));
     serverChild.stdout?.on('data', (d: Buffer) => appendDesktopLog('INFO', d.toString('utf-8').trim(), HOME_DIR));
     serverChild.stderr?.on('data', (d: Buffer) => appendDesktopLog('ERROR', d.toString('utf-8').trim(), HOME_DIR));
+    await waitForLocalBackend(serverChild, startup.signal);
+  }
+
+  function stopLocalServer(): void {
+    if (serverChild && !serverChild.killed && serverChild.exitCode === null && serverChild.signalCode === null) {
+      serverChild.kill('SIGTERM');
+    }
   }
 
   function configureSessionSecurity(): void {
@@ -548,12 +551,19 @@ function bootstrap(): void {
   });
 
   void app.whenReady().then(async () => {
+    if (isQuitting) return;
     appendDesktopLog('INFO', `Pegas Desktop starting (mode=${endpoint.mode}, url=${endpoint.apiBaseUrl})`, HOME_DIR);
+    await startLocalServer();
+    if (isQuitting) return;
     if (devWebUrl) {
       rendererUrl = devWebUrl;
     } else if (app.isPackaged || existsSync(join(builtWebDir, 'index.html'))) {
       const preferredPort = loadRendererPort(HOME_DIR);
       const renderer = await startRendererServer(builtWebDir, preferredPort);
+      if (isQuitting) {
+        renderer.server.close();
+        return;
+      }
       rendererServer = renderer.server;
       if (!preferredPort) saveRendererPort(HOME_DIR, Number(new URL(renderer.url).port));
       rendererUrl = renderer.url;
@@ -563,7 +573,6 @@ function bootstrap(): void {
     }
     allowedOrigins.add(new URL(rendererUrl).origin);
     configureSessionSecurity();
-    startLocalServer();
     if (Notification.isSupported()) {
       const notifyApproval = createApprovalNotifier(
         (options) => new Notification(options),
@@ -580,7 +589,19 @@ function bootstrap(): void {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pegas:power-resume');
     });
   }).catch((err: unknown) => {
-    appendDesktopLog('ERROR', `Desktop startup failed: ${String(err)}`, HOME_DIR);
+    if (isQuitting) return;
+    rendererUrl = undefined;
+    stopLocalServer();
+    const message = err instanceof Error ? err.message : String(err);
+    let detail: string;
+    try {
+      const logPath = appendDesktopLog('ERROR', `Desktop startup failed: ${message}`, HOME_DIR);
+      detail = `日志：${logPath}`;
+    } catch (logError) {
+      console.error('Desktop startup failed and the log could not be written:', message, logError);
+      detail = '无法写入本地日志，请检查数据目录权限。';
+    }
+    dialog.showErrorBox('Pegas 无法启动', `${message}\n\n${detail}`);
     app.quit();
   });
 
@@ -588,13 +609,12 @@ function bootstrap(): void {
   app.on('window-all-closed', () => { /* Keep the tray and approval subscription available. */ });
   app.on('before-quit', () => {
     isQuitting = true;
+    startup.abort();
     approvalNotifications?.stop();
     setupDoctor?.close();
     globalShortcut.unregisterAll();
     rendererServer?.close();
-    if (serverChild && !serverChild.killed) {
-      serverChild.kill('SIGTERM');
-    }
+    stopLocalServer();
   });
 }
 

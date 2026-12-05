@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,37 @@ export interface DisplayWorkArea {
   y: number;
   width: number;
   height: number;
+}
+
+export function waitForLocalBackend(child: ChildProcess, signal: AbortSignal, timeoutMs = 30_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('error', finish);
+      child.off('exit', onExit);
+      child.off('disconnect', onDisconnect);
+      signal.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onMessage = (message: unknown) => {
+      if (message === 'pegas:server-listening') finish();
+    };
+    const onExit = (code: number | null, exitSignal: NodeJS.Signals | null) =>
+      finish(new Error(`本地服务在就绪前退出（${exitSignal ?? `退出码 ${code}`}）。`));
+    const onDisconnect = () => finish(new Error('本地服务就绪通道在启动时断开。'));
+    const onAbort = () => finish(new Error('已取消桌面启动。'));
+    const timer = setTimeout(() => finish(new Error('等待本地服务就绪超时。')), timeoutMs);
+    child.on('message', onMessage);
+    child.on('error', finish);
+    child.on('exit', onExit);
+    child.on('disconnect', onDisconnect);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
+    else if (!child.connected) onDisconnect();
+  });
 }
 
 export function isAllowedNavigationUrl(

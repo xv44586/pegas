@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadConfig } from './config.js';
 import { createApiServer } from './api/server.js';
@@ -462,13 +463,8 @@ async function startService(
     activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans
       + Number(tgBot?.isProcessingUpdates ?? false) + Number(tgApprovalButtons?.busy ?? false) + telegramHandoffsPending + Number(checkRecovery.isBusy),
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(config.port, config.host, () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
+  server.listen(config.port, config.host);
+  await once(server, 'listening');
   if (!release.staged) await startBackground();
 
   let shuttingDown = false;
@@ -490,6 +486,9 @@ async function startService(
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+  if (process.connected) process.send?.('pegas:server-listening', (error) => {
+    if (error) console.warn('[pegas-v2] Could not announce desktop startup:', error.message);
+  });
   console.log(`[pegas-v2] listening on http://${config.host}:${config.port} (executors: ${executors.listIds().join(', ')})`);
 }
 

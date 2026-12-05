@@ -4,6 +4,8 @@
 
 桌面外壳复用 Pegas Web 界面。默认由 Electron 拉起打包的 Node 后端子进程，通过回环地址访问 HTTP 和 SSE。后端持有 SQLite，关闭窗口可保留托盘和后台运行。空闲约 60 秒后可销毁窗口，唤起时重新创建。
 
+本机启动收到后端就绪信号后打开窗口并开始审批订阅。服务启动失败或 30 秒内未就绪时，桌面停止这次拉起的子进程并给出本地日志位置。
+
 - **本机开发**。先准备 Electron 运行时和服务编译产物。使用 `pnpm build`，再用 `pnpm dev:desktop` 启动。若使用正在运行的 Vite 开发页面，从启动 Electron 的环境设置 `PEGAS_DESKTOP_DEV_URL`。本机模式应由桌面外壳或外部进程管理器至多有一方启动同一数据目录的服务。
 - **远程连接**。在启动桌面端的环境设置 `PEGAS_REMOTE_URL` 和与服务一致的 `PEGAS_API_TOKEN`。桌面端使用远程 HTTP/SSE 端点，服务继续由部署侧管理。
 - **打包**。使用 `pnpm --filter @pegas/desktop pack` 生成本平台解包应用。macOS 和 Windows 的安装包命令为 `pnpm --filter @pegas/desktop dist:mac` 及 `pnpm --filter @pegas/desktop dist:win`。构建产物位于 `desktop/release/`，包含 Web、后端 bundle 和 SQLite 迁移。
