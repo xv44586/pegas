@@ -1,0 +1,200 @@
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Task, TimelineEvent } from '@pegas/contracts';
+import { expect, it, vi } from 'vitest';
+
+const executablePath = process.env.PEGAS_TEST_CHROMIUM;
+const webRoot = new URL('../web/', import.meta.url);
+const at = '2026-12-01T10:05:00.000Z';
+const task: Task = {
+  id: 'task-editor', projectId: null, title: '编辑事项', intent: '补边界条件', clarifiedGoal: null,
+  workspaceMode: { kind: 'none' }, workerProfile: 'general', executionMode: 'standard', executorId: 'pi',
+  status: 'completed', mergedAt: null, reopenedCount: 0, upstreamTaskIds: [], activeRunId: 'run-editor',
+  createdAt: at, updatedAt: at,
+};
+const successor: Task = { ...task, id: 'task-followup', title: '后续核对事项', activeRunId: 'run-followup' };
+
+async function withComposer(
+  focused: boolean | 'successor',
+  test: (fixture: {
+    page: import('../server/node_modules/playwright').Page;
+    browser: import('../server/node_modules/playwright').BrowserContext;
+    requests: Array<{ text: string; taskId?: string }>;
+    finishRequest(): void;
+    deliver(): Promise<void>;
+  }) => Promise<void>,
+) {
+  const { chromium } = createRequire(new URL('../server/package.json', import.meta.url))('playwright') as typeof import('../server/node_modules/playwright');
+  const vitePackage = createRequire(new URL('package.json', webRoot)).resolve('vite/package.json');
+  const { createServer } = await import(new URL('dist/node/index.js', pathToFileURL(vitePackage)).href) as typeof import('../web/node_modules/vite');
+  const vite = await createServer({ root: fileURLToPath(webRoot), server: { port: 0, host: '127.0.0.1' } });
+  await vite.listen();
+  try {
+    const chrome = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });
+    const hold = Promise.withResolvers<void>();
+    const connection = Promise.withResolvers<void>();
+    const delivery = Promise.withResolvers<void>();
+    try {
+      const browser = await chrome.newContext({ viewport: { width: 900, height: 640 } });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      let events: TimelineEvent[] = focused ? [] : Array.from({ length: 30 }, (_, index) => ({
+        id: 'history-' + index, taskId: null, runId: null, sourceChannel: 'web', externalMessageId: null,
+        kind: 'user_message', content: '主对话历史消息 ' + index, steerConsumedByRunId: null, metadata: {},
+        createdAt: new Date(Date.parse(at) - (30 - index) * 1000).toISOString(),
+      }));
+      const opened = focused === 'successor' ? { ...task, mergedAt: at } : task;
+      const requests: Array<{ text: string; taskId?: string }> = [];
+      await page.route('**/v1/**', async route => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        const reply = (json: object) => route.fulfill({ json });
+        if (path === '/v1/settings') return reply({ routingV3: true, executors: [],
+          settings: { approvalPolicy: 'ask', hasApiKey: true, defaultExecutor: 'pi' } });
+        if (path === '/v1/timeline') return reply({ events });
+        if (path === '/v1/tasks/' + task.id) return reply({ task: opened, events: [], runs: [], artifacts: [], audit: [] });
+        if (path === '/v1/tasks/' + successor.id) return reply({ task: successor, events: [], runs: [], artifacts: [], audit: [] });
+        if (path === '/v1/messages' && request.method() === 'POST') {
+          requests.push(request.postDataJSON());
+          if (focused) await hold.promise;
+          return reply(focused ? { route: 'task', task: focused === 'successor' ? successor : task, queued: true }
+            : { route: 'chat', reply: '已收到。' });
+        }
+        if (path === '/v1/sse') {
+          connection.resolve();
+          await delivery.promise;
+          return route.fulfill({ status: 200, contentType: 'text/event-stream',
+            body: `retry: 60000\n\ndata: ${JSON.stringify({ type: 'timeline_updated', eventId: 'delivery-editor', taskId: task.id })}\n\n` });
+        }
+        return reply({ projects: [], tasks: [opened], events: [], approvals: [], items: [], desks: [],
+          briefing: { yesterdaySpendUsd: 0 }, snapshots: [] });
+      });
+      const base = vite.resolvedUrls!.local[0]!;
+      await page.goto(focused ? base + '?task=' + task.id : base, { waitUntil: 'domcontentloaded' });
+      await test({ page, browser, requests, finishRequest: hold.resolve, deliver: async () => {
+        await connection.promise;
+        events = [...events, { id: 'delivery-editor', taskId: task.id, runId: task.activeRunId, sourceChannel: 'web',
+          externalMessageId: null, kind: 'delivery_card', content: '后台校验完成', steerConsumedByRunId: null,
+          metadata: {}, createdAt: at }];
+        delivery.resolve();
+      } });
+      expect(errors).toEqual([]);
+    } finally {
+      hold.resolve();
+      delivery.resolve();
+      await chrome.close();
+    }
+  } finally {
+    await vite.close();
+  }
+}
+
+it.skipIf(!executablePath)('keeps the composing input focused when a background delivery appears', async () => {
+  await withComposer(false, async ({ page, browser, requests, deliver }) => {
+    const input = page.getByRole('textbox', { name: '对话输入' });
+    const history = page.getByText('主对话历史消息 0', { exact: true });
+    await input.focus();
+    const cdp = await browser.newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+    expect(await input.inputValue()).toBe('nihao');
+    const readingPosition = await history.evaluate(async node => {
+      const container = node.closest('.overflow-y-auto')!;
+      container.scrollTop = 200;
+      await new Promise<void>(done => requestAnimationFrame(() => done()));
+      return node.getBoundingClientRect().top;
+    });
+    const selection = () => input.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd]);
+    const composingSelection = await selection();
+    await deliver();
+    await page.getByRole('article', { name: '交付回执' }).waitFor();
+    expect(await input.evaluate(field => field === document.activeElement)).toBe(true);
+    expect(await input.inputValue()).toBe('nihao');
+    expect(await selection()).toEqual(composingSelection);
+    expect(await history.evaluate(node => node.getBoundingClientRect().top)).toBe(readingPosition);
+    await cdp.send('Input.insertText', { text: '你好' });
+    expect(await input.inputValue()).toBe('你好');
+    expect(requests).toEqual([]);
+    const canceled = await input.evaluate(field => !field.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', keyCode: 229, bubbles: true, cancelable: true,
+    })));
+    expect(canceled).toBe(true);
+    expect(requests).toEqual([]);
+    await input.press('Shift+Enter');
+    expect(await input.inputValue()).toBe('你好\n');
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests.map(row => row.text)).toEqual(['你好']));
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('keeps a new task draft when an earlier instruction is acknowledged', async () => {
+  await withComposer(true, async ({ page, browser, requests, finishRequest }) => {
+    const input = page.getByRole('textbox', { name: '事项指令' });
+    await input.fill('先检查原有规则');
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({ text: '先检查原有规则', taskId: task.id });
+    await input.fill('');
+    const cdp = await browser.newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'diercao', selectionStart: 7, selectionEnd: 7 });
+    expect(await input.inputValue()).toBe('diercao');
+    finishRequest();
+    await page.getByText('已排队。', { exact: true }).waitFor();
+    expect(await input.inputValue()).toBe('diercao');
+    expect(await input.evaluate(field => field === document.activeElement)).toBe(true);
+    await cdp.send('Input.insertText', { text: '第二稿' });
+    expect(await input.inputValue()).toBe('第二稿');
+    expect(requests).toHaveLength(1);
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('keeps task composition and key repeats out of the send path', async () => {
+  await withComposer(true, async ({ page, requests, finishRequest }) => {
+    const input = page.getByRole('textbox', { name: '事项指令' });
+    await input.fill('提交前继续选词');
+    await input.evaluate(field => {
+      field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, repeat: true, bubbles: true, cancelable: true }));
+    });
+    expect(await page.getByRole('button', { name: '发送', exact: true }).isEnabled()).toBe(true);
+    expect(requests).toEqual([]);
+    finishRequest();
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests.map(row => row.text)).toEqual(['提交前继续选词']));
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('still opens the successor after acknowledgement when the original draft is untouched', async () => {
+  await withComposer('successor', async ({ page, requests, finishRequest }) => {
+    const input = page.getByRole('textbox', { name: '后续事项的执行要求' });
+    await input.fill('另开事项核对表格');
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests.map(row => row.text)).toEqual(['另开事项核对表格']));
+    finishRequest();
+    await page.getByRole('heading', { name: successor.title }).waitFor();
+    expect(new URL(page.url()).searchParams.get('task')).toBe(successor.id);
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('lets the user choose when to open a successor while editing a newer draft', async () => {
+  await withComposer('successor', async ({ page, requests, finishRequest }) => {
+    const input = page.getByRole('textbox', { name: '后续事项的执行要求' });
+    await input.fill('先创建一次后续核对');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await vi.waitFor(() => expect(requests.map(row => row.text)).toEqual(['先创建一次后续核对']));
+    await input.fill('重新书写同一句也属于一份新草稿');
+    await input.fill('先创建一次后续核对');
+    finishRequest();
+    const open = page.getByRole('button', { name: '打开后续事项' });
+    await open.waitFor();
+    expect(new URL(page.url()).searchParams.get('task')).toBe(task.id);
+    expect(await input.inputValue()).toBe('先创建一次后续核对');
+    expect(await input.evaluate(field => field === document.activeElement)).toBe(true);
+    await open.click();
+    await page.getByRole('heading', { name: successor.title }).waitFor();
+    expect(new URL(page.url()).searchParams.get('task')).toBe(successor.id);
+  });
+}, 30_000);

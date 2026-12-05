@@ -3,6 +3,7 @@ import { Plus, ArrowUp, SlidersHorizontal, X, Paperclip } from 'lucide-react';
 import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.js';
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
 import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
+import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type UploadedAttachment } from '../api/client.js';
@@ -176,11 +177,10 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || composing.current || e.repeat) return;
     const append = routingV3 && targetTask?.status === 'running' && e.shiftKey && (e.metaKey || e.ctrlKey);
-    if (e.shiftKey && !append) return;
-    e.preventDefault();
-    triggerSend(append ? 'append' : undefined);
+    if (!consumeComposerEnter(e, composing.current, append)) return;
+    if (append) triggerSend('append');
+    else e.currentTarget.form?.requestSubmit();
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -304,9 +304,12 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             onFocus={() => onFocusChange?.(true)}
-            onBlur={() => onFocusChange?.(false)}
+            onBlur={() => {
+              composing.current = false;
+              onFocusChange?.(false);
+            }}
             placeholder={dragOver ? '松开即可上传附件（图片 / PDF / Office / 代码）...' : '随便说点什么，或者直接交给 Pegas 处理...'}
-            className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body focus:outline-none"
+            className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body"
             style={{ color: 'var(--ink)' }}
           />
 
