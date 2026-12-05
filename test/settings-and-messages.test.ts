@@ -153,7 +153,11 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
     const executors = new ExecutorRegistry();
     executors.register(new MockExecutorAdapter());
     const sse = new SseHub();
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
 
     const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, settings, executors, runManager, sse });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

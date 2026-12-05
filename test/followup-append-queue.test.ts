@@ -79,10 +79,11 @@ describe('RT-08 follow-up append queue, unconsumed steer fallback, and override 
       },
     });
 
-    const runManager = new RunManager(
-      config, projects, tasks, ops, executors, sse,
-      undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn,
-    );
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops, alwaysOn },
+      runtime: { config, executors },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, projects, tasks, ops, executors, sse, runManager });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
@@ -194,10 +195,11 @@ describe('RT-08 follow-up append queue, unconsumed steer fallback, and override 
       },
     });
 
-    const runManager = new RunManager(
-      config, projects, tasks, ops, executors, sse,
-      undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn,
-    );
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops, alwaysOn },
+      runtime: { config, executors },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, projects, tasks, ops, executors, sse, runManager });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;

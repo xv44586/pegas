@@ -211,7 +211,11 @@ describe('RT-02 / RT-03 Router Follow-up Continuity, JSON Normalization & Full T
       maxDailyUsd: 5,
     };
 
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse, assembler);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors, contextAssembler: assembler },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, tx, projects, tasks, ops, settings, executors, runManager, sse });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;

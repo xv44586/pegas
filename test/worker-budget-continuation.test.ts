@@ -56,7 +56,11 @@ it('warns at 180 of 200 steps and persists the three budget decisions through HT
       };
     },
   });
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager, sse });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

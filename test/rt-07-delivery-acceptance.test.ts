@@ -43,7 +43,7 @@ async function withServer(run: (fixture: {
   const projects = new ProjectRepository(tx);
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
-  const runManager = holdSteer ? new RunManager(config, projects, tasks, ops, executors, sse) : undefined;
+  const runManager = holdSteer ? new RunManager({ stores: { projects, tasks, ops }, runtime: { config, executors }, control: { sse } }) : undefined;
   if (holdSteer && runManager) vi.spyOn(runManager, 'steer').mockImplementation(holdSteer);
   const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, sse, runManager });
   const now = new Date().toISOString();

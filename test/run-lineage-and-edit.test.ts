@@ -68,7 +68,11 @@ function makeEnv() {
       cancel: async () => undefined,
     }),
   });
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const deps = { config, tx, projects, tasks, ops, executors, runManager, sse } as unknown as ServerDeps;
   return { tx, tasks, ops, runManager, deps };
 }

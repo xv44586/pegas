@@ -80,7 +80,11 @@ async function withDeliveryFixture(
       };
     },
   });
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, ops, tasks, projects, executors, sse, runManager });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -48,7 +48,11 @@ describe('Worker run feedback in the conversation timeline', () => {
       async healthCheck() { return { ok: true }; },
       async startRun() { throw new Error('Worker could not start'); },
     });
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager, sse });
 
     try {

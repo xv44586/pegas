@@ -82,8 +82,11 @@ async function setup(policy: 'ask' | 'workspace_auto' | 'read_only' = 'ask', mod
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(tx), tasks);
-  const manager = new RunManager(config, projects, tasks, ops, executors, sse,
-    undefined, undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
+  const manager = new RunManager({
+    stores: { projects, tasks, ops, settings },
+    runtime: { config, executors, bridge },
+    control: { sse },
+  });
   const emergencyStop = new EmergencyStop({ config, ops, tasks, sse, bridge, runs: manager, restoreQueue() {} });
   const { server } = createApiServer({ config, tx, projects, tasks, ops, sse, settings, executors, runManager: manager, emergencyStop });
   const operations: unknown[] = [];

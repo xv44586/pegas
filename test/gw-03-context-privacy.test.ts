@@ -249,10 +249,11 @@ it('masks live follow-up instructions and approval notes before they reach worke
     },
   });
   const bridge = new LocalBridgeServer(join(dir, 'bridge.sock'), dir, memories, tasks);
-  const manager = new RunManager(
-    deps.config, deps.projects, tasks, deps.ops, executors, deps.sse,
-    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, bridge,
-  );
+  const manager = new RunManager({
+    stores: { projects: deps.projects, tasks, ops: deps.ops },
+    runtime: { config: deps.config, executors, bridge },
+    control: { sse: deps.sse },
+  });
   insertTaskWithStatus(tasks, 'live-boundary', 'queued');
   const run = manager.startRun(tasks.getTask('live-boundary')!, 'run-1');
   try {

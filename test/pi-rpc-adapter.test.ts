@@ -163,7 +163,11 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       PEGAS_LLM_MODEL: 'fixture', PEGAS_LLM_BASE_URL: 'http://127.0.0.1:1/v1', PEGAS_LLM_API_KEY: randomUUID(),
     }, 'pi');
     const sse = new SseHub();
-    const runManager = new RunManager(config, projects, tasks, ops, registry, sse, undefined, undefined, undefined, undefined, settings);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops, settings },
+      runtime: { config, executors: registry },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, tx, tasks, ops, projects, executors: registry, sse, settings, runManager });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -314,7 +318,11 @@ describe('Pi RPC input and shared Run behavior', () => {
       };
       const executors = new ExecutorRegistry();
       executors.register(fakeExec);
-      const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, settings);
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, settings },
+        runtime: { config, executors },
+        control: { sse },
+      });
       const { server } = createApiServer({ config, tx, projects, tasks, ops, settings, executors, runManager, sse });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = (server.address() as AddressInfo).port;

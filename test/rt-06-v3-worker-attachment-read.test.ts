@@ -92,8 +92,11 @@ function fixture(home: string) {
     },
   });
   const context = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, new PrivacyMasker());
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse, context,
-    undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops, settings },
+    runtime: { config, executors, contextAssembler: context, bridge },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, ops, tasks, projects, sse, executors, runManager });
   const api = (path: string, payload?: unknown) => fetch(`http://127.0.0.1:${config.port}${path}`, {
     method: payload === undefined ? 'GET' : 'POST',

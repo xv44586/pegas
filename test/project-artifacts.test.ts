@@ -67,7 +67,12 @@ describe('Independent Git project artifacts', () => {
       PEGAS_LLM_MODEL: 'fixture', PEGAS_LLM_BASE_URL: 'http://127.0.0.1:1/v1', PEGAS_LLM_API_KEY: token,
     }, 'pi');
     const worktrees = new WorktreeManager(worktreesDir);
-    runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, worktrees, undefined, settings);
+    runManager = new RunManager({
+      stores: { projects, tasks, ops, settings },
+      runtime: { config, executors },
+      workspace: { worktrees },
+      control: { sse },
+    });
     ({ server } = createApiServer({ config, tx, tasks, projects, ops, sse, executors, runManager }));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

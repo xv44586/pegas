@@ -47,8 +47,12 @@ async function withCommandApproval(test: (fixture: {
   const executors = new ExecutorRegistry();
   const settings = new SettingsService(ops, {});
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, undefined, tasks);
-  const manager = new RunManager(config, projects, tasks, ops, executors, sse,
-    undefined, undefined, new WorktreeManager(config.worktreesDir), undefined, settings, undefined, undefined, undefined, bridge);
+  const manager = new RunManager({
+    stores: { projects, tasks, ops, settings },
+    runtime: { config, executors, bridge },
+    workspace: { worktrees: new WorktreeManager(config.worktreesDir) },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, projects, tasks, ops, sse, executors, runManager: manager });
   const source = join(area, 'project');
   const forwarded: ExecutionRequest[] = [];

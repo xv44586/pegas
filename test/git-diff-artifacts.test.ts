@@ -274,7 +274,12 @@ describe('Git diff artifact collector', () => {
       },
     });
     const worktrees = new WorktreeManager(config.worktreesDir);
-    const manager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, worktrees);
+    const manager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      workspace: { worktrees },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager: manager, sse });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -348,7 +353,12 @@ describe('Git diff artifact collector', () => {
       const ops = new OpsRepository(tx);
       const sse = new SseHub();
       const executors = new ExecutorRegistry();
-      const manager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, new WorktreeManager(config.worktreesDir));
+      const manager = new RunManager({
+        stores: { projects, tasks, ops },
+        runtime: { config, executors },
+        workspace: { worktrees: new WorktreeManager(config.worktreesDir) },
+        control: { sse },
+      });
       executors.register({
         id: 'pi',
         async healthCheck() { return { ok: true }; },
@@ -517,7 +527,11 @@ describe('Git diff artifact collector', () => {
       },
     });
 
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
     const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager, sse });
 
     try {

@@ -197,8 +197,11 @@ if (executablePath && piBinary) it.each(['accepted', 'uncertain', 'desktop reope
     const mcp = new ExternalMcpManager(runtime, profile);
     const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(tx), tasks);
     bridge.setExternalMcp(mcp, loadExternalMcpRegistry(home), () => loadExternalMcpRegistry(home));
-    const manager = new RunManager(config, projects, tasks, ops, executors, sse,
-      undefined, undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
+    const manager = new RunManager({
+      stores: { projects, tasks, ops, settings },
+      runtime: { config, executors, bridge },
+      control: { sse },
+    });
     const emergencyStop = new EmergencyStop({ config, ops, tasks, sse, bridge, runs: manager, restoreQueue() {} });
     const prompts: string[] = [];
     const usedModels: string[] = [];

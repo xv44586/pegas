@@ -275,16 +275,22 @@ async function startService(
   const sleepGuard = new SleepGuard();
   const watchdog = new TaskWatchdog({ tasks, sse, masker, alwaysOn, ops });
 
-  const runManager = new RunManager(
-    config, projects, tasks, ops, executors, sse, contextAssembler, ports, worktrees, sleepGuard, settings,
-    (kind, text) => {
-      const tgCfg = settings.getTelegramStored();
-      if (!tgBot || !tgCfg.enabled) return;
-      if (kind === 'approval' && tgCfg.notifyApproval) void tgBot.sendText(text, { urgent: true }).catch(() => undefined);
-      if (kind === 'delivery' && tgCfg.notifyDelivery) void tgBot.sendText(text).catch(() => undefined);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops, settings, alwaysOn, profiles },
+    runtime: { config, executors, contextAssembler, bridge },
+    workspace: { ports, worktrees },
+    control: {
+      sse,
+      sleepGuard,
+      watchdog,
+      onNotify: (kind, text) => {
+        const tgCfg = settings.getTelegramStored();
+        if (!tgBot || !tgCfg.enabled) return;
+        if (kind === 'approval' && tgCfg.notifyApproval) void tgBot.sendText(text, { urgent: true }).catch(() => undefined);
+        if (kind === 'delivery' && tgCfg.notifyDelivery) void tgBot.sendText(text).catch(() => undefined);
+      },
     },
-    alwaysOn, profiles, bridge, watchdog,
-  );
+  });
   bridge.setHandlers({
     onHandback: async (input, runId) => executeWorkerHandback({ projects, tasks, ops, settings, executors, runManager, sse }, input, runId),
     onScheduleFollowUp: (input) => alwaysOn.scheduleFollowUp(input),

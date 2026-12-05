@@ -146,8 +146,12 @@ describe('EX-08 isolated project checks', () => {
           };
         });
         executors.register({ id: 'pi', startRun, async healthCheck() { return { ok: true }; } });
-        const manager = new RunManager(config, projects, tasks, ops, executors, new SseHub(),
-          undefined, undefined, new WorktreeManager(config.worktreesDir), undefined, settings);
+        const manager = new RunManager({
+          stores: { projects, tasks, ops, settings },
+          runtime: { config, executors },
+          workspace: { worktrees: new WorktreeManager(config.worktreesDir) },
+          control: { sse: new SseHub() },
+        });
         await manager.startRun(task, 'run-fixture', undefined, undefined, 'human', runOptions);
         await vi.waitFor(() => expect(tasks.getTask(task.id)?.status).toBe(status));
         expect(startRun).toHaveBeenCalledWith(expect.objectContaining({ approvalPolicy: effective }));

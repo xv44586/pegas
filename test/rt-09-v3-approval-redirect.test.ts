@@ -38,7 +38,11 @@ function createFixture(home: string) {
   const sse = new SseHub();
   const alwaysOn = new AlwaysOnRepository(tx);
   const executors = new ExecutorRegistry();
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const started = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
   const telegramIngressToken = randomUUID();
   const { server } = createApiServer({ config, tx, tasks, projects, ops, sse, alwaysOn, executors, runManager, telegramIngressToken });

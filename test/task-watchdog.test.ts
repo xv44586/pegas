@@ -504,10 +504,11 @@ describe('AO-07 Contracts, TaskWatchdog, Router Anti-Noise Gate & Routes', () =>
 
       const registry = new ExecutorRegistry();
       registry.register(streamingAdapter);
-      const runManager = new RunManager(
-        config, projects, tasks, ops, registry, sse,
-        undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn, undefined, undefined, watchdog,
-      );
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, alwaysOn },
+        runtime: { config, executors: registry },
+        control: { sse, watchdog },
+      });
 
       const task = makeTask('t-wire', { executorId: 'stream-mock', activeRunId: 'run-wire' });
       tasks.insertTask(task);

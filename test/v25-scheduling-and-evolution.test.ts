@@ -178,7 +178,11 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
 
       const executors = new ExecutorRegistry();
       executors.register(gatedAdapter);
-      const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops },
+        runtime: { config, executors },
+        control: { sse },
+      });
 
       // Occupy all 3 regular slots with background tasks
       for (const id of ['bg-1', 'bg-2', 'bg-3']) {
@@ -406,7 +410,11 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
 
       const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
       await bridge.start();
-      const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn, profiles, bridge);
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, alwaysOn, profiles },
+        runtime: { config, executors, bridge },
+        control: { sse },
+      });
       // P0-4: Throwing startRun marks task failed and releases slot cleanly
       const flakyTask = { ...makeTask('task-flaky', 'Flaky'), executorId: 'flaky' };
       tasks.insertTask(flakyTask);

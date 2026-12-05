@@ -26,7 +26,11 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
   const projects = new ProjectRepository(tx);
   const executors = new ExecutorRegistry();
   const sse = new SseHub();
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, tasks, ops, projects, executors, sse, runManager });
   const first = '2026-12-04T00:00:00.000Z';
   const task: Task = {

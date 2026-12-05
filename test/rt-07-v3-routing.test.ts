@@ -77,7 +77,7 @@ async function withRouterFixture(run: (fixture: {
   const settings = new SettingsService(ops, { PEGAS_LLM_BASE_URL: baseLlm + '/v1' });
   const executors = new ExecutorRegistry();
   const sse = new SseHub();
-  const runManager = wireWorker ? new RunManager(config, projects, tasks, ops, executors, sse) : undefined;
+  const runManager = wireWorker ? new RunManager({ stores: { projects, tasks, ops }, runtime: { config, executors }, control: { sse } }) : undefined;
   const { server } = createApiServer({ config, tx, tasks, ops, settings, alwaysOn, telegramIngressToken: ingressToken,
     projects, executors, sse, runManager });
   const api = await listen(server);
@@ -267,7 +267,11 @@ describe('V3 route selection through the production messages endpoint', () => {
         return { pgid: 1, async cancel() {}, async steer() {}, async resolveApproval() {},
           async *events() { yield { type: 'completed', summary: 'Inspected fixture.' } as const; } };
       } });
-      const manager = new RunManager(config, projects, tasks, ops, registry, new SseHub(), undefined, undefined, undefined, undefined, settings);
+      const manager = new RunManager({
+        stores: { projects, tasks, ops, settings },
+        runtime: { config, executors: registry },
+        control: { sse: new SseHub() },
+      });
       await recoverRoutedRun(config, tasks, manager, tasks.getRun(runId)!, ops);
       const second = await vi.waitFor(() => {
         const latest = tasks.getTask(task.id);

@@ -138,7 +138,11 @@ async function fixture(home: string) {
   tasks.claimQueuedRun(task.id, runId);
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const dispatch = vi.spyOn(runManager, 'startRun').mockResolvedValue(undefined);
   const { server } = createApiServer({ config, tx, tasks, projects, ops, settings, alwaysOn, sse, executors, runManager, telegramIngressToken: ingressToken });
   config.port = await listen(server);
