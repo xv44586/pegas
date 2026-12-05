@@ -85,6 +85,33 @@ function getItemTaskId(item: FeedItem): string | null {
   return item.kind === 'task' ? item.task.id : (item.ev.taskId ?? null);
 }
 
+function placeChatRepliesAfterOrigin(items: FeedItem[]): FeedItem[] {
+  const origins = new Map<string, number>();
+  items.forEach((item, index) => {
+    if (item.kind === 'event' && item.ev.kind === 'user_message' && !item.ev.taskId && !item.ev.runId) {
+      origins.set(item.ev.id, index);
+    }
+  });
+  const deferred = new Map<string, FeedItem[]>();
+  return items.flatMap((item, index) => {
+    if (item.kind !== 'event' || item.ev.taskId || item.ev.runId) return item;
+    const event = item.ev;
+    if (event.kind === 'user_message') {
+      const replies = deferred.get(event.id);
+      return replies ? [item, ...replies] : item;
+    }
+    const originId = event.metadata.replyToEventId;
+    if (event.kind !== 'assistant_reply' || !originId) return item;
+    const originIndex = origins.get(originId);
+    // Move only an inverted pair sharing a timestamp. Unloaded origins have no position to defer to.
+    if (originIndex === undefined || originIndex <= index || items[originIndex]?.at !== item.at) return item;
+    const replies = deferred.get(originId) ?? [];
+    replies.push(item);
+    deferred.set(originId, replies);
+    return [];
+  });
+}
+
 export function buildConversationFeed(
   timeline: TimelineEvent[], tasks: Task[], routingV3 = false, approvals: PendingApprovalItem[] = [],
 ): ConversationFeedModel {
@@ -232,7 +259,7 @@ export function buildConversationFeed(
     }
   }
 
-  const sorted = items.sort((a, b) => a.at.localeCompare(b.at));
+  const sorted = placeChatRepliesAfterOrigin(items.sort((a, b) => a.at.localeCompare(b.at)));
 
   // Build causal reply-to references and single-active-state tracking per task.
   const replyToByKey = new Map<string, FeedReplyRef>();
