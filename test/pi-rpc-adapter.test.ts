@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
+import { ContextAssembler } from '../server/src/domain/context-assembler.js';
+import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { SettingsService } from '../server/src/domain/settings-service.js';
 import type { ExecutionRequest, ExecutorAdapter, ExecutorHandle } from '../server/src/executor/adapter.js';
@@ -149,7 +151,7 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
     }
   });
 
-  it('delivers a candidate run through HTTP and stores usage in SQLite', async () => {
+  it('delivers a candidate run through HTTP with the masked role guidance and stores usage in SQLite', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-api-'));
     const { binary } = createPiFixture(root, 'complete');
     const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: randomUUID(), PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: binary });
@@ -163,9 +165,23 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       PEGAS_LLM_MODEL: 'fixture', PEGAS_LLM_BASE_URL: 'http://127.0.0.1:1/v1', PEGAS_LLM_API_KEY: randomUUID(),
     }, 'pi');
     const sse = new SseHub();
+    const context = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, new PrivacyMasker());
+    const profiles = new RoleProfileLoader(config.homeDir);
+    const manual = 'Begin the response with a short decision.';
+    const pinned = 'The project is an inspection fixture.';
+    const roleGuidance = 'Describe findings as a short inspection checklist.';
+    const credential = 'AIza' + 'A'.repeat(35);
+    const taskText = 'Return a benign fixture response.';
+    writeFileSync(join(config.memoryDir, 'manual.md'), manual);
+    writeFileSync(join(config.memoryDir, 'pinned.md'), pinned);
+    writeFileSync(join(profiles.profilesDir, 'general.md'), [
+      '---', 'id: general', 'description: Edited role fixture', 'maxSteps: 3', 'maxDepth: 1',
+      'allowedTools: [legacy_tool_fixture]', '---',
+      roleGuidance, 'Accidental fixture credential: ' + credential,
+    ].join('\n'));
     const runManager = new RunManager({
-      stores: { projects, tasks, ops, settings },
-      runtime: { config, executors: registry },
+      stores: { projects, tasks, ops, settings, profiles },
+      runtime: { config, executors: registry, contextAssembler: context },
       control: { sse },
     });
     const { server } = createApiServer({ config, tx, tasks, ops, projects, executors: registry, sse, settings, runManager });
@@ -174,7 +190,7 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/messages`, {
         method: 'POST',
         headers: { authorization: `Bearer ${config.apiToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: 'task', text: 'Return a benign fixture response.' }),
+        body: JSON.stringify({ mode: 'task', text: taskText }),
       });
       expect(response.status).toBe(201);
       const { task } = await response.json() as { task: { id: string } };
@@ -182,6 +198,23 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       const runs = tasks.listRunsByTask(task.id);
       expect(runs).toHaveLength(1);
       expect(runs[0]).toMatchObject({ status: 'succeeded', executorSessionRef: expect.any(String) });
+      const saved = runs[0]!;
+      const stateDir = resolveExecutorStateDir(config.executorsDir, 'pi', null);
+      const sessionDir = join(piTaskDirectory(stateDir, task.id), 'sessions');
+      const session = readFileSync(join(sessionDir, `fixture_${saved.executorSessionRef}.jsonl`), 'utf8').trim().split('\n');
+      const prompt: string = JSON.parse(session[1]!).message.content;
+      const snapshot = readFileSync(saved.contextSnapshotPath!, 'utf8');
+      expect(snapshot).toContain(roleGuidance);
+      expect(prompt).toContain('## Worker Role Guidance\nFollow the user manual first.');
+      expect(prompt).toContain(roleGuidance);
+      expect(prompt).toContain('[REDACTED_GOOGLE_API_KEY]');
+      expect(prompt).not.toMatch(/legacy_tool_fixture|maxSteps|maxDepth/);
+      expect(prompt).not.toContain(credential);
+      expect(snapshot).not.toContain(credential);
+      expect(prompt).toContain(`## User Task Input\n${taskText}`);
+      expect(prompt.startsWith(`## User Manual (manual.md)\n${manual}`)).toBe(true);
+      expect(prompt).toContain(`## Pinned User Memory (pinned.md)\n${pinned}`);
+      expect(prompt.indexOf(pinned)).toBeLessThan(prompt.indexOf(roleGuidance));
       expect(tasks.listTimelineEvents().filter((event) => event.taskId === task.id && event.kind === 'delivery_card')).toHaveLength(1);
       expect(tx.db.prepare('SELECT input_tokens, output_tokens, estimated_cost_usd FROM usage_records WHERE run_id = ?').all(runs[0]!.id))
         .toEqual([{ input_tokens: 32, output_tokens: 7, estimated_cost_usd: null }]);

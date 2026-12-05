@@ -26,7 +26,10 @@ interface ProfileBaseRecord {
   baseContent: string;
 }
 
-export const BUILTIN_PROFILES_VERSION = '2.5.0';
+export const BUILTIN_PROFILES_VERSION = '2.8.0';
+
+// The normalized stock Lead template shipped in v2.3.1 before the base ledger.
+const PRE_LEDGER_LEAD_HASH = 'ccc9aee8a1fe13031e32605a9bb118152531c27018968bffdabab23cc53d2f8c';
 
 const DEFAULT_PROFILES: Record<string, string> = {
   'general.md': `---
@@ -75,19 +78,15 @@ mcpServers: [pegas_memory]
 
   'lead.md': `---
 id: lead
-description: 跨领域复杂任务编排者，拆解 plan.md 并调度专业子 Worker 协作（禁止嵌套套娃）
+description: 跨领域复杂任务的分解和顺序推进
 preferredExecutor: auto
 maxSteps: 30
 maxDepth: 1
 allowedTools: [list_profiles, spawn_worker, read_file, write_file, memory_search, schedule_followup]
 mcpServers: [pegas_memory]
 ---
-你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。`,
+你是 Pegas Lead。先把复杂任务分解成可验证的步骤，在同一轮执行中依序推进。交付时汇总结果、依据和仍需用户决定的事项。`,
 };
-
-const DEFAULT_ADAPTERS_YAML = `# Pegas executor
-default: pi
-`;
 
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
@@ -169,7 +168,6 @@ export function parseSimpleFrontmatter(raw: string): { data: Record<string, unkn
 
 export class RoleProfileLoader {
   readonly profilesDir: string;
-  readonly adaptersFile: string;
   readonly #baseLedgerFile: string;
   readonly #builtinVersion: string;
   readonly #builtinTemplates: Record<string, string>;
@@ -179,7 +177,6 @@ export class RoleProfileLoader {
     builtinOverrides?: { version?: string; templates?: Record<string, string> },
   ) {
     this.profilesDir = join(homeDir, 'profiles');
-    this.adaptersFile = join(homeDir, 'adapters.yaml');
     this.#baseLedgerFile = join(this.profilesDir, '.profile-bases.json');
     this.#builtinVersion = builtinOverrides?.version ?? BUILTIN_PROFILES_VERSION;
     this.#builtinTemplates = builtinOverrides?.templates ?? DEFAULT_PROFILES;
@@ -208,29 +205,27 @@ export class RoleProfileLoader {
       const currentHash = sha256(currentNormalized);
       const existingBase = ledger[id];
 
-      if (!existingBase) {
+      const untrackedLead = id === 'lead' && (!existingBase || existingBase.baseHash === 'legacy');
+      const matchesKnownBase = currentHash === existingBase?.baseHash || (untrackedLead && currentHash === PRE_LEDGER_LEAD_HASH);
+      if (matchesKnownBase && currentHash !== latestHash) {
+        writeFileSync(target, normalizedDefault, { mode: 0o600 });
+        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
+        ledgerChanged = true;
+        continue;
+      }
+
+      if (!existingBase || (untrackedLead && currentHash === latestHash)) {
         if (currentHash === latestHash) {
           ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
         } else {
           ledger[id] = { baseVersion: 'legacy', baseHash: 'legacy', baseContent: '' };
         }
         ledgerChanged = true;
-        continue;
-      }
-
-      // Auto-upgrade unmodified built-in profiles when default template upgrades
-      if (currentHash === existingBase.baseHash && existingBase.baseHash !== latestHash) {
-        writeFileSync(target, normalizedDefault, { mode: 0o600 });
-        ledger[id] = { baseVersion: this.#builtinVersion, baseHash: latestHash, baseContent: normalizedDefault };
-        ledgerChanged = true;
       }
     }
 
     if (ledgerChanged || !existsSync(this.#baseLedgerFile)) {
       this.#writeLedger(ledger);
-    }
-    if (!existsSync(this.adaptersFile)) {
-      writeFileSync(this.adaptersFile, DEFAULT_ADAPTERS_YAML, { mode: 0o600 });
     }
   }
 

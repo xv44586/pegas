@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -373,6 +373,68 @@ describe('Scheduling, handback, human-priority slots and profile base tracking',
       expect(recovered.content).toContain('Coding v2.5 upgraded prompt');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['registered', 'no ledger', 'legacy marker'] as const)('updates only known old Lead defaults (%s)', (lineage) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pegas-lead-profile-'));
+    try {
+      // The shipped Lead template from v2.3.1 through v2.5.
+      const previousTemplate = [
+        '---', 'id: lead', 'description: 跨领域复杂任务编排者，拆解 plan.md 并调度专业子 Worker 协作（禁止嵌套套娃）',
+        'preferredExecutor: auto', 'maxSteps: 30', 'maxDepth: 1',
+        'allowedTools: [list_profiles, spawn_worker, read_file, write_file, memory_search, schedule_followup]',
+        'mcpServers: [pegas_memory]', '---',
+        '你是 Pegas Lead 编排者。将复杂跨领域任务拆解写入 plan.md，仅按需调用专业 Profile 协作（max_depth=1 禁止嵌套），最终汇总清晰交付。',
+      ].join('\n');
+      const previous = { version: '2.5.0', templates: { 'lead.md': previousTemplate } };
+      const stockHome = join(tmp, 'stock');
+      const customHome = join(tmp, 'custom');
+      const userLine = 'Preserve my review steps and final checklist.';
+      const edited = previousTemplate + '\n' + userLine;
+      for (const [home, text] of [[stockHome, previousTemplate], [customHome, edited]] as const) {
+        if (lineage === 'registered') new RoleProfileLoader(home, previous);
+        const profileDir = join(home, 'profiles');
+        mkdirSync(profileDir, { recursive: true });
+        writeFileSync(join(profileDir, 'lead.md'), text.replaceAll('\n', '\r\n') + '\r\n');
+        if (lineage === 'legacy marker') {
+          writeFileSync(join(profileDir, '.profile-bases.json'), JSON.stringify({
+            lead: { baseVersion: 'legacy', baseHash: 'legacy', baseContent: '' },
+          }));
+        }
+      }
+
+      const stock = new RoleProfileLoader(stockHome);
+      expect(stock.load('lead').systemPrompt).toContain('在同一轮执行中依序推进');
+      expect(stock.load('lead').systemPrompt).not.toContain('调用专业 Profile');
+      expect(stock.listDetailed().find((profile) => profile.id === 'lead')).toMatchObject({
+        baseVersion: '2.8.0', latestDefaultVersion: '2.8.0', isCustomized: false, defaultUpdated: false,
+      });
+      const preserved = new RoleProfileLoader(customHome);
+      const custom = preserved.load('lead');
+      expect(custom.systemPrompt).toContain(userLine);
+      expect(readFileSync(custom.filePath, 'utf8')).toBe(edited.replaceAll('\n', '\r\n') + '\r\n');
+      expect(preserved.listDetailed().find((profile) => profile.id === 'lead')).toMatchObject({
+        latestDefaultVersion: '2.8.0', isCustomized: true, defaultUpdated: true,
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves historical executor settings untouched and does not create them in a new home', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-role-registry-'));
+    try {
+      const legacy = join(home, 'adapters.yaml');
+      new RoleProfileLoader(home).load('general');
+      expect(existsSync(legacy)).toBe(false);
+
+      const contents = Buffer.from('# Local historical settings\r\ndefault: legacy\r\n');
+      writeFileSync(legacy, contents);
+      new RoleProfileLoader(home).listDetailed();
+      expect(readFileSync(legacy)).toEqual(contents);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
