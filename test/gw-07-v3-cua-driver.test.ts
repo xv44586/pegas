@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskSchema } from '../packages/contracts/src/index.js';
+import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
@@ -19,7 +20,7 @@ import { buildPiWorkspaceExtension } from '../server/src/executor/adapters/pi-wo
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { CuaService, cuaDesktopOccupied, cuaLeaseKey } from '../server/src/mcp/cua-service.js';
-import { cuaActionKey } from '../server/src/mcp/cua-receipt.js';
+import { cuaActionKey, recordCuaSetup } from '../server/src/mcp/cua-receipt.js';
 import { ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
 import { ExternalMcpRun } from '../server/src/mcp/external-mcp-run.js';
@@ -39,11 +40,13 @@ const pid = 41;
 const signal = new AbortController().signal;
 const live = () => {};
 
-async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unknown' | 'stale' } = {}) {
+async function fixture(options: { wrongPermissionPid?: boolean; missingAccessibility?: boolean; refusal?: 'unknown' | 'stale' } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pegas-cua-tests-'));
   const journal = join(directory, 'mcp.jsonl');
+  const missingAccessibility = join(directory, 'accessibility-missing');
+  if (options.missingAccessibility) await writeFile(missingAccessibility, '');
   const responses: Record<string, unknown> = {
-    check_permissions: { accessibility: true, source: { attribution: 'driver-daemon', bundle_id: 'com.trycua.driver',
+    check_permissions: { source: { attribution: 'driver-daemon', bundle_id: 'com.trycua.driver',
       responsible_pid: options.wrongPermissionPid ? 38 : 44 } },
     list_windows: { windows: [{ pid: 39, window_id: 56, layer: 0 }, { pid, window_id: 58, layer: 3 }, { pid, window_id: windowId, layer: 0 }] },
     get_window_state: { pid, window_id: windowId, ui_tree_revision: 7, elements: [
@@ -58,7 +61,7 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
   };
   const script = join(directory, 'fixture.cjs');
   await writeFile(script, `
-    const { appendFileSync } = require('node:fs');
+    const { appendFileSync, existsSync } = require('node:fs');
     const { createInterface } = require('node:readline');
     const responses = ${JSON.stringify(responses)};
     createInterface({ input: process.stdin }).on('line', line => {
@@ -69,7 +72,9 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
         result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '0.67.0' } };
       } else {
         appendFileSync(${JSON.stringify(journal)}, JSON.stringify(request.params) + '\\n');
-        const payload = responses[request.params.name];
+        const entry = responses[request.params.name];
+        const payload = request.params.name === 'check_permissions'
+          ? { ...entry, accessibility: !existsSync(${JSON.stringify(missingAccessibility)}) } : entry;
         result = { content: [], structuredContent: payload,
           isError: payload === undefined || (${options.refusal !== undefined} && request.params.name === 'click') };
       }
@@ -97,6 +102,7 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
     }, live, connection) };
   };
   return { directory, db, service, manager, registry, run, start, stop, runningPids, ops, dbPath: join(directory, 'pegas.db'),
+    authorizeAccessibility: () => rm(missingAccessibility, { force: true }),
     requests: async () => (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line)),
     close: async () => {
       try { await service.stopForEmergency(); } finally {
@@ -108,6 +114,98 @@ async function fixture(options: { wrongPermissionPid?: boolean; refusal?: 'unkno
 }
 
 describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
+  it('distinguishes verified missing accessibility from an unattributed response before inspecting windows', async () => {
+    for (const wrongPermissionPid of [false, true]) {
+      const fixtureDriver = await fixture({ missingAccessibility: true, wrongPermissionPid });
+      try {
+        const transport = fixtureDriver.registry.servers.get('pegas-cua')!.transport;
+        if (transport.kind !== 'cua') throw new Error('Missing test CUA registration.');
+        const output = await fixtureDriver.service.call('run-setup', transport.config,
+          'observe_window', { bundleId: calculator }, signal, live, live, 'task-setup');
+        expect(output).toEqual({ ok: false, state: wrongPermissionPid ? 'cua_unavailable' : 'cua_permission_required' });
+        expect(await fixtureDriver.requests()).toEqual([{ name: 'check_permissions', arguments: { prompt: false } }]);
+      } finally {
+        await fixtureDriver.close();
+      }
+    }
+  });
+
+  it('publishes a diagnostic through the current authorized capability and never projects another task or Run', async () => {
+    const f = await fixture({ missingAccessibility: true });
+    const config = loadConfig({ PEGAS_HOME: join(f.directory, 'runtime'), PEGAS_V3_PI_RPC: '1', PEGAS_V3_PI_BIN: 'pi', PEGAS_API_TOKEN: randomUUID() });
+    const tasks = new TaskRepository(f.db, new PrivacyMasker());
+    const projects = new ProjectRepository(f.db);
+    const now = new Date().toISOString();
+    const task = TaskSchema.parse({
+      id: 'cua-current-task', projectId: null, title: 'Observe Calculator', intent: 'Observe Calculator',
+      workspaceMode: { kind: 'none' }, workerProfile: 'general', executorId: 'pi', status: 'running',
+      clarifiedGoal: null, mergedAt: null, reopenedCount: 0, upstreamTaskIds: [],
+      activeRunId: 'run-cua-first', createdAt: now, updatedAt: now,
+    });
+    tasks.insertTask(task);
+    tasks.insertTask({ ...task, id: 'cua-other-task', activeRunId: null });
+    tasks.writeAheadQueuedRun(task, task.activeRunId!);
+    expect(tasks.claimQueuedRun(task.id, task.activeRunId!)).toBe(true);
+    const ops = f.ops;
+    const sse = new SseHub();
+    const broadcast = vi.spyOn(sse, 'broadcast');
+    let registry = f.registry;
+    const scope = new ExternalMcpRun(f.manager, f.registry, {
+      taskId: task.id, runId: task.activeRunId!, profile: task.workerProfile, reserve: live, assertRunning: live,
+      markTainted: vi.fn(), recordCuaSetup: (required) => recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, required),
+    }, () => registry);
+    const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(f.db), tasks);
+    const { server } = createApiServer({ config, tx: f.db, tasks, projects, ops, executors: new ExecutorRegistry(), sse });
+    try {
+      await bridge.start();
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const cap = JSON.parse(await readFile(bridge.issueCapability(task.activeRunId!, null, task.id,
+        { requireLiveRun: true, externalMcp: scope }), 'utf8'));
+      const call = (callId: string, bundleId = calculator) => new Promise<{ status?: number; result: unknown }>((resolve, reject) => {
+        const req = httpRequest({ socketPath: config.bridgeSocketPath, path: '/bridge/mcp/call-tool', method: 'POST',
+          headers: { 'x-pegas-cap': cap.secret, 'content-type': 'application/json' } }, async res => {
+          try { resolve({ status: res.statusCode, result: JSON.parse((await Array.fromAsync(res)).join('')) }); }
+          catch (error) { reject(error); }
+        });
+        req.on('error', reject).end(JSON.stringify({ callId, tool: 'call_tool', args: { name: 'pegas-cua__observe_window', arguments: { bundleId } } }));
+      });
+      const detail = (taskId: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/tasks/${taskId}?view=focus`,
+        { headers: { authorization: `Bearer ${config.apiToken}` } }).then(response => response.json());
+      expect(await call('blocked-app', 'com.apple.keychainaccess')).toMatchObject({ result: { ok: false } });
+      const realCall = f.manager.call.bind(f.manager);
+      vi.spyOn(f.manager, 'call').mockImplementationOnce(async (...args) => {
+        const result = await realCall(...args);
+        registry = parseExternalMcpRegistry('{ "version": 3 }');
+        return result;
+      });
+      expect(await call('revoked-during-permission-check')).toMatchObject({ result: { ok: false } });
+      expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
+      expect(broadcast).not.toHaveBeenCalled();
+
+      registry = f.registry;
+      await vi.waitFor(() => expect(cuaDesktopOccupied(ops)).toBe(false));
+      const first = await call('missing-accessibility');
+      expect(first).toMatchObject({ status: 200, result: { ok: false, message: expect.stringContaining('accessibility permission') } });
+      expect(await call('missing-accessibility')).toEqual(first);
+      expect(await detail(task.id)).toMatchObject({ cuaSetup: { runId: task.activeRunId } });
+      expect(await detail('cua-other-task')).not.toHaveProperty('cuaSetup');
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith({ type: 'timeline_updated', eventId: 'cua-setup:run-cua-first', taskId: task.id });
+
+      await vi.waitFor(() => expect(cuaDesktopOccupied(ops)).toBe(false));
+      await f.authorizeAccessibility();
+      expect(await call('authorized-observation')).toMatchObject({ status: 200, result: { ok: true } });
+      expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
+      recordCuaSetup({ tasks, ops, sse }, task.id, task.activeRunId!, true);
+      tasks.writeAheadQueuedRun(task, 'run-cua-next');
+      expect(await call('old-capability')).toMatchObject({ status: 409 });
+      expect(await detail(task.id)).not.toHaveProperty('cuaSetup');
+    } finally {
+      await bridge.close();
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      await f.close();
+    }
+  });
+
   it('releases an idle lease and keeps the same Run bound to its authorized application', async () => {
     const candidate = await fixture();
     const schedule = globalThis.setTimeout;

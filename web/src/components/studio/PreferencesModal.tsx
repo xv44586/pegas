@@ -110,9 +110,11 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
             <span className="t-body font-semibold" style={{ color: 'var(--ink)' }}>
               {section === 'appearance' ? '外观与主题' : section === 'models' ? '模型与运行状态' : section === 'channels' ? '通道与安全' : 'Token 用量账本'}
             </span>
-            <button type="button" onClick={onClose} aria-label="关闭设置" className="p-1.5 rounded-full hover-soft" style={{ color: 'var(--ink-2)' }}>
-              <X size={16} strokeWidth={1.6} />
-            </button>
+            <form method="dialog">
+              <button type="submit" aria-label="关闭设置" className="p-1.5 rounded-full hover-soft" style={{ color: 'var(--ink-2)' }}>
+                <X size={16} strokeWidth={1.6} />
+              </button>
+            </form>
           </div>
 
           <div className="flex-1 overflow-y-auto clean-scroll p-5 space-y-5">

@@ -38,6 +38,7 @@ export interface TaskDetailPayload {
   previousDelivery?: { id: string; runId: string } | null;
   retryRunId?: string | null;
   cuaReview?: { runId: string; reviewed: boolean };
+  cuaSetup?: { runId: string };
   externalWriteReview?: { runId: string; tool: string; destination: string };
   externalWriteReceipt?: ExternalWriteReceipt;
   approvalHistory?: ResolvedApproval[];

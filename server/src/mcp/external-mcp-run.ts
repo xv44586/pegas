@@ -43,6 +43,7 @@ export interface ExternalMcpRunScope {
   write?: ExternalWriteControl;
   assertRunning: () => void;
   markTainted: (source: ExternalMcpTaint) => void;
+  recordCuaSetup?: (required: boolean) => void;
 }
 
 export interface ExternalMcpReceipt {
@@ -181,11 +182,16 @@ export class ExternalMcpRun {
         signal, requireToolAccess, this.scope.mayControlCua, this.scope.taskId);
       live();
       if (!toolAvailable()) return failure(permissionChanged);
+      if (server.transport.kind === 'cua' && (output.ok || output.state === 'cua_permission_required')) {
+        signal.throwIfAborted();
+        this.scope.recordCuaSetup?.(!output.ok);
+      }
       if (!output.ok) {
         if (output.state === 'browser_install_required') return failure('Install the Pegas browser runtime locally, then retry.');
         if (output.state === 'browser_profile_busy') return failure('The Pegas browser profile is busy. Finish the desktop login or wait for its current Run to stop.');
         if (output.state === 'browser_profile_unreadable') return failure('Could not read the signed-in page. Check your login in the Pegas desktop browser.');
         if (output.state === 'cua_busy') return failure('The local desktop is reserved by another Run or its previous session has not been confirmed stopped.');
+        if (output.state === 'cua_permission_required') return failure('CuaDriver lacks accessibility permission. The user can open the permission check from this task on the local Pegas desktop.');
         if (output.state === 'cua_app_bound') return failure('This Run owns one authorized desktop application. Use a separate task to switch applications.');
         if (output.state === 'cua_unavailable') return failure('CuaDriver is unavailable. Check the installed driver and its permissions in local desktop settings.');
         if (output.state === 'cua_app_closed') return failure('Open the authorized application on the local desktop, then observe it again.');

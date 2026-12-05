@@ -41,7 +41,7 @@ interface Lease extends LeaseRecord {
 type ObservationLease = { lease: Lease; startup: AbortSignal };
 type WaitingObservation = { grant: () => void; cancel: () => void };
 
-const permissions = z.object({ accessibility: z.literal(true),
+const permissions = z.object({ accessibility: z.boolean(),
   source: z.object({ attribution: z.literal('driver-daemon'), bundle_id: z.literal('com.trycua.driver'),
     responsible_pid: z.number().int().min(2) }) });
 const staleTarget = z.object({ status: z.literal('refused'),
@@ -50,10 +50,11 @@ const acknowledgedPress = z.object({ path: z.literal('ax'), effect: z.enum(['con
 
 export type CuaResult =
   | { ok: true; content: string; risk?: 'local_ui' }
-  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_app_bound' | 'cua_review' | 'cua_stale'
+  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_permission_required' | 'cua_app_bound' | 'cua_review' | 'cua_stale'
     | 'cua_app_closed' | 'cua_app_ambiguous' | 'cua_window_missing' };
 class CuaBusy extends Error {}
 class CuaStale extends Error {}
+class CuaPermissionRequired extends Error {}
 
 const usablePid = (pid: number | undefined): pid is number => Number.isSafeInteger(pid) && typeof pid === 'number' && pid > 1;
 const groupStopped = (member: LeaseRecord['group'] | LeaseRecord['proxy']) =>
@@ -153,6 +154,7 @@ export class CuaService {
     }
     const access = permissions.parse(await this.#request(lease, 'check_permissions', { prompt: false }, startup));
     if (access.source.responsible_pid !== lease.driver.pid) throw new Error('CuaDriver permissions belong to a different process.');
+    if (!access.accessibility) throw new CuaPermissionRequired('The verified CuaDriver lacks accessibility permission.');
   }
 
   #waitForLease(runId: string, signal: AbortSignal, acquire: () => ObservationLease): Promise<ObservationLease> {
@@ -262,6 +264,7 @@ export class CuaService {
         return { ok: false, state: 'cua_stale' };
       }
       void this.#retire(lease).catch(() => console.warn('Could not confirm CuaDriver stopped.'));
+      if (error instanceof CuaPermissionRequired) return { ok: false, state: 'cua_permission_required' };
       return { ok: false, state: sentAction ? 'unknown' : 'cua_unavailable' };
     } finally {
       lease.pending = false;
