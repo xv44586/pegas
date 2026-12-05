@@ -225,18 +225,11 @@ V3 候选中的按版本编辑会为项目已登记的次工作目录及工作�
 
 具名凭证代理、外部 MCP OAuth 凭据经托管转发、统一收口所有远程 Git 操作与 OS 强沙箱是设计方向。2.8.0 的文档和产品界面不将它们当作当前安全保证。参见 [Always-On 历史设计](always-on-primitives.md)与[工程待办](engineering-todo.md)。
 
-## **7.4 可配置权限策略与轻量 Auto Mode 风控（`server/src/domain/auto-guard.ts`）**
+## **7.4 V3 权限预设与批准**
 
-风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
+事项创建时保存权限上限。Run 启动、工具派发和审批续跑分别核对该上限、当前预设和当前事项的工作区。Local Bridge 同时核对可信工具登记、目标路径以及需要确认的外部调用。读入外部观察时，先持久化事项级来源状态，再把结果交给 Worker。受污点影响的敏感操作使用绑定目标和参数的一次性批准。
 
-审批放行时校验持久化摘要和当前挂起轮次。启动时在同一事务让无法核验的当前审批过期，将事项和 Run 标为可重试失败，并抑制陈旧通知。有效审批和预算等待继续由其各自流程处理。
-
-参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，权限档位见 [PermissionPolicyConfigSchema](../packages/contracts/src/security.ts)，支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
-
-* **默认策略边界**：`install_capability`（worktree / 受管 venv 内装包）与特性分支 `git_push_feature` 默认走 `auto_allow_and_notify`；保护分支 `git_push_protected`、`git_merge`、`external_send`、`connect_account`、`system_change` 锁死 `always_ask`；`shell_command` / `mcp_write` / `destructive_fs` 走 `classifier`。  
-* **四层判定流水线**：L0 硬规则与策略层 → L1 工作区内读写与只读工具快通 → L2 轻量分类器（使用路由模型绑定，**严格剥离 Agent 推理独白与外部工具返回值**，仅输入「Task 原始意图 \+ `manual.md` \+ 待审调用参数」，输出 `allow / block_and_redirect / escalate_to_human`）→ L3 熔断与 Fail-Closed（单 Run 连续拦截 3 次或累计 10 次、或分类器不可用时强制转 `park_for_approval` 释放槽位）。
-* **执行器接入差异**。内置执行器接入 Pegas AutoGuard。外部 CLI 使用对应适配器的权限配置与事件映射，不能把内置工具的审查范围直接等同于所有外部命令。
-* **污点目标追踪与持久化写入防投毒（`AO-05` 规格增补）**：单次 Run 内通过确定性 `RunTaintTracker` 区分受信任输入（用户原话 / Steer / 项目白名单）与外部观测输出（网页 / Shell / 文件 / MCP），自动提取仅来源于外部文本的目标集合 `outsideOnlyTargets`；命中 `outsideOnlyTargets` 的外发/命令操作，以及接触外部内容后的跨 Run 持久化写入（`persistent_state_write`：`memory` / `schedule` / `desk` / `profile`），即使在 `workspace_auto` 模式下也禁止 L1 直放，强制进入 L2 专项 Rubric 审查或 Fail-Closed 挂起审批。操作参数超出扫描上限时拦截并提示拆分，外部观测扫描不完整时写操作须经人工确认（详单见 `docs/tasks/ao-05-auto-guard-taint-and-lasting-writes.md`）。
+审批放行时校验持久化摘要和当前挂起轮次。启动时在同一事务让无法核验的当前审批过期，将事项和 Run 标为可重试失败，并抑制陈旧通知。有效审批和预算等待继续由各自流程处理。V2 的工具分类器和内存污点追踪已退役。[AO-05 退役验收](tasks/ao-05-retire-v2-guard.md)
 
 ## **7.5 候选发布与 `pegas-upgrade.mjs` 安全升级**
 

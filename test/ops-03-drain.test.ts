@@ -11,7 +11,6 @@ import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
-import { MAX_TAINT_SCAN_CHARS, RunTaintTracker } from '../server/src/domain/taint-tracker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';

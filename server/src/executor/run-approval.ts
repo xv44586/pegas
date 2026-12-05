@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
 import { recordApprovalLock } from '../domain/approval-lock.js';
@@ -23,10 +22,6 @@ export function recordWorkerApproval(
   operation?: { persist?: () => void; afterCommit: () => void; noticeTarget?: 'web' | 'all'; noticeTelegramAccount?: string },
 ): void {
   const nowIso = new Date().toISOString();
-  const isCircuitTripped = Boolean(
-    ev.circuitTripped || ev.summary.includes('[AUTO_GUARD_CIRCUIT]') || ev.summary.includes('AutoGuard') || ev.summary.includes('熔断'),
-  );
-  const cgEvId = isCircuitTripped ? `ev-${randomUUID().slice(0, 8)}` : null;
   const notifyPrefix = ev.actionKind === 'human_intervention' ? '🙋 需要人工介入' : '⚠ 权限审批请求';
   const notifyText = `${notifyPrefix} (${task.title})：${ev.summary}`;
 
@@ -59,7 +54,6 @@ export function recordWorkerApproval(
       detail: {
         approvalId: ev.approvalId,
         actionKind: ev.actionKind,
-        circuitTripped: Boolean(ev.circuitTripped),
         payloadSha256: createdLock.sha256, executorSessionRef: run.executorSessionRef, completedSteps: completedSteps.slice(-12),
       },
     });
@@ -68,13 +62,6 @@ export function recordWorkerApproval(
       throw new Error('Could not persist the Worker approval state.');
     }
     operation?.persist?.();
-    if (cgEvId) {
-      deps.tasks.insertTimelineEvent({
-        id: cgEvId, taskId: task.id, runId, sourceChannel: 'web', externalMessageId: null,
-        kind: 'auto_guard_circuit', content: ev.summary, steerConsumedByRunId: null,
-        metadata: { approvalId: ev.approvalId, payloadPreview: ev.payloadPreview }, createdAt: nowIso,
-      });
-    }
     deps.alwaysOn?.enqueueOutbox({
       targetChannel: operation?.noticeTarget ?? 'all', priority: 'urgent', kind: 'approval_request', taskId: task.id, runId,
       timelineEventId: null, dedupeKey: `apr:${ev.approvalId}`, summaryText: notifyText,
@@ -94,9 +81,6 @@ export function recordWorkerApproval(
     });
   } catch {
     console.warn(`[pegas] Approval checkpoint could not be projected for ${runId}.`);
-  }
-  if (cgEvId) {
-    deps.sse.broadcast({ type: 'timeline_updated', eventId: cgEvId, taskId: task.id });
   }
   deps.sse.broadcast({ type: 'task_updated', taskId: task.id, status: 'waiting_approval' });
   deps.sse.broadcast({ type: 'approval_requested', approvalId: ev.approvalId, taskId: task.id, summary: ev.summary });

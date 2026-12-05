@@ -12,7 +12,7 @@
   - **`3 + 1` 人类优先预留槽**：常规并发槽（默认 3）被后台/定时任务占满时，人类交互直通 `+1` 应急槽位并优先抢占空闲槽，防止交互被饿死。
   - **内置 Profile `base` 版本追踪**。未修改的内置 Role Profile 随新版自动更新，用户覆写保留在 `~/.pegas/profiles/<角色 ID>.md`。可以直接编辑角色文件，也可以通过鉴权的角色 API 查看版本差异和处理默认模板更新。
 - **Pi RPC 与项目隔离**。Worker 通过 Pi 执行。项目私有会话保存在 Pegas 数据目录，工具调用经 Local Bridge 校验。
-- **Always-On 原语与四层风控**：内置 Event Inbox / Outbox / Follow-up 持久化调度、审批挂起时的 Park-and-Resume 断点续传（`progress.md`）、文件化 Role Profile（`~/.pegas/profiles/*.md`）、L0–L3 `AutoGuardPipeline` 风控熔断以及 Streamable HTTP MCP Hub。
+- **Always-On 与运行权限**：内置 Event Inbox / Outbox / Follow-up 持久化调度、审批挂起时的 Park-and-Resume 断点续传（`progress.md`）、文件化 Role Profile（`~/.pegas/profiles/*.md`）、工作区权限校验和精确外部写入审批。
 - **记忆系统与多协议 LLM 网关**：L1 `manual.md` + L2 `pinned.md` 原子更新、Tombstone 防复活、FTS5 检索与 5 段 Context Inspector；统一封装 `openai-chat` / `openai-responses` / `anthropic` / `gemini` 四协议、阶梯用量账本（Usage Ledger）、预算硬熔断与微秒级正则出站脱敏。
 - **多端交互与运维**：提供 React Web 控制台、托盘常驻的 Electron 客户端、Telegram 双向消息与每日简报。服务升级在确认停机后备份 SQLite，再验证并激活独立候选。
 

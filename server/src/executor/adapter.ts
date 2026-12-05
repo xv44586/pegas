@@ -89,7 +89,7 @@ export type ExecutorEvent =
       cacheWriteTokens: number;
       estimatedCostUsd?: number;
     }
-  | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; circuitTripped?: boolean; decisionContext?: DecisionContext }
+  | { type: 'approval_needed'; approvalId: string; actionKind: ApprovalActionKind; summary: string; payloadPreview: string; decisionContext?: DecisionContext }
   | { type: 'artifact_produced'; kind: ArtifactKind; title: string; filePath: string; mimeType: string }
   | { type: 'project_check_preview' }
   | { type: 'steer_deferred'; eventIds: string[] }

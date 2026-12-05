@@ -16,6 +16,11 @@ function walk(dir: string): string[] {
 }
 
 describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
+  it('keeps V2 tool classification and in-memory taint out of the V3 runtime', () => {
+    const retired = ['auto-guard.ts', 'taint-tracker.ts'];
+    expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
   it('keeps retired V3 frontend files out of production', () => {
     const retired = ['GlobalTaskMap.tsx', 'SingleTaskCausalMap.tsx', 'causal-map-types.ts', 'ProfileVersionPanel.tsx'];
     const paths = walk('web/src');
