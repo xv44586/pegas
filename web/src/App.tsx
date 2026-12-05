@@ -15,7 +15,6 @@ import { useTheme } from './hooks/useTheme.js';
 import { ConversationPage } from './pages/ConversationPage.js';
 import { cleanTaskTitle } from './components/studio/conversation-feed.js';
 
-const DeskPage = lazy(() => import('./components/DeskPage.js').then((m) => ({ default: m.DeskPage })));
 const CommandPaletteModal = lazy(() =>
   import('./components/studio/CommandPaletteModal.js').then((m) => ({ default: m.CommandPaletteModal })),
 );
@@ -36,7 +35,6 @@ const VIEW_LABELS: Record<CoreView, string> = {
   chat: '对话',
   inbox: '收件箱',
   tasks: '任务',
-  desk: '书桌',
   knowledge: '记忆与项目',
 };
 
@@ -64,7 +62,6 @@ export const App: React.FC = () => {
     loadOlderTimeline,
     approvals,
     outboxItems,
-    deskCount,
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,
@@ -77,7 +74,7 @@ export const App: React.FC = () => {
     patchTask,
     handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
-  const view = routingV3 && location.view === 'desk' ? 'chat' : location.view;
+  const view = location.view;
   const {
     task: focusedTask, listedTask, detail: focusedDetail, error: focusError, patchArchive, retry: retryFocus,
   } = useUnlistedTask(focusedTaskId, tasks, focusedTaskVersion);
@@ -192,8 +189,6 @@ export const App: React.FC = () => {
         inboxHasAction={inboxSummary.actionCount > 0}
         pendingTaskCount={pendingTaskCount}
         tasksHasWarn={taskCounts.decide > 0 || approvals.length > 0}
-        deskCount={deskCount}
-        routingV3={routingV3}
         resolvedTheme={theme.resolvedTheme}
         onCollapseRail={() => setRailCollapsed(true)}
         onSelectView={selectView}
@@ -332,7 +327,6 @@ export const App: React.FC = () => {
                 onRefresh={refresh}
               />
             )}
-            {!focusedTaskId && view === 'desk' && <DeskPage onPromoted={() => { refresh(); selectView('chat'); }} />}
             {!focusedTaskId && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} />}
           </Suspense>
         </main>

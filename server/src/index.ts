@@ -55,12 +55,9 @@ import { queuedStartKey, recoverQueuedStart } from './scheduler/queued-start.js'
 import { isQueuedRoutedRun, recoverCompletedFollowUps, recoverRoutedRun, recoverRoutedSteers } from './scheduler/routed-message-runs.js';
 import { isQueuedScheduledRun, ScheduledRunDispatcher } from './scheduler/scheduled-runs.js';
 import { TransactionManager } from './storage/db.js';
-import { DeskRunner } from './domain/desk-runner.js';
-import { DeskWatcher } from './domain/desk-watcher.js';
 import { EmergencyStop, restoreEmergencyStop } from './domain/emergency-stop.js';
 import { executeWorkerHandback } from './domain/handback-service.js';
 import { AlwaysOnRepository } from './storage/repositories/always-on-repo.js';
-import { DeskRepository } from './storage/repositories/desk-repo.js';
 import { FeedbackRepository } from './storage/repositories/feedback-repo.js';
 import { MemoryRepository } from './storage/repositories/memory-repo.js';
 import { OpsRepository } from './storage/repositories/ops-repo.js';
@@ -407,23 +404,7 @@ async function startService(
       });
     }
   }, alwaysOn, memoryService, undefined, () => { alwaysOnRuntime.wake(); sse.broadcast({ type: 'inbox_updated' }); });
-  const deskRepo = new DeskRepository(tx);
-  recoverUnverifiedApprovals(tasks, ops, deskRepo, alwaysOn);
-  const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 5 * 60_000, ops);
-  const deskWatcher = new DeskWatcher(
-    deskRepo,
-    async (ev) => { await deskRunner.runPatrol(ev); },
-    120_000,
-    (ev) => {
-      ops.recordObserveAudit({
-        sourceKind: 'desk',
-        sourceId: ev.desk.id,
-        decision: 'would accept',
-        summary: `[observe] Desk "${ev.desk.name}" (${ev.scan.subdir}) matched — would accept (+${ev.diff.added.length}/~${ev.diff.modified.length}/-${ev.diff.removed.length})`,
-        detail: { deskId: ev.desk.id, subdir: ev.scan.subdir, diff: ev.diff, ruleHash: ev.scan.ruleHash },
-      });
-    },
-  );
+  recoverUnverifiedApprovals(tasks, ops, alwaysOn);
 
   let backgroundEpoch = 0;
   const stopBackground = () => {
@@ -431,7 +412,6 @@ async function startService(
     telegramGeneration += 1;
     checkRecovery.stop();
     watchdog.stop();
-    deskWatcher.stop();
     alwaysOnRuntime.stop();
     scheduler.stop();
     tgApprovalButtons?.stop();
@@ -450,15 +430,14 @@ async function startService(
     checkRecovery.start();
     alwaysOnRuntime.start();
     scheduler.start();
-    if (!config.piRpcBinary) deskWatcher.start();
   };
   const { server, isDraining } = createApiServer({
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
     executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles, mcpHub,
-    deskRepo, deskWatcher, deskRunner: config.piRpcBinary ? undefined : deskRunner, watchdog, feedbackRepo, emergencyStop, ...release,
+    watchdog, feedbackRepo, emergencyStop, ...release,
     onDrainChange: (draining) => draining ? stopBackground()
       : void startBackground().catch(() => console.error('[pegas] Could not restart background services.')),
-    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy) + deskWatcher.activeScans
+    activeBackgroundWork: () => Number(alwaysOnRuntime.isBusy)
       + Number(tgBot?.isProcessingUpdates ?? false) + Number(tgApprovalButtons?.busy ?? false) + telegramHandoffsPending + Number(checkRecovery.isBusy),
   });
   server.listen(config.port, config.host);

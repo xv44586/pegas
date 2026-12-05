@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
-import type { DeskRepository } from '../storage/repositories/desk-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 
@@ -155,7 +154,7 @@ export function listCurrentApprovalRequests(tasks: TaskRepository, ops: OpsRepos
 }
 
 export function recoverUnverifiedApprovals(
-  tasks: TaskRepository, ops: OpsRepository, deskRepo: DeskRepository, outbox: AlwaysOnRepository,
+  tasks: TaskRepository, ops: OpsRepository, outbox: AlwaysOnRepository,
 ): void {
   const note = '旧审批缺少可验证的原始摘要，已失效。请重新发起事项，确认新审批后继续。';
   ops.inTransaction(() => {
@@ -164,7 +163,6 @@ export function recoverUnverifiedApprovals(
       if (!ops.expireApproval(approval.id, note)) continue;
       tasks.finishRun(approval.runId, 'failed', null, note);
       tasks.updateTaskStatusIfActiveRun(approval.taskId, 'failed', approval.runId);
-      deskRepo.interruptUnverifiedApproval(approval.runId, note);
       outbox.suppressRunDecisionNotifications(approval.runId);
     }
   });

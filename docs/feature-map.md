@@ -8,6 +8,7 @@
 > - `Partial`：核心后端或局部能力已实现，但存在明显未接线项、缺少关键 UI/配置入口或待重构
 > - `Usable`：端到端纵向闭环已接入主链路并有自动化测试证据，可日常稳定使用
 > - `Hardened`：在 `Usable` 基础上具备完备边界防护、幂等/恢复/回归守卫并经持续验证
+> - `Retired`：已从产品入口与服务运行路径移除，保留历史 Feature ID
 
 ---
 
@@ -120,13 +121,13 @@
 
 ---
 
-## 8. 书桌（Desk）机制与 Electron 桌面端
+## 8. Electron 桌面端与旧书桌退役
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `DSK-01` | 书桌配置与快照持久化（Migration 004：`desks` / `desk_snapshots`） | `Usable` | `packages/contracts/src/desk.ts` + `desk-repo.ts` + 启动 `running -> interrupted` 自愈 | `test/desk-mechanism.test.ts`、`test/storage-and-migrations.test.ts` | 补充多目录统计概览 |
-| `DSK-02` | 双模式确定性扫描（`poll` 31m 时间槽对齐 + `fs_watch` 4s 防抖） | `Usable` | `desk-watcher.ts` 仅扫根目录与一级子目录，无变化 0 Token 短路 | `test/desk-mechanism.test.ts` | 支持前端查看差量文件清单 |
-| `DSK-03` | 防自激执行与一键升格（`DeskRunner` + `/v1/desks/*` + `DeskPage.tsx`） | `Usable` | 只读 `DESK.md`、产物写 `_out/`、重算指纹、支持 `deny_on_prompt` / `ask_human` 审批与「转入对话」升格 | `test/desk-mechanism.test.ts` | 接入 Telegram 内联「转入对话」按钮 |
+| `DSK-01` | 旧书桌配置与快照持久化 | `Retired` | 配置与快照契约和仓库已删除。历史 SQLite 迁移沿用发布记录，启动仍核验当前审批并抑制陈旧通知。 | [书桌退役](tasks/dsk-01-retire-desk.md)、`test/ao-09-approval-lock.test.ts`、`test/architecture-guard.test.ts` | 历史表随 ENG-01 收口 |
+| `DSK-02` | 旧书桌定时轮询与文件监听 | `Retired` | 书桌规则已停止执行，定时任务与提醒由独立调度器处理。 | [DSK-01 退役验收](tasks/dsk-01-retire-desk.md)、`test/v25-scheduling-and-evolution.test.ts` | — |
+| `DSK-03` | 旧书桌巡检执行、导航与升格 | `Retired` | 巡检、升格入口和 Web 页面已删除。旧浏览记录回到主对话。 | [DSK-01 退役验收](tasks/dsk-01-retire-desk.md)、`test/dsk-04-task-location.test.ts`、`test/ao-09-approval-lock.test.ts` | — |
 | `DSK-04` | Electron 桌面端与独立后端 | Usable | Electron 管理窗口、托盘、快捷键与本地后端子进程。后台托盘从后端读取运行中事项、当前待审批和 CUA 占用。本机窗口和审批订阅在后端就绪后启动，也可连接远程后端。打包 Web 使用可跨启动复用的回环端口，preload 限制在受信主窗口。Windows 后端按数据目录绑定命名管道。macOS 和 Linux 的长数据目录通过私有短别名连接原位置的 socket，桌面控制使用子进程公布的地址。Web 和 Electron 共享事项深链。Electron 主进程独立订阅审批，明确失败时对仍待办的通知补发一次，系统唤醒或重新进入前台时可复核已失败待办。点击从可信来源重开事项及原审批，只读决定可在首屏核对。关闭优先于迟到加载。macOS V3 候选以包内 Node 和 Pi 运行。受管 Chromium 校验安装完成凭证。本机设置可检查独立 CuaDriver 的身份和系统权限，提供锁定版本下载，并在用户主动操作时打开系统授权引导。 | `test/dsk-04-setup-doctor.test.ts`、`test/dsk-04-desktop-hardening.test.ts`、`test/dsk-04-approval-notifications.test.ts`、`test/dsk-04-windows-bridge.test.ts`、`test/dsk-04-task-location.test.ts`、`test/dsk-04-tray-activity.test.ts`、[桌面指南](desktop-client-guide.md)、[后台审批通知](tasks/dsk-04-v3-notification-deep-link.md#后台窗口复验)、[桌面浏览器分发](tasks/dsk-04-v3-bundled-browser.md)、[本机冷启动](tasks/dsk-04-v3-startup-readiness.md)、[长数据目录回归](tasks/dsk-04-v3-long-home.md) | macOS 和 Windows 系统通知实际点击、已在 Telegram 处理的旧通知、正式安装包签名、Windows 新运行时 CI、真实 TCC 授权和 CUA 执行验收 |
 
 ---
@@ -135,7 +136,7 @@
 
 | Feature ID | 能力模块 | 状态 | 权威实现与当前状态 | 自动化证据 | 下一缺口 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| `EVO-01` | `off` / `observe` / `auto` 三档试跑模式（Schedules & Desks） | `Usable` | `005_v25_scheduling_and_evolution.sql`、`dispatch_mode`、`observe_audit_logs` 与 `GET /v1/ops/observe-logs` 已落地 | `test/v25-scheduling-and-evolution.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Webhook 入站规则试跑视图 |
+| `EVO-01` | 定时规则的 `off` / `observe` / `auto` 三档试跑 | `Usable` | `005_v25_scheduling_and_evolution.sql`、`dispatch_mode`、`observe_audit_logs` 与 `GET /v1/ops/observe-logs` 已落地 | `test/v25-scheduling-and-evolution.test.ts`、`test/storage-and-migrations.test.ts` | 扩展 Webhook 入站规则试跑视图 |
 | `EVO-02` | Worker 主动退回 `POST /bridge/handback` 与 Bridge 扩展 | `Usable` | `LocalBridgeServer` 新增 `/bridge/handback`、`/bridge/poll-steer`、`/bridge/schedule-followup` + `handback-service.ts`。Bridge 按当前 Run 与项目授权限制读写，Worker 退回跨项目和全局操作时交回主对话确认。 | `test/evo-02-bridge-isolation.test.ts` | 在外部 CLI Adapter 封装一键 handback 工具指令 |
 | `EVO-03` | 并发 Worker `3 + 1` 人类优先预留槽（`WorkerSlotScheduler`） | `Usable` | `slot-scheduler.ts` + `RunManager` 强制常规池与 `+1` 应急预留槽，暴露 `GET /v1/ops/slots`。端口成对申请可回滚，异步工作区初始化响应取消，失败时仅回滚干净的全新工作区。Pi RPC 候选按项目和事项隔离 Git 工作区、校验续跑归属，并按工作区创建基线生成可审阅 Diff。 | `test/evo-03-worker-resources.test.ts`、`test/git-diff-artifacts.test.ts`、`test/turn-aggregator.test.ts` | 受控工具接入后验收真实项目检查与桌面结果；在顶栏展示实时槽位占用条 |
 | `EVO-04` | 内置 Profile `base` 版本追踪与 `Default updated` 升级提示 | `Usable` | `RoleProfileLoader` 持久化 `.profile-bases.json` + 行级 diff + `ProfileVersionPanel.tsx` | `test/v25-scheduling-and-evolution.test.ts` | 支持系统 Prompt 模板共用同一套版本 diff 面板 |

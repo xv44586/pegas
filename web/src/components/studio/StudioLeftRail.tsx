@@ -1,9 +1,9 @@
 import React from 'react';
-import { ArrowRight, BookOpen, CheckSquare, Inbox, MessageSquare, Moon, PanelLeft, RefreshCw, Settings, Sun } from 'lucide-react';
+import { ArrowRight, BookOpen, CheckSquare, Inbox, MessageSquare, Moon, PanelLeft, Settings, Sun } from 'lucide-react';
 import { PEGAS_VERSION } from '@pegas/contracts';
 import type { PrefSection } from './PreferencesModal.js';
 
-export type CoreView = 'chat' | 'inbox' | 'tasks' | 'desk' | 'knowledge';
+export type CoreView = 'chat' | 'inbox' | 'tasks' | 'knowledge';
 
 export interface StudioLeftRailProps {
   view: CoreView;
@@ -13,8 +13,6 @@ export interface StudioLeftRailProps {
   inboxHasAction: boolean;
   pendingTaskCount: number;
   tasksHasWarn: boolean;
-  deskCount: number;
-  routingV3?: boolean;
   resolvedTheme: 'light' | 'dark';
   onCollapseRail: () => void;
   onSelectView: (next: CoreView) => void;
@@ -30,8 +28,6 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   inboxHasAction,
   pendingTaskCount,
   tasksHasWarn,
-  deskCount,
-  routingV3 = false,
   resolvedTheme,
   onCollapseRail,
   onSelectView,
@@ -77,8 +73,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
           ['chat', '对话', MessageSquare, 0],
           ['inbox', '收件箱', Inbox, inboxBadgeCount],
           ['tasks', '任务', CheckSquare, pendingTaskCount],
-          ['desk', '书桌', RefreshCw, deskCount],
-        ] as const).filter(([id]) => !routingV3 || id !== 'desk').map(([id, label, Icon, count]) => {
+        ] as const).map(([id, label, Icon, count]) => {
           const active = !focused && view === id;
           const isWarnBadge = (id === 'inbox' && inboxHasAction) || (id === 'tasks' && tasksHasWarn);
           return (

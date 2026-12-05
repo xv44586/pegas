@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,16 +12,12 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { recordApprovalLock, verifyApprovalLock } from '../server/src/domain/approval-lock.js';
-import { DeskRunner } from '../server/src/domain/desk-runner.js';
-import { DeskWatcher } from '../server/src/domain/desk-watcher.js';
-import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { MockExecutorAdapter } from '../server/src/executor/adapters/mock-adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
-import { DeskRepository } from '../server/src/storage/repositories/desk-repo.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -142,13 +138,12 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     const projects = new ProjectRepository(tx);
     const tasks = new TaskRepository(tx, masker);
     const ops = new OpsRepository(tx);
-    const deskRepo = new DeskRepository(tx);
     const sse = new SseHub();
     const executors = new ExecutorRegistry();
     executors.register(new MockExecutorAdapter());
     const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
 
-    const { server } = createApiServer({ config, tx, projects, tasks, ops, deskRepo, executors, runManager, sse });
+    const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager, sse });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const headers = { authorization: 'Bearer p0-tok', 'content-type': 'application/json' };
@@ -322,87 +317,31 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     }
   });
 
-  it('preserves a Desk approval rejection while the patrol Worker is still exiting', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'pegas-desk-approval-race-'));
-    tempDirs.push(home);
-    const dir = join(home, 'desk');
-    mkdirSync(dir);
-    writeFileSync(join(dir, 'DESK.md'), 'Review the sample files.');
-    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'desk-race-fixture' });
-    const tx = new TransactionManager(config.dbPath);
-    const tasks = new TaskRepository(tx, new PrivacyMasker());
-    const projects = new ProjectRepository(tx);
-    const ops = new OpsRepository(tx);
-    const deskRepo = new DeskRepository(tx);
-    const alwaysOn = new AlwaysOnRepository(tx);
-    const sse = new SseHub();
-    const registry = new ExecutorRegistry();
-    const stopping = Promise.withResolvers<void>();
-    const stop = Promise.withResolvers<void>();
-    registry.register({
-      id: 'mock', healthCheck: async () => ({ ok: true }),
-      startRun: async () => ({
-        pgid: process.pid,
-        async *events() {
-          yield { type: 'approval_needed', approvalId: 'apr-desk-race', actionKind: 'shell_exec', summary: 'Read local fixture', payloadPreview: 'Read sample report' };
-        },
-        async steer() {},
-        async resolveApproval() {},
-        async cancel() { stopping.resolve(); await stop.promise; },
-      }),
-    });
-    const desk = deskRepo.createDesk({ name: 'Fixture Desk', dir_path: dir, role_id: 'general', approval_policy: 'ask_human', dispatch_mode: 'auto', enabled: true });
-    const runner = new DeskRunner(config, deskRepo, tasks, registry, new RoleProfileLoader(home), sse, alwaysOn, undefined, 5000, ops);
-    const watcher = new DeskWatcher(deskRepo, async (event) => { await runner.runPatrol(event); });
-    const { server } = createApiServer({ config, tx, projects, tasks, ops, deskRepo, executors: registry, sse });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const patrol = watcher.scanDesk(desk);
-    try {
-      await Promise.race([stopping.promise, patrol.then(() => { throw new Error('Desk never reached the stop barrier.'); })]);
-      const approval = ops.listPendingApprovals().find((a) => a.id === 'apr-desk-race');
-      expect(approval).toBeDefined();
-      expect(deskRepo.listSnapshots(desk.id)).toEqual([
-        expect.objectContaining({ last_run_id: approval?.runId, progress: 'waiting_approval' }),
-      ]);
-      const result = await fetch(`${base}/v1/ops/waiting/cancel`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer desk-race-fixture', 'content-type': 'application/json' },
-        body: JSON.stringify({ kind: 'approval', id: 'apr-desk-race' }),
-      });
-      expect(result.status).toBe(200);
-      stop.resolve();
-      await patrol;
-      expect(deskRepo.listSnapshots(desk.id)).toEqual([
-        expect.objectContaining({ last_run_id: approval?.runId, status: 'failed', progress: null }),
-      ]);
-      expect(tasks.getTask(approval!.taskId)?.status).toBe('cancelled');
-      expect(tasks.getRun(approval!.runId)?.status).toBe('cancelled');
-    } finally {
-      stop.resolve();
-      await patrol;
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      tx.close();
-    }
-  });
-
-  it('recovers old unverified approvals during real service startup without reissuing their digest', async () => {
+  it('recovers unverified approvals on repeated service startup without activating retired Desk rules', async () => {
     const home = mkdtempSync(join(tmpdir(), 'pegas-apr-recovery-'));
     tempDirs.push(home);
+    const listener = createServer().listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const { port } = listener.address() as AddressInfo;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
     const env = {
-      ...process.env, PEGAS_HOME: home, PEGAS_API_TOKEN: 'legacy-approval-fixture', PEGAS_HOST: '127.0.0.1', PEGAS_PORT: '0',
+      ...process.env, PEGAS_HOME: home, PEGAS_API_TOKEN: 'legacy-approval-fixture', PEGAS_HOST: '127.0.0.1', PEGAS_PORT: String(port), PEGAS_V3_PI_RPC: '0',
       PEGAS_TELEGRAM_BOT_TOKEN: '', PEGAS_TELEGRAM_ALLOWED_USER_ID: '',
     };
     const config = loadConfig(env);
     const tx = new TransactionManager(config.dbPath);
     const tasks = new TaskRepository(tx, new PrivacyMasker());
     const ops = new OpsRepository(tx);
-    const deskRepo = new DeskRepository(tx);
     const outbox = new AlwaysOnRepository(tx);
     const dir = join(home, 'desk');
     mkdirSync(dir);
-    const desk = deskRepo.createDesk({ name: 'Fixture Desk', dir_path: dir, role_id: 'general', approval_policy: 'ask_human', dispatch_mode: 'off', enabled: true });
-    const now = new Date().toISOString();
+    writeFileSync(join(dir, 'DESK.md'), 'Fixture legacy rules');
+    const timestamp = Date.now();
+    tx.db.prepare(`
+      INSERT INTO desks (id, name, dir_path, enabled, dispatch_mode, trigger_mode, created_at, updated_at)
+      VALUES ('desk-legacy', 'Legacy Desk', ?, 1, 'auto', 'fs_watch', ?, ?)
+    `).run(dir, timestamp, timestamp);
+    const now = new Date(timestamp).toISOString();
     for (const fixture of ['legacy', 'valid', 'budget']) {
       const taskId = `task-${fixture}`;
       const runId = `run-${fixture}`;
@@ -420,11 +359,12 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       taskId: 'task-legacy', runId: 'run-legacy', timelineEventId: null,
       summaryText: 'Old pending approval', payload: { markdown: 'Sample notification', actions: [] },
     });
-    deskRepo.upsertSnapshot({
-      desk_id: desk.id, subdir: '.', rule_hash: 'rule', rule_snapshot: '', files_hash: 'files',
-      files_manifest_json: '{}', status: 'in_progress', progress: 'waiting_approval', last_note: null,
-      last_run_id: 'run-legacy', last_checked_at: Date.now(), updated_at: Date.now(),
-    });
+    tx.db.prepare(`
+      INSERT INTO desk_snapshots (
+        desk_id, subdir, rule_hash, rule_snapshot, files_hash, files_manifest_json,
+        status, progress, last_run_id, last_checked_at, updated_at
+      ) VALUES ('desk-legacy', '.', 'rule', '', 'files', '{}', 'in_progress', 'waiting_approval', 'run-legacy', ?, ?)
+    `).run(timestamp, timestamp);
 
     try {
       for (let boot = 0; boot < 2; boot += 1) {
@@ -445,7 +385,13 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
           expect(ops.getKv('approval.lock.apr-legacy')).toBeNull();
           expect(tasks.getTask('task-legacy')).toMatchObject({ status: 'failed', activeRunId: 'run-legacy' });
           expect(tasks.getRun('run-legacy')).toMatchObject({ status: 'failed' });
-          expect(deskRepo.listSnapshots(desk.id)).toEqual([expect.objectContaining({ status: 'interrupted', progress: null })]);
+          expect(tx.db.prepare("SELECT status, progress, updated_at FROM desk_snapshots WHERE desk_id = 'desk-legacy'").get())
+            .toEqual({ status: 'in_progress', progress: 'waiting_approval', updated_at: timestamp });
+          const base = `http://127.0.0.1:${port}`;
+          const headers = { authorization: `Bearer ${env.PEGAS_API_TOKEN}` };
+          expect((await fetch(`${base}/v1/desks`, { headers })).status).toBe(404);
+          expect((await fetch(`${base}/v1/desks/desk-legacy/trigger`, { method: 'POST', headers })).status).toBe(404);
+          expect((await fetch(`${base}/v1/schedules`, { headers })).status).toBe(200);
           expect(ops.listPendingApprovals().map((a) => a.id).sort()).toEqual(['apr-budget', 'apr-valid']);
         } finally {
           child.kill('SIGTERM');

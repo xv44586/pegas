@@ -3,6 +3,7 @@ import { Search, X, CheckSquare, FileText } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import { StudioDialog } from './StudioDialog.js';
+import type { CoreView } from './StudioLeftRail.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
 
 export interface CommandPaletteModalProps {
@@ -10,7 +11,7 @@ export interface CommandPaletteModalProps {
   tasks: Task[];
   onClose: () => void;
   onOpenTask: (task: Task) => void;
-  onNavigate: (view: 'chat' | 'inbox' | 'tasks' | 'desk' | 'knowledge') => void;
+  onNavigate: (view: CoreView) => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({

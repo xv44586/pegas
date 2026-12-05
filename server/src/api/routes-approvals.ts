@@ -180,7 +180,6 @@ export async function handleApprovalRoutes(
         throw new HttpError(404, 'not_found', 'Approval not found.');
       }
 
-      deps.deskRepo?.resolveApprovalSnapshot(appr.runId, decision, resolutionNote);
       const inboxEv = deps.alwaysOn?.enqueueInbox({
         sourceChannel: source,
         eventType: 'approval_reply',

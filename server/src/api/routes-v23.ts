@@ -6,8 +6,6 @@ import {
   ScheduleFollowUpToolInputSchema,
   UpdateProfileInputSchema,
 } from '@pegas/contracts';
-import type { DeskRunner } from '../domain/desk-runner.js';
-import type { DeskWatcher } from '../domain/desk-watcher.js';
 import { HttpError } from '../domain/errors.js';
 import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
@@ -19,12 +17,10 @@ import type { RunManager } from '../executor/run-manager.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
 import { EphemeralTeamBus } from '../mcp/team-bus-mcp.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
-import type { DeskRepository } from '../storage/repositories/desk-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { handleMcpHubHttp, handleTeamBusHttp } from './mcp-http.js';
-import { tryHandleDeskRoutes } from './routes-desk.js';
 import { tryHandleInboxRoutes } from './routes-inbox.js';
 import { tryHandleWatchdogRoutes } from './routes-watchdog.js';
 import type { SseHub } from './sse-hub.js';
@@ -34,9 +30,6 @@ export interface V23RouteDeps {
   profiles?: RoleProfileLoader;
   mcpHub?: LocalMcpHub;
   artifactsDir?: string;
-  deskRepo?: DeskRepository;
-  deskWatcher?: DeskWatcher;
-  deskRunner?: DeskRunner;
   ops?: OpsRepository;
   executors?: ExecutorRegistry;
   runManager?: RunManager;
@@ -264,7 +257,6 @@ export async function tryHandleV23Routes(
         if (!resolved) return null;
         tasks.finishRun(resolved.runId, 'cancelled', null, resolved.resolutionNote);
         tasks.updateTaskStatus(resolved.taskId, 'cancelled');
-        deps.deskRepo?.resolveApprovalSnapshot(resolved.runId, 'rejected', resolved.resolutionNote);
         return resolved;
       });
       if (rejected) {
@@ -311,10 +303,6 @@ export async function tryHandleV23Routes(
   }
 
   if (await tryHandleWatchdogRoutes(req, res, url, { watchdog: deps.watchdog, tasks: deps.tasks })) {
-    return true;
-  }
-
-  if (await tryHandleDeskRoutes(req, res, url, { deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, readJson: deps.readJson })) {
     return true;
   }
 

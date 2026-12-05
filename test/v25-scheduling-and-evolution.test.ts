@@ -9,19 +9,15 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
 import { loadConfig } from '../server/src/config.js';
 import { BriefingService } from '../server/src/domain/briefing-service.js';
-import { DeskRunner } from '../server/src/domain/desk-runner.js';
-import { DeskWatcher } from '../server/src/domain/desk-watcher.js';
 import { executeWorkerHandback } from '../server/src/domain/handback-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { RoleProfileLoader } from '../server/src/domain/profile-loader.js';
 import type { ExecutorAdapter, ExecutorEvent, ExecutorHandle } from '../server/src/executor/adapter.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import { RunManager } from '../server/src/executor/run-manager.js';
-import { LocalMcpHub } from '../server/src/mcp/mcp-hub.js';
 import { SingleProcessScheduler } from '../server/src/scheduler/scheduler.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { AlwaysOnRepository } from '../server/src/storage/repositories/always-on-repo.js';
-import { DeskRepository } from '../server/src/storage/repositories/desk-repo.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -83,13 +79,9 @@ function makeTask(id: string, title = id): Task {
   };
 }
 
-describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot / profile base tracking / Desk ask_human)', () => {
-  it('enforces off / observe / auto dispatch modes for Schedules and Desks + Desk ask_human approval gate', async () => {
+describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot / profile base tracking)', () => {
+  it('defaults recurring schedules to observe and exposes their audit', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-obs-'));
-    const deskDir = join(tmp, 'desk-obs');
-    mkdirSync(deskDir, { recursive: true });
-    writeFileSync(join(deskDir, 'DESK.md'), '自动整理新入库资料并生成摘要', 'utf-8');
-
     try {
       const config = loadConfig({ PEGAS_HOME: join(tmp, 'home'), PEGAS_API_TOKEN: 'v25-tok', PEGAS_PORT: '0' });
       const tx = new TransactionManager(config.dbPath);
@@ -99,13 +91,10 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       const memories = new MemoryRepository(tx, masker);
       const ops = new OpsRepository(tx);
       const alwaysOn = new AlwaysOnRepository(tx);
-      const deskRepo = new DeskRepository(tx);
-      const profiles = new RoleProfileLoader(config.homeDir);
-      const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks);
       const briefing = new BriefingService(projects, tasks, memories, ops);
       const sse = new SseHub();
 
-      // 1. Recurring schedule defaults to 'observe': logs "would accept", does NOT enqueue inbox
+      // Recurring schedule defaults to 'observe': logs "would accept", does NOT enqueue inbox
       const sched = ops.createSchedule({
         kind: 'schedule',
         title: '夜间仓库健康巡检',
@@ -124,84 +113,8 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       expect(schedLogs[0]?.decision).toBe('would accept');
       expect(schedLogs[0]?.summary).toContain('夜间仓库健康巡检');
 
-      // 2. Desk defaults to 'observe': hit records "would accept", 0 Worker Runs
-      let patrolRuns = 0;
-      const approvalAdapter: ExecutorAdapter = {
-        id: 'builtin',
-        healthCheck: async () => ({ ok: true }),
-        startRun: async (): Promise<ExecutorHandle> => {
-          patrolRuns += 1;
-          return {
-            pgid: process.pid,
-            async *events(): AsyncIterable<ExecutorEvent> {
-              yield {
-                type: 'approval_needed',
-                approvalId: 'apr-desk-ask-1',
-                actionKind: 'external_send',
-                summary: 'Send external digest email',
-                payloadPreview: 'POST https://mail.example/send',
-              };
-            },
-            steer: async () => undefined,
-            resolveApproval: async () => undefined,
-            cancel: async () => undefined,
-          };
-        },
-      };
       const executors = new ExecutorRegistry();
-      executors.register(approvalAdapter);
-      const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 60_000, ops);
-      const deskWatcher = new DeskWatcher(
-        deskRepo,
-        async (ev) => { await deskRunner.runPatrol(ev); },
-        120_000,
-        (ev) => {
-          ops.recordObserveAudit({
-            sourceKind: 'desk',
-            sourceId: ev.desk.id,
-            decision: 'would accept',
-            summary: `[observe] Desk "${ev.desk.name}" (${ev.scan.subdir}) would accept`,
-            detail: { subdir: ev.scan.subdir },
-          });
-        },
-      );
-
-      const desk = deskRepo.createDesk({
-        name: '调研书桌',
-        dir_path: deskDir,
-        role_id: 'research',
-        approval_policy: 'ask_human',
-        enabled: true,
-      });
-      expect(desk.dispatch_mode).toBe('observe');
-
-      const trigObserve = await deskWatcher.triggerNow(desk.id, { force: true });
-      expect(trigObserve.ok).toBe(true);
-      expect(trigObserve.triggered).toBe(0);
-      expect(trigObserve.observed).toBe(1);
-      expect(patrolRuns).toBe(0);
-      expect(ops.listObserveAuditLogs(10, 'desk')).toHaveLength(1);
-
-      // 3. 'off' mode skips completely without logging observe audit
-      deskRepo.updateDesk(desk.id, { dispatch_mode: 'off' });
-      const trigOff = await deskWatcher.triggerNow(desk.id, { force: true });
-      expect(trigOff.triggered).toBe(0);
-      expect(trigOff.observed).toBe(0);
-      expect(ops.listObserveAuditLogs(10, 'desk')).toHaveLength(1);
-
-      // 4. Switching to 'auto' with approval_policy='ask_human' parks approval cleanly
-      deskRepo.updateDesk(desk.id, { dispatch_mode: 'auto' });
-      const trigAuto = await deskWatcher.triggerNow(desk.id, { force: true });
-      expect(trigAuto.triggered).toBe(1);
-      expect(patrolRuns).toBe(1);
-      const pendingApprovals = ops.listPendingApprovals();
-      expect(pendingApprovals).toHaveLength(1);
-      expect(pendingApprovals[0]?.id).toBe('apr-desk-ask-1');
-      expect(deskRepo.getSnapshot(desk.id, '.')?.status).toBe('in_progress');
-      expect(deskRepo.getSnapshot(desk.id, '.')?.progress).toBe('waiting_approval');
-
-      // 5. GET /v1/ops/observe-logs returns recorded observe entries
-      const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, sse, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });
+      const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, sse, alwaysOn });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const port = (server.address() as { port: number }).port;
       try {
@@ -210,8 +123,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
         });
         expect(res.status).toBe(200);
         const json = (await res.json()) as { logs: Array<{ decision: string }> };
-        expect(json.logs.length).toBeGreaterThanOrEqual(2);
-        expect(json.logs.every((l) => l.decision === 'would accept')).toBe(true);
+        expect(json.logs).toEqual([expect.objectContaining({ decision: 'would accept', sourceKind: 'schedule', sourceId: sched.id })]);
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
         tx.close();
@@ -452,12 +364,8 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
     }
   });
 
-  it('guards P0/P1 regressions: Desk ask_human no-spam + full resume CWD/rules, off-schedule non-starvation, Bridge task-scope 403, and RunManager error cleanup', async () => {
+  it('keeps enabled schedules live, scopes Bridge calls, and releases a failed Run slot', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'pegas-v25-reg-'));
-    const deskDir = join(tmp, 'desk-ask');
-    mkdirSync(deskDir, { recursive: true });
-    writeFileSync(join(deskDir, 'DESK.md'), '生成周报到 _out/weekly.md', 'utf-8');
-
     try {
       const config = loadConfig({ PEGAS_HOME: join(tmp, 'home'), PEGAS_API_TOKEN: 'v25-tok', PEGAS_PORT: '0' });
       const tx = new TransactionManager(config.dbPath);
@@ -467,9 +375,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       const memories = new MemoryRepository(tx, masker);
       const ops = new OpsRepository(tx);
       const alwaysOn = new AlwaysOnRepository(tx);
-      const deskRepo = new DeskRepository(tx);
       const profiles = new RoleProfileLoader(config.homeDir);
-      const mcpHub = new LocalMcpHub(config.homeDir, memories, tasks);
       const briefing = new BriefingService(projects, tasks, memories, ops);
       const sse = new SseHub();
 
@@ -482,57 +388,17 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       const scheduler = new SingleProcessScheduler(ops, briefing, async () => undefined, alwaysOn);
       expect(await scheduler.tick(new Date().toISOString())).toBe(1);
 
-      // P0-1 & P0-2: Desk ask_human must NOT re-trigger while waiting_approval, and resume preserves CWD + DESK.md rules
-      let patrolCount = 0;
-      const resumedDirs: string[] = [];
-      const resumedBriefs: string[] = [];
-      const adapter: ExecutorAdapter = {
-        id: 'builtin',
-        healthCheck: async () => ({ ok: true }),
-        startRun: async (req): Promise<ExecutorHandle> => {
-          if (req.taskId === null) {
-            patrolCount += 1;
-            return {
-              pgid: process.pid,
-              async *events(): AsyncIterable<ExecutorEvent> {
-                yield { type: 'approval_needed', approvalId: 'apr-reg-1', actionKind: 'external_send', summary: 'Publish report', payloadPreview: 'POST /publish' };
-              },
-              steer: async () => undefined, resolveApproval: async () => undefined, cancel: async () => undefined,
-            };
-          }
-          resumedDirs.push(req.workingDirectory);
-          resumedBriefs.push(req.context.taskBrief);
-          return {
-            pgid: process.pid,
-            async *events(): AsyncIterable<ExecutorEvent> {
-              yield { type: 'completed', summary: 'Resumed Desk task done' };
-            },
-            steer: async () => undefined, resolveApproval: async () => undefined, cancel: async () => undefined,
-          };
-        },
-      };
       const throwingAdapter: ExecutorAdapter = {
         id: 'flaky',
         healthCheck: async () => ({ ok: true }),
         startRun: async () => { throw new Error('boom on startRun'); },
       };
       const executors = new ExecutorRegistry();
-      executors.register(adapter);
       executors.register(throwingAdapter);
 
       const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, memories, tasks);
       await bridge.start();
       const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn, profiles, bridge);
-      const deskRunner = new DeskRunner(config, deskRepo, tasks, executors, profiles, sse, alwaysOn, mcpHub, 60_000, ops);
-      const deskWatcher = new DeskWatcher(deskRepo, async (ev) => { await deskRunner.runPatrol(ev); });
-
-      const desk = deskRepo.createDesk({ name: '周报书桌', dir_path: deskDir, role_id: 'general', approval_policy: 'ask_human', dispatch_mode: 'auto', enabled: true });
-      expect(await deskWatcher.scanDesk(desk)).toBe(1);
-      // Subsequent scans while waiting_approval MUST short-circuit (0 re-triggers!)
-      expect(await deskWatcher.scanDesk(desk)).toBe(0);
-      expect(await deskWatcher.scanDesk(desk)).toBe(0);
-      expect(patrolCount).toBe(1);
-
       // P0-4: Throwing startRun marks task failed and releases slot cleanly
       const flakyTask = { ...makeTask('task-flaky', 'Flaky'), executorId: 'flaky' };
       tasks.insertTask(flakyTask);
@@ -563,8 +429,7 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
       expect(ownFollowUp.status).toBe(200);
       expect(onScheduleFollowUp).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'task-owned' }), 'run-scope');
 
-      // Resolve Desk approval via HTTP -> resumes in deskDir with DESK.md rules and updates snapshot!
-      const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, runManager, sse, alwaysOn, profiles, mcpHub, deskRepo, deskWatcher, deskRunner });
+      const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, executors, runManager, sse, alwaysOn, profiles });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const port = (server.address() as { port: number }).port;
       try {
@@ -574,16 +439,6 @@ describe('Pegas v2.5 Scheduling & Evolution (observe / handback / 3+1 human slot
           method: 'POST', headers, body: JSON.stringify({ message: 'hi', reason: 'test' }),
         });
         expect(missingHb.status).toBe(404);
-
-        const res = await fetch(`http://127.0.0.1:${port}/v1/approvals/apr-reg-1/resolve`, {
-          method: 'POST', headers, body: JSON.stringify({ decision: 'approved', note: 'proceed' }),
-        });
-        expect(res.status).toBe(200);
-        await new Promise((r) => setTimeout(r, 100));
-        expect(resumedDirs[0]).toBe(deskDir);
-        expect(resumedBriefs[0]).toContain('生成周报到 _out/weekly.md');
-        expect(deskRepo.getSnapshot(desk.id, '.')?.status).toBe('completed');
-        expect(deskRepo.getSnapshot(desk.id, '.')?.progress).toBe('approved_resumed');
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
         await bridge.close();

@@ -98,7 +98,6 @@ export function confirmApprovalRedirect(req: IncomingMessage, res: ServerRespons
       resumeNote: '用户已放弃上一轮待批准的操作。请按当前目标继续，任何需要审批的操作须重新申请。',
     }, { ...ops.getKv<RunInput>(runInputKey(parent.id)), attachments, redirectedGoal: origin.content });
     deps.alwaysOn?.suppressRunDecisionNotifications(parent.id);
-    deps.deskRepo?.resolveApprovalSnapshot(parent.id, 'rejected', '已按新指令继续。');
     tasks.updateTimelineEventMetadata(prompt.id, { approvalRedirect: { ...state, status: 'confirmed', resumedRunId: resumed.run.id } });
     tasks.updateTimelineEventMetadata(origin.id, { approvalRedirectRunId: resumed.run.id });
     ops.appendAudit({ taskId: task.id, runId: parent.id, entryType: 'approval_redirect',

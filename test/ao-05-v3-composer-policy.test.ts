@@ -37,7 +37,7 @@ it.skipIf(!executablePath)('waits for confirmed permissions before sending the c
           return reply({ route: 'chat', reply: 'Fixture reply' });
         }
         if (path === '/v1/sse') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
-        return reply({ projects: [], tasks: [], events: [], approvals: [], items: [], desks: [],
+        return reply({ projects: [], tasks: [], events: [], approvals: [], items: [],
           briefing: { yesterdaySpendUsd: 0 }, snapshots: [] });
       });
       const base = vite.resolvedUrls?.local[0];

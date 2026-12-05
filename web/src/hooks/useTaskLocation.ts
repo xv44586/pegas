@@ -18,7 +18,6 @@ function readView(view: unknown): CoreView {
   switch (view) {
     case 'inbox':
     case 'tasks':
-    case 'desk':
     case 'knowledge':
       return view;
     default:

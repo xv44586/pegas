@@ -40,6 +40,7 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
 
 - [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。
 
+  * DSK-01 已拆除书桌的 Web 和桌面入口、接口及后台运行。旧浏览历史回到主对话，启动审批恢复继续生效。[书桌退役](tasks/dsk-01-retire-desk.md)
   * UI-08 已拆除任务库和单事档案的图谱。任务列表与档案的历程、产物、审计继续使用主链路。[图谱退役](tasks/ui-08-retire-causal-maps.md)
 
   * 验证日期：

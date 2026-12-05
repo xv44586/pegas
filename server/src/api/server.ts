@@ -1,9 +1,6 @@
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
 import type { LocalMcpHub } from '../mcp/mcp-hub.js';
-import type { DeskRunner } from '../domain/desk-runner.js';
-import type { DeskWatcher } from '../domain/desk-watcher.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
-import type { DeskRepository } from '../storage/repositories/desk-repo.js';
 import { FeedbackRepository } from '../storage/repositories/feedback-repo.js';
 import { tryHandleDeliveryFile, tryHandleTaskDelivery } from './routes-delivery-file.js';
 import { tryHandleFeedbackRoutes } from './routes-feedback.js';
@@ -57,9 +54,6 @@ export interface ServerDeps {
   alwaysOn?: AlwaysOnRepository;
   profiles?: RoleProfileLoader;
   mcpHub?: LocalMcpHub;
-  deskRepo?: DeskRepository;
-  deskWatcher?: DeskWatcher;
-  deskRunner?: DeskRunner;
   watchdog?: TaskWatchdog;
   feedbackRepo?: FeedbackRepository;
   releaseId?: string | null;
@@ -242,7 +236,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       if (deps.config.piRpcBinary && /^\/mcp\/(hub|team)(\/|$)/.test(url.pathname)) {
         throw new HttpError(404, 'not_found', 'V3 MCP tools are available through the Local Bridge.');
       }
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, deskRepo: deps.deskRepo, deskWatcher: deps.deskWatcher, deskRunner: deps.deskRunner, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, mcpHub: deps.mcpHub, artifactsDir: deps.config.artifactsDir, ops: deps.ops, executors: deps.executors, runManager: deps.runManager, projects: deps.projects, tasks: deps.tasks, settings: deps.settings, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
       if (await tryHandleFeedbackRoutes(req, res, url, { feedbackRepo, readJson })) return;

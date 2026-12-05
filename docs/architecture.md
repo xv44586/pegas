@@ -172,7 +172,7 @@ Worker 的内存上下文和冻结快照共用出站脱敏，覆盖任务、项�
 
 # **6. SQLite 存储与迁移**
 
-`TransactionManager` 打开 WAL 数据库，[迁移目录](../server/src/storage/migrations/)是表、索引和兼容逻辑的权威来源。核心状态包含事项与 Run、时间线、审批、交付与已读、常驻调度、书桌、记忆及用量账本。三张 FTS5 虚表分别索引记忆、时间线与任务产物。
+`TransactionManager` 打开 WAL 数据库，[迁移目录](../server/src/storage/migrations/)是表、索引和兼容逻辑的权威来源。核心状态包含事项与 Run、时间线、审批、交付与已读、常驻调度、记忆及用量账本。三张 FTS5 虚表分别索引记忆、时间线与任务产物。
 
 011 新增 `runs.turn_id`、`timeline_events.turn_id` 和 `tasks.ui_archived_at`，这些字段可空以兼容旧记录。012 增加计划到期和查询相关的索引，不重写已有计划发生键。回归证据见 [SQLite 迁移测试](../test/storage-and-migrations.test.ts)。
 
@@ -231,7 +231,7 @@ V3 候选中的按版本编辑会为项目已登记的次工作目录及工作�
 
 风控输入在完整范围内检查，超出识别上限的观测和工具参数采取保守处置。
 
-书桌挂起审批的事项、Run、摘要锁、等待快照及通知在同一事务提交，旧巡检退出时保留人工已提交的决定。审批放行时校验持久化摘要和当前挂起轮次。启动时让无法核验的旧审批过期并隐藏陈旧通知，原事项回到可重试状态，书桌按当前规则重新检查。
+审批放行时校验持久化摘要和当前挂起轮次。启动时在同一事务让无法核验的当前审批过期，将事项和 Run 标为可重试失败，并抑制陈旧通知。有效审批和预算等待继续由其各自流程处理。
 
 参考 [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)，权限档位见 [PermissionPolicyConfigSchema](../packages/contracts/src/security.ts)，支持 4 档策略：auto\_allow、auto\_allow\_and\_notify（隔离放行 \+ 写入 `outbox_messages` `priority='digest'` 次日简报集中告知）、`classifier`、`always_ask`（另设不可覆盖的 `hard_deny` 底层红线）：
 
@@ -260,7 +260,7 @@ pegas/
 │   ├── api/               # HTTP、SSE、上传、审批与升级控制
 │   ├── bridge/            # Local Bridge 与数据目录单实例识别
 │   ├── channels/          # Telegram 长轮询与消息投递
-│   ├── domain/            # Router、记忆、书桌、任务巡检和风控
+│   ├── domain/            # Router、记忆、任务巡检和风控
 │   ├── executor/          # Run 管理、资源隔离和各执行器适配器
 │   ├── llm/               # 脱敏和用量账本
 │   ├── mcp/               # MCP Hub 与 Team Bus
@@ -312,13 +312,10 @@ V3 主对话按审批申请时间内联当前审批。同一 Run 的告警与终
 
 [ArtifactKindSchema](../packages/contracts/src/domain.ts)列出可登记的产物类型，具体展示由支持该类型的卡片或阅读器提供。项目引用可回查登记的目录、分支和提交。收件箱交付文件预览受认证、成功 Run 归属与真实路径边界保护。
 
-# **10\. 书桌（Desk）机制与 Electron 桌面端**
+# **10\. Electron 桌面端**
 
-完整设计详见 `docs/desk-mechanism-design.md` 与 `docs/desktop-client-guide.md`，与 v2.5 调度与风控体系融合规范如下：
+V3 已移除书桌目录轮询、文件监听、任务升格和页面，旧浏览记录回到主对话。旧库迁移沿用发布历史，书桌配置与快照表在分阶段切换期间留存，服务启动和审批处理已不读取这些表。定时任务、提醒与事项巡检沿用各自的入口。见[书桌退役任务单](tasks/dsk-01-retire-desk.md)与[桌面运行指南](desktop-client-guide.md)。
 
-* **目录即规则队列（`DESK.md` 只读）**：SQLite `desks` 表将本地目录与静态 Role Profile 绑定；`DeskWatcher` 仅扫描根目录与一级子目录，跳过隐藏目录、`_out/`、`node_modules` 与符号链接；无变化且非 `in_progress`/`interrupted` 时 **0 Token 硬短路**。
-* **`dispatch_mode` 三档试跑融合（v2.5）**：书桌与定时规则统一支持 `off` / `observe` / `auto`；新建规则默认 `observe`（扫描命中后仅写 `observe_audit_logs` `"would accept"` 审计记录、不拉起 Worker），确认准确率后一键切换为 `auto` 执行。
-* **防自激与审批门控**：`DeskRunner` 执行期间强制产物写入 `_out/`，结束后立刻重算目录指纹（Post-Run Re-Hash）回写 `desk_snapshots`；`approval_policy` 支持 `deny_on_prompt`（立即拒绝并失败）与 `ask_human`（落库审批并经 Outbox/SSE 推送审批卡片）；产出结果支持一键「转入对话（Promote）」升格为正式 Task。
 * **Electron 桌面端（`desktop/`）**：与 `server` 通过本地 HTTP/SSE 契约解耦；支持单实例锁、macOS 登录 Shell `PATH` 继承、系统托盘 + `CmdOrCtrl+Shift+P` 全局唤起、60s 闲置销毁 `BrowserWindow` 轻量模式、休眠唤醒重连及 `PEGAS_REMOTE_URL` 远程连接模式。
 
 Electron 桌面窗口启用沙箱，主进程以允许的页面来源校验导航与 IPC，preload 通过受控配置接口提供连接信息。安装包内 Web 资源由绑定 127.0.0.1 的持久化渲染端口提供，IPC 仅对该渲染器的主窗口主 frame 开放。后端运行包与 SQLite 迁移随安装资源分发。桌面 workspace 的类型检查纳入构建门禁。

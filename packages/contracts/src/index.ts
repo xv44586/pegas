@@ -7,7 +7,6 @@ export * from './worker.js';
 export * from './sse.js';
 export * from './always-on.js';
 export * from './security.js';
-export * from './desk.js';
 export * from './v25.js';
 export * from './watchdog.js';
 export * from './feedback.js';

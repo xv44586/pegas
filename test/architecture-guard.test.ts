@@ -26,6 +26,12 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
     expect(walk('web/src').map((file) => basename(file))).not.toContain('ActiveTaskDock.tsx');
   });
 
+  it('keeps the retired Desk implementation out of production source', () => {
+    const retired = ['desk.ts', 'desk-repo.ts', 'desk-runner.ts', 'desk-watcher.ts', 'routes-desk.ts', 'DeskPage.tsx'];
+    const sources = ['packages/contracts/src', 'server/src', 'web/src'].flatMap(walk);
+    expect(sources.filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {

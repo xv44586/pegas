@@ -15,11 +15,12 @@ const task: Task = {
 const successor: Task = { ...task, id: 'task-followup', title: '后续核对事项', activeRunId: 'run-followup' };
 
 async function withComposer(
-  scenario: boolean | 'successor' | 'running-conversation',
+  scenario: boolean | 'successor' | 'running-conversation' | 'retired-desk',
   test: (fixture: {
     page: import('../server/node_modules/playwright').Page;
     browser: import('../server/node_modules/playwright').BrowserContext;
     requests: Array<{ text: string; taskId?: string }>;
+    apiPaths: string[];
     finishRequest(): void;
     deliver(): Promise<void>;
   }) => Promise<void>,
@@ -39,6 +40,9 @@ async function withComposer(
       const browser = await chrome.newContext({ viewport: { width: 900, height: 640 } });
       const page = await browser.newPage();
       page.setDefaultTimeout(5000);
+      if (scenario === 'retired-desk') {
+        await page.addInitScript(() => history.replaceState({ pegasTaskLocation: { view: 'desk' } }, ''));
+      }
       const errors: string[] = [];
       page.on('pageerror', error => errors.push(error.message));
       let events: TimelineEvent[] = focused ? [] : Array.from({ length: 30 }, (_, index) => ({
@@ -49,11 +53,13 @@ async function withComposer(
       const opened: Task = scenario === 'successor' ? { ...task, mergedAt: at }
         : scenario === 'running-conversation' ? { ...task, status: 'running' } : task;
       const requests: Array<{ text: string; taskId?: string }> = [];
+      const apiPaths: string[] = [];
       await page.route('**/v1/**', async route => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
+        apiPaths.push(path);
         const reply = (json: object) => route.fulfill({ json });
-        if (path === '/v1/settings') return reply({ routingV3: true, executors: [],
+        if (path === '/v1/settings') return reply({ routingV3: scenario !== 'retired-desk', executors: [],
           settings: { approvalPolicy: 'ask', hasApiKey: true, defaultExecutor: 'pi' } });
         if (path === '/v1/timeline') return reply({ events });
         if (path === '/v1/tasks/' + task.id) return reply({ task: opened, events: [], runs: [], artifacts: [], audit: [] });
@@ -70,12 +76,12 @@ async function withComposer(
           return route.fulfill({ status: 200, contentType: 'text/event-stream',
             body: `retry: 60000\n\ndata: ${JSON.stringify({ type: 'timeline_updated', eventId: 'delivery-editor', taskId: task.id })}\n\n` });
         }
-        return reply({ projects: [], tasks: [opened], events: [], approvals: [], items: [], desks: [],
+        return reply({ projects: [], tasks: [opened], events: [], approvals: [], items: [],
           briefing: { yesterdaySpendUsd: 0 }, snapshots: [] });
       });
       const base = vite.resolvedUrls!.local[0]!;
       await page.goto(focused ? base + '?task=' + task.id : base, { waitUntil: 'domcontentloaded' });
-      await test({ page, browser, requests, finishRequest: hold.resolve, deliver: async () => {
+      await test({ page, browser, requests, apiPaths, finishRequest: hold.resolve, deliver: async () => {
         await connection.promise;
         events = [...events, { id: 'delivery-editor', taskId: task.id, runId: task.activeRunId, sourceChannel: 'web',
           externalMessageId: null, kind: 'delivery_card', content: '后台校验完成', steerConsumedByRunId: null,
@@ -92,6 +98,19 @@ async function withComposer(
     await vite.close();
   }
 }
+
+it.skipIf(!executablePath)('opens chat from a retired Desk entry without fetching Desk data', async () => {
+  await withComposer('retired-desk', async ({ page, apiPaths }) => {
+    await page.getByRole('textbox', { name: '对话输入' }).waitFor();
+    const nav = page.getByRole('navigation', { name: '主导航' });
+    expect(await nav.getByRole('button').allTextContents()).toEqual(['对话', '收件箱', '任务']);
+    await page.getByRole('button', { name: /全局检索/ }).click();
+    const commands = page.getByRole('dialog', { name: '全局检索与快捷跳转' });
+    await commands.waitFor();
+    expect(await commands.getByText('书桌', { exact: true }).count()).toBe(0);
+    expect(apiPaths.some(path => path.startsWith('/v1/desks'))).toBe(false);
+  });
+}, 30_000);
 
 it.skipIf(!executablePath)('targets a running task without loading its earlier start event', async () => {
   await withComposer('running-conversation', async ({ page, requests }) => {

@@ -57,6 +57,17 @@ describe('DSK-04 task location', () => {
     expect(readTaskLocation(browser)).toEqual({ taskId: 'task-two', view: 'chat', previous: undefined });
   });
 
+  it('opens conversation when browser Back returns to a retired Desk view', () => {
+    const browser = browserAt('https://pegas.example/?source=desktop', {
+      pegasTaskLocation: { view: 'desk' },
+    });
+    writeTaskLocation(browser, 'task-one');
+    expect(readTaskLocation(browser)).toMatchObject({ taskId: 'task-one', view: 'chat' });
+    browser.go(-1);
+    expect(readTaskLocation(browser)).toMatchObject({ taskId: null, view: 'chat' });
+    expect(browser.length).toBe(2);
+  });
+
   it('restores each delivery on Back and Forward, and clears the selection when opening the task itself', () => {
     const browser = browserAt('https://pegas.example/?source=desktop#thread', { other: true });
     writeTaskLocation(browser, 'task-one', undefined, { deliveryId: 'delivery:old+id' });

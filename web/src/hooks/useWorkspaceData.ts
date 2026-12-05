@@ -97,7 +97,6 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const [loadingOlderTimeline, setLoadingOlderTimeline] = useState(false);
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxMessageRecord[]>([]);
-  const [deskCount, setDeskCount] = useState(0);
   const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [routingV3, setRoutingV3] = useState<boolean>();
@@ -210,7 +209,6 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     refreshTasksOnly();
     refreshTimelineOnly();
     refreshApprovalsAndInbox();
-    pegasApi.listDesks().then((r) => setDeskCount(r.desks.length)).catch(() => undefined);
     pegasApi.getBriefing().then((r) => setYesterdaySpendUsd(r.briefing.yesterdaySpendUsd)).catch(() => undefined);
     const settingsSeq = ++settingsSeqRef.current;
     pegasApi.getSettings().then((r) => {
@@ -269,7 +267,6 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     loadOlderTimeline,
     approvals,
     outboxItems,
-    deskCount,
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,

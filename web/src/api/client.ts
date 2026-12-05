@@ -4,7 +4,6 @@ import type {
   DecisionContext,
   InboxStateAction,
   MemoryItem,
-  ObserveAuditLog,
   OutboxMessageRecord,
   Project,
   RoleProfileSummaryV25,
@@ -357,12 +356,6 @@ export const pegasApi = {
     apiFetch<{ rows: UsageBreakdownRow[] }>(`/v1/usage?days=${days}&dim=${dim}`),
   search: (q: string) => apiFetch<{ hits: Array<{ kind: string; id: string; snippet: string }> }>(`/v1/search?q=${encodeURIComponent(q)}`),
   listCapabilities: () => apiFetch<{ items: Array<{ name: string; status: string; path: string | null }> }>('/v1/capabilities'),
-  listDesks: () => apiFetch<{ desks: Array<Record<string, unknown>> }>('/v1/desks'),
-  createDesk: (input: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>('/v1/desks', { method: 'POST', body: JSON.stringify(input) }),
-  updateDesk: (id: string, patch: Record<string, unknown>) => apiFetch<{ desk: Record<string, unknown> }>(`/v1/desks/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
-  deleteDesk: (id: string) => apiFetch<{ ok: boolean }>(`/v1/desks/${id}`, { method: 'DELETE' }),
-  triggerDesk: (id: string, force = true) => apiFetch<{ ok: boolean; triggered: number; observed?: number; reason?: string }>(`/v1/desks/${id}/trigger`, { method: 'POST', body: JSON.stringify({ force }) }),
-  promoteDesk: (id: string, subdir: string) => apiFetch<{ task: Task }>(`/v1/desks/${id}/promote`, { method: 'POST', body: JSON.stringify({ subdir }) }),
   listProfiles: () => apiFetch<{ profiles: RoleProfileSummaryV25[] }>('/v1/profiles'),
   updateProfile: (id: string, content: string) =>
     apiFetch<{ profile: RoleProfileSummaryV25 }>(`/v1/profiles/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
@@ -372,8 +365,6 @@ export const pegasApi = {
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>
     apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', { method: 'POST', body: JSON.stringify({ action, ids }) }),
-  listObserveLogs: (sourceKind?: 'schedule' | 'desk' | 'webhook') =>
-    apiFetch<{ logs: ObserveAuditLog[] }>(sourceKind ? `/v1/ops/observe-logs?sourceKind=${encodeURIComponent(sourceKind)}` : '/v1/ops/observe-logs'),
   handbackTask: (id: string, message: string, reason: string) =>
     apiFetch<{ ok: boolean; result: unknown }>(`/v1/tasks/${encodeURIComponent(id)}/handback`, { method: 'POST', body: JSON.stringify({ message, reason }) }),
   probeTask: (id: string) =>
