@@ -16,3 +16,5 @@
 ## 候选证据
 
 在 macOS arm64 重新暂存带摘要校验的依赖并构建未签名的解包应用。确认分发许可随包，使用 `PATH=/usr/bin:/bin` 通过编译后的共用启动检查验证包内 Node 24.23.0 和 Pi 1.7.0。两种后端均就绪、鉴权正常并正常退出。真实 Pi 通过生产服务和本地模型夹具完成一次 RPC 事项及交付。Windows CI 使用解包应用的 Node 模式运行这两种后端，Windows 图形界面和系统急停保留为后续原生验证。
+
+在 `b1beab3` 上启用真实 Pi、Chromium、签名 CuaDriver 和隔离 Docker 运行 `pnpm check`，通过 103 个测试文件，699 项通过。Windows 安装包两项及单独启用的 MCP 十分钟空闲测试在本机跳过。源码和编译后的 V3 冒烟测试均验证了 SQLite schema 12、HTTP 鉴权、SSE 和 SIGTERM 退出。
