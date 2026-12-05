@@ -9,7 +9,7 @@ import { PlaywrightTransport } from './playwright-transport.js';
 import { BrowserProfileBusy, type PlaywrightProfile } from './playwright-profile.js';
 import { readSignedInPage } from './playwright-signed-in-read.js';
 import { processGroupExists } from '../executor/process-group.js';
-import type { CuaService } from './cua-service.js';
+import type { CuaResult, CuaService } from './cua-service.js';
 import { ExternalMcpClient } from './mcp-client.js';
 import { preparePlaywrightForm, submitPlaywrightForm, type BrowserFormProof } from './playwright-form-submit.js';
 import type { RegisteredBrowserForm } from './playwright-form-config.js';
@@ -53,9 +53,8 @@ interface ExternalConnection {
   retiring?: Promise<void>;
 }
 
-type McpCallResult = { ok: true; content: string; risk?: 'local_ui' } | { ok: false; state: 'unavailable' | 'failed' | 'unknown'
-  | 'browser_install_required' | 'browser_profile_busy' | 'browser_profile_unreadable' | 'cua_unavailable' | 'cua_busy'
-  | 'cua_app_bound' | 'cua_review' | 'cua_stale' };
+type McpCallResult = CuaResult | { ok: false; state: 'unavailable'
+  | 'browser_install_required' | 'browser_profile_busy' | 'browser_profile_unreadable' };
 
 export class ExternalMcpManager {
   readonly #connections = new Map<string, ExternalConnection>();

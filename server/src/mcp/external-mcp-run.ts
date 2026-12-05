@@ -26,6 +26,13 @@ const input = z.discriminatedUnion('tool', [
 
 const failure = (message: string) => ({ ok: false, message });
 const masker = new PrivacyMasker();
+const discoveryPriority = {
+  stdio: 0,
+  streamable_http: 0,
+  playwright: 1,
+  playwright_profile: 1,
+  cua: 2,
+} satisfies Record<ExternalMcpServer['transport']['kind'], number>;
 
 export interface ExternalMcpRunScope {
   runId: string;
@@ -54,11 +61,12 @@ export class ExternalMcpRun {
 
   constructor(private readonly manager: ExternalMcpManager, private readonly registry: ExternalMcpRegistry,
     private readonly scope: ExternalMcpRunScope, private readonly currentRegistry = () => registry) {
-    const allowed = registry.profiles.get(scope.profile) ?? new Set();
-    this.#names = new Map([...allowed].flatMap((serverId) => {
-      const server = registry.servers.get(serverId);
-      if (!server
-          || (server.transport.kind === 'cua' && server.config.writeRequiresApproval)
+    const allowed = registry.profiles.get(scope.profile) ?? [];
+    const servers = Array.from(allowed, serverId => registry.servers.get(serverId))
+      .filter((server): server is ExternalMcpServer => server !== undefined)
+      .sort((left, right) => discoveryPriority[left.transport.kind] - discoveryPriority[right.transport.kind]);
+    this.#names = new Map(servers.flatMap((server) => {
+      if ((server.transport.kind === 'cua' && server.config.writeRequiresApproval)
           || (server.config.exclusiveResource !== 'none' && server.transport.kind !== 'playwright_profile' && server.transport.kind !== 'cua')) return [];
       const authorized = server.config.readTools.filter(tool => !server.config.writeTools.includes(tool));
       if (server.transport.kind === 'cua' && scope.mayControlCua?.()) authorized.push(...server.config.writeTools);
@@ -67,7 +75,7 @@ export class ExternalMcpRun {
         const form = browserFormForTool(server, tool);
         const description = form ? `Request approval to submit the registered form. String arguments: ${form.fields.join(', ')}.`
           : server.transport.kind === 'cua' ? cuaDescriptions[tool] ?? server.config.description : server.config.description;
-        return [`${serverId}__${tool}`, { serverId, tool, approval: writes.includes(tool), description: masker.mask(description.slice(0, 240)),
+        return [`${server.id}__${tool}`, { serverId: server.id, tool, approval: writes.includes(tool), description: masker.mask(description.slice(0, 240)),
           ...(form ? { fields: form.fields } : {}) }] as const;
       });
     }));
@@ -180,6 +188,9 @@ export class ExternalMcpRun {
         if (output.state === 'cua_busy') return failure('The local desktop is reserved by another Run or its previous session has not been confirmed stopped.');
         if (output.state === 'cua_app_bound') return failure('This Run owns one authorized desktop application. Use a separate task to switch applications.');
         if (output.state === 'cua_unavailable') return failure('CuaDriver is unavailable. Check the installed driver and its permissions in local desktop settings.');
+        if (output.state === 'cua_app_closed') return failure('Open the authorized application on the local desktop, then observe it again.');
+        if (output.state === 'cua_app_ambiguous') return failure('Multiple running instances matched the authorized application. Close the extra instances before continuing.');
+        if (output.state === 'cua_window_missing') return failure('Open a readable window in the authorized application, then observe it again.');
         if (output.state === 'cua_review') return failure(cuaReviewMessage);
         if (output.state === 'cua_stale') return failure('The Calculator window changed before the button could be pressed. Observe it again.');
         return failure(output.state === 'unknown' ? 'External tool result is unknown. Check its state before trying again.' : 'External tool is unavailable.');

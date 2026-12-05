@@ -178,8 +178,17 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       const view = { bundleId: calculator };
       candidate.runningPids.mockResolvedValueOnce([pid, pid + 1]);
       await expect(first.call('ambiguous', 'observe_window', view)).resolves.toMatchObject({
-        ok: true, data: { text: expect.stringContaining('Multiple running instances') },
+        ok: false, message: expect.stringContaining('Multiple running instances'),
       });
+      candidate.runningPids.mockResolvedValueOnce([]);
+      await expect(first.call('closed', 'observe_window', view)).resolves.toMatchObject({
+        ok: false, message: expect.stringContaining('Open the authorized application'),
+      });
+      candidate.runningPids.mockResolvedValueOnce([99]);
+      await expect(first.call('no-window', 'observe_window', view)).resolves.toMatchObject({
+        ok: false, message: expect.stringContaining('readable window'),
+      });
+      expect(first.markTainted).not.toHaveBeenCalled();
       await first.call('view', 'observe_window', view);
       const press = { ...view, windowId, button: digit };
       const refused = await first.call('press', 'press_calculator_button', press);
@@ -192,7 +201,7 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
       } finally { restarted.close(); }
       const next = candidate.run('next', () => true, 'active');
       await expect(next.call('retry-button', 'press_calculator_button', press)).resolves.toMatchObject({ ok: false, message: expect.stringContaining('待核对') });
-      expect((await candidate.requests()).map(request => request.name)).toEqual(['check_permissions', 'list_windows', 'get_window_state', 'click']);
+      expect((await candidate.requests()).map(request => request.name)).toEqual(['check_permissions', 'list_windows', 'list_windows', 'get_window_state', 'click']);
       await expect(next.call('review-state', 'observe_window', view)).resolves.toMatchObject({ ok: true });
       expect(candidate.ops.getKv(cuaActionKey('active'))).toEqual({ runId: 'active', pid, windowId });
       await expect(next.call('retry-after-old-value', 'press_calculator_button', press))

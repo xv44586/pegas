@@ -165,7 +165,10 @@ it.skipIf(!pi || process.platform === 'win32')('keeps the production Pi catalog 
         return;
       }
       expect(path).toBe('/v1/chat/completions');
-      const tools = body.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      const definitions: Array<{ function: { name: string; description: string } }> = body.tools;
+      const tools = definitions.map(tool => tool.function.name);
+      const find = definitions.find(tool => tool.function.name === 'find_tools')?.function.description;
+      expect(find).toMatch(/dedicated.*Playwright.*CUA.*native/i);
       expect(tools).toEqual(expect.arrayContaining(['find_tools', 'call_tool', 'read_file', 'edit_file', 'list_dir']));
       expect(tools.length).toBeLessThanOrEqual(8);
       expect(tools.every((name: string) => !name.includes('__'))).toBe(true);
@@ -173,11 +176,13 @@ it.skipIf(!pi || process.platform === 'win32')('keeps the production Pi catalog 
       switch (++step) {
         case 1: await assertIdle(); return reply(res, body, { name: 'read_file', arguments: { path: 'fixture.txt' } });
         case 2: expect(last).toContain('Repository content'); await assertIdle(); return reply(res, body);
-        case 3: await assertIdle(); return reply(res, body, { name: 'find_tools', arguments: { query: '' } });
+        case 3: await assertIdle(); return reply(res, body, { name: 'find_tools', arguments: { query: 'read' } });
         case 4:
           expect(last).toContain('pegas-playwright__read_page');
           expect(last).toContain('pegas-cua__observe_window');
           expect(last).toContain('local__read_info');
+          expect(last.indexOf('local__read_info')).toBeLessThan(last.indexOf('pegas-playwright__read_page'));
+          expect(last.indexOf('pegas-playwright__read_page')).toBeLessThan(last.indexOf('pegas-cua__observe_window'));
           await assertIdle();
           expect(requestCounts['/unreachable']).toBeUndefined();
           return reply(res, body, mcpCall('offline__read_info'));
@@ -235,7 +240,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       healthy: { transport: 'streamable_http', url: gatewayUrl + '/healthy', readTools: ['read_info'] },
       catalog: { transport: 'stdio', command: process.execPath, args: [stdio], readTools: Array.from({ length: 18 }, (_, index) => `example_${index}`) },
     }, playwright: { pages: ['https://pages.pegas.test/sample'] }, cua: { apps: ['com.apple.calculator'] },
-    profiles: { general: { mcp: ['local', 'offline', 'healthy', 'pegas-playwright', 'pegas-cua', 'catalog'] } } }), { mode: 0o600 });
+    profiles: { general: { mcp: ['pegas-cua', 'pegas-playwright', 'local', 'offline', 'healthy', 'catalog'] } } }), { mode: 0o600 });
 
     const reservation = createServer();
     const base = await listen(reservation);

@@ -39,9 +39,10 @@ const staleTarget = z.object({ status: z.literal('refused'),
   refusal: z.object({ code: z.enum(['stale_element_token', 'stale_revision']) }) });
 const acknowledgedPress = z.object({ path: z.literal('ax'), effect: z.enum(['confirmed', 'unverifiable']) });
 
-type CuaResult =
+export type CuaResult =
   | { ok: true; content: string; risk?: 'local_ui' }
-  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_app_bound' | 'cua_review' | 'cua_stale' };
+  | { ok: false; state: 'failed' | 'unknown' | 'cua_busy' | 'cua_unavailable' | 'cua_app_bound' | 'cua_review' | 'cua_stale'
+    | 'cua_app_closed' | 'cua_app_ambiguous' | 'cua_window_missing' };
 class CuaBusy extends Error {}
 class CuaStale extends Error {}
 
@@ -212,11 +213,12 @@ export class CuaService {
     live: () => void, taskId: string): Promise<CuaResult> {
     lease.snapshot = undefined;
     const pid = await this.#appPid(lease, signal, live);
-    if (pid === 'ambiguous') return { ok: true, content: 'Multiple running instances matched the authorized application. Close the extra instances before continuing.' };
-    if (!pid) return { ok: true, content: 'Open the authorized application on the local desktop, then observe it again.' };
+    if (pid === 'ambiguous') return { ok: false, state: 'cua_app_ambiguous' };
+    if (!pid) return { ok: false, state: 'cua_app_closed' };
     live();
     const { windows } = windowList.parse(await this.#request(lease, 'list_windows', { pid }, signal));
     const authorized = windows.filter(window => window.pid === pid && window.layer === 0);
+    if (authorized.length === 0) return { ok: false, state: 'cua_window_missing' };
     const target = input.windowId !== undefined ? authorized.find(window => window.window_id === input.windowId)
       : authorized.length === 1 ? authorized[0] : undefined;
     if (!target) return { ok: true, content: JSON.stringify(authorized.map(window => ({ windowId: window.window_id, title: window.title?.slice(0, 150) }))) };

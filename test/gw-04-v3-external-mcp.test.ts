@@ -90,6 +90,32 @@ async function bind(server: Server) {
 }
 
 describe('GW-04 external MCP', () => {
+  it('orders matching dedicated tools, browser tools and native tools before the directory limit', async () => {
+    const home = root();
+    const fixture = stdioFixture(home);
+    const registry = parseExternalMcpRegistry(JSON.stringify({
+      version: 3,
+      mcpServers: { earlier: { ...fixture.config, readTools: Array.from({ length: 10 }, (_, index) => `lookup_${index}`) },
+        later: { ...fixture.config, readTools: ['lookup'] } },
+      playwright: { pages: ['https://pages.pegas.test/sample'], signedInPages: ['https://pages.pegas.test/account'] },
+      cua: { apps: ['com.apple.calculator'] },
+      profiles: { general: { mcp: ['pegas-cua', 'pegas-browser-profile', 'earlier', 'pegas-playwright', 'later'] } },
+    }));
+    const scope = new ExternalMcpRun(manager(), registry, {
+      runId: 'directory', profile: 'general', reserve: live, assertRunning: live, markTainted: vi.fn(),
+    });
+    const find = (callId: string, query: string) => scope.run({ callId, tool: 'find_tools', args: { query } }, live, signal);
+    await expect(find('all', '')).resolves.toMatchObject({ ok: true, data: [
+      ...Array.from({ length: 10 }, (_, index) => ({ name: `earlier__lookup_${index}` })),
+      { name: 'later__lookup' }, { name: 'pegas-browser-profile__read_page' },
+    ] });
+    await expect(find('browser', 'read_page')).resolves.toMatchObject({ ok: true, data: [
+      { name: 'pegas-browser-profile__read_page' }, { name: 'pegas-playwright__read_page' },
+    ] });
+    await expect(find('native', 'observe_window')).resolves.toMatchObject({ ok: true, data: [{ name: 'pegas-cua__observe_window' }] });
+    expect(existsSync(fixture.launches)).toBe(false);
+  });
+
   it.skipIf(process.platform === 'win32' || process.env.PEGAS_TEST_MCP_DEFAULT_IDLE !== '1')(
     'reaps a real stdio group after the default ten minutes of inactivity', async () => {
       const fixture = stdioFixture(root());

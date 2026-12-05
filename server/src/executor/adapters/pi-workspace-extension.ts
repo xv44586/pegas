@@ -9,7 +9,7 @@ type BridgeToolName = ExternalMcpToolName | WorkspaceToolName | 'pegas_ask_clari
 const definitions = {
   find_tools: {
     label: 'Find external tools',
-    description: 'Search the locally registered tool directory by exact name or keyword. Writes marked requiresApproval pause for user approval.',
+    description: 'Search the locally registered tool directory by exact name or keyword. Prefer a suitable dedicated tool or CLI first, then Playwright for registered web pages. Use CUA only when the task needs an authorized native macOS app and a suitable dedicated tool is unavailable. Writes marked requiresApproval pause for user approval.',
     properties: { query: { type: 'string', maxLength: 160 } },
     required: ['query'],
   },
