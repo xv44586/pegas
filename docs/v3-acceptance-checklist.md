@@ -38,13 +38,13 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
 
 ## 模块 0：物理减法与干净建库
 
-- [ ] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。
+- [x] **AC-0.1 废弃代码与 UI 零残留**：物理删除 `Desk`、`TeamWorker`、`observe_audit`、`run_feedback`、`GlobalTaskMap`、`dsh`/`claude_code`/`codex`/`builtin` 执行器及旧 `auto-guard.ts` / `taint-tracker.ts`；桌面端与 Web 侧栏不再出现「书桌」，输入框与设置页仅保留单引擎配置。
 
   * DSK-01 已拆除书桌的 Web 和桌面入口、接口及后台运行。旧浏览历史回到主对话，启动审批恢复继续生效。[书桌退役](tasks/dsk-01-retire-desk.md)
   * UI-08 已拆除任务库和单事档案的图谱。任务列表与档案的历程、产物、审计继续使用主链路。[图谱退役](tasks/ui-08-retire-causal-maps.md)
 
-  * EVO-01 已退役调度观察模式及旧日志入口。旧观察计划按关闭读取，旧表在最终切库移除。[观察模式退役](tasks/evo-01-retire-observe-mode.md)
-  * AO-08 已退役人工评分界面、API 和运行时数据库依赖。旧评分表随模块 0 最终切库移除。[评分退役](tasks/ao-08-retire-run-feedback.md)
+  * EVO-01 已退役调度观察模式及旧日志入口。旧观察计划按关闭读取，V3 初始 schema 无旧观察表。[观察模式退役](tasks/evo-01-retire-observe-mode.md)
+  * AO-08 已退役人工评分界面、API 和运行时数据库依赖。V3 初始 schema 无旧评分表。[评分退役](tasks/ao-08-retire-run-feedback.md)
   * EX-07 已删除 Team Bus 和输入框团队入口。旧命令明确提示退役，历史 Task、Run 模式仍可读取。[Team 退役](tasks/ex-07-retire-team.md)
   * GW-04 已删除旧入站 HTTP MCP Hub 和启动时写入的目录缓存。登记工具与记忆、事项的受管入口由 Local Bridge 提供。[HTTP MCP Hub 退役](tasks/gw-04-retire-http-mcp-hub.md)
   * EX-06 已删除 DSH、Claude Code、Codex、旧 Pi JSON 和共享 CLI 启动链路。Pi RPC 交付继续登记当前 Run 授权的 Git 项目。[CLI 适配器退役](tasks/ex-06-retire-cli-adapters.md)
@@ -53,19 +53,19 @@ OPS-03 在独立源码与数据目录用真实 Pi 交付 Pegas 自身源码的�
 
   * EX-05 已移除输入框与偏好设置的执行器切换，以及对话、收件箱和新告警的旧兜底入口。权限确认、模型连通性测试和 Pi 安装及版本诊断继续可查。[单引擎界面](tasks/ex-05-single-engine-ui.md)
 
-  * 验证日期：
+  * 验证日期：2026-12-05。
 
-  * 验证证据：
+  * 验证证据：集成候选 `c36878a` 对生产源码、旧路由、桌面侧栏、输入框与偏好设置执行回归。旧实现物理删除，独立 Chromium 复验新建项目使用 Pi，生产读写统一为 Pi。独立实时 MCP 回收用例证明旧入站 Hub 退役后，出站连接仍在默认十分钟回收。
 
-- [ ] **AC-0.2 干净冷启动与门禁全绿**。在隔离的 V2 测试数据目录验证旧 schema 给出明确重置提示。停止旧实例并执行明确重置后，V2 事项、提醒、调度等测试记录消失，V3 按 `001_v3_initial.sql` 建库。用户手写 `manual.md`、`skills/`、`tools/`、`registry.yaml` 和项目文件原样保留。V3 内新建一个事项，重复启动后仍可读取。确认 `pnpm check`、`pnpm smoke`、`pnpm ratchets:check` 全绿，且 smoke 校验 V3 schema。
+- [x] **AC-0.2 干净冷启动与门禁全绿**。在隔离的 V2 测试数据目录验证旧 schema 给出明确重置提示。停止旧实例并执行明确重置后，V2 事项、提醒、调度等测试记录消失，V3 按 `001_v3_initial.sql` 建库。用户手写 `manual.md`、`skills/`、`tools/`、`registry.yaml` 和项目文件原样保留。V3 内新建一个事项，重复启动后仍可读取。确认 `pnpm check`、`pnpm smoke`、`pnpm ratchets:check` 全绿，且 smoke 校验 V3 schema。
 
   * 构建前置验证（ENG-01）。重复编译和桌面资源暂存清除退役迁移，编译冒烟验证当前 SQL 文件名、内容及实际 schema 版本。验收切库时同时运行源码、编译产物两种冒烟，确认在隔离数据目录建到版本 1。[回归范围](tasks/eng-01-v280-compiled-smoke.md#v3-干净建库前置验证)
 
   * V3 单一 schema、显式重置和资产保留的验证见 [ENG-01 切库任务单](tasks/eng-01-v3-clean-schema.md)。
 
-  * 验证日期：
+  * 验证日期：2026-12-05。
 
-  * 验证证据：
+  * 验证证据：用全部 12 份历史迁移构造隔离 V2 数据库。编译版 V3 普通启动拒绝旧库并保留原字节。明确重置后实际 Pi 完成新事项，服务重启仍可读。V2 提醒消失，手册、Skill、工具、登记与项目样本原样保留。集成候选 `c36878a` 的 `pnpm check` 通过 101 个测试文件、705 项，跳过 Windows 原生及单独执行的十分钟 MCP。服务端和 Web 构建、源码与编译产物冒烟、棘轮均通过，两种冒烟实际建到 schema 1。
 
 ## 模块 1：控制面与路由瘦身
 
