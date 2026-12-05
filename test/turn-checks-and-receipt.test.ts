@@ -132,7 +132,11 @@ describe('AO-08 Zero-LLM Turn Checks & Single-Line Redacted Usage Receipt', () =
 
     const executors = new ExecutorRegistry();
     executors.register(fakeAdapter);
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
 
     try {
       const now = new Date().toISOString();

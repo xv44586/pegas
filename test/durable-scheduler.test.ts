@@ -63,7 +63,11 @@ function worker(f: ReturnType<typeof fixture>) {
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
   executors.register(new MockExecutorAdapter());
-  const runManager = new RunManager(f.config, f.projects, f.tasks, f.ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects: f.projects, tasks: f.tasks, ops: f.ops },
+    runtime: { config: f.config, executors },
+    control: { sse },
+  });
   const dispatcher = new ScheduledRunDispatcher(f.ops, f.tasks, f.projects, runManager, sse, () => 'mock');
   const runtime = new AlwaysOnRuntime(f.inbox, {
     async onInboxBatch(batch) {
@@ -354,7 +358,11 @@ describe('durable SQLite schedules', () => {
     const f = fixture();
     const sse = new SseHub();
     const executors = new ExecutorRegistry();
-    const runManager = new RunManager({ ...f.config, maxConcurrentWorkers: 1 }, f.projects, f.tasks, f.ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects: f.projects, tasks: f.tasks, ops: f.ops },
+      runtime: { config: { ...f.config, maxConcurrentWorkers: 1 }, executors },
+      control: { sse },
+    });
     const release = Promise.withResolvers<void>();
     const started: string[] = [];
     executors.register({

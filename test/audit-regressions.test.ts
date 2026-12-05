@@ -37,7 +37,11 @@ describe('Audit P0 Regressions (insertArtifact SQL, >1MB upload, newest-N timeli
       const sse = new SseHub();
       const executors = new ExecutorRegistry();
       executors.register(new MockExecutorAdapter());
-      const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, settings);
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, settings },
+        runtime: { config, executors },
+        control: { sse },
+      });
 
       // 1. Verify insertArtifact works against real 001_initial.sql schema (byte_size + sha256 NOT NULL)
       const now = new Date().toISOString();

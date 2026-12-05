@@ -69,7 +69,11 @@ function setup(home: string, seedRunning: boolean) {
     expect(session.run({ callId: 'read', tool: 'read_file', args: { root: 'registered', path: 'note.txt' } })).toMatchObject({ ok: true });
     return session.run({ callId: 'edit', tool: 'edit_file', args: { root: 'registered', path: 'note.txt', version, oldText: oldContent, newText: newContent } });
   };
-  const manager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const manager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const start = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
   const { server } = createApiServer({ config, tx, tasks, projects, ops, executors, sse, alwaysOn, runManager: manager });
   return { config, tx, tasks, ops, task, session, scope, edit, stop, abortPark, target, start, server };
@@ -128,8 +132,11 @@ describe('V3 Worker edit approval', () => {
           };
         },
       });
-      const runner = new RunManager(config, new ProjectRepository(tx), tasks, ops, executors, sse,
-        undefined, undefined, undefined, undefined, undefined, undefined, notifications);
+      const runner = new RunManager({
+        stores: { projects: new ProjectRepository(tx), tasks, ops, alwaysOn: notifications },
+        runtime: { config, executors },
+        control: { sse },
+      });
       start.mockImplementation(runner.startRun.bind(runner));
       try {
         await runner.startRun(task, parkedRunId);

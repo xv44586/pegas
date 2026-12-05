@@ -38,7 +38,11 @@ function setupLiveServer({ holdContinuations = false } = {}) {
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
   executors.register(new MockExecutorAdapter());
-  const runManager = new RunManager(cfg, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config: cfg, executors },
+    control: { sse },
+  });
   if (holdContinuations) {
     const startRun = runManager.startRun.bind(runManager);
     vi.spyOn(runManager, 'startRun').mockImplementation((...args) => (

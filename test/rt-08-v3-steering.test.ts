@@ -137,7 +137,11 @@ describe('V3 applied steering and queued continuation', () => {
       });
       finishSteering(ledger, { taskId: 'task-a', runId: 'run-parent' }, ['ev-not-sent', 'ev-unconfirmed']);
       tx.db.exec("UPDATE tasks SET status = 'completed'; UPDATE runs SET status = 'succeeded';");
-      const manager = new RunManager(config, new ProjectRepository(tx), tasks, ops, new ExecutorRegistry(), sse);
+      const manager = new RunManager({
+        stores: { projects: new ProjectRepository(tx), tasks, ops },
+        runtime: { config, executors: new ExecutorRegistry() },
+        control: { sse },
+      });
       const beforeRestart = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
       recoverCompletedFollowUps(tx, manager);
       recoverCompletedFollowUps(tx, manager);
@@ -217,7 +221,11 @@ describe('V3 applied steering and queued continuation', () => {
       carryQueuedSteering(tasks, failed, 'run-retry');
 
       tx.db.exec("UPDATE tasks SET status = 'completed'; UPDATE runs SET status = 'succeeded';");
-      const manager = new RunManager(config, new ProjectRepository(tx), tasks, ops, new ExecutorRegistry(), sse);
+      const manager = new RunManager({
+        stores: { projects: new ProjectRepository(tx), tasks, ops },
+        runtime: { config, executors: new ExecutorRegistry() },
+        control: { sse },
+      });
       const start = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
       recoverCompletedFollowUps(tx, manager);
       const continuation = tasks.getTask(task.id)?.activeRunId;
@@ -268,7 +276,11 @@ describe('V3 applied steering and queued continuation', () => {
       addInstruction(tasks, task.id, 'run-rework', 'ev-after-resume', append);
       tasks.writeAheadQueuedRun(task, 'run-resume', { parentRunId: 'run-rework', triggerKind: 'resume_child' });
       tx.db.exec("UPDATE tasks SET status = 'completed'; UPDATE runs SET status = 'succeeded';");
-      const manager = new RunManager(config, new ProjectRepository(tx), tasks, ops, new ExecutorRegistry(), sse);
+      const manager = new RunManager({
+        stores: { projects: new ProjectRepository(tx), tasks, ops },
+        runtime: { config, executors: new ExecutorRegistry() },
+        control: { sse },
+      });
       vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
       recoverCompletedFollowUps(tx, manager);
       const next = tasks.getTask(task.id)?.activeRunId;

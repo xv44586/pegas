@@ -125,7 +125,11 @@ describe('Always-On, role profiles and approval recovery', () => {
       const sse = new SseHub();
       const executors = new ExecutorRegistry();
       executors.register(new MockExecutorAdapter());
-      const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, settings);
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, settings },
+        runtime: { config, executors },
+        control: { sse },
+      });
 
       // Verify 5 seeded profiles & lead maxDepth=1
       const list = profiles.listSummaries();
@@ -255,10 +259,11 @@ describe('Always-On, role profiles and approval recovery', () => {
 
       const executors = new ExecutorRegistry();
       executors.register(parkAdapter);
-      const runManager = new RunManager(
-        config, projects, tasks, ops, executors, sse, contextAssembler,
-        undefined, undefined, undefined, settings, undefined, alwaysOn, profiles, bridge,
-      );
+      const runManager = new RunManager({
+        stores: { projects, tasks, ops, settings, alwaysOn, profiles },
+        runtime: { config, executors, contextAssembler, bridge },
+        control: { sse },
+      });
 
       const now = new Date().toISOString();
       const task = {

@@ -214,7 +214,11 @@ describe('Upgrade drain and activation', () => {
       },
       async startRun() { throw new Error('fixture stopped before executor start'); },
     });
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
     const stopBackground = vi.fn();
     const { server } = createApiServer({ config, tx, tasks, projects, executors, sse, runManager, onDrainChange: stopBackground });
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));

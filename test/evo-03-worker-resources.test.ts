@@ -93,7 +93,11 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
         };
       },
     });
-    const manager = new RunManager(config, projects, tasks, ops, executors, new SseHub());
+    const manager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse: new SseHub() },
+    });
     try {
       for (const [id, mode] of [
         ['standalone-1', { kind: 'none' }],
@@ -261,7 +265,11 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
       },
     });
 
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, sleepGuard);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse, sleepGuard },
+    });
     try {
       const t1 = makeTask('task-drain-1', 'run-drain-1', 'running');
       const t2 = makeTask('task-drain-2', 'run-drain-2', 'running');
@@ -300,7 +308,12 @@ describe('P1 Lifecycle & Resource Management (Wave 2 Batch 2A)', () => {
     const executors = new ExecutorRegistry();
     const startAdapter = vi.fn(async () => { throw new Error('unexpected adapter start'); });
     executors.register({ id: 'mock', healthCheck: async () => ({ ok: true }), startRun: startAdapter });
-    const manager = new RunManager(config, new ProjectRepository(tx), tasks, new OpsRepository(tx), executors, new SseHub(), undefined, undefined, worktrees);
+    const manager = new RunManager({
+      stores: { projects: new ProjectRepository(tx), tasks, ops: new OpsRepository(tx) },
+      runtime: { config, executors },
+      workspace: { worktrees },
+      control: { sse: new SseHub() },
+    });
     try {
       execFileSync('git', ['init', '-b', 'main', home], { stdio: 'pipe' });
       const task: Task = {

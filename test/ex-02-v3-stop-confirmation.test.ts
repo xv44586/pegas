@@ -60,8 +60,12 @@ it.skipIf(process.platform === 'win32').each(['startup audit failure', 'cancel d
         async steer() {}, async resolveApproval() {}, async *events() { await teardown.promise; } };
     },
   });
-  const runManager = new RunManager(config, new ProjectRepository(tx), tasks, ops, executors, new SseHub(),
-    undefined, ports, undefined, sleep, undefined, undefined, undefined, undefined, bridge);
+  const runManager = new RunManager({
+    stores: { projects: new ProjectRepository(tx), tasks, ops },
+    runtime: { config, executors, bridge },
+    workspace: { ports },
+    control: { sse: new SseHub(), sleepGuard: sleep },
+  });
   try {
     await once(worker, 'spawn');
     await mkdir(config.tmpDir, { recursive: true });
@@ -178,7 +182,11 @@ it.each([false, true])('holds an unconfirmed Pi Run until retry (superseded: %s)
       };
     },
   });
-  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, tasks, ops, projects, executors, sse, runManager });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

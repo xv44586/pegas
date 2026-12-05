@@ -76,7 +76,11 @@ function fixture(home: string) {
   const sse = new SseHub();
   const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(tx), tasks);
   const executors = new ExecutorRegistry();
-  const runner = new RunManager(config, projects, tasks, ops, executors, sse, undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn, undefined, bridge);
+  const runner = new RunManager({
+    stores: { projects, tasks, ops, alwaysOn },
+    runtime: { config, executors, bridge },
+    control: { sse },
+  });
   const started = vi.spyOn(runner, 'startRun').mockResolvedValue(undefined);
   const ingress = randomUUID();
   const { server } = createApiServer({ config, tx, tasks, projects, ops, settings, alwaysOn, sse, executors, runManager: runner, telegramIngressToken: ingress });

@@ -275,8 +275,11 @@ describe.skipIf(process.platform === 'win32')('GW-07 V3 CuaDriver', () => {
     const bridge = new LocalBridgeServer(config.bridgeSocketPath, config.tmpDir, new MemoryRepository(candidate.db), tasks);
     bridge.setExternalMcp(candidate.manager, candidate.registry);
     const sse = new SseHub();
-    const runs = new RunManager(config, projects, tasks, candidate.ops, executors, sse,
-      undefined, undefined, undefined, undefined, settings, undefined, undefined, undefined, bridge);
+    const runs = new RunManager({
+      stores: { projects, tasks, ops: candidate.ops, settings },
+      runtime: { config, executors, bridge },
+      control: { sse },
+    });
     const emergency = new EmergencyStop({ config, ops: candidate.ops, tasks, sse, bridge, runs, restoreQueue() {} });
     const ownerMayPress = Promise.withResolvers<void>();
     const calls = new Map<string, number>();

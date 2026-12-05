@@ -54,10 +54,11 @@ it('publishes one full result per run to the original conversation through first
       };
     },
   });
-  const runManager = new RunManager(
-    config, projects, tasks, ops, executors, sse,
-    undefined, undefined, undefined, undefined, undefined, undefined, alwaysOn,
-  );
+  const runManager = new RunManager({
+    stores: { projects, tasks, ops, alwaysOn },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const { server } = createApiServer({ config, tx, projects, tasks, ops, executors, runManager, sse, alwaysOn });
   try {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

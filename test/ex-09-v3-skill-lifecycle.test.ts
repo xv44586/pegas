@@ -48,7 +48,11 @@ function fixture(home: string) {
   const ops = new OpsRepository(tx);
   const sse = new SseHub();
   const executors = new ExecutorRegistry();
-  const manager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const manager = new RunManager({
+    stores: { projects, tasks, ops },
+    runtime: { config, executors },
+    control: { sse },
+  });
   const dispatch = vi.spyOn(manager, 'startRun').mockResolvedValue(undefined);
   const { server } = createApiServer({ config, tx, tasks, projects, ops, sse, executors, runManager: manager });
   const now = new Date().toISOString();

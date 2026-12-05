@@ -273,7 +273,11 @@ describe('P0 Runtime & Storage Invariants (Batch 1A)', () => {
       },
     });
 
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
     try {
       const task = makeTask('task-gate-1', 'run-1', 'running');
       tasks.insertTask(task);
@@ -463,7 +467,11 @@ describe('P0 Runtime & Storage Invariants (Batch 1A)', () => {
       },
     });
 
-    const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
     try {
       const task = makeTask('task-durable-1', 'run-dup-1', 'queued');
       tasks.insertTask(task);
