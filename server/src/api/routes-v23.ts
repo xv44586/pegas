@@ -1,22 +1,17 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   AutomationDispatchModeSchema,
-  BridgeHandbackInputSchema,
   ResolveProfileDefaultInputSchema,
   ScheduleFollowUpToolInputSchema,
   UpdateProfileInputSchema,
 } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
-import { executeWorkerHandback } from '../domain/handback-service.js';
 import type { RoleProfileLoader } from '../domain/profile-loader.js';
-import type { SettingsService } from '../domain/settings-service.js';
 import type { TaskWatchdog } from '../domain/task-watchdog.js';
 import { buildWaitingQueue } from '../domain/waiting-queue.js';
-import type { ExecutorRegistry } from '../executor/registry.js';
 import type { RunManager } from '../executor/run-manager.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
-import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { tryHandleInboxRoutes } from './routes-inbox.js';
 import { tryHandleWatchdogRoutes } from './routes-watchdog.js';
@@ -26,11 +21,8 @@ export interface V23RouteDeps {
   alwaysOn?: AlwaysOnRepository;
   profiles?: RoleProfileLoader;
   ops?: OpsRepository;
-  executors?: ExecutorRegistry;
   runManager?: RunManager;
-  projects?: ProjectRepository;
   tasks?: TaskRepository;
-  settings?: SettingsService;
   sse?: SseHub;
   watchdog?: TaskWatchdog;
   readJson: (req: IncomingMessage, maxBytes?: number) => Promise<unknown>;
@@ -116,30 +108,6 @@ export async function tryHandleV23Routes(
     const ok = deps.ops.updateScheduleDispatchMode(schedModeMatch[1], parsed.data);
     res.writeHead(ok ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(ok ? { ok: true, dispatchMode: parsed.data } : { error: 'Schedule not found' }));
-    return true;
-  }
-
-  // v2.5 Worker Handback HTTP endpoint (mirrors Local Bridge POST /bridge/handback)
-  const handbackMatch = /^\/v1\/tasks\/([^/]+)\/handback$/.exec(url.pathname);
-  if (req.method === 'POST' && handbackMatch?.[1] && deps.projects && deps.tasks && deps.sse) {
-    if (!deps.tasks.getTask(handbackMatch[1])) {
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Task not found' }));
-      return true;
-    }
-    const raw = (await deps.readJson(req)) as Record<string, unknown>;
-    const parsed = BridgeHandbackInputSchema.safeParse({ ...raw, taskId: handbackMatch[1] });
-    if (!parsed.success) {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid handback payload' }));
-      return true;
-    }
-    const result = await executeWorkerHandback(
-      { projects: deps.projects, tasks: deps.tasks, ops: deps.ops, settings: deps.settings, executors: deps.executors, runManager: deps.runManager, sse: deps.sse },
-      parsed.data,
-    );
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, result }));
     return true;
   }
 

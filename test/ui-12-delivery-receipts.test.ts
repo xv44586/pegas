@@ -145,6 +145,28 @@ describe('V3 conversation delivery receipts', () => {
     expect(deliveryReceiptText(event).summary).toBe('甲'.repeat(96) + '…');
   });
 
+  it('shows the original follow-up and a task link in the handback receipt when the source task is outside the recent list', () => {
+    const event: TimelineEvent = {
+      ...delivery('run-handback', '请在主对话重新发送，并指定目标事项或说明要新建事项。', '2026-12-04T12:00:00Z'),
+      kind: 'assistant_reply', taskId: null, runId: null,
+      metadata: { workerHandback: { taskId: 'task-original', runId: 'run-handback', originEventId: 'ev-origin',
+        title: '修复账单', preview: '请另外核对 <b> 月报。' } },
+    };
+    const model = buildConversationFeed([event], [], true);
+    const markup = renderToStaticMarkup(createElement(ConversationFeedItem, {
+      ...model, item: model.feed[0]!, idx: 0, itemKey: 'ev:' + event.id, tasks: [], livenessByTask: {},
+      highlighted: false, routingV3: true, projectName: () => undefined,
+      onJumpToKey: () => undefined, onOpenTask: () => undefined, onOpenDelivery: () => undefined, onSteerTask: () => undefined,
+      onConvertToTask: () => undefined, onRefresh: () => undefined,
+    }));
+    expect(markup.match(/<a /g)).toHaveLength(1);
+    expect(markup).toContain('href="?task=task-original"');
+    expect(markup).toContain('查看来源事项「修复账单」');
+    expect(markup).toContain('请另外核对 &lt;b&gt; 月报。');
+    expect(markup).toContain('请在主对话重新发送');
+    expect(markup).not.toContain('误判？转为后台任务执行');
+  });
+
   it('renders automatic self-check and masked usage on the full delivery card', () => {
     const event = delivery('run-checked', '交付内容', '2026-12-04T12:00:00Z');
     event.metadata = {

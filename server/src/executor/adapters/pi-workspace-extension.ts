@@ -22,9 +22,13 @@ const definitions = {
   },
   pegas_ask_clarification: {
     label: 'Ask the user',
-    description: 'Ask one question when a genuine ambiguity blocks this task after checking available context. Explain why the answer changes the plan. This pauses the current run.',
-    properties: { question: { type: 'string', maxLength: 600 }, reason: { type: 'string', maxLength: 600 } },
-    required: ['question', 'reason'],
+    description: 'Provide either question and reason to pause this task for a blocking ambiguity, or eventId alone to return an out-of-scope user follow-up to the main conversation. Use only the shown Pegas follow-up reference. After returning it, continue within the original task.',
+    properties: {
+      question: { type: 'string', maxLength: 600 },
+      reason: { type: 'string', maxLength: 600 },
+      eventId: { type: 'string', description: 'The Pegas follow-up reference in a received user message.' },
+    },
+    required: [],
   },
   read_attachment: {
     label: 'Read an uploaded attachment',
@@ -123,9 +127,13 @@ const readyFile = ${JSON.stringify(readyFile)};
 const capability = JSON.parse(readFileSync(process.env.PEGAS_RUN_CAP_FILE, 'utf8'));
 
 function invokeBridgeTool(tool, callId, args, signal) {
-  const asksQuestion = tool === 'pegas_ask_clarification';
+  const userInputTool = tool === 'pegas_ask_clarification';
+  const handsBack = userInputTool && Object.hasOwn(args ?? {}, 'eventId');
+  const asksQuestion = userInputTool && !handsBack;
   const mcpRoute = tool === 'find_tools' ? '/bridge/mcp/find-tools'
     : tool === 'call_tool' ? '/bridge/mcp/call-tool' : null;
+  const controlRoute = asksQuestion ? '/bridge/ask-clarification' : handsBack ? '/bridge/handback'
+    : tool === 'read_attachment' ? '/bridge/attachment' : '/bridge/workspace';
   const canWaitForDesktop = tool === 'call_tool' && args?.name === 'pegas-cua__observe_window';
   const payload = JSON.stringify(asksQuestion ? args : { tool, callId, args });
   const maxResponse = tool === 'read_attachment' ? ${4 * Math.ceil(MAX_ATTACHMENT_IMAGE_BYTES / 3) + 4096} : 256 * 1024;
@@ -133,7 +141,7 @@ function invokeBridgeTool(tool, callId, args, signal) {
     const req = request({
       socketPath: capability.socketPath,
       method: 'POST',
-      path: mcpRoute ?? (asksQuestion ? '/bridge/ask-clarification' : tool === 'read_attachment' ? '/bridge/attachment' : '/bridge/workspace'),
+      path: mcpRoute ?? controlRoute,
       signal,
       headers: {
         'x-pegas-cap': capability.secret,

@@ -1,8 +1,8 @@
 import React from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
-import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import { WorkerHandbackReceiptSchema, type Task, type TaskLivenessSnapshot, type TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
-import { taskDeliveryHref } from '../../hooks/useTaskLocation.js';
+import { taskHref } from '../../hooks/useTaskLocation.js';
 import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
 import {
   DeliveryVersionCard,
@@ -219,7 +219,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       return (
         <article data-feed-key={itemKey} aria-label="交付回执" className={`py-1.5 ${wrapClass}`}>
           <a
-            href={taskDeliveryHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash)}
+            href={taskHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash)}
             className="group flex items-baseline justify-between gap-3 rounded-lg px-2 py-1.5 t-sm hover-soft"
             onClick={(event) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -260,12 +260,29 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   }
 
   const meta = (ev.metadata ?? {}) as { sourceUserText?: string };
+  const handback = WorkerHandbackReceiptSchema.safeParse(ev.metadata?.workerHandback).data;
+  const sourceTask = handback && tasks.find((task) => task.id === handback.taskId);
+  const location = typeof window === 'undefined' ? undefined : window.location;
   return (
     <div data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
+      {handback && <p className="t-sm break-words">
+        <a
+          href={taskHref(handback.taskId, undefined, location?.search, location?.hash)}
+          className="font-medium underline underline-offset-2"
+          onClick={(event) => {
+            if (!sourceTask || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onOpenTask(sourceTask);
+          }}
+        >
+          查看来源事项「{handback.title || '原事项'}」
+        </a>
+        {handback.preview && <> · {handback.preview}</>}
+      </p>}
       <div className="t-body" style={{ color: 'var(--ink)' }}>
         <MarkdownView text={ev.content} />
       </div>
-      {!ev.taskId && meta.sourceUserText && (
+      {!handback && !ev.taskId && meta.sourceUserText && (
         <button
           type="button"
           onClick={() => onConvertToTask(meta.sourceUserText!)}

@@ -5,7 +5,7 @@ import {
   realpathSync, renameSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { ReminderProposalSchema, type ReminderProposal } from '@pegas/contracts';
+import { BridgeHandbackInputSchema, ReminderProposalSchema, type BridgeHandbackInput, type ReminderProposal } from '@pegas/contracts';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
@@ -34,6 +34,7 @@ const toolSchema = z.discriminatedUnion('tool', [
   }).strict() }).strict(),
   z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
   z.object({ callId, tool: z.literal('propose_reminder'), args: ReminderProposalSchema }).strict(),
+  z.object({ callId, tool: z.literal('pegas_ask_clarification'), args: BridgeHandbackInputSchema }).strict(),
   z.object({ callId, tool: z.literal('read'), args: z.object({ path: pathSchema }).strict() }).strict(),
   z.object({ callId, tool: z.literal('propose_skill'), args: z.object({
     name: skillName, content: z.string().min(1).max(skillDraftLimit), expectedVersion: skillVersion.optional(),
@@ -57,6 +58,7 @@ export interface WorkspaceToolScope {
   requiresReview?: () => boolean;
   abortPark?: () => void;
   reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal) => void };
+  handback?: (input: BridgeHandbackInput) => { eventId: string };
   reserve: () => void;
   skills?: {
     home: string;
@@ -333,8 +335,9 @@ export class WorkspaceToolSession {
     const input = parsed.data;
     const skillCall = input.tool === 'read' || input.tool === 'propose_skill';
     const reminderCall = input.tool === 'propose_reminder';
+    const handbackCall = input.tool === 'pegas_ask_clarification';
     const authorize = () => workspaceTarget(this.scope, 'root' in input.args ? input.args.root : undefined);
-    const scope = skillCall || reminderCall ? undefined : authorize();
+    const scope = skillCall || reminderCall || handbackCall ? undefined : authorize();
     const requestDigest = digest(JSON.stringify(input));
     const previous = this.#calls.get(input.callId);
     if (previous) {
@@ -352,7 +355,11 @@ export class WorkspaceToolSession {
       .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
-      if (reminderCall) {
+      if (handbackCall) {
+        if (!this.scope.handback) throw new HttpError(403, 'handback_unavailable', '当前轮无法退回插话。');
+        result = { ok: true, data: this.scope.handback(input.args) };
+        outputPreview = '跟进已退回主对话。';
+      } else if (reminderCall) {
         const reminders = this.scope.reminders;
         if (!reminders?.canDraft()) throw new HttpError(403, 'reminder_write_unavailable', '当前权限不允许申请提醒。');
         outputPreview = '提醒申请正在等待批准。';

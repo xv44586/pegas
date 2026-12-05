@@ -5,9 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Task } from '../packages/contracts/src/index.js';
-import { SseHub } from '../server/src/api/sse-hub.js';
 import { LocalBridgeServer } from '../server/src/bridge/local-bridge.js';
-import { executeWorkerHandback } from '../server/src/domain/handback-service.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
@@ -112,7 +110,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
 
     const sockDir = join(dir, 'nested-sock-dir');
     const sockPath = join(sockDir, 'bridge.sock');
-    const onHandback = vi.fn(async () => ({ ok: true }));
+    const onHandback = vi.fn(() => ({ eventId: 'ev-receipt' }));
     const onScheduleFollowUp = vi.fn(() => ({ scheduled: true }));
     const bridge = new LocalBridgeServer(sockPath, dir, memories, tasks, { onHandback, onScheduleFollowUp });
     await bridge.start();
@@ -153,9 +151,7 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
       });
       expect(followUpNull.status).toBe(403);
       const handbackNull = await unixRequest(sockPath, 'POST', '/bridge/handback', capUnscoped.secret, {
-        taskId: 'task-a1',
-        message: 'done',
-        reason: 'blocked',
+        tool: 'pegas_ask_clarification', callId: 'unscoped', args: { eventId: 'ev-other' },
       });
       expect(handbackNull.status).toBe(403);
       expect(onHandback).not.toHaveBeenCalled();
@@ -355,27 +351,6 @@ describe('P0 Security Invariants — Approval Lock, Atomic ConsumedByRunId & Loc
     }
   });
 
-  it('keeps worker handback within the assigned project and sends other projects to confirmation', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pegas-handback-project-'));
-    tempDirs.push(dir);
-    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
-    const projects = new ProjectRepository(tx);
-    const tasks = new TaskRepository(tx, new PrivacyMasker());
-    const source = makeTask({ id: 'source-task', projectId: 'proj-a', status: 'running' });
-    const deps = { projects, tasks, sse: new SseHub() };
-    try {
-      projects.upsert(makeProject('proj-a', 'Project Alpha', join(dir, 'alpha')));
-      projects.upsert(makeProject('proj-b', 'Project Beta', join(dir, 'beta')));
-      tasks.insertTask(source);
-      const input = { taskId: source.id, reason: 'Different delivery', sourceChannel: 'web' as const };
-      const other = await executeWorkerHandback(deps, { ...input, message: '帮我更新 Project Beta 的文档' }, source.activeRunId!);
-      expect(other).toMatchObject({ route: 'chat', newTask: null, reply: expect.stringContaining('确认') });
-      expect(tasks.listTasks()).toHaveLength(1);
-      const own = await executeWorkerHandback(deps, { ...input, message: '帮我更新当前项目的文档' }, source.activeRunId!);
-      expect(own).toMatchObject({ route: 'task', newTask: { projectId: 'proj-a', upstreamTaskIds: [source.id] } });
-    } finally {
-      tx.close();
-    }
-  });
+
 
 });

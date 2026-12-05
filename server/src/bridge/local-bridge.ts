@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync 
 import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
-import { BridgeHandbackInputSchema, ScheduleFollowUpToolInputSchema, WorkerQuestionSchema, type BridgeHandbackInput, type WorkerQuestion } from '@pegas/contracts';
+import { ScheduleFollowUpToolInputSchema, WorkerQuestionSchema, type BridgeHandbackInput, type WorkerQuestion } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
 import type { MemoryRepository } from '../storage/repositories/memory-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
@@ -33,7 +33,7 @@ interface RunCapability {
 
 export interface LocalBridgeHandlers {
   onSteeringEvidence?: (body: unknown, scope: { taskId: string; runId: string }) => unknown;
-  onHandback?: (input: BridgeHandbackInput, runId: string) => Promise<unknown>;
+  onHandback?: (input: BridgeHandbackInput, scope: { taskId: string; runId: string }) => { eventId: string };
   onScheduleFollowUp?: (input: { taskId: string | null; delaySeconds: number; prompt: string; priority: 'urgent' | 'normal' | 'digest' | 'silent' }, runId: string) => unknown;
 }
 
@@ -161,13 +161,17 @@ export class LocalBridgeServer {
   ): string {
     const secret = randomBytes(24).toString('hex');
     const filePath = join(this.tmpDir, `cap-${runId}.json`);
+    const handback = options?.requireLiveRun && taskId ? this.#handlers.onHandback : undefined;
     writeFileSync(filePath, JSON.stringify({ socketPath: this.socketPath, runId, taskId, secret }), { mode: 0o600 });
     this.#caps.set(secret, {
       runId, projectId, taskId, secret, filePath, requireLiveRun: Boolean(options?.requireLiveRun || options?.workspaceTools || options?.attachmentTools || options?.externalMcp),
       askClarification: options?.askClarification,
       externalMcp: options?.externalMcp,
       attachmentTools: options?.attachmentTools ? new AttachmentToolSession(options.attachmentTools) : undefined,
-      workspaceTools: options?.workspaceTools ? new WorkspaceToolSession(options.workspaceTools) : undefined,
+      workspaceTools: options?.workspaceTools ? new WorkspaceToolSession({
+        ...options.workspaceTools,
+        handback: handback && taskId ? (input) => handback(input, { taskId, runId }) : undefined,
+      }) : undefined,
     });
     return filePath;
   }
@@ -369,14 +373,21 @@ export class LocalBridgeServer {
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
           return;
         }
-        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/workspace') {
+        const handback = parsedUrl.pathname === '/bridge/handback';
+        if (req.method === 'POST' && (parsedUrl.pathname === '/bridge/workspace' || handback)) {
+          if (handback && (!cap.requireLiveRun || !cap.taskId || !cap.workspaceTools)) {
+            throw new HttpError(403, 'handback_unavailable', '当前轮无法退回插话。');
+          }
+          if (handback !== (body.tool === 'pegas_ask_clarification')) {
+            throw new HttpError(400, 'workspace_tool_input', 'Tool and route do not match.');
+          }
           if (!cap.workspaceTools) throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace tools.');
           const result = cap.workspaceTools.run(body);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify(result));
           return;
         }
-        if (cap.requireLiveRun && (parsedUrl.pathname === '/bridge/handback' || parsedUrl.pathname === '/bridge/schedule-followup')) {
+        if (cap.requireLiveRun && parsedUrl.pathname === '/bridge/schedule-followup') {
           throw new HttpError(403, 'candidate_operation_unavailable', 'This operation requires a separate Pegas control.');
         }
 
@@ -421,30 +432,6 @@ export class LocalBridgeServer {
           requireCurrentRun();
           const input = { ...parsed.data, taskId: cap.taskId };
           const result = this.#handlers.onScheduleFollowUp?.(input, cap.runId) ?? { scheduled: false };
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, result }));
-          return;
-        }
-        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/handback') {
-          const parsed = BridgeHandbackInputSchema.safeParse(body);
-          if (!parsed.success) {
-            res.writeHead(400, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: parsed.error.issues[0]?.message ?? 'Invalid handback payload' }));
-            return;
-          }
-          const targetTaskId = parsed.data.taskId;
-          if (!cap.taskId || targetTaskId !== cap.taskId) {
-            res.writeHead(403, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: 'forbidden_task_scope' }));
-            return;
-          }
-          requireCurrentRun();
-          if (!this.#handlers.onHandback) {
-            res.writeHead(503, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: 'handback_handler_unavailable' }));
-            return;
-          }
-          const result = await this.#handlers.onHandback(parsed.data, cap.runId);
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: true, result }));
           return;

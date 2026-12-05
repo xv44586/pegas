@@ -4,10 +4,15 @@ export const AutomationDispatchModeSchema = z.enum(['off', 'auto']);
 export const RunPrioritySchema = z.enum(['human', 'background']);
 
 export const BridgeHandbackInputSchema = z.object({
+  eventId: z.string().regex(/^ev-[a-zA-Z0-9_-]{1,100}$/),
+}).strict();
+
+export const WorkerHandbackReceiptSchema = z.object({
   taskId: z.string().min(1),
-  message: z.string().min(1),
-  reason: z.string().min(1),
-  sourceChannel: z.enum(['web', 'telegram', 'internal']).default('web'),
+  runId: z.string().min(1),
+  originEventId: z.string().min(1),
+  title: z.string(),
+  preview: z.string(),
 });
 
 export const WorkerSlotStatusSchema = z.object({
@@ -49,6 +54,7 @@ export const ResolveProfileDefaultInputSchema = z.object({
 export type AutomationDispatchMode = z.infer<typeof AutomationDispatchModeSchema>;
 export type RunPriority = z.infer<typeof RunPrioritySchema>;
 export type BridgeHandbackInput = z.infer<typeof BridgeHandbackInputSchema>;
+export type WorkerHandbackReceipt = z.infer<typeof WorkerHandbackReceiptSchema>;
 export type WorkerSlotStatus = z.infer<typeof WorkerSlotStatusSchema>;
 export type ProfileDiffLine = z.infer<typeof ProfileDiffLineSchema>;
 export type RoleProfileSummaryV25 = z.infer<typeof RoleProfileSummaryV25Schema>;

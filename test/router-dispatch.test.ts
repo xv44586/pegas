@@ -278,7 +278,6 @@ describe('Router-to-Worker dispatch closure', () => {
         ['/v1/messages', { mode: 'task', text: ' /TEAM\tinspect dispatch flow ' }],
         ['/v1/messages', { mode: 'chat', text: '/team' }],
         [`/v1/tasks/${history.id}/steer`, { instruction: '/team split this work' }],
-        [`/v1/tasks/${history.id}/handback`, { message: '/team split this work', reason: 'fixture' }],
       ] as const) {
         const rejected = await post(path, body);
         expect(rejected.status, path).toBe(410);
