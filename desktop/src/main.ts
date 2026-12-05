@@ -440,7 +440,7 @@ function bootstrap(): void {
   }
 
   function setupMenuAndTray(): void {
-    const browserMenu: ElectronMenuTemplateItem[] = [];
+    const browserItems: ElectronMenuTemplateItem[] = [];
     const emergencyItems: ElectronMenuTemplateItem[] = [];
     if (browserSetupKey) {
       const perform = (action: 'open' | 'finish') => {
@@ -449,10 +449,10 @@ function bootstrap(): void {
           if (!isQuitting) dialog.showErrorBox('Pegas 浏览器', error instanceof Error ? error.message : '浏览器暂时不可用。');
         }).finally(() => tray?.setToolTip('Pegas — Personal AI Agent'));
       };
-      browserMenu.push({ label: '浏览器', submenu: [
-        { label: '打开登录窗口', click: () => perform('open') },
-        { label: '完成登录并关闭', click: () => perform('finish') },
-      ] });
+      browserItems.push(
+        { label: '打开 Pegas 浏览器手动登录', click: () => perform('open') },
+        { label: '完成浏览器登录并关闭', click: () => perform('finish') },
+      );
       const report = (text: string) => {
         if (Notification.isSupported()) new Notification({ title: 'Pegas 急停', body: text }).show();
         tray?.setToolTip(text);
@@ -485,7 +485,7 @@ function bootstrap(): void {
         { role: 'editMenu' },
         { role: 'viewMenu' },
         { role: 'windowMenu' },
-        ...browserMenu,
+        ...(browserItems.length ? [{ label: '浏览器', submenu: browserItems }] : []),
         ...(emergencyItems.length ? [{ label: '执行', submenu: emergencyItems }] : []),
       ]));
     }
@@ -495,7 +495,7 @@ function bootstrap(): void {
     desktopTray.setToolTip('Pegas — Personal AI Agent');
     const trayItems: ElectronMenuTemplateItem[] = [
       { label: '打开 Pegas', click: () => showOrCreateWindow() },
-      ...browserMenu,
+      ...browserItems,
       ...emergencyItems,
       { type: 'separator' },
       { label: '退出 Pegas', click: () => { isQuitting = true; app.quit(); } },
