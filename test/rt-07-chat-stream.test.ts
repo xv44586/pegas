@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { readEventFrames, type ChatReplyStreamEvent } from '../packages/contracts/src/index.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import { readEventFrames, type ChatReplyStreamEvent, type TimelineEvent } from '../packages/contracts/src/index.js';
 import { createApiServer } from '../server/src/api/server.js';
 import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
@@ -19,6 +21,8 @@ import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
 import { TaskRepository } from '../server/src/storage/repositories/task-repo.js';
+import { buildConversationFeed, getFeedItemKey } from '../web/src/components/studio/conversation-feed.js';
+import { fetchTimelineWithBackfill, type TimelinePageResult } from '../web/src/hooks/useWorkspaceData.js';
 
 const listen = async (server: Server) => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -75,6 +79,7 @@ async function runFixture(
   generate: (res: ServerResponse) => Promise<void> | void,
   check: (fixture: {
     send: (id: string, signal?: AbortSignal, streamed?: boolean) => Promise<Response>;
+    api: string; apiToken: string;
     tx: TransactionManager; tasks: TaskRepository; requests: Array<{ url: string; payload: Record<string, unknown> }>;
   }) => Promise<void>,
 ) {
@@ -101,7 +106,7 @@ async function runFixture(
       body: JSON.stringify({ mode: 'chat', text: '简单聊聊', clientMessageId: id }),
       signal: AbortSignal.any([AbortSignal.timeout(5_000), ...(signal ? [signal] : [])]),
     });
-    await check({ send, tx, tasks, requests });
+    await check({ send, api, apiToken: config.apiToken, tx, tasks, requests });
   } finally {
     for (const serverToClose of [server, gateway]) {
       await new Promise<void>(resolve => {
@@ -113,6 +118,116 @@ async function runFixture(
     await rm(home, { recursive: true, force: true });
   }
 }
+
+const sharedInstant = '2026-12-05T03:00:00.000Z';
+
+function rejectModelCall(response: ServerResponse) {
+  response.writeHead(500);
+  response.end();
+}
+
+function seedSplitChatPair(tasks: TaskRepository, sourceChannel: 'web' | 'telegram') {
+  const origin: TimelineEvent = {
+    id: 'tied-z-origin', taskId: null, runId: null, sourceChannel, externalMessageId: null,
+    kind: 'user_message', content: '同毫秒提问', steerConsumedByRunId: null,
+    metadata: { routedTo: 'chat' }, createdAt: sharedInstant,
+  };
+  const reply: TimelineEvent = {
+    ...origin, id: 'tied-a-reply', kind: 'assistant_reply', content: '同毫秒回复',
+    metadata: { replyToEventId: origin.id },
+  };
+  tasks.insertTimelineEvent(origin);
+  tasks.insertTimelineEvent(reply);
+  tasks.insertTimelineEvent({ ...origin, id: 'tied-m-user', content: '同毫秒无关消息', metadata: {} });
+  // The first 80-record page starts at the origin. Its reply remains behind that cursor.
+  for (let index = 0; index < 79; index++) {
+    tasks.insertTimelineEvent({ ...origin, id: 'later-' + index, content: '后续消息 ' + index,
+      createdAt: '2026-12-05T03:00:01.000Z' });
+  }
+  return { origin, reply };
+}
+
+describe('RT-07 main conversation causal order', () => {
+  it.each(['web', 'telegram'] as const)('restores a %s reply after its origin across a real timeline cursor', async sourceChannel => {
+    await runFixture('openai-chat', rejectModelCall,
+      async ({ api, apiToken, tasks, requests }) => {
+        const { origin, reply } = seedSplitChatPair(tasks, sourceChannel);
+        const calls: Array<{ limit: number; before?: string; beforeId?: string }> = [];
+        const fetchPage = async (opts: { limit: number; before?: string; beforeId?: string }): Promise<TimelinePageResult> => {
+          calls.push(opts);
+          const url = new URL('/v1/timeline', api);
+          url.searchParams.set('limit', String(opts.limit));
+          if (opts.before) url.searchParams.set('before', opts.before);
+          if (opts.beforeId) url.searchParams.set('beforeId', opts.beforeId);
+          const result = await fetch(url, { headers: { authorization: 'Bearer ' + apiToken } });
+          expect(result.status).toBe(200);
+          return await result.json() as TimelinePageResult;
+        };
+        const initial = await fetchPage({ limit: 80 });
+        expect(initial.oldestId).toBe(origin.id);
+        expect(initial.events.some(event => event.id === reply.id)).toBe(false);
+        expect(buildConversationFeed(initial.events, [], true).feed[0]).toMatchObject({ ev: { id: origin.id } });
+
+        const recovered = await fetchTimelineWithBackfill(fetchPage, { at: sharedInstant, id: reply.id });
+        expect(calls.at(-1)).toEqual({ limit: 80, before: sharedInstant, beforeId: origin.id });
+        expect(recovered).toMatchObject({ oldestAt: sharedInstant, oldestId: reply.id, didReachPrevNewest: true });
+        expect(recovered.events.slice(0, 3).map(event => event.id)).toEqual([reply.id, 'tied-m-user', origin.id]);
+        const orphaned = recovered.events.filter(event => event.id !== origin.id);
+        expect(getFeedItemKey(buildConversationFeed(orphaned, [], true).feed[0]!)).toBe('ev:' + reply.id);
+        const feed = buildConversationFeed(recovered.events, [], true).feed;
+        expect(feed.slice(0, 4).map(getFeedItemKey)).toEqual([
+          'user:tied-m-user', 'user:' + origin.id, 'ev:' + reply.id, 'user:later-0',
+        ]);
+        expect(requests).toEqual([]);
+      });
+  });
+
+  const executablePath = process.env.PEGAS_TEST_CHROMIUM;
+  it.skipIf(!executablePath)('renders the origin first after loading an older page and after reloading', async () => {
+    await runFixture('openai-chat', rejectModelCall,
+      async ({ api, apiToken, tasks, requests }) => {
+        seedSplitChatPair(tasks, 'web');
+        const webRoot = new URL('../web/', import.meta.url);
+        const { chromium } = createRequire(new URL('../server/package.json', import.meta.url))('playwright') as typeof import('../server/node_modules/playwright');
+        const vitePackage = createRequire(new URL('package.json', webRoot)).resolve('vite/package.json');
+        const { createServer } = await import(new URL('dist/node/index.js', pathToFileURL(vitePackage)).href) as typeof import('../web/node_modules/vite');
+        const vite = await createServer({ root: fileURLToPath(webRoot), server: {
+          port: 0, host: '127.0.0.1', proxy: { '/v1': { target: api, changeOrigin: true } },
+        } });
+        await vite.listen();
+        try {
+          const chrome = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });
+          try {
+            const page = await chrome.newPage({ viewport: { width: 900, height: 640 } });
+            await page.addInitScript(token => localStorage.setItem('pegas_api_token', token), apiToken);
+            await page.goto(vite.resolvedUrls!.local[0]!, { waitUntil: 'domcontentloaded' });
+            for (let pass = 0; pass < 2; pass++) {
+              if (pass > 0) await page.reload({ waitUntil: 'domcontentloaded' });
+              const origin = page.getByText('同毫秒提问', { exact: true });
+              const reply = page.getByText('同毫秒回复', { exact: true });
+              await origin.waitFor();
+              const originNode = await origin.elementHandle();
+              expect(await reply.count()).toBe(0);
+              await page.getByRole('button', { name: '加载更早对话记录' }).click();
+              await reply.waitFor();
+              const keys = page.locator('[data-feed-key$="tied-a-reply"],[data-feed-key$="tied-m-user"],[data-feed-key$="tied-z-origin"]');
+              await vi.waitFor(async () => {
+                expect(await keys.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-feed-key')))).toEqual([
+                  'user:tied-m-user', 'user:tied-z-origin', 'ev:tied-a-reply',
+                ]);
+              });
+              expect(await originNode!.evaluate(node => node.isConnected)).toBe(true);
+            }
+            expect(requests).toEqual([]);
+          } finally {
+            await chrome.close();
+          }
+        } finally {
+          await vite.close();
+        }
+      });
+  }, 30_000);
+});
 
 describe('RT-07 V3 streamed chat', () => {
   it.each(cases)('streams safe content before the terminal frame and settles $protocol usage once', async (example) => {
