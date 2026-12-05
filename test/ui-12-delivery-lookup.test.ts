@@ -10,6 +10,7 @@ import { SseHub } from '../server/src/api/sse-hub.js';
 import { loadConfig } from '../server/src/config.js';
 import { PrivacyMasker } from '../server/src/domain/privacy-masker.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
+import { RunManager } from '../server/src/executor/run-manager.js';
 import { TransactionManager } from '../server/src/storage/db.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import { ProjectRepository } from '../server/src/storage/repositories/project-repo.js';
@@ -18,13 +19,15 @@ import { TaskRepository } from '../server/src/storage/repositories/task-repo.js'
 it('looks up an authenticated delivery outside the first page and rejects unrelated history', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pegas-delivery-lookup-'));
   const token = randomUUID();
-  const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: token });
+  const config = loadConfig({ PEGAS_HOME: root, PEGAS_API_TOKEN: token, PEGAS_V3_PI_RPC: '1' });
   const tx = new TransactionManager(config.dbPath);
   const tasks = new TaskRepository(tx, new PrivacyMasker());
   const ops = new OpsRepository(tx);
-  const { server } = createApiServer({
-    config, tx, tasks, ops, projects: new ProjectRepository(tx), executors: new ExecutorRegistry(), sse: new SseHub(),
-  });
+  const projects = new ProjectRepository(tx);
+  const executors = new ExecutorRegistry();
+  const sse = new SseHub();
+  const runManager = new RunManager(config, projects, tasks, ops, executors, sse);
+  const { server } = createApiServer({ config, tx, tasks, ops, projects, executors, sse, runManager });
   const first = '2026-12-04T00:00:00.000Z';
   const task: Task = {
     id: 'fixture-task', projectId: null, title: '配送', intent: '检查配送费用', clarifiedGoal: null,
@@ -53,7 +56,8 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
       tasks.insertRun({ ...run, id: 'other-run', taskId: 'other-task' });
       tasks.insertTimelineEvent(delivery);
       tasks.insertTimelineEvent({ ...delivery, id: 'partial-delivery', runId: 'partial-run', metadata: { partial: true } });
-      tasks.insertTimelineEvent({ ...delivery, id: 'unrelated-run-delivery', runId: 'other-run' });
+      tasks.updateTaskStatus(task.id, 'waiting_approval', 'partial-run');
+      tasks.insertTimelineEvent({ ...delivery, id: 'unrelated-run-delivery', runId: 'other-run', createdAt: '2026-12-04T00:00:00.500Z' });
       const request = {
         id: 'former-approval', taskId: task.id, runId: run.id, actionKind: 'system_change',
         summary: '修改工作区文件', payloadPreview: '内部写入参数', status: 'pending', createdAt: first,
@@ -81,6 +85,8 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
     expect(page.hasMore).toBe(true);
     expect(page.events.some((event) => event.id === delivery.id)).toBe(false);
     const current = await (await fetch(`${base}/${task.id}`, { headers })).json();
+    expect(current.events.some((event: TimelineEvent) => event.id === delivery.id)).toBe(false);
+    expect(current.previousDelivery).toEqual({ id: delivery.id, runId: run.id });
     expect(current.approvalHistory).toEqual([{
       id: 'former-approval', runId: run.id, summary: '修改工作区文件', status: 'rejected',
       resolvedAt: expect.any(String),

@@ -4,6 +4,18 @@ import type { TransactionManager } from '../db.js';
 
 const cmpCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+export function queryPreviousDelivery(
+  tx: TransactionManager, task: Pick<Task, 'id' | 'activeRunId'>,
+): { id: string; runId: string } | null {
+  const row = tx.db.prepare(`
+    SELECT e.id, e.run_id AS runId
+    FROM timeline_events e JOIN runs r ON r.id = e.run_id AND r.task_id = e.task_id
+    WHERE e.task_id = ? AND e.kind = 'delivery_card' AND e.run_id IS NOT ?
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 1
+  `).get(task.id, task.activeRunId) as { id: string; runId: string } | undefined;
+  return row ?? null;
+}
+
 export function queryWorkerExitCandidates(tx: TransactionManager): Run[] {
   const rows = tx.db.prepare(`
     SELECT r.* FROM runs r

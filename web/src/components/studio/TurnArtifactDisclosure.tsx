@@ -27,12 +27,15 @@ export function extractFileDiffLines(lines: string[], filePath: string): string[
     }
   }
   const normalized = filePath.replace(/^\.?\//, '');
-  const matched = sections.find((s) =>
-    s.header.includes(` a/${normalized} `)
-    || s.header.endsWith(` b/${normalized}`)
-    || s.header.includes(` "a/${normalized}" `)
-    || s.header.endsWith(` "b/${normalized}"`),
-  );
+  const matched = sections.find(({ header, body }) => {
+    const moved = body.find((line) => line.startsWith('rename to ') || line.startsWith('copy to '));
+    if (moved) {
+      const path = moved.slice(moved.indexOf(' to ') + 4);
+      return path === normalized || path === `"${normalized}"`;
+    }
+    return header === `diff --git a/${normalized} b/${normalized}`
+      || header === `diff --git "a/${normalized}" "b/${normalized}"`;
+  });
   return matched ? matched.body : null;
 }
 

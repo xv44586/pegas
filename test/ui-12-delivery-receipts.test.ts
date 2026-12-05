@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConversationFeedItem } from '../web/src/components/studio/ConversationFeedItem.js';
 import { TaskFocusView } from '../web/src/components/studio/TaskFocusView.js';
 import { WorkspaceEditDecisionCard } from '../web/src/components/studio/WorkspaceEditDecisionCard.js';
-import { selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
+import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from '../web/src/components/studio/TaskFocusStatusBanner.js';
 import { readCurrentRunResult } from '../web/src/components/studio/CurrentRunResult.js';
+import { buildTaskTurns } from '../web/src/components/studio/turn-aggregator.js';
+import { extractFileDiffLines } from '../web/src/components/studio/TurnArtifactDisclosure.js';
 import { buildConversationFeed, deliveryReceiptText, getFeedItemKey, shouldShowSteerReceipt } from '../web/src/components/studio/conversation-feed.js';
 import type { TaskDetailPayload } from '../web/src/api/client.js';
 
@@ -181,6 +183,35 @@ describe('V3 conversation delivery receipts', () => {
     expect(selectFocusApproval({ ...task, status: 'completed' }, [current], true)).toBeNull();
   });
 
+  it('shows the active turn instruction when the new run has not reported any progress', () => {
+    const task = { id: 'task-focus', activeRunId: 'run-latest', status: 'running', intent: '原事项目标' } as Task;
+    const previous = { id: 'run-earlier', taskId: task.id, status: 'succeeded', summary: '旧轮交付',
+      executorId: 'pi', createdAt: '2026-12-04T12:00:00Z' } as Run;
+    const current = { ...previous, id: 'run-latest', status: 'running', summary: null,
+      triggerInstruction: '重算第二轮的异常行', createdAt: '2026-12-04T12:01:00Z' } as Run;
+    const detail: TaskDetailPayload = { task, runs: [previous, current], events: [], artifacts: [], audit: [] };
+    expect(readFocusRunSummary(task, detail, buildTaskTurns(task, detail), null, true))
+      .toMatchObject({ currentTurnIndex: 2, headline: '重算第二轮的异常行' });
+  });
+
+  it('shows a plain project failure diagnostic from the current masked output', () => {
+    const output = 'delivery-status: 交付标记必须为 ready';
+    const detail: TaskDetailPayload = { task: {} as Task, runs: [], events: [], artifacts: [], audit: [
+      { id: 1, runId: 'run-current', entryType: 'project_check', summary: '检查失败（退出码 1）', createdAt: '',
+        detailJson: JSON.stringify({ status: 'failed', outputPreview: output }) },
+    ] };
+    expect(readCurrentRunResult(detail, 'run-current')?.failedCheck).toBe(output);
+  });
+
+  it('leaves a missing Diff section empty when a different filename shares its prefix', () => {
+    const lines = ['diff --git a/docs/guide v2.md b/docs/guide v2.md', '--- a/docs/guide v2.md', '+++ b/docs/guide v2.md', '+另一份文件'];
+    expect(extractFileDiffLines(lines, 'docs/guide')).toBeNull();
+    expect(extractFileDiffLines(lines, 'docs/guide v2.md')).toEqual(lines);
+    const moved = ['diff --git a/docs/guide b/docs/guide v2.md', 'similarity index 100%', 'rename from docs/guide', 'rename to docs/guide v2.md'];
+    expect(extractFileDiffLines(moved, 'docs/guide')).toBeNull();
+    expect(extractFileDiffLines(moved, 'docs/guide v2.md')).toEqual(moved);
+  });
+
   it('reads the authoritative detail Run and keeps longer execution traces behind a disclosure', () => {
     const task: Task = {
       id: 'task-one', projectId: null, title: '配送规则', intent: '修复配送规则', clarifiedGoal: null,
@@ -211,6 +242,8 @@ describe('V3 conversation delivery receipts', () => {
     expect(running).not.toContain('已处理的旧审批');
     expect(running).not.toContain('旧轮过程细节');
     expect(running).toContain('aria-expanded="false"');
+    const withPrevious = render({ ...detail, previousDelivery: { id: 'delivery-old', runId: previous.id } });
+    expect(withPrevious).toContain('查看第 1 轮交付');
     const completed = render({ ...detail, task: { ...nextTask, status: 'completed' },
       runs: [previous, { ...current, status: 'succeeded', summary: '已核对配送规则' }], acceptanceRunId: current.id });
     expect(completed).toContain('查看本轮交付');

@@ -42,12 +42,18 @@ export function readFocusRunSummary(
   const liveProgress = isRunning && progress?.kind === 'note' ? progress.text : null;
   const headline = (needsAnswer ? '答复后从当前工作区继续。' : approval?.summary)
     || (routingV3 && liveProgress) || statusTurn?.errorMessage || statusTurn?.summary
-    || liveProgress || direction?.content || task.clarifiedGoal || task.intent;
-  const deliveryId = task.status === 'completed' && runId
+    || liveProgress || direction?.content
+    || (routingV3 && isRunning && (activeTurn?.primaryRun?.triggerInstruction?.trim() || activeTurn?.userText))
+    || task.clarifiedGoal || task.intent;
+  const currentDeliveryId = task.status === 'completed' && runId
     ? detail?.events.findLast((event) => event.kind === 'delivery_card' && event.taskId === task.id && event.runId === runId)?.id
       ?? (detail?.acceptanceRunId === runId ? `delivery:${runId}` : null)
     : null;
-  return { isRunning, needsAnswer, headline, deliveryId };
+  const previousDelivery = routingV3 && !currentDeliveryId ? detail?.previousDelivery : null;
+  const previousTurn = previousDelivery && turns.find((turn) => turn.runs.some((run) => run.id === previousDelivery.runId));
+  const deliveryLabel = previousTurn ? `查看第 ${previousTurn.index} 轮交付` : previousDelivery ? '查看上一份交付' : undefined;
+  return { isRunning, needsAnswer, headline, deliveryId: currentDeliveryId ?? previousDelivery?.id ?? null,
+    deliveryLabel, currentTurnIndex: routingV3 ? activeTurn?.index : undefined };
 }
 
 export interface CumulativeFilesDrawerProps {
@@ -93,6 +99,7 @@ export interface TaskFocusStatusBannerProps {
   task: Task;
   acceptanceRunId?: string | null;
   turnCount: number;
+  currentTurnIndex?: number;
   headline: string;
   archived: boolean;
   isRunning: boolean;
@@ -107,6 +114,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   task,
   acceptanceRunId,
   turnCount,
+  currentTurnIndex,
   headline,
   archived,
   isRunning,
@@ -294,7 +302,8 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               {pendingReview && !isRunning ? '操作待核对' : statusLabel}
             </span>
             <span className="t-xs" style={{ color: 'var(--ink-3)' }}>
-              {canReview ? (externalWriteReview ? '等你检查外部服务' : '等你检查计算器') : ownerLabel} · 共 {turnCount} 轮
+              {canReview ? (externalWriteReview ? '等你检查外部服务' : '等你检查计算器') : ownerLabel}
+              {currentTurnIndex ? ` · 第 ${currentTurnIndex} 轮` : ` · 共 ${turnCount} 轮`}
             </span>
             {archived && (
               <span className="t-xs px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>

@@ -19,7 +19,10 @@ export function readCurrentRunResult(detail: TaskDetailPayload | null, runId: st
       // Older audit records can still show the stored check summary and captured Diff.
     }
   }
-  const failedCheck = hasFailedCheck ? output.split('\n').find((line) => line.trim().startsWith('FAIL '))?.trim() : undefined;
+  const lines = output.split('\n');
+  const failedCheck = hasFailedCheck
+    ? (lines.find((line) => line.trim().startsWith('FAIL ')) ?? lines[0])?.trim().slice(0, 180)
+    : undefined;
   return { check: check?.summary, output, failedCheck, diffs };
 }
 
@@ -34,10 +37,11 @@ export function ExternalWriteReceiptDisclosure({ receipt }: { receipt: ExternalW
   </details>;
 }
 
-export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
+export function CurrentRunResult({ detail, runId, headline, deliveryLabel = '查看本轮交付', onOpenDelivery }: {
   detail: TaskDetailPayload | null;
   runId: string | null;
   headline: string;
+  deliveryLabel?: string;
   onOpenDelivery?: () => void;
 }) {
   const result = readCurrentRunResult(detail, runId);
@@ -45,10 +49,9 @@ export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
   const externalWrite = receipt?.runId === runId ? receipt : undefined;
   if (!result && !onOpenDelivery && !externalWrite) return null;
   return (
-    <section aria-label="本轮结果" className="space-y-2 text-[var(--ink-2)]">
-      {onOpenDelivery && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={onOpenDelivery}>查看本轮交付</button>}
+    <section aria-label="事项结果" className="space-y-2 text-[var(--ink-2)]">
       {result?.check && !headline.startsWith(result.check) && <p className="t-sm">{result.check}</p>}
-      {result?.failedCheck && <p className="break-words t-sm text-[var(--danger)]">{result.failedCheck}</p>}
+      {result?.failedCheck && <p className="break-words t-sm text-[var(--danger)]">检查输出 · {result.failedCheck}</p>}
       {result?.output && (
         <details className="t-sm">
           <summary className="cursor-pointer">查看本轮检查输出</summary>
@@ -60,6 +63,7 @@ export function CurrentRunResult({ detail, runId, headline, onOpenDelivery }: {
       )}
       {result && result.diffs.length > 0 && <TurnArtifactDisclosure artifacts={result.diffs} diffLabel="查看本轮 Diff" />}
       {externalWrite && <ExternalWriteReceiptDisclosure receipt={externalWrite} />}
+      {onOpenDelivery && <button type="button" className="btn-sec px-3 py-1 t-sm" onClick={onOpenDelivery}>{deliveryLabel}</button>}
     </section>
   );
 }

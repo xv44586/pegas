@@ -157,7 +157,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     [displayedTask, activeDetail, liveSlice.activity, liveSlice.tools],
   );
   const cumulativeFiles = useMemo(() => collectCumulativeFiles(activeDetail?.artifacts ?? []), [activeDetail?.artifacts]);
-  const { isRunning, needsAnswer, headline, deliveryId } = readFocusRunSummary(displayedTask, activeDetail, turns, taskApproval, routingV3);
+  const { isRunning, needsAnswer, headline, deliveryId, deliveryLabel, currentTurnIndex } =
+    readFocusRunSummary(displayedTask, activeDetail, turns, taskApproval, routingV3);
   const pendingQuestion = needsAnswer && activeDetail?.pendingWorkerQuestion?.runId === displayedTask.activeRunId
     ? activeDetail.pendingWorkerQuestion : null;
   const redirects = collectPendingApprovalRedirects(displayedTask, activeDetail?.events);
@@ -274,7 +275,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           <TaskFocusStatusBanner
             task={displayedTask}
             acceptanceRunId={activeDetail?.acceptanceRunId}
-            turnCount={turns.length}
+            turnCount={turns.length} currentTurnIndex={currentTurnIndex}
             headline={headline}
             archived={archived}
             isRunning={isRunning}
@@ -289,7 +290,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             <ApprovalRedirectCard key={event.id} event={event} task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
           {pendingQuestion && <WorkerClarificationCard key={pendingQuestion.id} event={pendingQuestion} task={displayedTask}
             onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
-          {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={headline}
+          {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={headline} deliveryLabel={deliveryLabel}
             onOpenDelivery={deliveryId && selectedDelivery?.id !== deliveryId
               ? () => onOpenDelivery(task.id, deliveryId) : undefined} />}
           {selectedDelivery && <TaskDeliverySelection key={selectedDelivery.id} selection={selection}
