@@ -3,7 +3,7 @@ import { ReminderApprovalPrefix, ReminderScheduleKind, type WorkspaceMode } from
 import { telegramAccount as digestTelegramAccount } from '../channels/telegram/account.js';
 import { HttpError } from '../domain/errors.js';
 import { assertTaskUnaccepted } from '../storage/repositories/task-delivery-acceptance.js';
-import { buildWaitingQueue, formatWaitingQueueMarkdown } from '../domain/waiting-queue.js';
+import { buildWaitingQueue, formatWaitingQueueMarkdown, formatWaitingSchedules } from '../domain/waiting-queue.js';
 import type { ServerDeps } from './server.js';
 
 export async function executeMetaDecision(
@@ -12,13 +12,15 @@ export async function executeMetaDecision(
   taskId: string | null,
   targetProjectId: string | null,
   telegramMessageId?: string | null,
+  schedulePage?: number,
 ): Promise<string | null> {
   const telegramAccount = () => {
     if (telegramMessageId === undefined) return undefined;
     const settings = deps.settings?.getTelegramStored();
-    if (!settings?.enabled || !settings.botToken || !settings.allowedUserId) return null;
-    const account = digestTelegramAccount(settings.botToken, Number(settings.allowedUserId));
-    return telegramMessageId?.startsWith(`tg:${settings.allowedUserId}:${account}:`) ? account : null;
+    const owner = Number(settings?.allowedUserId);
+    if (!settings?.enabled || !settings.botToken || !Number.isSafeInteger(owner) || owner <= 0) return null;
+    const account = digestTelegramAccount(settings.botToken, owner);
+    return telegramMessageId?.startsWith(`tg:${owner}:${account}:`) ? account : null;
   };
   if (operation === 'list_active_tasks') {
     const tasks = deps.tasks.listActiveTasks();
@@ -27,8 +29,12 @@ export async function executeMetaDecision(
       : `当前活跃任务（${tasks.length}）：\n${tasks.map((task) => `• ${task.title} — ${task.status}（${task.id}）`).join('\n')}`;
   }
   if (operation === 'list_waiting') {
-    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn, telegramAccount: telegramAccount() });
-    return formatWaitingQueueMarkdown(queue);
+    const queue = buildWaitingQueue({ tasks: deps.tasks, ops: deps.ops, alwaysOn: deps.alwaysOn, telegramAccount: telegramAccount(),
+      schedulePage: deps.config.piRpcBinary ? schedulePage ?? 1 : undefined });
+    if (schedulePage) return formatWaitingSchedules(queue);
+    const summary = formatWaitingQueueMarkdown(queue);
+    return telegramMessageId !== undefined && queue.schedulePage && summary.length > 3900
+      ? '完整待办请在桌面收件箱查看。\n\n' + formatWaitingSchedules(queue) : summary;
   }
   if (operation === 'stop_all') {
     if (deps.config?.piRpcBinary) return '请直接发送 /stop 或使用桌面急停快捷键。';

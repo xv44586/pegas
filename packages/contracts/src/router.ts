@@ -7,7 +7,7 @@ export type DeliveryIntent = z.infer<typeof DeliveryIntentSchema>;
 
 export const Stage0CommandSchema = z.discriminatedUnion('command', [
   z.object({ command: z.literal('list_tasks') }).strict(),
-  z.object({ command: z.literal('list_waiting') }).strict(),
+  z.object({ command: z.literal('list_waiting'), schedulePage: z.number().int().min(1).optional() }).strict(),
   z.object({ command: z.literal('stop_all') }).strict(),
   z.object({ command: z.literal('cancel_task'), taskId: z.string().min(1) }).strict(),
 ]);

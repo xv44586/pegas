@@ -270,14 +270,14 @@ export class OpsRepository {
     this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
-  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
+  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null; offset?: number } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
     const rows = this.tx.db
       .prepare(`SELECT * FROM schedules
         WHERE (? = 0 OR enabled = 1)
           AND (? = 1 OR kind != ? OR json_extract(payload_json, '$.reminderTelegramAccount') = ?)
-        ORDER BY created_at DESC LIMIT ?`)
+        ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
       .all(Number(options.enabledOnly ?? false), Number(options.telegramAccount === undefined),
-        ReminderScheduleKind, options.telegramAccount ?? null, limit) as Array<Record<string, unknown>>;
+        ReminderScheduleKind, options.telegramAccount ?? null, limit, options.offset ?? 0) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       projectId: r.project_id ? String(r.project_id) : null,

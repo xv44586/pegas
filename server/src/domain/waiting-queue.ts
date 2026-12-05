@@ -32,6 +32,7 @@ export interface WaitingQueueSnapshot {
     updatedAt: string;
   }>;
   schedules: WaitingScheduleItem[];
+  schedulePage?: { index: number; hasNext: boolean };
   outbox: Array<{
     id: string;
     kind: OutboxMessageRecord['kind'];
@@ -49,6 +50,7 @@ export function buildWaitingQueue(deps: {
   ops?: OpsRepository;
   alwaysOn?: AlwaysOnRepository;
   telegramAccount?: string | null;
+  schedulePage?: number;
 }): WaitingQueueSnapshot {
   const { ops, telegramAccount } = deps;
   const approvals: WaitingApprovalItem[] = ops
@@ -70,7 +72,12 @@ export function buildWaitingQueue(deps: {
       updatedAt: t.updatedAt,
     }));
 
-  const schedules: WaitingScheduleItem[] = (ops?.listSchedules(50, { enabledOnly: true, telegramAccount }) ?? [])
+  const page = deps.schedulePage;
+  const size = page === undefined ? 50 : 8;
+  const rows = ops?.listSchedules(page === undefined ? size : size + 1, {
+    enabledOnly: true, telegramAccount, offset: page === undefined ? 0 : (page - 1) * size,
+  }) ?? [];
+  const schedules: WaitingScheduleItem[] = rows.slice(0, size)
     .map((s) => ({
       id: s.id,
       projectId: s.projectId,
@@ -106,15 +113,31 @@ export function buildWaitingQueue(deps: {
     approvals,
     continuations,
     schedules,
+    ...(page === undefined ? {} : { schedulePage: { index: page, hasNext: rows.length > size } }),
     outbox,
   };
+}
+
+export function formatWaitingSchedules(q: WaitingQueueSnapshot): string {
+  const { schedulePage } = q;
+  const lines = [schedulePage ? `定时计划 · 第 ${schedulePage.index} 页` : `**定时 / Follow-up（${q.schedules.length}）**`];
+  for (const s of q.schedules) {
+    const time = s.nextRunAt || s.cronOrRunAt;
+    const title = schedulePage && s.title.length > 360 ? s.title.slice(0, 360) + '…' : s.title;
+    if (s.kind === ReminderScheduleKind) lines.push(`- 提醒：${title}（${time}）。取消：\`/cancel ${s.id}\``);
+    else lines.push(`- \`${s.id}\` [${s.kind}] ${title}（下次：${time}）`);
+  }
+  if (!q.schedules.length) lines.push('本页没有启用的定时计划。');
+  if (schedulePage?.hasNext) lines.push(`下一页：\`/waiting ${schedulePage.index + 1}\``);
+  if (schedulePage && schedulePage.index > 1) lines.push(`上一页：\`/waiting ${schedulePage.index - 1}\``);
+  return lines.join('\n');
 }
 
 export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
   if (q.totalCount === 0) {
     return '当前等待队列为空（无待审批、待答复、待续跑、启用中的定时任务或待发外发消息）。';
   }
-  const lines: string[] = [`当前等待队列（共 ${q.totalCount} 项）：`];
+  const lines: string[] = [q.schedulePage?.hasNext ? '当前等待队列' : `当前等待队列（共 ${q.totalCount} 项）：`];
   if (q.approvals.length > 0) {
     lines.push(`\n**待审批（${q.approvals.length}）**`);
     for (const a of q.approvals) {
@@ -133,12 +156,7 @@ export function formatWaitingQueueMarkdown(q: WaitingQueueSnapshot): string {
     }
   }
   if (q.schedules.length > 0) {
-    lines.push(`\n**定时 / Follow-up（${q.schedules.length}）**`);
-    for (const s of q.schedules) {
-      const time = s.nextRunAt || s.cronOrRunAt;
-      if (s.kind === ReminderScheduleKind) lines.push(`- 提醒：${s.title}（${time}）。取消：\`/cancel ${s.id}\``);
-      else lines.push(`- \`${s.id}\` [${s.kind}] ${s.title}（下次：${time}）`);
-    }
+    lines.push('\n' + formatWaitingSchedules(q));
   }
   if (q.outbox.length > 0) {
     lines.push(`\n**待发 Outbox（${q.outbox.length}）**`);

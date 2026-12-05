@@ -143,7 +143,8 @@ export function runStage0Router(
 export function parseStage0Command(text: string): Stage0Command | undefined {
   const clean = text.trim();
   if (clean === '/tasks') return Stage0CommandSchema.parse({ command: 'list_tasks' });
-  if (clean === '/waiting') return Stage0CommandSchema.parse({ command: 'list_waiting' });
+  const waiting = /^\/waiting(?:\s+([1-9][0-9]{0,5}))?$/.exec(clean);
+  if (waiting) return Stage0CommandSchema.parse({ command: 'list_waiting', schedulePage: waiting[1] ? Number(waiting[1]) : undefined });
   if (clean === '/stop') return Stage0CommandSchema.parse({ command: 'stop_all' });
   const cancel = /^\/cancel\s+(\S+)$/.exec(clean);
   return cancel?.[1] ? Stage0CommandSchema.parse({ command: 'cancel_task', taskId: cancel[1] }) : undefined;

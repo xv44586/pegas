@@ -78,7 +78,7 @@ export async function handlePostMessage(
       externalMessageId: body.externalMessageId, request: clarificationRequest }));
     return;
   }
-  if (deps.emergencyStop?.paused && !['/tasks', '/waiting'].includes(rawText)) {
+  if (deps.emergencyStop?.paused && rawText !== '/tasks' && parseStage0Command(rawText)?.command !== 'list_waiting') {
     throw new HttpError(409, 'execution_paused', deps.emergencyStop.status().message);
   }
   const attachments = candidate ? resolveUploadedAttachments(deps.config.inboxFilesDir, requestedAttachments, deps.ops) : requestedAttachments;
@@ -244,7 +244,7 @@ export async function handlePostMessage(
   if (command) {
     routerTrace = { ...routerTrace, stage: 0, decision: command, finalAction: command.command, rawResponse: JSON.stringify(command) };
     const operation = command.command === 'list_tasks' ? 'list_active_tasks' : command.command;
-    const execute = () => executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null, sourceChannel === 'telegram' ? body.externalMessageId ?? null : undefined);
+    const execute = () => executeMetaDecision(deps, operation, command.command === 'cancel_task' ? command.taskId : null, null, sourceChannel === 'telegram' ? body.externalMessageId ?? null : undefined, command.command === 'list_waiting' ? command.schedulePage : undefined);
     if (command.command === 'list_tasks' || command.command === 'list_waiting') {
       replyInChat((await execute()) ?? '操作未完成。');
       return;

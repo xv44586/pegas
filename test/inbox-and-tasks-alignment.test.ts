@@ -1,8 +1,14 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import type { OutboxMessageRecord, Task, TaskLivenessSnapshot } from '@pegas/contracts';
 import type { PendingApprovalItem } from '../web/src/api/client.js';
 import { buildInboxModel } from '../web/src/components/studio/inbox-model.js';
+import { InboxDetailPane } from '../web/src/components/studio/InboxDetailPane.js';
 import { countTasksByTab, filterTasksByTab } from '../web/src/components/studio/task-filter.js';
+
+const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
+const { createElement } = requireWeb('react') as typeof import('../web/node_modules/@types/react');
+const { renderToStaticMarkup } = requireWeb('react-dom/server') as typeof import('../web/node_modules/@types/react-dom/server');
 
 function makeTask(id: string, status: Task['status'], overrides: Partial<Task> = {}): Task {
   return {
@@ -138,5 +144,22 @@ describe('V5 UI-16 Inbox & TasksPage status alignment', () => {
     expect(model.unreadThreads).toHaveLength(1);
     expect(model.unreadThreads[0]!.unreadIds).toEqual(['m2']);
     expect(model.unreadThreads[0]!.isArchived).toBe(false);
+  });
+
+  it('keeps each scheduled reminder addressable when its task has other reminders and a later delivery', () => {
+    const task = makeTask('shared', 'completed');
+    const text = '# 核对\n' + '保留经批准的提醒正文。'.repeat(22) + '请核对这行。';
+    const first: OutboxMessageRecord = { ...makeOutbox('a', task.id, null, '2026-12-01T10:10:00.000Z'),
+      kind: 'followup_nudge', dedupeKey: 'timer:reminder:a:2026-12-01T10:10:00.000Z', summaryText: text };
+    const second = { ...first, id: 'b', dedupeKey: 'timer:reminder:b:2026-12-01T10:11:00.000Z',
+      createdAt: '2026-12-01T10:11:00.000Z' };
+    const delivery = makeOutbox('c', task.id, null, '2026-12-01T10:12:00.000Z');
+    const model = buildInboxModel({ approvals: [], tasks: [task], livenessByTask: {}, outboxItems: [first, second, delivery] });
+    expect(model.unreadThreads.map(thread => thread.latest.id)).toEqual(['c', 'b', 'a']);
+    const selected = model.unreadThreads[2]!;
+    expect(selected).toMatchObject({ taskId: task.id, latest: { summaryText: text }, messageIds: ['a'] });
+    const html = renderToStaticMarkup(createElement(InboxDetailPane, { activeItem: selected, busy: false,
+      formatTime: (value: string) => value, onThreadAction: () => {}, onOpenTask: () => {} }));
+    expect(html).toContain(text);
   });
 });

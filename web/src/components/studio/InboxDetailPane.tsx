@@ -11,6 +11,7 @@ import { taskStatusLabel } from './DotMatrixLoader.js';
 import {
   outboxKindLabel,
   inboxPreview,
+  isReminderNotification,
   type InboxActionEntry,
   type InboxOutboxThread,
 } from './inbox-model.js';
@@ -312,11 +313,13 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
         </div>
 
         <div className="t-body pt-1" style={{ color: 'var(--ink)' }}>
-          <InboxDeliveryContent
+          {isReminderNotification(activeItem.latest) ? (
+            <p className="whitespace-pre-wrap break-words">{activeItem.latest.summaryText}</p>
+          ) : <InboxDeliveryContent
             key={activeItem.latest.id}
             text={activeItem.latest.payload.markdown || activeItem.latest.summaryText}
             eventId={activeItem.latest.kind === 'delivery_card' ? activeItem.latest.timelineEventId ?? undefined : undefined}
-          />
+          />}
         </div>
       </div>
 

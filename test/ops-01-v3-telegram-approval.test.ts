@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TaskSchema } from '../packages/contracts/src/index.js';
+import { ReminderScheduleKind, TaskSchema } from '../packages/contracts/src/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createApiServer } from '../server/src/api/server.js';
 import { routingClarificationKey } from '../server/src/api/routes-v3-clarification.js';
@@ -273,6 +273,31 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       expect(f.dispatch).not.toHaveBeenCalled();
       f.settings.updateTelegram({ allowedUserId: String(owner) });
       expect((await f.decide({ decision: 'approved', expectedPayloadDigest: digest })).status).toBe(200);
+    });
+  });
+
+  it('lists and cancels an older active reminder across Telegram waiting pages', async () => {
+    await exercise(async f => {
+      const at = new Date(Date.now() + 60_000).toISOString();
+      const oldest = 'reminder:oldest';
+      const plan = { kind: ReminderScheduleKind, cronOrRunAt: at, nextRunAt: at,
+        payload: { reminderTelegramAccount: f.bot.account } };
+      f.ops.createSchedule({ ...plan, id: oldest, title: '最早的提醒' });
+      for (let i = 0; i < 50; i++) {
+        f.ops.createSchedule({ ...plan, id: 'reminder:page-' + i, title: '新'.repeat(360) });
+      }
+      f.reply(302, 0, '/waiting');
+      f.reply(303, 0, '/waiting 7');
+      await f.poll();
+      const first = f.gateway.messages.get(1)?.text ?? '';
+      const last = f.gateway.messages.get(2)?.text ?? '';
+      expect(first.length).toBeLessThan(4096);
+      expect(first).toContain('/waiting 2');
+      expect(first).not.toContain(oldest);
+      expect(last).toContain('/cancel ' + oldest);
+      f.reply(304, 0, '/cancel ' + oldest);
+      await f.poll();
+      await vi.waitFor(() => expect(f.ops.listSchedules(100).find(row => row.id === oldest)?.enabled).toBe(false));
     });
   });
 

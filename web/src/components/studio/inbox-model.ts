@@ -1,4 +1,4 @@
-import type { OutboxMessageKind, OutboxMessageRecord, Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import { ReminderApprovalPrefix, type OutboxMessageKind, type OutboxMessageRecord, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
 import type { PendingApprovalItem } from '../../api/client.js';
 
 export type InboxTab = 'action' | 'unread' | 'briefing' | 'archive';
@@ -119,6 +119,10 @@ export function outboxKindLabel(kind: OutboxMessageKind): string {
   }
 }
 
+export function isReminderNotification(message: OutboxMessageRecord): boolean {
+  return message.kind === 'followup_nudge' && message.dedupeKey?.startsWith(`timer:${ReminderApprovalPrefix}`) === true;
+}
+
 export function buildInboxModel(input: {
   approvals: PendingApprovalItem[];
   tasks: Task[];
@@ -192,7 +196,7 @@ export function buildInboxModel(input: {
   const grouped = new Map<string, OutboxMessageRecord[]>();
   const sortedOutbox = [...input.outboxItems].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   for (const msg of sortedOutbox) {
-    const key = msg.taskId ? `task:${msg.taskId}` : `msg:${msg.id}`;
+    const key = msg.taskId && !isReminderNotification(msg) ? `task:${msg.taskId}` : `msg:${msg.id}`;
     const list = grouped.get(key) ?? [];
     list.push(msg);
     grouped.set(key, list);
