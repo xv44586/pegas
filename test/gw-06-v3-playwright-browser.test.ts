@@ -12,7 +12,7 @@ import { ManagedMcpStdio } from '../server/src/mcp/managed-stdio.js';
 import { fetchPlaywrightPage, publicBrowserAddress, playwrightPageUrl } from '../server/src/mcp/playwright-page-policy.js';
 import { PlaywrightRuntime } from '../server/src/mcp/playwright-runtime.js';
 import { PlaywrightTransport } from '../server/src/mcp/playwright-transport.js';
-import { readSignedInPage } from '../server/src/mcp/playwright-signed-in-read.js';
+import { readSignedInPage, scopedBrowserCookies } from '../server/src/mcp/playwright-signed-in-read.js';
 
 const live = () => {};
 const signal = new AbortController().signal;
@@ -252,6 +252,21 @@ describe('GW-06 managed browser capability', () => {
     await expect(readSignedInPage(context, page, [page], signal)).resolves.toBe('Welcome [redacted] and [redacted]');
     expect(cookies).toHaveBeenCalledWith(page);
     expect(network.get.mock.calls[0]?.[1].headers.cookie).toBe('session=fixture+secret');
+  });
+
+  it('keeps browser-accepted colon names and only serializes complete cookie pairs', async () => {
+    const session = { name: 'express:sess', value: 'session-fixture', path: '/', expires: -1 };
+    const signature = { ...session, name: 'express:sess.sig', value: 'signature-fixture' };
+    const cookies = vi.fn().mockResolvedValue([
+      session, signature, { ...session, name: 'invalid;name' }, { ...session, name: 'invalid=name' },
+      { ...session, name: 'invalid\nname' }, { ...session, name: 'invalid-value', value: 'two;values' },
+    ]);
+    const target = new URL(origin + '/account');
+    await expect(scopedBrowserCookies({ cookies } as never, target)).resolves.toEqual({
+      cookies: [session, signature],
+      header: 'express:sess=session-fixture; express:sess.sig=signature-fixture',
+    });
+    expect(cookies).toHaveBeenCalledWith(target.href);
   });
 
   it.skipIf(process.platform === 'win32')('confirms stdio exit after a transient process-group EPERM', async () => {

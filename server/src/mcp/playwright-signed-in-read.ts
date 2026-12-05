@@ -1,7 +1,8 @@
 import type { BrowserContext } from 'playwright';
 import { fetchPlaywrightPage } from './playwright-page-policy.js';
 
-const cookieName = /^[!#$%&'*+\-.^_`|~\w]+$/;
+// Chromium accepts legacy names such as express:sess. Cookie-pair separators stay excluded.
+const cookieName = /^[!#$%&'*+\-.:^_`|~\w]+$/;
 const cookieValue = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*$/;
 
 export async function scopedBrowserCookies(context: BrowserContext, target: URL) {

@@ -44,7 +44,7 @@ const origin = 'https://forms.example.test';
 const form: RegisteredBrowserForm = {
   id: 'note', page: `${origin}/entry`, action: `${origin}/create`, formId: 'record',
   accountMarkerId: 'account', accountMarkerText: 'fixture account A', accountLabel: '隔离验收账号',
-  fields: ['subject', 'message'], authCookies: ['session'], csrfField: '_csrf', accepted: { status: 303, location: `${origin}/receipt` },
+  fields: ['subject', 'message'], authCookies: ['express:sess'], csrfField: '_csrf', accepted: { status: 303, location: `${origin}/receipt` },
 };
 const fields = { subject: '测试 标题 +&', message: 'line 1\nline 2 \u2603' };
 const signal = new AbortController().signal;
@@ -164,7 +164,7 @@ async function withProfile(test: (profile: PlaywrightProfile, fixture: {
   try {
     await profile.use('login-fixture', signal, async context => {
       const cookie = { domain: 'forms.example.test', path: '/', expires: Math.floor(Date.now() / 1000) + 3600, secure: true };
-      await context.addCookies([{ ...cookie, name: 'session', value: 'account-a-fixture', httpOnly: true },
+      await context.addCookies([{ ...cookie, name: 'express:sess', value: 'account-a-fixture', httpOnly: true },
         { ...cookie, name: 'view', value: '1' }]);
     });
     await test(profile, { home, tx, ops, runtime });
@@ -344,12 +344,12 @@ if (executablePath) {
         () => claims.push('claim'), value => receipt.push(value)));
       expect(claims).toEqual(['claim']);
       expect(sent).toHaveLength(1);
-      expect(sent[0]!.headers.cookie).toContain('session=account-a-fixture');
+      expect(sent[0]!.headers.cookie).toContain('express:sess=account-a-fixture');
       expect(sent[0]!.headers.cookie).toContain('view=1');
       expect(Object.fromEntries(new URLSearchParams(sent[0]!.body))).toEqual({ ...fields, message: fields.message.replaceAll('\n', '\r\n'), _csrf: 'fresh-server-value' });
       expect(receipt).toEqual(['目标服务已接受表单提交（HTTP 303）。']);
       expect(getHeaders).toHaveLength(2);
-      expect(getHeaders.every(cookie => cookie.includes('session=account-a-fixture'))).toBe(true);
+      expect(getHeaders.every(cookie => cookie.includes('express:sess=account-a-fixture'))).toBe(true);
     });
   }, 25_000);
 
@@ -357,7 +357,7 @@ if (executablePath) {
     await withProfile(async profile => {
       const proof = await profile.use('prepare', signal, (context, active) => preparePlaywrightForm(context, form, fields, active));
       if (change === 'other account') await profile.use('switch-account', signal, context => context.addCookies([
-        { name: 'session', value: 'account-b-fixture', domain: 'forms.example.test', path: '/', secure: true, httpOnly: true,
+        { name: 'express:sess', value: 'account-b-fixture', domain: 'forms.example.test', path: '/', secure: true, httpOnly: true,
           expires: Math.floor(Date.now() / 1000) + 3600 },
       ]));
       if (change === 'changed account marker') html = originalHtml.replace('fixture account A', 'fixture account B');

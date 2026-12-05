@@ -13,7 +13,7 @@ const spec = z.object({
   accountMarkerText: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}\p{Cf}]+$/u),
   accountLabel: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]+$/u),
   fields: z.array(field).min(1).max(16),
-  authCookies: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/u)).min(1).max(8),
+  authCookies: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,64}$/u)).min(1).max(8),
   csrfField: csrf.optional(),
   accepted: z.union([z.object({ status: z.union([z.literal(201), z.literal(204)]) }).strict(),
     z.object({ status: z.literal(303), location: z.string() }).strict()]),
