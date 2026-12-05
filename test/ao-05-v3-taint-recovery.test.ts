@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { sendBrowserSetup } from '../desktop/src/browser-setup.js';
+import { waitForLocalBackend } from '../desktop/src/shell-helpers.js';
 import { piTaskDirectory } from '../server/src/executor/adapters/pi-rpc-session.js';
 import { resolveExecutorStateDir } from '../server/src/executor/run-manager-helpers.js';
 
@@ -311,16 +312,17 @@ process.exit(child.status ?? 1);
           PEGAS_TEST_CHROMIUM: chromium, PEGAS_FIXTURE_SITE: siteUrl, PEGAS_FIXTURE_CA: tls.caPath,
           PEGAS_FIXTURE_PLAYWRIGHT_RUNTIME: join(dirname(entry), 'mcp', entry.endsWith('.ts') ? 'playwright-runtime.ts' : 'playwright-runtime.js'),
         },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       });
       childExit = once(child, 'close');
       for (const stream of [child.stdout, child.stderr]) stream!.on('data', chunk => { serverLog += String(chunk); });
+      const bridgeAddress = await waitForLocalBackend(child, new AbortController().signal);
       await wait(async () => {
         expect(child?.exitCode, serverLog).toBeNull();
         const response = await fetch(`${appUrl}/healthz`, { signal: AbortSignal.timeout(1000) });
         expect(response.status, serverLog).toBe(200);
       });
-      return child.pid;
+      return { pid: child.pid, bridgeAddress };
     };
     const task = async (instruction: string, project = projectId) => {
       const name = project === projectId ? 'TaintFixture' : 'PermissionFixture';
@@ -344,8 +346,8 @@ process.exit(child.status ?? 1);
     await api('/v1/projects', 'POST', { id: standardProjectId, name: 'PermissionFixture', defaultExecutor: 'pi',
       workspacePaths: [{ alias: 'source', path: source, isPrimary: true }, { alias: 'secondary', path: secondary, isPrimary: false }],
       createdAt: now, updatedAt: now }, 201);
-    await sendBrowserSetup(join(home, 'run-bridge.sock'), desktopToken, 'open');
-    await sendBrowserSetup(join(home, 'run-bridge.sock'), desktopToken, 'finish');
+    await sendBrowserSetup(firstProcess.bridgeAddress, desktopToken, 'open');
+    await sendBrowserSetup(firstProcess.bridgeAddress, desktopToken, 'finish');
     const clean = await task('Run clean project checks');
     const control = await complete(clean.id);
     expect(control.audit.filter((row: { entryType: string }) => row.entryType === 'project_check')).toHaveLength(2);
@@ -364,7 +366,7 @@ process.exit(child.status ?? 1);
     const sessions = join(piTaskDirectory(resolveExecutorStateDir(join(home, 'executors'), 'pi', projectId), guarded.id), 'sessions');
     expect((await readdir(sessions)).some(file => file.endsWith('.jsonl'))).toBe(true);
     await rm(sessions, { recursive: true });
-    expect(await start()).not.toBe(firstProcess);
+    expect((await start()).pid).not.toBe(firstProcess.pid);
     expect((await api('/v1/settings', 'PUT', { model: 'gpt-4.1-mini', routerModel: 'classifier-canary' })).settings.routerModel)
       .toBe('classifier-canary');
     expect(await approval(guarded.id, 'mcp-write:')).toMatchObject({ id: form.id, runId: form.runId, payloadDigest: form.payloadDigest, taintSource: form.taintSource });
