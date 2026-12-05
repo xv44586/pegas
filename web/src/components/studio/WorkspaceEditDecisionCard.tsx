@@ -19,8 +19,8 @@ export function approvalSourceLabel(approval: PendingApprovalItem, tool?: string
   return [tool, source && `外部来源 ${source.serverId} / ${source.tool}`].filter(Boolean).join(' · ') || undefined;
 }
 
-export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenArchive }: {
-  approval: PendingApprovalItem; title: string; onRefresh: () => void; onOpenArchive?: () => void;
+export function WorkspaceEditDecisionCard({ approval, title, decisionSummary, onRefresh, onOpenArchive }: {
+  approval: PendingApprovalItem; title: string; decisionSummary?: string; onRefresh: () => void; onOpenArchive?: () => void;
 }) {
   const preview = readPreview(approval.payloadPreview);
   const tool = approval.operationTool === undefined && typeof preview?.tool === 'string' ? preview.tool : approval.operationTool ?? undefined;
@@ -51,7 +51,7 @@ export function WorkspaceEditDecisionCard({ approval, title, onRefresh, onOpenAr
     title={title}
     meta={approvalSourceLabel(approval, tool)}
     fallbackBackground=""
-    fallbackDecision={preview?.target ?? approval.summary}
+    fallbackDecision={decisionSummary ?? preview?.target ?? approval.summary}
     fallbackImpact={approval.operationTool === null ? '原操作已无法核对。你可以中止或附理由退回。'
       : skill ? '批准后保存 Skill 并续跑。附理由拒绝会按理由调整，中止会结束事项。'
         : '批准后应用这次修改并续跑。附理由拒绝会按理由调整，中止会结束事项。'}

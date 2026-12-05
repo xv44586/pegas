@@ -112,6 +112,12 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     taskApproval && taskApproval.actionKind === 'budget_override' && taskApproval.id.startsWith('budget:'),
   );
   const pendingReview = externalWriteReview ?? (cuaReview?.reviewed === false ? cuaReview : undefined);
+  const reviewedCua = cuaReview?.reviewed && cuaReview.runId === task.activeRunId;
+  const inlineWorkspaceSummary = isWorkspaceEdit && currentTurnIndex !== undefined && task.status === 'waiting_approval'
+    && taskApproval?.runId === task.activeRunId && taskApproval?.payloadDigest
+    && taskApproval.operationTool !== null && !taskApproval.approvalLockMissing
+    && headline === taskApproval.summary && !approvalRedirect && !pendingReview && !reviewedCua
+    ? headline : undefined;
   const canReview = pendingReview && !isRunning && task.status !== 'queued';
   const showRecovery = task.status === 'failed' && !pendingReview && Boolean(onRevise);
   const canRetry = showRecovery && Boolean(retryRunId) && task.activeRunId === retryRunId;
@@ -192,7 +198,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
       )}
 
       {taskApproval && isWorkspaceEdit && <WorkspaceEditDecisionCard key={taskApproval.id} approval={taskApproval}
-        title={cleanTaskTitle(task.title)} onRefresh={onRefresh} />}
+        title={cleanTaskTitle(task.title)} decisionSummary={inlineWorkspaceSummary} onRefresh={onRefresh} />}
 
       {taskApproval && isBoundOperation && <InlineConversationApproval key={taskApproval.id} approval={taskApproval}
         task={task} onRefresh={onRefresh} />}
@@ -274,11 +280,13 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
               </span>
             )}
           </div>
-          <p ref={statusRef} tabIndex={-1} className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>
-            {pendingReview && !isRunning ? (externalWriteReview ? `请在目标服务核对 ${externalWriteReview.tool} 的实际结果。Pegas 不会自动重发。`
-              : '请检查计算器中的结果。若窗口已关闭，可确认结束该次核对。')
-              : cuaReview?.reviewed && cuaReview.runId === task.activeRunId ? '已记录计算器操作核对。你可以决定是否重试。' : headline}
-          </p>
+          {!inlineWorkspaceSummary && (
+            <p ref={statusRef} tabIndex={-1} className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>
+              {pendingReview && !isRunning ? (externalWriteReview ? `请在目标服务核对 ${externalWriteReview.tool} 的实际结果。Pegas 不会自动重发。`
+                : '请检查计算器中的结果。若窗口已关闭，可确认结束该次核对。')
+                : reviewedCua ? '已记录计算器操作核对。你可以决定是否重试。' : headline}
+            </p>
+          )}
           {canReview && externalWriteReview && <p className="t-xs break-all" style={{ color: 'var(--ink-3)' }}>目标 {externalWriteReview.destination}</p>}
           {runFeedback && <p role="status" className="t-xs" style={{ color: 'var(--danger)' }}>{runFeedback}</p>}
           <div role="status" className="t-xs" style={{ color: 'var(--ink-2)' }}>{acceptanceFeedback}</div>

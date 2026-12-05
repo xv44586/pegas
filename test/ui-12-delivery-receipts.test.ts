@@ -154,6 +154,30 @@ describe('V3 conversation delivery receipts', () => {
     expect(render(task, 'run-current', { runId: 'run-current', reviewed: true })).toContain('重试本轮');
   });
 
+  it('puts the full workspace approval reason once in the inline decision and keeps it visible when the card is folded', () => {
+    const task = { id: 'task-one', title: '交接清单', status: 'waiting_approval',
+      activeRunId: 'run-current', mergedAt: null } as Task;
+    const target = '/project/交接清单.txt';
+    const headline = `修改文件「${target}」需要批准。该事项已读取外部工具 reports__read。`;
+    const approval = {
+      id: 'workspace-edit:current', taskId: task.id, runId: 'run-current', actionKind: 'system_change',
+      summary: headline, payloadPreview: JSON.stringify({ target, before: '旧版本', after: '新版本' }),
+      payloadDigest: 'locked', operationTool: 'edit_file' as const, createdAt: '',
+    };
+    const render = (taskApproval = approval, redirect = false) => renderToStaticMarkup(createElement(TaskFocusStatusBanner, {
+      task, turnCount: 2, currentTurnIndex: 2, headline, archived: false, isRunning: false,
+      taskApproval, approvalRedirect: redirect ? createElement('div', null, '请确认新方向') : undefined,
+      onRefresh: () => undefined,
+    }));
+    const inline = render();
+    expect(inline).toContain(`>${headline}</dd>`);
+    expect(inline).not.toContain(`>${headline}</p>`);
+    expect(inline).toContain('第 2 轮');
+    expect(inline).toContain('批准这次修改');
+    expect(render(approval, true)).toContain(`>${headline}</p>`);
+    expect(render({ ...approval, runId: 'old-run' })).toContain(`>${headline}</p>`);
+  });
+
   it('only exposes the project check and Diff attributed to the currently focused Run', () => {
     const oldDiff = { id: 'diff-old', runId: 'run-old', kind: 'diff', title: '旧报告',
       filePath: 'old.diff', mimeType: 'text/plain', createdAt: '',
