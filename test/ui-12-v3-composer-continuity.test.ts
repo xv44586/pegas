@@ -15,7 +15,7 @@ const task: Task = {
 const successor: Task = { ...task, id: 'task-followup', title: '后续核对事项', activeRunId: 'run-followup' };
 
 async function withComposer(
-  focused: boolean | 'successor',
+  scenario: boolean | 'successor' | 'running-conversation',
   test: (fixture: {
     page: import('../server/node_modules/playwright').Page;
     browser: import('../server/node_modules/playwright').BrowserContext;
@@ -24,6 +24,7 @@ async function withComposer(
     deliver(): Promise<void>;
   }) => Promise<void>,
 ) {
+  const focused = scenario === true || scenario === 'successor';
   const { chromium } = createRequire(new URL('../server/package.json', import.meta.url))('playwright') as typeof import('../server/node_modules/playwright');
   const vitePackage = createRequire(new URL('package.json', webRoot)).resolve('vite/package.json');
   const { createServer } = await import(new URL('dist/node/index.js', pathToFileURL(vitePackage)).href) as typeof import('../web/node_modules/vite');
@@ -45,7 +46,13 @@ async function withComposer(
         kind: 'user_message', content: '主对话历史消息 ' + index, steerConsumedByRunId: null, metadata: {},
         createdAt: new Date(Date.parse(at) - (30 - index) * 1000).toISOString(),
       }));
-      const opened = focused === 'successor' ? { ...task, mergedAt: at } : task;
+      const opened: Task = scenario === 'successor' ? { ...task, mergedAt: at }
+        : scenario === 'running-conversation' ? { ...task, status: 'running' } : task;
+      if (scenario === 'running-conversation') {
+        events.push({ id: 'run-started', kind: 'run_started', taskId: opened.id, runId: opened.activeRunId,
+          sourceChannel: 'web', externalMessageId: null, steerConsumedByRunId: null,
+          content: '开始执行', metadata: {}, createdAt: at });
+      }
       const requests: Array<{ text: string; taskId?: string }> = [];
       await page.route('**/v1/**', async route => {
         const request = route.request();
@@ -59,7 +66,7 @@ async function withComposer(
         if (path === '/v1/messages' && request.method() === 'POST') {
           requests.push(request.postDataJSON());
           if (focused) await hold.promise;
-          return reply(focused ? { route: 'task', task: focused === 'successor' ? successor : task, queued: true }
+          return reply(focused ? { route: 'task', task: scenario === 'successor' ? successor : task, queued: true }
             : { route: 'chat', reply: '已收到。' });
         }
         if (path === '/v1/sse') {
@@ -90,6 +97,29 @@ async function withComposer(
     await vite.close();
   }
 }
+
+it.skipIf(!executablePath)('selects and clears a single follow-up target from the running card', async () => {
+  await withComposer('running-conversation', async ({ page, requests }) => {
+    const focusTask = page.getByRole('button', { name: '插话干预' });
+    await focusTask.waitFor();
+    const target = page.getByTestId('composer-target-chip');
+    expect(await target.count()).toBe(0);
+    await focusTask.click();
+    expect(await target.innerText()).toContain('插话至：编辑事项');
+    await page.getByRole('button', { name: '取消定向绑定' }).click();
+    await target.waitFor({ state: 'hidden' });
+
+    await focusTask.click();
+    await page.getByRole('combobox', { name: '运行中跟进模式' }).selectOption('append');
+    const input = page.getByRole('textbox', { name: '对话输入' });
+    await input.fill('本轮结束后补边界检查');
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({
+      text: '本轮结束后补边界检查', taskId: task.id, expectedRunId: task.activeRunId, deliveryIntent: 'append',
+    })]));
+    await target.waitFor({ state: 'hidden' });
+  });
+}, 30_000);
 
 it.skipIf(!executablePath)('keeps the composing input focused when a background delivery appears', async () => {
   await withComposer(false, async ({ page, browser, requests, deliver }) => {
