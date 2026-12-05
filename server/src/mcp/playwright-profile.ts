@@ -270,10 +270,15 @@ export class PlaywrightProfile {
       });
       await Promise.race([closing, delay(750, undefined, { ref: false })]);
       if (!lease.pid) throw new Error('Chromium process identity could not be verified.');
-      for (let attempts = 0; attempts < 4 && browserGroupExists(lease.pid); attempts++) await delay(100);
-      if (this.#singletonPid() === lease.pid && browserGroupExists(lease.pid)) {
-        await confirmBrowserGroupStopped(lease.pid);
-      } else if (browserGroupExists(lease.pid)) {
+      for (let attempts = 0; attempts < 16 && browserGroupExists(lease.pid); attempts++) {
+        // Chromium can remove the singleton before its workers finish exiting.
+        if (attempts >= 4 && this.#singletonPid() === lease.pid) {
+          await confirmBrowserGroupStopped(lease.pid);
+          break;
+        }
+        await delay(100);
+      }
+      if (browserGroupExists(lease.pid)) {
         throw new Error('Chromium process identity could not be confirmed during shutdown.');
       }
       await lease.launch.cleanup();

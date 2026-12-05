@@ -33,7 +33,7 @@ function database(dir: string) {
   return new OpsRepository(db);
 }
 
-function fakeChromium(runtime: PlaywrightRuntime) {
+function fakeChromium(runtime: PlaywrightRuntime, lingerAfterRemovingLock = 0) {
   const pids: number[] = [];
   vi.spyOn(runtime, 'launchProfile').mockImplementation(async directory => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
@@ -52,9 +52,14 @@ function fakeChromium(runtime: PlaywrightRuntime) {
         }),
       }),
       async close() {
-        child.kill();
-        await exited;
-        await unlink(lock);
+        if (lingerAfterRemovingLock) {
+          await unlink(lock);
+          setTimeout(() => child.kill(), lingerAfterRemovingLock);
+        } else {
+          child.kill();
+          await exited;
+          await unlink(lock);
+        }
         this.emit('close');
       },
     }) as unknown as BrowserContext;
@@ -113,6 +118,23 @@ describe.skipIf(process.platform === 'win32')('GW-06 managed login profile', () 
     } finally {
       await profile.close();
     }
+  });
+
+  it('keeps the profile leased while a group exits after removing its singleton lock', async () => {
+    const dir = await home();
+    const runtime = new PlaywrightRuntime(dir);
+    const pids = fakeChromium(runtime, 850);
+    const ops = database(dir);
+    const profile = new PlaywrightProfile(dir, runtime, ops);
+    await profile.openDesktop();
+    const stopped = expect(profile.finishDesktop()).resolves.toBeUndefined();
+    expect(ops.getKv(browserProfileLeaseKey)).not.toBeNull();
+    expect(profile.status()).toBe('stopping');
+    expect(browserGroupExists(pids[0]!)).toBe(true);
+    await stopped;
+    expect(browserGroupExists(pids[0]!)).toBe(false);
+    expect(ops.getKv(browserProfileLeaseKey)).toBeNull();
+    await profile.close();
   });
 
   it('recovers a verified old process group after restart and keeps an unknown startup locked', async () => {
