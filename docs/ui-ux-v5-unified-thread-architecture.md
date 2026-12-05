@@ -58,7 +58,7 @@ Pegas 是单用户常驻个人助理。用户在对话里委托工作，回来�
 | 主对话到事项聚焦、历史与交付 | `ConversationPage`、`TaskFocusView`、`TaskRepository`、`task-timeline-queries.ts` | [V5 HTTP 端到端](../test/v5-server-e2e.test.ts)、[分页与客户端状态](../test/p2-frontend-state.test.ts) |
 | 当前轮次、审批续跑、实时归属 | `turn-aggregator.ts`、`live-task-store.ts`、`RunManager` | [轮次聚合](../test/turn-aggregator.test.ts)、[运行时不变量](../test/p0-runtime-invariants.test.ts) |
 | 归档、收件箱独立已读、过期审批 | `useArchivedTasks`、`routes-inbox.ts`、`routes-approvals.ts` | [V5 审计回归](../test/v5-audit-regressions.test.ts)、[收件箱与任务口径](../test/inbox-and-tasks-alignment.test.ts) |
-| 轮次反馈与可理解的状态提示 | `RunFeedbackBar`、`TaskFocusStatusBanner` | [反馈状态](../test/run-feedback-state.test.ts)、[卡片浏览器验收记录](tasks/ui-12-v280-card-hierarchy.md) |
+| 轮次状态、交付自检和脱敏用量 | `TaskFocusStatusBanner`、`DeliveryVersionCard` | [交付回归](../test/ui-12-delivery-receipts.test.ts)、[人工评分退役](tasks/ao-08-retire-run-feedback.md) |
 
 2.8.0 在 Chromium 中验证了从对话点击「详情」、查看两轮指令与交付、确认完成状态，以及活动条移出普通已完成事项。静态设计原型中的目标还包括：
 
