@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { ArtifactKindSchema, SseMessageSchema, ToolCategorySchema } from '../packages/contracts/src/index.js';
-import { computeCausalLineage } from '../web/src/components/studio/causal-map-types.js';
 import { formatElapsed, healthMeta, taskStatusLabel } from '../web/src/components/studio/DotMatrixLoader.js';
 import { classifyTool } from '../web/src/components/tool-trace/tool-meta.js';
 
@@ -63,19 +62,7 @@ describe('UI Tool Categories, Structured Tool Results & 11 ArtifactKind Contract
     ]);
   });
 
-  it('computes bidirectional causal map lineage and formats Watchdog liveness metadata (UI-08)', () => {
-    const edges = [
-      { from: 'in-intent', to: 'ex-run1', active: false },
-      { from: 'ex-run1', to: 'ex-gate', active: true },
-      { from: 'ex-gate', to: 'ex-cur', active: true },
-      { from: 'ex-cur', to: 'out-diff', active: true },
-      { from: 'other-src', to: 'other-dst', active: false },
-    ];
-    const lineage = computeCausalLineage('ex-gate', edges);
-    expect([...lineage.litNodes].sort()).toEqual(['ex-cur', 'ex-gate', 'ex-run1', 'in-intent', 'out-diff']);
-    expect([...lineage.litEdges].sort()).toEqual([0, 1, 2, 3]);
-    expect(lineage.litNodes.has('other-src')).toBe(false);
-
+  it('formats task liveness metadata (UI-08)', () => {
     expect(formatElapsed(0)).toBe('00:00');
     expect(formatElapsed(192)).toBe('03:12');
     expect(healthMeta('stalled').label).toBe('疑似卡死');

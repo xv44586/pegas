@@ -7,7 +7,6 @@ import { ArtifactCard, type ArtifactCardData } from '../tool-trace/ArtifactCard.
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import type { ActivityEntry } from './run-activity-grouping.js';
 import { cleanTaskTitle } from './conversation-feed.js';
-import { SingleTaskCausalMap } from './SingleTaskCausalMap.js';
 import { formatElapsed, healthMeta, TaskStatusDot, taskStatusLabel } from './DotMatrixLoader.js';
 import { ArchiveHistoryView } from './ArchiveHistoryView.js';
 import { ProjectArtifactRegistration } from './ProjectArtifactRegistration.js';
@@ -27,7 +26,7 @@ export interface TaskDetailWorkspaceProps {
   onRefresh: () => void;
 }
 
-type ArchiveTab = 'history' | 'map' | 'artifacts' | 'audit';
+type ArchiveTab = 'history' | 'artifacts' | 'audit';
 
 export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
   task,
@@ -258,12 +257,10 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
         </div>
       </header>
 
-      {/* 4 Views Segmented Tabs */}
       <div className={`${padX} py-2 border-b flex items-center justify-between gap-2 shrink-0 overflow-x-auto`} style={{ borderColor: 'var(--border)', background: 'var(--bg-rail)' }}>
         <div className="inline-flex rounded-full p-0.5" style={{ background: 'var(--bg-soft)' }}>
           {([
             ['history', '完整历程'],
-            ['map', '单事图谱'],
             ['artifacts', `产物 (${artifacts.length})`],
             ['audit', `审计 (${detail?.runs.length ?? 0})`],
           ] as const).map(([id, label]) => (
@@ -297,16 +294,6 @@ export const TaskDetailWorkspace: React.FC<TaskDetailWorkspaceProps> = ({
             activeSnap={activeSnap}
             feedbacks={feedbacks}
             onSavedFeedback={(fb) => setFeedbacks((prev) => [fb, ...prev.filter((x) => x.runId !== fb.runId)])}
-          />
-        )}
-
-        {tab === 'map' && (
-          <SingleTaskCausalMap
-            task={activeTask}
-            detail={displayedDetail}
-            tools={tools}
-            liveness={activeSnap}
-            onJumpTab={(next) => setTab(next)}
           />
         )}
 

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runRatchetsCheck } from '../scripts/checks/ratchets.mjs';
 import { checkBudget } from '../server/src/domain/budget-guard.js';
@@ -16,6 +16,12 @@ function walk(dir: string): string[] {
 }
 
 describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
+  it('keeps retired causal maps out of the V3 frontend', () => {
+    const retired = ['GlobalTaskMap.tsx', 'SingleTaskCausalMap.tsx', 'causal-map-types.ts'];
+    const paths = walk('web/src');
+    expect(paths.filter((file) => retired.includes(basename(file)))).toEqual([]);
+  });
+
   it('enforces <= 500 lines per source file across packages/ and server/src/', () => {
     const files = [...walk('packages/contracts/src'), ...walk('server/src')].filter((f) => /\.(ts|sql)$/.test(f));
     for (const file of files) {
