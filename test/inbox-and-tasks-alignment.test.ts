@@ -4,6 +4,7 @@ import type { OutboxMessageRecord, Task, TaskLivenessSnapshot } from '@pegas/con
 import type { PendingApprovalItem } from '../web/src/api/client.js';
 import { buildInboxModel } from '../web/src/components/studio/inbox-model.js';
 import { InboxDetailPane } from '../web/src/components/studio/InboxDetailPane.js';
+import { RunHistoryCard } from '../web/src/components/studio/ConversationRunCards.js';
 import { countTasksByTab, filterTasksByTab } from '../web/src/components/studio/task-filter.js';
 
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
@@ -161,5 +162,26 @@ describe('V5 UI-16 Inbox & TasksPage status alignment', () => {
     const html = renderToStaticMarkup(createElement(InboxDetailPane, { activeItem: selected, busy: false,
       formatTime: (value: string) => value, onThreadAction: () => {}, onOpenTask: () => {} }));
     expect(html).toContain(text);
+  });
+
+  it('keeps wait and retry actions without offering retired executors', () => {
+    const task = makeTask('unresponsive', 'running', { activeRunId: 'run-unresponsive' });
+    const model = buildInboxModel({ approvals: [], tasks: [task], livenessByTask: { [task.id]: makeSnap(task.id, 'stalled') }, outboxItems: [] });
+    const item = model.actionItems.find((entry) => entry.kind === 'stalled');
+    expect(item).toBeDefined();
+    const inbox = renderToStaticMarkup(createElement(InboxDetailPane, { activeItem: item!, busy: false,
+      formatTime: (value) => value, onThreadAction: () => {}, onOpenTask: () => {}, onRefresh: () => {} }));
+    expect.soft(inbox).toContain('继续等待 5 分钟');
+    expect.soft(inbox).toContain('中止并重跑');
+    expect.soft(inbox).not.toContain('builtin 兜底');
+
+    const failure = renderToStaticMarkup(createElement(RunHistoryCard, {
+      task: { ...task, status: 'failed' }, routingV3: false, onOpenTask: () => {}, onRefresh: () => {},
+      event: { id: 'failure', taskId: task.id, runId: task.activeRunId, sourceChannel: 'web', externalMessageId: null,
+        steerConsumedByRunId: null, kind: 'run_failed', content: '测试中的失败信息', metadata: {}, createdAt: task.updatedAt },
+    }));
+    expect(failure).toContain('测试中的失败信息');
+    expect(failure).toContain('重跑');
+    expect(failure).not.toContain('改用 builtin');
   });
 });

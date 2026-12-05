@@ -71,7 +71,6 @@ export const LiveRunCard: React.FC<LiveRunCardProps> = ({
           actions={[
             { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(task.id); } },
             { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(task.id); onRefresh(); } },
-            { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(task.id, undefined, 'builtin'); onRefresh(); } },
           ]}
           onOpenArchive={openArchive}
         />
@@ -118,9 +117,9 @@ export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, rou
 
   if (!routingV3 && event.kind === 'run_failed' && task?.status === 'failed' && event.runId && task.activeRunId === event.runId) {
     const { runId } = event;
-    const retry = async (note?: string, executorId?: string) => {
+    const retry = async (note?: string) => {
       try {
-        await pegasApi.reopenTask(task.id, note, executorId, runId);
+        await pegasApi.reopenTask(task.id, note, undefined, runId);
       } finally {
         onRefresh();
       }
@@ -138,7 +137,6 @@ export const RunHistoryCard: React.FC<RunHistoryCardProps> = ({ event, task, rou
           notePlaceholder="补充指令（可选）"
           actions={[
             { id: 'retry', label: '重跑', variant: 'primary', onClick: retry },
-            ...(executor !== 'builtin' ? [{ id: 'builtin', label: '改用 builtin 重跑', variant: 'secondary' as const, onClick: (note?: string) => retry(note, 'builtin') }] : []),
           ]}
           onOpenArchive={openArchive}
         />

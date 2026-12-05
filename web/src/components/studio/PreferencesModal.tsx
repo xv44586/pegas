@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Sun, Moon, Monitor, Cpu, Shield, BarChart3 } from 'lucide-react';
 import {
   getApiToken,
@@ -39,18 +39,23 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   const setupDoctor = getDesktopBridge()?.setupDoctor;
   const [section, setSection] = useState<PrefSection>(initialSection);
   const [settings, setSettings] = useState<PublicRuntimeSettings | null>(null);
-  const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
+  const [piHealth, setPiHealth] = useState<ExecutorHealthItem | null>();
+  const settingsRequest = useRef(0);
   const [token, setToken] = useState(getApiToken());
-  const [execMsg, setExecMsg] = useState('');
   const [days, setDays] = useState<1 | 7 | 30>(7);
   const [dim, setDim] = useState<'model' | 'project' | 'source' | 'executor'>('model');
   const [usageRows, setUsageRows] = useState<UsageBreakdownRow[]>([]);
 
   const loadSettings = () => {
+    const request = ++settingsRequest.current;
+    setPiHealth(undefined);
     pegasApi.getSettings().then((r) => {
+      if (request !== settingsRequest.current) return;
       setSettings(r.settings);
-      setExecutors(r.executors);
-    }).catch(() => undefined);
+      setPiHealth(r.executors.find((executor) => executor.id === 'pi') ?? null);
+    }).catch(() => {
+      if (request === settingsRequest.current) setPiHealth(null);
+    });
   };
 
   useEffect(() => {
@@ -66,6 +71,9 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
 
   const totalTokens = usageRows.reduce((sum, r) => sum + Number(r.totalTokens ?? (r.inputTokens + r.outputTokens)), 0);
   const totalCost = usageRows.reduce((sum, r) => sum + Number(r.estimatedCostUsd ?? 0), 0);
+  const piStatus = piHealth ? (piHealth.ok ? '可用' : '不可用') : (piHealth === null ? '未能确认' : '正在检查');
+  const piStatusColor = piHealth ? (piHealth.ok ? 'var(--ok)' : 'var(--warn)') : 'var(--ink-2)';
+  const piDetail = piHealth?.detail || (piHealth?.ok === false ? '请核对 Pi 的安装和版本。' : undefined);
 
   return (
     <StudioDialog open={open} onClose={onClose} ariaLabel="偏好设置" maxWidthClass="w-[min(880px,calc(100vw-24px))]">
@@ -75,7 +83,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
           <div className="hidden sm:block px-2.5 py-1.5 t-body font-semibold" style={{ color: 'var(--ink)' }}>偏好设置</div>
           {([
             ['appearance', '外观与主题', Sun],
-            ['models', '模型与执行器', Cpu],
+            ['models', '模型与运行状态', Cpu],
             ['channels', '通道与安全', Shield],
             ['usage', '用量账本', BarChart3],
           ] as const).map(([id, label, Icon]) => (
@@ -100,7 +108,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <div className="px-5 py-3.5 border-b flex items-center justify-between shrink-0" style={{ borderColor: 'var(--border)' }}>
             <span className="t-body font-semibold" style={{ color: 'var(--ink)' }}>
-              {section === 'appearance' ? '外观与主题' : section === 'models' ? '模型渠道池与执行器' : section === 'channels' ? '通道与安全' : 'Token 用量账本'}
+              {section === 'appearance' ? '外观与主题' : section === 'models' ? '模型与运行状态' : section === 'channels' ? '通道与安全' : 'Token 用量账本'}
             </span>
             <button type="button" onClick={onClose} aria-label="关闭设置" className="p-1.5 rounded-full hover-soft" style={{ color: 'var(--ink-2)' }}>
               <X size={16} strokeWidth={1.6} />
@@ -143,38 +151,14 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
 
             {section === 'models' && (
               <div className="space-y-4">
-                <ProviderPoolPanel settings={settings} onUpdated={(s) => { setSettings(s); onSettingsSaved(); }} />
-                <div className="studio-well p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>
-                      默认执行器（当前：{settings?.defaultExecutor ?? 'builtin'}）
-                    </span>
-                    {execMsg && <span className="t-sm" style={{ color: 'var(--ok)' }}>{execMsg}</span>}
+                <div className="studio-well p-4 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 t-sm">
+                    <h3 className="font-semibold" style={{ color: 'var(--ink)' }}>Pi 运行时</h3>
+                    <span role="status" style={{ color: piStatusColor }}>{piStatus}</span>
                   </div>
-                  <div className="grid gap-2.5 sm:grid-cols-3">
-                    {executors.map((ex) => {
-                      const active = settings?.defaultExecutor === ex.id;
-                      return (
-                        <button
-                          key={ex.id}
-                          type="button"
-                          onClick={() => void pegasApi.updateSettings({ defaultExecutor: ex.id }).then((r) => { setSettings(r.settings); setExecMsg(`已切换为 ${ex.id}`); onSettingsSaved(); })}
-                          className="p-3 rounded-[14px] text-left tr-fast tactile"
-                          style={{
-                            background: 'var(--bg-surface)',
-                            boxShadow: active ? '0 0 0 2px var(--brand)' : 'var(--shadow-btn-secondary)',
-                          }}
-                        >
-                          <div className="flex items-center justify-between t-sm">
-                            <span className="t-mono font-semibold" style={{ color: 'var(--ink)' }}>{ex.id}</span>
-                            <span style={{ color: ex.ok ? 'var(--ok)' : 'var(--ink-3)' }}>{ex.ok ? '可用' : '未安装'}</span>
-                          </div>
-                          <div className="t-sm truncate mt-1" style={{ color: 'var(--ink-3)' }}>{ex.detail ?? (ex.ok ? 'ready' : 'not found')}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {piDetail && <p className="t-sm break-words" style={{ color: 'var(--ink-2)' }}>{piDetail}</p>}
                 </div>
+                <ProviderPoolPanel settings={settings} onUpdated={(s) => { setSettings(s); onSettingsSaved(); }} />
               </div>
             )}
 

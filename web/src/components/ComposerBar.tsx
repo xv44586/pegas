@@ -6,7 +6,7 @@ import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
 import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
 import type { Project, Task } from '@pegas/contracts';
-import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type UploadedAttachment } from '../api/client.js';
+import { pegasApi, type ApprovalPolicy, type UploadedAttachment } from '../api/client.js';
 
 export interface LocalAttachmentItem {
   attachment: UploadedAttachment;
@@ -24,13 +24,11 @@ export interface ComposerBarProps {
   onClearTarget?: () => void;
   onFocusChange?: (focused: boolean) => void;
   routingV3?: boolean;
-  defaultExecutor: string;
-  executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
   sending: boolean;
   deliveryNotice?: string;
   onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery) => void;
-  onQuickSetting: (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => Promise<void>;
+  onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
 }
 
 const ACCEPT_FILES = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.txt,.md,.json,.csv,.yaml,.yml,.ts,.tsx,.js,.jsx,.py,.go,.rs,.sql,.log';
@@ -52,8 +50,6 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   onClearTarget,
   onFocusChange,
   routingV3 = false,
-  defaultExecutor,
-  executors,
   approvalPolicy,
   sending,
   deliveryNotice,
@@ -232,11 +228,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           </div>
         )}
         {openRuntimeMenu && <ComposerRuntimeMenu
-          routingV3={routingV3} executors={executors} defaultExecutor={defaultExecutor} approvalPolicy={approvalPolicy}
-          onSelectExecutor={(id) => {
-            void onQuickSetting({ defaultExecutor: id }).then(() => flashNotice(`已切至 ${id}`))
-              .catch(() => flashNotice('执行器未切换，请重试。'));
-          }}
+          routingV3={routingV3} approvalPolicy={approvalPolicy}
           onSelectPolicy={(id, label) => void selectPolicy(id, label)}
         />}
 
@@ -339,12 +331,12 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
               <button
                 type="button"
                 disabled={policySave === 'saving'}
+                aria-expanded={openRuntimeMenu}
                 onClick={() => setOpenRuntimeMenu((v) => !v)}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full hover-soft t-sm tr-fast tactile truncate"
                 style={{ color: 'var(--ink-2)' }}
               >
                 <SlidersHorizontal size={13} strokeWidth={1.6} />
-                {!routingV3 && <><span className="t-mono">{defaultExecutor}</span><span>·</span></>}
                 <span>{policyLabel(approvalPolicy)}</span>
               </button>
               {routingV3 && <ComposerEmergencyStatus />}
