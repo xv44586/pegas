@@ -198,7 +198,7 @@ V3 以明确的应用标识区分两代都使用过的 schema 版本 1。普通�
    * **Pure Router（Stage 0 规则直连 \+ Stage 1 定长 ≤ 4,000t 分类器）**：永不直接执行工具，输出 `route_to_chat / direct_reply / create_task / continue_task / manage_meta`。Web 与 Telegram 统一进入 `/v1/messages`；明确 `taskId`/回复目标在 Stage 0 零 Token 直连。`manage_meta` 由 API 显式执行 `/tasks`、`/stop` 等任务管理动作，低置信或两次 JSON/schema 解析失败时向用户展示确认提示且不派发 Worker。审批与预算挂起任务只能通过各自决策卡恢复，普通消息不会创建新 Run。
    * **即时问答**。由消息入口使用 Chat 模型生成回复，读取受限对话历史。V3 在模型调用前持久认领带稳定标识的闲聊请求。Web 主对话通过请求级 SSE 接收脱敏后的增量，到达终态后回读持久反馈。回复与已知用量和对话事件同事务提交。对话渲染用 `replyToEventId` 排正已加载、同毫秒且倒置的问答；时间线分页仍按创建时间与 ID。同标识的重发等待当前结果或回读已提交回执。服务重启后若仅有认领记录，同标识回报中断。Telegram 继续使用终态 JSON，报出中断后继续轮询。
    * **Work Worker**：并行 git worktree 经 **Port Allocator** 分配专属端口；并发 Worker 上限默认 3 \+1 人类优先预留槽（当 3 个常规槽位被后台或定时任务占满时，人类追问、纠偏或状态查询直接启用应急槽位并优先抢占下一个空闲槽位，防止交互被饿死）；发起审批或标记完成前检查未消费 steer 屏障。
-4. **持久化发件箱**由 `AlwaysOnRuntime` 读取待投递记录和更新结果。`AlwaysOnRepository` 管理可投递状态、去重、失败退避和终止。Telegram 投递以通道成功回执为准。Web 的逐条已读属于独立状态，通道跨端对账仍是扩展范围。
+4. **持久化发件箱**由 `AlwaysOnRuntime` 读取待投递记录和更新结果。`AlwaysOnRepository` 管理可投递状态、去重、失败退避和终止。Telegram 投递以通道成功回执为准。发送请求的响应丢失时交由上层恢复，传输层仅发起一次发送。Web 的逐条已读属于独立状态，通道跨端对账仍是扩展范围。
 5. **对话交付（`publishWorkerDelivery`）**：首次执行、跟进新建与重跑共用完成入口。对话服务仅接受 Task 当前运行中的 Run，以 `runId` 去重，在同一 SQLite 事务内保存完整正文、任务状态、交付卡及 Outbox。卡片关联任务的发起消息，提交后才通过 SSE 告知客户端。完成事件已有 Task 与 Run 归属，可直接发布。Pi 从结构化 RPC 消息提取助手正文，工具轨迹使用 Pegas 回执。
 6. **V5 对话读取与实时订阅（UI-12）**。全局时间线和 `GET /v1/tasks/:id/events` 以 `before` 与 `beforeId` 续页。前端按任务订阅实时输出，重连时用分页回补此前已知位置之后的事件。Migration 011 在 `runs` 与 `timeline_events` 上新增可空 `turn_id` 供聚焦视图归组，旧数据兼容空值。任务归档通过 `POST /v1/tasks/:id/archive` 写入独立的 `ui_archived_at` 字段，执行状态、审批与 Outbox 各自保持原有生命周期。
 

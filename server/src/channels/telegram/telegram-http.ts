@@ -66,7 +66,8 @@ async function curlJsonRequest(
 
 export async function telegramJsonRequest(
   url: string,
-  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number; signal?: AbortSignal; rejectRedirects?: boolean } = {},
+  opts: { method?: 'GET' | 'POST'; body?: unknown; proxyUrl?: string | null; timeoutMs?: number; signal?: AbortSignal;
+    rejectRedirects?: boolean; fallbackAfterFetchError?: boolean } = {},
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const method = opts.method ?? 'GET';
   const timeoutMs = opts.timeoutMs ?? 12_000;
@@ -94,6 +95,7 @@ export async function telegramJsonRequest(
     return { ok: res.ok, status: res.status, data };
   } catch (fetchErr) {
     opts.signal?.throwIfAborted();
+    if (opts.fallbackAfterFetchError === false) throw new Error(formatFetchError(fetchErr, null));
     // Retry once via IPv4 curl (handles macOS IPv6 happy-eyeballs & system proxy environments)
     try {
       return await curlJsonRequest(url, method, opts.body, null, timeoutMs, opts.signal);

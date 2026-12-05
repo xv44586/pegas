@@ -52,6 +52,7 @@ function botApi() {
   const edits: Array<{ messageId: number; buttons: TelegramKeyboard }> = [];
   let subscriptions: unknown;
   let count = 0;
+  let sendAttempts = 0;
   let downloads = 0;
   let metadataReads = 0;
   let failEdits = false;
@@ -73,6 +74,7 @@ function botApi() {
     }
     const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
     if (url.pathname.endsWith('/sendMessage')) {
+      sendAttempts++;
       const gate = gateNextSend;
       gateNextSend = undefined;
       await gate?.();
@@ -105,6 +107,7 @@ function botApi() {
     } else res.writeHead(404).end(JSON.stringify({ ok: false }));
   });
   return { server, messages, responses, updates, edits, subscriptions: () => subscriptions,
+    sendAttempts: () => sendAttempts,
     photoTraffic: () => ({ metadataReads, downloads }),
     loseSend: () => { loseNextSend = true; },
     failEditing: (fail: boolean) => { failEdits = fail; },
@@ -225,9 +228,17 @@ async function fixture(home: string) {
 
 async function exercise(test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   const home = await mkdtemp(join(tmpdir(), 'pegas-telegram-buttons-'));
-  const f = await fixture(home);
-  try { await test(f); }
-  finally { await f.close(); await rm(home, { recursive: true, force: true }); }
+  for (const key of ['PEGAS_TELEGRAM_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+    vi.stubEnv(key, undefined);
+  }
+  try {
+    const f = await fixture(home);
+    try { await test(f); }
+    finally { await f.close(); }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
 }
 
 describe('OPS-01 V3 Telegram approval callbacks', () => {
@@ -424,6 +435,7 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       f.photo(240, f.photoQuestion());
       f.gateway.loseSend();
       await expect(f.poll()).rejects.toThrow();
+      expect(f.gateway.sendAttempts()).toBe(1);
       const first = f.tasks.listRunsByTask(taskId).find(run => run.triggerKind === 'resume_child');
       expect(first).toBeDefined();
       expect(await f.poll()).toBe(1);
@@ -436,6 +448,7 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       });
       expect(f.gateway.photoTraffic()).toEqual({ metadataReads: 1, downloads: 1 });
       expect(f.gateway.messages.size).toBe(1);
+      expect(f.gateway.sendAttempts()).toBe(2);
     });
   });
 

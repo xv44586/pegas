@@ -108,6 +108,8 @@ export class TelegramBotChannel {
     const { ok, status, data } = await telegramJsonRequest(`${this.#apiBase}/sendMessage`, {
       method: 'POST',
       proxyUrl: this.#proxyUrl,
+      // A lost response may mean Telegram already accepted the message.
+      fallbackAfterFetchError: false,
       body: {
         chat_id: this.allowedChatId,
         text: new PrivacyMasker().mask(text),
