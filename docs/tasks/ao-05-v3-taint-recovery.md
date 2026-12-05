@@ -19,3 +19,9 @@
 ## 联测入口
 
 设置 `PEGAS_TEST_REAL_PI`、`PEGAS_TEST_CHROMIUM`、`PEGAS_TEST_CHECK_DOCKER` 和 `PEGAS_TEST_CHECK_SOCKET` 指向本机隔离运行端。将 `PEGAS_TEST_CHECK_ROOT` 指向容器引擎可见的专用临时挂载目录，使用现有本地 `node:24-alpine` 镜像。运行 `pnpm exec vitest run test/ao-05-v3-taint-recovery.test.ts`。默认从源码启动服务，可设置 `PEGAS_TEST_SERVER_ENTRY` 为编译后的服务入口。
+
+## 候选验证
+
+2026-12-05 复验候选 `a09216b`。默认 `pnpm check` 通过 577 项，跳过未配置本机夹具的组合联测及 Windows 专用用例。独立 worktree 启用实机夹具后通过 592 项，仅跳过 Windows 专用用例。源码和编译入口分别通过真实 Pi、Chromium、MCP 回环和隔离容器的组合联测。两种入口的 V3 smoke 与 826 项棘轮文件检查均通过。
+
+独立设计和代码复审核对了预览摘要、工作区来源摘要与一次性票据。回归覆盖了历史预览的附理由拒绝，以及凭已落盘写入回执继续事项。联测使用隔离站点及合成登录资料，实际网站的持久登录另按 AC-3.2 验收。
