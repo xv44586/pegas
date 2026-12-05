@@ -100,7 +100,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <div className="px-5 py-3.5 border-b flex items-center justify-between shrink-0" style={{ borderColor: 'var(--border)' }}>
             <span className="t-body font-semibold" style={{ color: 'var(--ink)' }}>
-              {section === 'appearance' ? '外观与主题' : section === 'models' ? '模型渠道池与执行器' : section === 'channels' ? '外部通道与访问令牌' : 'Token 用量账本'}
+              {section === 'appearance' ? '外观与主题' : section === 'models' ? '模型渠道池与执行器' : section === 'channels' ? '通道与安全' : 'Token 用量账本'}
             </span>
             <button type="button" onClick={onClose} aria-label="关闭设置" className="p-1.5 rounded-full hover-soft" style={{ color: 'var(--ink-2)' }}>
               <X size={16} strokeWidth={1.6} />
