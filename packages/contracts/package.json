@@ -14,7 +14,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "build": "node scripts/build.mjs"
   },
   "dependencies": {
     "zod": "^3.24.2"
