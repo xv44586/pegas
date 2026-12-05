@@ -6,6 +6,10 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const version = '1.7.0';
+const windows = process.platform === 'win32';
+const curl = windows
+  ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe')
+  : '/usr/bin/curl';
 const release = `https://github.com/earendil-works/pi/releases/download/v${version}`;
 const piIntegrity = {
   'pi-agent-core': 'pLs/wTAcrUnKDILPHjnd7RiDZSotAhJ965LwVc8x37TeWF+k+vKPMmAW6Z1T8XMQuICbIYusjkT7K0lmjgQwrg==',
@@ -19,7 +23,7 @@ const piIntegrity = {
 };
 
 async function download(url, file, sha256) {
-  await run('/usr/bin/curl', ['--fail', '--silent', '--show-error', '--location',
+  await run(curl, ['--fail', '--silent', '--show-error', '--location',
     '--proto', '=https', '--proto-redir', '=https', '--retry', '2', '--max-time', '45', '--output', file, url]);
   const contents = await readFile(file);
   if (createHash('sha256').update(contents).digest('hex') !== sha256) {
@@ -55,9 +59,15 @@ export async function stagePiRuntime(destination) {
     }
     await writeFile(lockFile, JSON.stringify(lock, null, 2) + '\n');
 
-    await run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', '--workspaces=false'], {
-      cwd: staging, timeout: 180_000,
-    });
+    const install = ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', '--workspaces=false'];
+    const options = { cwd: staging, timeout: 180_000 };
+    if (windows) {
+      // The Node installer provides a .cmd wrapper. Run the installed npm CLI without a shell.
+      const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      await run(process.execPath, [npmCli, ...install], options);
+    } else {
+      await run('npm', install, options);
+    }
     await rm(destination, { recursive: true, force: true });
     await rename(staging, destination);
   } finally {

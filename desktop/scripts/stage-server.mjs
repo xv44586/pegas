@@ -50,7 +50,7 @@ if (process.argv[2]) {
     await bundleServer(staging);
     stageMigrations(migrations, join(staging, 'migrations'));
   });
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' || process.platform === 'win32') {
     await stagePiRuntime(fileURLToPath(new URL('../dist/pi-runtime', import.meta.url)));
   }
 }
