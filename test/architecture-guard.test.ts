@@ -64,7 +64,9 @@ describe('Architecture Redlines, PrivacyMasker & BudgetGuard', () => {
   it('keeps the retired HTTP MCP Hub out of production', () => {
     const retired = ['mcp-http.ts', 'mcp-hub.ts'];
     expect(walk('server/src').filter((file) => retired.includes(basename(file)))).toEqual([]);
-    expect(readFileSync('server/src/executor/run-manager.ts', 'utf-8')).not.toContain('mcpHubUrl');
+    for (const file of ['adapter.ts', 'run-manager.ts']) {
+      expect(readFileSync(join('server', 'src', 'executor', file), 'utf-8')).not.toContain('mcpHubUrl');
+    }
   });
 
   it('keeps the retired builtin executor and tool loop out of production', () => {

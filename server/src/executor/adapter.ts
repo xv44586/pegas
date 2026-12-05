@@ -48,7 +48,6 @@ export interface ExecutionRequest {
   grantedDirs?: string[];
   allocatedPorts: { api: number; web: number };
   capabilityFilePath: string;
-  mcpHubUrl?: string;
   context: AssembledContext;
   resumeSessionRef: string | null;
   allowedConnectionIds: string[];
