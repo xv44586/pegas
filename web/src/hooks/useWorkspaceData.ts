@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OutboxMessageRecord, Project, Task, TimelineEvent } from '@pegas/contracts';
-import { pegasApi, type ApprovalPolicy, type ExecutorHealthItem, type PendingApprovalItem } from '../api/client.js';
+import { pegasApi, type ApprovalPolicy, type PendingApprovalItem } from '../api/client.js';
 import { liveTaskStore } from '../api/live-task-store.js';
 import { usePegasSse } from '../api/useSse.js';
 
@@ -101,9 +101,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const [hasApiKey, setHasApiKey] = useState(false);
   const [routingV3, setRoutingV3] = useState<boolean>();
   const [settingsUnavailable, setSettingsUnavailable] = useState(false);
-  const [defaultExecutor, setDefaultExecutor] = useState('builtin');
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
-  const [executors, setExecutors] = useState<ExecutorHealthItem[]>([]);
   const [focusedTaskVersion, setFocusedTaskVersion] = useState(0);
 
   const hasLoadedOlderRef = useRef(false);
@@ -216,9 +214,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
       setSettingsUnavailable(false);
       setHasApiKey(r.settings.hasApiKey);
       setRoutingV3(r.routingV3 === true);
-      setDefaultExecutor(r.settings.defaultExecutor);
       setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
-      setExecutors(r.executors);
     }).catch(() => {
       if (settingsSeq === settingsSeqRef.current && !updatingSettingsRef.current) setSettingsUnavailable(true);
     });
@@ -241,15 +237,14 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     },
   });
 
-  const handleQuickSetting = async (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => {
+  const handleQuickSetting = async (patch: { approvalPolicy: ApprovalPolicy }) => {
     if (updatingSettingsRef.current) throw new Error('另一项设置正在保存。');
     updatingSettingsRef.current = true;
     settingsSeqRef.current++;
     try {
       const res = await pegasApi.updateSettings(patch);
-      setDefaultExecutor(res.settings.defaultExecutor);
       setApprovalPolicy(res.settings.approvalPolicy ?? 'ask');
-      if (patch.approvalPolicy && res.settings.approvalPolicy !== patch.approvalPolicy) throw new Error('权限档位未确认。');
+      if (res.settings.approvalPolicy !== patch.approvalPolicy) throw new Error('权限档位未确认。');
     } finally {
       settingsSeqRef.current++;
       updatingSettingsRef.current = false;
@@ -271,9 +266,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     hasApiKey,
     routingV3,
     settingsUnavailable,
-    defaultExecutor,
     approvalPolicy,
-    executors,
     refresh,
     refreshInbox,
     handleQuickSetting,

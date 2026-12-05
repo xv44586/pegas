@@ -3,7 +3,6 @@ import { Sparkles } from 'lucide-react';
 import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   type ApprovalPolicy,
-  type ExecutorHealthItem,
   type PendingApprovalItem,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
@@ -24,13 +23,11 @@ export interface ConversationPageProps {
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   hasApiKey: boolean;
   routingV3?: boolean;
-  defaultExecutor: string;
-  executors: ExecutorHealthItem[];
   approvalPolicy: ApprovalPolicy;
   onOpenTask: (task: Task) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenPreferences: () => void;
-  onQuickSetting: (patch: { defaultExecutor?: string; approvalPolicy?: ApprovalPolicy }) => Promise<void>;
+  onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
   onRefresh: () => void;
 }
 
@@ -58,8 +55,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   livenessByTask,
   hasApiKey,
   routingV3 = false,
-  defaultExecutor,
-  executors,
   approvalPolicy,
   onOpenTask,
   onOpenDelivery,
@@ -228,8 +223,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           onSteerModeChange={updateMode}
           onClearTarget={clearTarget}
           onFocusChange={setComposerFocused}
-          defaultExecutor={defaultExecutor}
-          executors={executors}
           approvalPolicy={approvalPolicy}
           sending={sendingAny}
           deliveryNotice={composerNotice}

@@ -66,9 +66,7 @@ export const App: React.FC = () => {
     hasApiKey,
     routingV3,
     settingsUnavailable,
-    defaultExecutor,
     approvalPolicy,
-    executors,
     refresh,
     refreshInbox,
     patchTask,
@@ -257,8 +255,6 @@ export const App: React.FC = () => {
               livenessByTask={livenessByTask}
               hasApiKey={hasApiKey}
               routingV3={routingV3}
-              defaultExecutor={defaultExecutor}
-              executors={executors}
               approvalPolicy={approvalPolicy}
               onOpenTask={openTaskFocus}
               onOpenDelivery={openDelivery}

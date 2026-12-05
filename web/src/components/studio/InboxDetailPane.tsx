@@ -219,7 +219,6 @@ export const InboxDetailPane: React.FC<InboxDetailPaneProps> = ({
           actions={[
             { id: 'wait', label: '继续等待 5 分钟', variant: 'secondary', onClick: async () => { await pegasApi.probeTask(activeItem.task.id); onRefresh(); } },
             { id: 'retry', label: '中止并重跑', variant: 'primary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id); onRefresh(); } },
-            { id: 'builtin', label: 'builtin 兜底', variant: 'secondary', onClick: async () => { await pegasApi.reopenTask(activeItem.task.id, undefined, 'builtin'); onRefresh(); } },
           ]}
           onOpenArchive={() => onOpenTask(activeItem.task.id)}
         />

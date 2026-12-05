@@ -343,7 +343,6 @@ export class TaskWatchdog {
           { label: STALLED_RECOVERY_OPTIONS[0], actionId: `watchdog_wait:${task.id}`, style: 'primary' },
           { label: STALLED_RECOVERY_OPTIONS[1], actionId: `watchdog_steer:${task.id}`, style: 'secondary' },
           { label: STALLED_RECOVERY_OPTIONS[2], actionId: `watchdog_rerun:${task.id}`, style: 'danger' },
-          { label: STALLED_RECOVERY_OPTIONS[3], actionId: `watchdog_fallback:${task.id}`, style: 'secondary' },
         ],
       },
     });

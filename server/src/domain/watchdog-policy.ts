@@ -9,7 +9,6 @@ export const STALLED_RECOVERY_OPTIONS = [
   '继续等待 5 分钟',
   '发送纠偏指令',
   '中止并重跑',
-  '改用 builtin 兜底重跑',
 ] as const;
 
 export interface WatchdogReportDecision {
@@ -105,7 +104,7 @@ export function buildStalledDecisionContext(snapshot: TaskLivenessSnapshot, pgid
   return {
     background: `任务「${title}」在步骤「${snapshot.currentPhase}」已静默 ${formatWatchdogDuration(snapshot.lastActivityAgoSec)}（累计耗时 ${formatWatchdogDuration(snapshot.elapsedSec)}，${statusHint}）。`,
     decision: '该后台任务疑似卡死或长时间阻塞，请选择下一步恢复策略。',
-    impact: '选择「继续等待 5 分钟」不中断当前进程；「中止并重跑」或「改用 builtin 兜底重跑」将终止当前 Run 并基于已有上下文重新执行。',
+    impact: '选择「继续等待 5 分钟」会保留当前进程。选择「中止并重跑」会终止当前 Run，再基于已有上下文重新执行。',
     riskLevel: 'medium',
     recommendedOption: STALLED_RECOVERY_OPTIONS[0],
     options: [...STALLED_RECOVERY_OPTIONS],

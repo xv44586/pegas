@@ -372,14 +372,19 @@ describe('AO-07 Contracts, TaskWatchdog, Router Anti-Noise Gate & Routes', () =>
       const ctx = DecisionContextSchema.parse(events1[0]?.metadata.decisionContext);
       expect(ctx.riskLevel).toBe('medium');
       expect(ctx.recommendedOption).toBe('继续等待 5 分钟');
-      expect(ctx.options).toEqual(['继续等待 5 分钟', '发送纠偏指令', '中止并重跑', '改用 builtin 兜底重跑']);
+      expect(ctx.options).toEqual(['继续等待 5 分钟', '发送纠偏指令', '中止并重跑']);
+      expect(ctx.impact).not.toContain('builtin');
       expect(ctx.background).toContain('正在执行集成测试');
       expect(ctx.rawDetail).toContain('waiting for worker response...');
 
       const outbox1 = alwaysOn.listPendingOutbox(20);
       expect(outbox1).toHaveLength(1);
       expect(outbox1[0]?.priority).toBe('urgent');
-      expect(outbox1[0]?.payload.actions).toHaveLength(4);
+      expect(outbox1[0]?.payload.actions).toEqual([
+        { label: '继续等待 5 分钟', actionId: `watchdog_wait:${taskSilence.id}`, style: 'primary' },
+        { label: '发送纠偏指令', actionId: `watchdog_steer:${taskSilence.id}`, style: 'secondary' },
+        { label: '中止并重跑', actionId: `watchdog_rerun:${taskSilence.id}`, style: 'danger' },
+      ]);
 
       // Repeated probe during same stalled epoch -> deduplicated!
       nowMs += 60_000;
