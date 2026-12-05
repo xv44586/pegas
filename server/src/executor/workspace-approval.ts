@@ -78,8 +78,15 @@ export function workspaceApprovalTool(ops: OpsRepository, approval: ApprovalReco
   }
 }
 
+function requirePersonalSkillScope(task: Task, operation: EditRequest['operation']): void {
+  if ('kind' in operation && task.projectId !== null) {
+    throw new HttpError(403, 'skill_personal_scope_required', '全局 Skill 只能从个人事项提议和保存。');
+  }
+}
+
 export function bindWorkspaceEditTicket(ops: OpsRepository, task: Task, approval: ApprovalRecord, runId: string): void {
-  loadOperation(ops, approval, task);
+  const { operation } = loadOperation(ops, approval, task);
+  requirePersonalSkillScope(task, operation);
   ops.setKv(workspaceEditTicketKey(runId), { approvalId: approval.id, state: 'ready' } satisfies WorkspaceEditTicket);
 }
 
@@ -104,6 +111,7 @@ export function applyWorkspaceEditTicket(
       throw new HttpError(409, 'approval_ticket_invalid', '审批票据与当前续跑轮次不匹配。');
     }
     const { operation } = loadOperation(ops, approval, current);
+    requirePersonalSkillScope(current, operation);
     if ('kind' in operation ? !applySkill : !workspace) {
       throw new HttpError(409, 'approval_ticket_invalid', '续跑轮次缺少该操作的执行权限。');
     }
