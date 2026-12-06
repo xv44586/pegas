@@ -19,7 +19,8 @@ import { TaskInstructionComposer } from './TaskInstructionComposer.js';
 const FOCUS_HISTORY_PAGE_SIZE = 8;
 
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
-  const keptSnapshot = res.contextSnapshot ?? (prev?.task.id === taskId ? prev.contextSnapshot : undefined);
+  const sameRun = prev?.task.id === taskId && prev.task.activeRunId === res.task.activeRunId;
+  const keptSnapshot = res.contextSnapshot ?? (sameRun ? prev.contextSnapshot : undefined);
   const mergedRes = keptSnapshot && !res.contextSnapshot ? { ...res, contextSnapshot: keptSnapshot } : res;
   if (!prev || prev.task.id !== taskId || prev.events.length <= mergedRes.events.length) return mergedRes;
   const prevNewest = prev.events[prev.events.length - 1];
@@ -105,6 +106,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [earliestExpandedTurnId, setEarliestExpandedTurnId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>(() => (task.status === 'completed' ? 'diff' : 'live'));
+  const [snapshotRunKey, setSnapshotRunKey] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const liveSlice = useTaskLiveSlice(task.id);
@@ -141,14 +143,17 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     return () => { cancelled = true; };
   }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq, refreshDetail]);
 
+  const currentRunKey = `${displayedTask.activeRunId ?? 'none'}:${displayedTask.updatedAt}`;
   useEffect(() => {
-    if (activeTab !== 'context' || activeDetail?.contextSnapshot) return;
+    if (activeTab !== 'context' || (activeDetail?.contextSnapshot && snapshotRunKey === currentRunKey)) return;
     const ctrl = new AbortController();
-    pegasApi.getTaskDetail(task.id, ctrl.signal)
-      .then((full) => { if (full.task.id === task.id) setDetail((prev) => mergeTaskDetail(prev, full, task.id)); })
-      .catch(() => undefined);
+    pegasApi.getTaskDetail(task.id, ctrl.signal).then((full) => {
+      if (full.task.id !== task.id) return;
+      setSnapshotRunKey(currentRunKey);
+      setDetail((prev) => mergeTaskDetail(prev, full, task.id));
+    }).catch(() => undefined);
     return () => ctrl.abort();
-  }, [activeTab, activeDetail?.contextSnapshot, task.id]);
+  }, [activeTab, activeDetail?.contextSnapshot, snapshotRunKey, currentRunKey, task.id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -239,12 +244,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             </button>
           )}
                     {onToggleExpand && (
-            <button
-              type="button"
-              onClick={onToggleExpand}
-              title={expanded ? '回到分栏 (Esc)' : '展开聚焦占满主区'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
-            >
+            <button type="button" onClick={onToggleExpand} title={expanded ? '回到分栏 (Esc)' : '展开聚焦占满主区'} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs">
               {expanded ? <Minimize2 size={13} strokeWidth={1.7} /> : <Maximize2 size={13} strokeWidth={1.7} />}
               <span>{expanded ? '回到分栏' : '展开聚焦'}</span>
             </button>
