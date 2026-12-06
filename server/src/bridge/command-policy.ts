@@ -13,7 +13,7 @@ export interface CommandClassification {
 const MAX_COMMAND_LEN = 2000;
 const masker = new PrivacyMasker();
 
-const UNSAFE_SHELL_SYNTAX = /[;`<>]|\$\(|\|\||\n|\r/;
+const SAFE_STDERR_REDIRECT = /^(?:2>\/dev\/null|2>&1)(?=$|[\s;|&])/;
 const L0_BLOCKED_PATTERNS = [
   /(?:^|[\s"'=/:])(?:\.pegas|\.ssh|\.aws|\.gnupg|\.kube)(?:\/|\b)/i,
   /(?:^|[\s"'=])(?:\/etc\/|\/private\/etc\/|\/System\/|\/Library\/Keychains\/)/i,
@@ -23,7 +23,10 @@ const L0_BLOCKED_PATTERNS = [
 ];
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'describe', 'remote']);
-const READ_ONLY_BINARIES = new Set(['ls', 'pwd', 'which', 'whoami', 'uname', 'wc', 'head', 'tail', 'cat', 'rg', 'grep', 'find']);
+const READ_ONLY_BINARIES = new Set([
+  'ls', 'pwd', 'which', 'whoami', 'uname', 'wc', 'head', 'tail', 'cat', 'rg', 'grep', 'find',
+  'true', 'sort', 'uniq', 'cut', 'tr', 'nl', 'basename', 'dirname', 'realpath', 'stat', 'file', 'tree', 'echo', 'printf',
+]);
 const LOCAL_GIT_SUBCOMMANDS = new Set(['add', 'commit', 'checkout', 'switch', 'stash', 'restore', 'merge', 'rebase', 'fetch', 'branch']);
 const LOCAL_TEST_RUNNERS = new Set(['pnpm', 'npm', 'npx', 'yarn', 'vitest', 'jest', 'tsc', 'tsx', 'node', 'pytest', 'python3', 'cargo', 'go']);
 
@@ -42,19 +45,51 @@ export function validateCommandInput(rawCommand: string): string {
 }
 
 function splitSafeChain(command: string): string[] | null {
+  if (/[\n\r]/.test(command)) return null;
   const parts: string[] = [];
   let buf = '';
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
-    if (quote) {
+    if (quote === "'") {
       buf += ch;
-      if (ch === quote && command[i - 1] !== '\\') quote = null;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        buf += ch + command[i + 1]!;
+        i += 1;
+        continue;
+      }
+      if (ch === '`' || (ch === '$' && command[i + 1] === '(')) return null;
+      buf += ch;
+      if (ch === '"') quote = null;
       continue;
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
       buf += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      buf += ch + command[i + 1]!;
+      i += 1;
+      continue;
+    }
+    if (ch === '`' || (ch === '$' && command[i + 1] === '(')) return null;
+    if (ch === '<' || ch === '>') return null;
+    if (ch === '2' && command[i + 1] === '>' && (i === 0 || /[\s;|&]/.test(command[i - 1]!))) {
+      const m = SAFE_STDERR_REDIRECT.exec(command.slice(i));
+      if (!m) return null;
+      i += m[0].length - 1;
+      continue;
+    }
+    if (ch === ';') {
+      const trimmed = buf.trim();
+      if (!trimmed) return null;
+      parts.push(trimmed);
+      buf = '';
       continue;
     }
     if (ch === '&') {
@@ -67,19 +102,20 @@ function splitSafeChain(command: string): string[] | null {
       continue;
     }
     if (ch === '|') {
-      if (command[i + 1] === '|') return null;
+      const isOr = command[i + 1] === '|';
       const trimmed = buf.trim();
       if (!trimmed) return null;
       parts.push(trimmed);
       buf = '';
+      if (isOr) i += 1;
       continue;
     }
     buf += ch;
   }
   if (quote) return null;
   const tail = buf.trim();
-  if (!tail) return null;
-  parts.push(tail);
+  if (tail) parts.push(tail);
+  else if (parts.length === 0 || /[|&]\s*$/.test(command)) return null;
   return parts;
 }
 
@@ -109,7 +145,7 @@ function classifySingleCommand(command: string): CommandClassification {
     return { tier: 'approval_required', riskLevel: 'medium', summary: `Git 命令（git ${gitSub || '...'}）` };
   }
 
-  if (READ_ONLY_BINARIES.has(bin) && !(bin === 'find' && /\s-(?:delete|exec|execdir)\b/.test(command))) {
+  if (READ_ONLY_BINARIES.has(bin) && !(bin === 'find' && /\s-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/.test(command))) {
     return { tier: 'read_only', riskLevel: 'low', summary: `只读工作区命令（${bin}）` };
   }
   if ((bin === 'node' || bin === 'pnpm' || bin === 'npm' || bin === 'python3') && /^--?v(?:ersion)?$/.test(sub)) {
@@ -126,12 +162,9 @@ function classifySingleCommand(command: string): CommandClassification {
 
 export function classifyCommand(rawCommand: string): CommandClassification {
   const command = validateCommandInput(rawCommand);
-  if (UNSAFE_SHELL_SYNTAX.test(command)) {
-    return { tier: 'approval_required', riskLevel: 'high', summary: '包含重定向、命令替换或复合子句的命令' };
-  }
   const segments = splitSafeChain(command);
   if (!segments) {
-    return { tier: 'approval_required', riskLevel: 'high', summary: '包含未闭合引号或特殊控制符的命令' };
+    return { tier: 'approval_required', riskLevel: 'high', summary: '包含重定向、命令替换、未闭合引号或特殊控制符的命令' };
   }
   if (segments.length === 1) return classifySingleCommand(segments[0]!);
   let worst = classifySingleCommand(segments[0]!);

@@ -51,6 +51,19 @@ describe('AO-05: Controlled run_command policy, runner, and Park-and-Resume appr
     expect(classifyCommand('git status && git push origin main').tier).toBe('approval_required');
     expect(classifyCommand('git status > out.txt').tier).toBe('approval_required');
     expect(classifyCommand('git status && echo $(whoami)').tier).toBe('approval_required');
+    expect(classifyCommand('echo "$(whoami)"').tier).toBe('approval_required');
+    expect(classifyCommand('git status 2> err.log').tier).toBe('approval_required');
+    expect(classifyCommand('git status < input.txt').tier).toBe('approval_required');
+    expect(classifyCommand('find . -ok rm {} \\;').tier).toBe('approval_required');
+    expect(classifyCommand('ls; rm -rf src').tier).toBe('approval_required');
+    expect(classifyCommand('grep foo a.ts || git push origin main').tier).toBe('approval_required');
+
+    // Quote-aware parsing, safe sequential/fallback chains, and stderr-only redirects
+    expect(classifyCommand("find docs web -name AGENTS.md -o -iname '*manual*'; find web/src -maxdepth 3 -type f").tier).toBe('read_only');
+    expect(classifyCommand("grep -nE '清屏|新对话|新话题|UI-12' docs/ui-ux-v6-design-spec.md docs/ui-ux-v5-unified-thread-architecture.md || true").tier).toBe('read_only');
+    expect(classifyCommand("grep -n '<button>' web/src/App.tsx 2>/dev/null").tier).toBe('read_only');
+    expect(classifyCommand('pnpm check 2>&1 | tail -n 30').tier).toBe('workspace_local');
+    expect(classifyCommand("echo 'a; b || c > d'").tier).toBe('read_only');
 
     expect(() => classifyCommand('cat ~/.pegas/pegas.db')).toThrow(/受保护/);
     expect(() => classifyCommand('cat .env')).toThrow(/受保护/);
