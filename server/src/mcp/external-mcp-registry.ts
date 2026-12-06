@@ -67,7 +67,7 @@ export function parseExternalMcpRegistry(source: string): ExternalMcpRegistry {
     const id = 'pegas-cua';
     servers.set(id, { id, transport: { kind: 'cua', config: cua }, config: McpServerConfigSchema.parse({
       builtin: true, transport: 'stdio', taintsRun: true, exclusiveResource: 'cua',
-      readTools: ['observe_window'], writeTools: cua.calculatorButtons ? ['press_calculator_button'] : [],
+      readTools: ['observe_window'], writeTools: [...(cua.calculatorButtons ? ['press_calculator_button'] : []), ...(cua.allowActions ? ['perform_action'] : [])],
       description: 'Inspect an authorized macOS application using CuaDriver. Prefer dedicated tools or the browser for web tasks.',
     }) });
   }
