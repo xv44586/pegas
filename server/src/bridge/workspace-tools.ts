@@ -13,6 +13,7 @@ import { HttpError } from '../domain/errors.js';
 import { readFilePrefix } from '../domain/read-file-prefix.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
+import { isInstructionFile } from '../domain/project-instructions.js';
 import { draftSkill, skillDraftLimit, skillName, skillVersion, type SkillSnapshot, type SkillWrite } from '../domain/skill-store.js';
 import { createWorkspaceFile, deleteWorkspaceFile, searchWorkspaceText } from './workspace-fs-extras.js';
 
@@ -395,6 +396,9 @@ export class WorkspaceToolSession {
         outputPreview = `Found ${found.matches.length} match(es) for ${protector.mask(input.args.query).slice(0, 60)}.`;
       } else if (input.tool === 'create_file') {
         if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        if (isInstructionFile(input.args.path)) {
+          throw new HttpError(403, 'workspace_review_required', 'Creating L1-protected project instruction files requires explicit approval.');
+        }
         if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
           throw new HttpError(403, 'workspace_review_required', 'Creating files outside the primary workspace or while tainted requires explicit approval.');
         }
@@ -403,6 +407,9 @@ export class WorkspaceToolSession {
         outputPreview = `Created ${path}.`;
       } else if (input.tool === 'delete_file') {
         if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        if (isInstructionFile(input.args.path)) {
+          throw new HttpError(403, 'workspace_review_required', 'Deleting L1-protected project instruction files requires explicit approval.');
+        }
         if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
           throw new HttpError(403, 'workspace_review_required', 'Deleting files outside the primary workspace or while tainted requires explicit approval.');
         }
@@ -421,7 +428,7 @@ export class WorkspaceToolSession {
         if (this.#readVersions.get(versionKey) !== input.args.version) {
           throw new HttpError(409, 'workspace_version_required', 'Read this file in the current Run before editing.');
         }
-        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
+        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md' || isInstructionFile(input.args.path)) {
           const parkEdit = this.scope.parkEdit;
           if (!parkEdit) throw deniedPath();
           const { operation } = checkEdit(scope.root, input.args);

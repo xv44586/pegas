@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { ContextBreakdown, PastMessageDigest, Project, Task } from '@pegas/contracts';
 import type { AssembledContext } from '../executor/adapter.js';
 import type { PrivacyMasker } from './privacy-masker.js';
+import { loadProjectInstructions } from './project-instructions.js';
 import type { LoadedRoleProfile } from './profile-loader.js';
 
 function estimateTokens(text: string): number {
@@ -35,6 +36,7 @@ export class ContextAssembler {
     progressMarkdown?: string;
     systemPromptText?: string;
     toolsAndMcpText?: string;
+    currentDir?: string;
     windowSize?: number;
   }): { context: AssembledContext; snapshotPath: string } {
     const userManual = readCappedFile(join(this.memoryDir, 'manual.md'), 1800, this.masker);
@@ -44,6 +46,7 @@ export class ContextAssembler {
     let projectSummary: string | null = null;
     const nativeInstructionHints: string[] = [];
     const secondaryReadOnlyPaths: string[] = [];
+    let projectInstructionsBody = '';
 
     if (params.project) {
       const pManual = readCappedFile(join(this.projectsDir, params.project.id, 'manual.md'), 2400, this.masker);
@@ -53,11 +56,21 @@ export class ContextAssembler {
         .join('\n\n');
       projectSummary = this.masker.mask(rawProjectSummary);
 
+      const primaryWs = params.project.workspacePaths.find((w) => w.isPrimary) ?? params.project.workspacePaths[0];
+      if (primaryWs) {
+        const targetDir = params.currentDir
+          ?? (params.task.workspaceMode.kind === 'directory' ? params.task.workspaceMode.targetPath : undefined);
+        const loaded = loadProjectInstructions(primaryWs.path, targetDir);
+        if (loaded.content) {
+          projectInstructionsBody = this.masker.mask(loaded.content);
+          nativeInstructionHints.push(...loaded.files);
+        }
+      }
       for (const ws of params.project.workspacePaths) {
         if (!ws.isPrimary) secondaryReadOnlyPaths.push(ws.path);
-        for (const hint of ['README.md', 'AGENTS.md', 'docs/architecture.md']) {
+        for (const hint of ['README.md', 'docs/architecture.md']) {
           const full = join(ws.path, hint);
-          if (existsSync(full)) nativeInstructionHints.push(full);
+          if (existsSync(full) && !nativeInstructionHints.includes(full)) nativeInstructionHints.push(full);
         }
       }
     }
@@ -96,6 +109,7 @@ export class ContextAssembler {
       `## User Task Input\n${taskBrief}`,
       progressText ? `## Previous Progress Checkpoint (progress.md)\n${progressText}` : '',
       pastMessagesText ? `## Past Messages (Already Sent — Do Not Repeat)\n${pastMessagesText}` : '',
+      projectInstructionsBody ? `## Project Instructions (AGENTS.md / CLAUDE.md)\n${projectInstructionsBody}` : '',
       nativeInstructionHints.length > 0 ? `## Native Repo Instructions\n${nativeInstructionHints.join('\n')}` : '',
       upstreamText ? `## Upstream Deliveries\n${upstreamText}` : '',
     ].filter(Boolean).join('\n\n'));
