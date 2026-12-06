@@ -364,6 +364,8 @@ export const App: React.FC = () => {
             themePreference={theme.preference}
             systemTheme={theme.systemTheme}
             onThemeChange={theme.setPreference}
+            liveLogVisible={liveLogVisible}
+            onToggleLiveLog={() => setLiveLogVisible((v) => !v)}
             onClose={() => setPrefsOpen(false)}
             onSettingsSaved={refresh}
           />

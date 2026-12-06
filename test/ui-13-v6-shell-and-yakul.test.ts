@@ -1,7 +1,15 @@
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { PEGAS_VERSION } from '../packages/contracts/src/index.js';
+import { PEGAS_VERSION, type Project, type Task } from '../packages/contracts/src/index.js';
 import { liveLogStore } from '../web/src/api/live-log-store.js';
+import { PegasAvatar } from '../web/src/components/PegasAvatar.js';
+import { ComposerProjectPill } from '../web/src/components/studio/ComposerProjectPill.js';
+import { RightDrawerContextTab } from '../web/src/components/studio/RightDrawerContextTab.js';
+
+const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
+const { createElement } = requireWeb('react') as typeof import('../web/node_modules/@types/react');
+const { renderToStaticMarkup } = requireWeb('react-dom/server') as typeof import('../web/node_modules/@types/react-dom/server');
 
 describe('V6.0 shell convergence & Yakul mascot replacement', () => {
   it('increments PEGAS_VERSION to 2.9.0', () => {
@@ -47,5 +55,29 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(snap[39]?.summary).toBe('event-16');
     liveLogStore.clear();
     expect(liveLogStore.getSnapshot()).toHaveLength(0);
+  });
+
+  it('renders PegasAvatar, ComposerProjectPill, and RightDrawerContextTab cleanly via SSR', () => {
+    const avatarHtml = renderToStaticMarkup(createElement(PegasAvatar, { size: 24 }));
+    expect(avatarHtml).toContain('/pegas-avatar-light-128.png');
+    expect(avatarHtml).toContain('/pegas-avatar-dark-128.png');
+
+    const project = { id: 'p1', name: 'pegas', rootPath: '/tmp/pegas' } as Project;
+    const pillHtml = renderToStaticMarkup(createElement(ComposerProjectPill, {
+      projects: [project],
+      lockedProjectId: 'p1',
+      onChange: () => {},
+    }));
+    expect(pillHtml).toContain('@pegas');
+    expect(pillHtml).toContain('取消项目锁定');
+
+    const task = { id: 't1', status: 'running', title: 'Test', intent: 'Test' } as Task;
+    const ctxHtml = renderToStaticMarkup(createElement(RightDrawerContextTab, {
+      task,
+      project,
+      detail: null,
+    }));
+    expect(ctxHtml).toContain('项目：pegas');
+    expect(ctxHtml).toContain('状态：running');
   });
 });

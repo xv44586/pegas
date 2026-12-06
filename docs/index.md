@@ -5,7 +5,7 @@
 | 2.8.0 交付了什么，哪些场景已验证 | [2.8.0 发布说明](release-notes-v2-8-0.md) |
 | V3 计划怎样实施与验收 | [V3 精简架构与实施顺序](v3-slim-architecture.md) · [V3 验收清单](v3-acceptance-checklist.md) |
 | 如何使用对话、事项聚焦和收件箱 | [V5 统一对话与单事聚焦](ui-ux-v5-unified-thread-architecture.md) · [V5 静态原型](assets/ui-ux-v5-prototype.html) |
-| 下一代 UI/UX 目标设计（V6.0 / V6.1 基线，待前端分期落地） | [V6 交互与信息架构规格](ui-ux-v6-design-spec.md) · [V6 可交互原型](assets/ui-ux-v6-prototype.html) |
+| V6.0 / V6.1 UI/UX 规格（V6.0 前端收敛与 Yakul 形象已于 v2.9.0 落地，V6.1 后端增量待排期） | [V6 交互与信息架构规格](ui-ux-v6-design-spec.md) · [V6 可交互原型](assets/ui-ux-v6-prototype.html) |
 | 系统边界、数据归属和恢复规则 | [总体架构](architecture.md) · [Feature Map](feature-map.md) |
 | 如何运行桌面端，或升级服务与处理失败 | [桌面运行指南](desktop-client-guide.md) · [升级与回滚](upgrade-and-rollback.md) |
 | 如何协作和查验交付 | [仓库规则](../AGENTS.md) · [任务单](tasks/) · [工程待办](engineering-todo.md) · [工程教训](../LESSONS.md) |

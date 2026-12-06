@@ -283,6 +283,11 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       <div className="flex items-center gap-2">
         <PegasAvatar size={20} />
         <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
+        {ev.sourceChannel && ev.sourceChannel !== 'web' && (
+          <span className="text-[10px] px-1.5 py-0.2 rounded-full studio-well" style={{ color: 'var(--ink-3)' }}>
+            {ev.sourceChannel === 'telegram' ? '✈ Telegram' : ev.sourceChannel}
+          </span>
+        )}
         {Number.isFinite(Date.parse(ev.createdAt)) && (
           <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
             {new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
