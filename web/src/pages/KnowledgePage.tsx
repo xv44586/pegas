@@ -3,6 +3,7 @@ import { BookOpen, FolderGit2, Clock, Trash2, Plus } from 'lucide-react';
 import type { MemoryItem, Project } from '@pegas/contracts';
 import { pegasApi } from '../api/client.js';
 import { ProjectCard } from '../components/studio/ProjectCard.js';
+import { ManualMemoryEditor } from '../components/studio/ManualMemoryEditor.js';
 
 export interface KnowledgePageProps {
   projects: Project[];
@@ -169,6 +170,8 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
               ))}
             </div>
           </div>
+
+          <ManualMemoryEditor />
 
           <label htmlFor={memoryScopeId} className="inline-flex items-center gap-2 t-sm">
             <span>应用范围</span>

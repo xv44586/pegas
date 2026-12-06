@@ -147,7 +147,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
 
   return (
     <aside
-      className={`studio-rail border-r flex flex-col tr-rail select-none ${railCollapsed ? 'collapsed' : ''}`}
+      className={`studio-rail border-r flex flex-col tr-rail select-none overflow-hidden ${railCollapsed ? 'collapsed' : ''}`}
       style={{ background: 'var(--bg-rail)', borderColor: 'var(--border)' }}
     >
       <div className="w-[244px] h-full flex flex-col">
