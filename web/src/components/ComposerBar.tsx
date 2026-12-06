@@ -153,7 +153,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const triggerSend = (mode?: 'append') => {
     const rawText = draft.trim();
     const lockedProj = !targetTask && lockedProjectId ? projects.find((p) => p.id === lockedProjectId) : null;
-    const text = lockedProj && rawText && !rawText.startsWith(`@${lockedProj.name}`)
+    const isControlCmd = rawText.startsWith('/');
+    const text = lockedProj && rawText && !isControlCmd && !rawText.startsWith(`@${lockedProj.name}`)
       ? `@${lockedProj.name} ${rawText}`
       : rawText;
     if ((!text && attachments.length === 0) || uploading || composing.current || savingPolicy.current || policySave) return;

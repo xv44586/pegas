@@ -9,7 +9,7 @@ import { FocusTurnCard, ResolvedApprovalItem } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
-import { RightDrawerContextTab } from './RightDrawerContextTab.js';
+import { RightDrawerContextTab, RightDrawerTabBar, type DrawerTab } from './RightDrawerContextTab.js';
 import { TaskDeliverySelection, useTaskDelivery } from './TaskDeliverySelection.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 import { WorkerClarificationCard } from './WorkerClarificationCard.js';
@@ -19,7 +19,9 @@ import { TaskInstructionComposer } from './TaskInstructionComposer.js';
 const FOCUS_HISTORY_PAGE_SIZE = 8;
 
 function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload, taskId: string): TaskDetailPayload {
-  if (!prev || prev.task.id !== taskId || prev.events.length <= res.events.length) return res;
+  const keptSnapshot = res.contextSnapshot ?? (prev?.task.id === taskId ? prev.contextSnapshot : undefined);
+  const mergedRes = keptSnapshot && !res.contextSnapshot ? { ...res, contextSnapshot: keptSnapshot } : res;
+  if (!prev || prev.task.id !== taskId || prev.events.length <= mergedRes.events.length) return mergedRes;
   const prevNewest = prev.events[prev.events.length - 1];
   const resOldestAt = res.oldestEventAt ?? res.events[0]?.createdAt ?? null;
   const resOldestId = res.oldestEventId ?? res.events[0]?.id ?? null;
@@ -35,8 +37,8 @@ function mergeTaskDetail(prev: TaskDetailPayload | null, res: TaskDetailPayload,
       || (prev.oldestEventAt === res.oldestEventAt && (prev.oldestEventId ?? '') < (res.oldestEventId ?? ''))),
   );
   return {
-    ...res,
-    events: mergeTimelineEvents(prev.events, res.events),
+    ...mergedRes,
+    events: mergeTimelineEvents(prev.events, mergedRes.events),
     hasMoreEvents: keepOlderCursor ? prev.hasMoreEvents : res.hasMoreEvents,
     oldestEventAt: keepOlderCursor ? prev.oldestEventAt : res.oldestEventAt,
     oldestEventId: keepOlderCursor ? prev.oldestEventId : res.oldestEventId,
@@ -102,7 +104,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [earliestExpandedTurnId, setEarliestExpandedTurnId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'live' | 'diff' | 'context'>(() => (task.status === 'completed' ? 'diff' : 'live'));
+  const [activeTab, setActiveTab] = useState<DrawerTab>(() => (task.status === 'completed' ? 'diff' : 'live'));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const liveSlice = useTaskLiveSlice(task.id);
@@ -138,6 +140,15 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     void refreshDetail(() => cancelled).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq, refreshDetail]);
+
+  useEffect(() => {
+    if (activeTab !== 'context' || activeDetail?.contextSnapshot) return;
+    const ctrl = new AbortController();
+    pegasApi.getTaskDetail(task.id, ctrl.signal)
+      .then((full) => { if (full.task.id === task.id) setDetail((prev) => mergeTaskDetail(prev, full, task.id)); })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [activeTab, activeDetail?.contextSnapshot, task.id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -259,15 +270,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           </button>
         </div>
       </div>
-            <div className="px-4 py-1.5 border-b flex items-center gap-1 shrink-0" style={{ borderColor: 'var(--border)' }} role="tablist" aria-label="任务抽屉标签">
-        {([['live', '实时现场'], ['diff', `产出与 Diff${cumulativeFiles.length > 0 ? ` (${cumulativeFiles.length})` : ''}`], ['context', 'Context 与详情']] as const).map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={activeTab === id} onClick={() => setActiveTab(id)}
-            className="px-2.5 py-1 rounded-[8px] t-xs font-medium tr-fast"
-            style={activeTab === id ? { background: 'var(--bg-soft)', color: 'var(--ink)' } : { color: 'var(--ink-3)' }}>
-            {label}
-          </button>
-        ))}
-      </div>
+            <RightDrawerTabBar active={activeTab} diffCount={cumulativeFiles.length} onChange={setActiveTab} />
       {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined}
         revision={changesRevision} onClose={() => setDrawerOpen(false)} />}
       <div className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
@@ -279,6 +282,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               headline={headline} archived={archived} isRunning={isRunning} recovery={activeDetail ?? undefined}
               onRevise={routingV3 ? () => { setActiveTab('live'); textareaRef.current?.focus(); } : undefined}
               onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined} taskApproval={taskApproval} onRefresh={() => { void refreshDetail(); onRefresh(); }} />
+            {selectedDelivery && <TaskDeliverySelection key={selectedDelivery.id} selection={selection} detail={activeDetail} activeRunId={displayedTask.activeRunId} turns={turns} onClose={selectedDelivery.onClose} />}
             <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined} revision={changesRevision} onClose={() => setActiveTab('live')} />
           </div>
         ) : (
