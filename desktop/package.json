@@ -6,7 +6,7 @@
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit && tsc src/preload.ts --noEmit --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck",
-    "build": "tsc && tsc src/preload.ts --outDir dist --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck && node -e \"const fs = require('node:fs'); fs.renameSync('dist/preload.js', 'dist/preload.cjs');\"",
+    "build": "tsc --noEmit && node scripts/build-main.mjs && tsc src/preload.ts --outDir dist --target ES2022 --module CommonJS --moduleResolution node --strict --skipLibCheck && node -e \"const fs = require('node:fs'); fs.renameSync('dist/preload.js', 'dist/preload.cjs');\"",
     "dev": "pnpm build && electron dist/main.js",
     "pack": "pnpm build:resources && electron-builder --dir",
     "dist:mac": "pnpm build:resources && electron-builder --mac dmg",
@@ -27,9 +27,8 @@
       "output": "release"
     },
     "files": [
-      "dist/**/*",
-      "!dist/server-runtime/**/*",
-      "!dist/pi-runtime/**/*"
+      "dist/main.js",
+      "dist/preload.cjs"
     ],
     "extraResources": [
       {
@@ -53,6 +52,17 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
+      "extraFiles": [{
+        "from": "release/.cua-runtime",
+        "to": "Helpers",
+        "filter": ["CuaDriver.app/**/*"]
+      }],
+      "extraResources": [{
+        "from": "release/.cua-runtime",
+        "to": "licenses/cua-driver",
+        "filter": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+      }],
+      "signIgnore": ["/Contents/Helpers/CuaDriver\\.app($|/)"],
       "target": [
         "dmg"
       ]

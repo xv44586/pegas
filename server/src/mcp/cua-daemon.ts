@@ -7,35 +7,17 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { CUA_DRIVER_APP, CUA_DRIVER_SIGNING_REQUIREMENT, CUA_DRIVER_VERSION, parseCuaDriverCliVersion } from '@pegas/contracts';
 import { z } from 'zod';
 import { startGatedCua } from './cua-launch.js';
 import { cuaOfflineEnv, ManagedMcpStdio } from './managed-stdio.js';
 import { processGroupExists } from '../executor/process-group.js';
 
 const exec = promisify(execFile);
-const minMinorVersion = 67;
-const installedApp = '/Applications/CuaDriver.app';
-const signingRequirement = '-R=identifier "com.trycua.driver" and anchor apple generic and certificate leaf[subject.OU] = "YCK386LBJ7"';
+const installedApp = join('/Applications', CUA_DRIVER_APP);
 const env = { PATH: '/usr/bin:/bin', ...cuaOfflineEnv };
 
-/** Validate CuaDriver >= 0.67.0 within the approved 0.x protocol line. */
-export function isSupportedCuaDriverVersion(version: string): boolean {
-  const match = /^0\.(\d+)\.(\d+)$/.exec(version.trim());
-  return match !== null && Number(match[1]) >= minMinorVersion;
-}
-
-/** Parse `cua-driver --version` output and return the version if compatible with >= 0.67.0 (0.x). */
-export function parseCuaDriverCliVersion(output: string): string | undefined {
-  const match = /^cua-driver (0\.(\d+)\.(\d+))$/.exec(output.trim());
-  if (!match || Number(match[2]) < minMinorVersion) return undefined;
-  return match[1];
-}
-
-const identity = z.object({
-  driver_version: z.string().refine(isSupportedCuaDriverVersion, 'Unsupported CuaDriver version.'),
-  pid: z.number().int().min(2),
-  embedded: z.literal(false),
-});
+const identity = z.object({ driver_version: z.string(), pid: z.number().int().min(2), embedded: z.literal(false) });
 const configuration = z.object({ permission_mode: z.literal('bounded'), capability_manifest_valid: z.literal(true),
   capability_manifest_approved_at_startup: z.literal(true),
   capability_manifest: z.object({ sha256: z.string() }) });
@@ -136,15 +118,17 @@ export class CuaDaemon {
     if (await realpath(this.appPath) !== this.appPath || await realpath(this.#executable) !== this.#executable) {
       throw new Error('CuaDriver application path does not match.');
     }
-    await command('/usr/bin/codesign', ['--verify', '--strict', '--deep', signingRequirement, this.appPath], signal);
-    if (!parseCuaDriverCliVersion(await command(this.#executable, ['--version'], signal))) {
+    await command('/usr/bin/codesign', ['--verify', '--strict', '--deep', CUA_DRIVER_SIGNING_REQUIREMENT, this.appPath], signal);
+    const version = parseCuaDriverCliVersion(await command(this.#executable, ['--version'], signal));
+    if (!version || (this.appPath !== installedApp && version !== CUA_DRIVER_VERSION)) {
       throw new Error('Unsupported CuaDriver version.');
     }
+    return version;
   }
 
   async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, daemonStarted: (pgid: number, manifestHash: string) => void,
     proxyStarted: (pgid: number) => void) {
-    await this.#verifyExecutable(signal);
+    const version = await this.#verifyExecutable(signal);
     const path = join(dirname(this.socket), 'manifest.yaml');
     const manifest = JSON.stringify({ version: 3, expires_after: '2h', idle_timeout: '10m',
       allow: { tools: ['list_windows', 'get_window_state', 'check_permissions', ...(allowButtons ? ['click'] : [])] },
@@ -174,7 +158,7 @@ export class CuaDaemon {
     }
     const group = this.pgid;
     if (!fromFile || !group) throw new Error('CuaDriver did not publish its socket and PID.');
-    await this.#verifyPeer(group, fromFile, hash, signal);
+    await this.#verifyPeer(group, fromFile, version, hash, signal);
     this.#pid = fromFile;
     return new ManagedMcpStdio(this.#executable, ['mcp', '--embedded', '--socket', this.socket], { cua: true, beforeLaunch: proxyStarted });
   }
@@ -184,9 +168,11 @@ export class CuaDaemon {
     return /^[1-9]\d{0,9}$/.test(value) ? Number(value) : undefined;
   }
 
-  async #verifyPeer(group: number, pid: number, manifestHash: string, signal: AbortSignal) {
+  async #verifyPeer(group: number, pid: number, version: string, manifestHash: string, signal: AbortSignal) {
     const peer = identity.parse(await cuaControl(this.socket, 'metadata', signal));
-    if (peer.pid !== pid || !await this.#isDriver(pid, group, signal)) throw new Error('CuaDriver process identity could not be verified.');
+    if (peer.pid !== pid || peer.driver_version !== version || !await this.#isDriver(pid, group, signal)) {
+      throw new Error('CuaDriver process identity could not be verified.');
+    }
     const policy = configuration.parse(await cuaControl(this.socket, 'authorization_status', signal));
     if (policy.capability_manifest.sha256 !== manifestHash) {
       throw new Error('CuaDriver is not running the authorized manifest.');
@@ -215,12 +201,16 @@ export class CuaDaemon {
       }
     };
     const signal = AbortSignal.timeout(5_000);
-    await this.#verifyExecutable(signal);
     const pid = await this.#readPid();
     if (!pid) throw new Error('CuaDriver recovery PID is invalid.');
     requireOwner();
-    await this.#verifyPeer(group, pid, manifestHash, signal);
-    await this.#shutdown(group, pid, requireOwner);
+    // An upgrade may inherit a lease from the previous standalone installation.
+    // Match that live executable before accepting any control response from it.
+    const standalone = new CuaDaemon(directory);
+    const driver = this.appPath !== installedApp && await standalone.#isDriver(pid, group, signal) ? standalone : this;
+    const version = await driver.#verifyExecutable(signal);
+    await driver.#verifyPeer(group, pid, version, manifestHash, signal);
+    await driver.#shutdown(group, pid, requireOwner);
     assertOldOwner();
     const currentDirectory = await lstat(directory);
     if (currentDirectory.isDirectory() && currentDirectory.uid === uid

@@ -117,13 +117,9 @@ it.skipIf(!executablePath)('opens the current task’s permission check and keep
       await settings.waitFor({ state: 'hidden' });
       await vi.waitFor(async () => expect(await check.evaluate(el => el === document.activeElement)).toBe(true));
 
-      const web = await browser.newPage();
-      await attachApi(web);
-      await web.goto(target, { waitUntil: 'domcontentloaded' });
-      await web.getByText(/请在运行 Pegas 的本机桌面检查/).waitFor();
-      expect(await web.getByRole('button', { name: '检查桌面操控权限' }).count()).toBe(0);
+      // Recheck the existing entry before introducing another page's focus events.
       neededBy = undefined;
-      await check.click();
+      await check.press('Enter');
       await check.waitFor({ state: 'hidden' });
       expect(await settings.count()).toBe(0);
       expect(calls.filter(channel => channel === 'pegas:setup-grant')).toHaveLength(1);
@@ -132,6 +128,13 @@ it.skipIf(!executablePath)('opens the current task’s permission check and keep
       await local.reload({ waitUntil: 'domcontentloaded' });
       await local.getByText(staleIntent, { exact: true }).first().waitFor();
       expect(await check.count()).toBe(0);
+
+      neededBy = 'run-cua-current';
+      const web = await browser.newPage();
+      await attachApi(web);
+      await web.goto(target, { waitUntil: 'domcontentloaded' });
+      await web.getByText(/请在运行 Pegas 的本机桌面检查/).waitFor();
+      expect(await web.getByRole('button', { name: '检查桌面操控权限' }).count()).toBe(0);
     } finally { await browser.close(); }
   } finally { await vite.close(); }
 }, 30_000);

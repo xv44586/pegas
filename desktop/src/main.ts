@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { DesktopActivity } from '@pegas/contracts';
+import { CUA_DRIVER_APP, type DesktopActivity } from '@pegas/contracts';
 import { approvalTaskUrl, cancelApprovalNavigation, createApprovalNotifier, isApprovalNavigationPending, openApprovalWindow, startDesktopApprovalNotifications, type NativeApprovalNotification } from './approval-notifications.js';
 import { createDesktopControl, sendBrowserSetup, sendEmergencyControl } from './browser-setup.js';
 import { configureLocalPiEnvironment } from './packaged-pi-runtime.js';
@@ -256,7 +256,10 @@ function bootstrap(): void {
   process.env.PEGAS_API_TOKEN = localToken;
   const endpoint = resolveDesktopEndpoint(process.env);
   const { capability: desktopControlKey, browserLogin } = createDesktopControl(endpoint.mode);
-  const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local' ? createSetupDoctor() : undefined;
+  const bundledCuaApp = process.platform === 'darwin' && app.isPackaged
+    ? join(dirname(process.execPath), '..', 'Helpers', CUA_DRIVER_APP) : undefined;
+  const setupDoctor = process.platform === 'darwin' && endpoint.mode === 'local'
+    ? createSetupDoctor(bundledCuaApp, undefined, Boolean(bundledCuaApp)) : undefined;
   const devWebUrl = app.isPackaged ? undefined : process.env.PEGAS_DESKTOP_DEV_URL;
   const resourcesPath = (process as ElectronProcess).resourcesPath;
   const builtWebDir = app.isPackaged && resourcesPath
@@ -286,6 +289,8 @@ function bootstrap(): void {
     }
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', PEGAS_HOST: '127.0.0.1', PEGAS_API_TOKEN: localToken };
     env.PEGAS_DESKTOP_BROWSER_SETUP = desktopControlKey;
+    delete env.PEGAS_DESKTOP_CUA_APP;
+    if (bundledCuaApp) env.PEGAS_DESKTOP_CUA_APP = bundledCuaApp;
     configureLocalPiEnvironment(env, { packaged: app.isPackaged, resourcesPath });
     serverChild = spawn(process.execPath, [serverEntry], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     serverChild.on('error', (err) => appendDesktopLog('ERROR', `Server startup failed: ${err.message}`, HOME_DIR));

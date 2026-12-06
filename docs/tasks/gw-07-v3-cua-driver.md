@@ -15,7 +15,7 @@
 
 ## 本机配置
 
-使用官方签名的 `/Applications/CuaDriver.app` 0.67.0。当前窗口观察使用辅助功能，设置仍独立报告屏幕录制状态。用户先手动打开目标应用。将以下授权合入本机 `registry.yaml`，保留已有 profile 和登记条目。
+macOS 安装包携带官方签名的 CuaDriver 0.67.0。开发桌面或独立服务使用官方签名的 `/Applications/CuaDriver.app` 0.67.0。当前窗口观察使用辅助功能，设置仍独立报告屏幕录制状态。用户先手动打开目标应用。将以下授权合入本机 `registry.yaml`，保留已有 profile 和登记条目。
 
 ```yaml
 version: 3

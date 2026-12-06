@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSetupDoctor } from '../desktop/src/setup-doctor.js';
-import { isSupportedCuaDriverVersion, parseCuaDriverCliVersion } from '../server/src/mcp/cua-daemon.js';
+import { isSupportedCuaDriverVersion, parseCuaDriverCliVersion } from '../packages/contracts/src/desktop-setup.js';
+import { CuaDaemon } from '../server/src/mcp/cua-daemon.js';
+import { ExternalMcpClient } from '../server/src/mcp/mcp-client.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -96,6 +98,10 @@ describe('DSK-04 Setup Doctor', () => {
     expect(run).toHaveBeenCalledTimes(2);
     run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 0.67.1').mockRejectedValueOnce(new Error('offline'));
     expect(await createSetupDoctor(app, run).status()).toEqual({ state: 'unknown', version: '0.67.1' });
+
+    run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 0.67.1');
+    expect(await createSetupDoctor(app, run, true).status()).toEqual({ state: 'incompatible' });
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('keeps server CuaDaemon version compatibility aligned with Setup Doctor (>= 0.67.0 in 0.x)', () => {
@@ -172,4 +178,109 @@ describe('DSK-04 Setup Doctor', () => {
     doctor.close();
     expect(run.mock.calls.at(-1)?.[3].aborted).toBe(true);
   });
+
+  it('checks and requests permissions from the exact bundled app without starting a global daemon', async () => {
+    const { root } = fixture(false);
+    const app = join(root, 'Pegas.app', 'Contents', 'Helpers', 'CuaDriver.app');
+    const binary = join(app, 'Contents', 'MacOS', 'cua-driver');
+    mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(binary, '');
+    let accessibility = false;
+    let reportExecutable = binary;
+    const resultFiles: string[] = [];
+    const run = vi.fn(async (program: string, args: string[]) => {
+      if (args[0] === '--verify') return '';
+      if (args[0] === '--version') return 'cua-driver 0.67.0';
+      expect(program).toBe('/usr/bin/open');
+      if (!args.includes('--result-file')) return '';
+      expect(args).toContain(app);
+      expect(args).toContain('__permissions-host-request');
+      const resultFile = args[args.indexOf('--result-file') + 1]!;
+      resultFiles.push(resultFile);
+      expect(statSync(resultFile).mode & 0o777).toBe(0o600);
+      writeFileSync(resultFile, JSON.stringify({ structuredContent: JSON.parse(permissionReport(reportExecutable, accessibility, false)) }));
+      return '';
+    });
+    const doctor = createSetupDoctor(app, run, true);
+    const launches = () => run.mock.calls.filter(([, args]) => args.includes('__permissions-host-request'));
+    expect(await doctor.status()).toMatchObject({ state: 'missing_permissions', accessibility: false });
+    expect(launches()).toHaveLength(1);
+    expect(launches()[0]?.[1]).toContain('--status-only');
+
+    expect(await doctor.grant()).toMatchObject({ state: 'missing_permissions' });
+    expect(launches().filter(([, args]) => !args.includes('--status-only'))).toHaveLength(1);
+    expect(run).toHaveBeenCalledWith('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'],
+      expect.any(Number), expect.any(AbortSignal));
+    accessibility = true;
+    expect(await doctor.grant()).toMatchObject({ state: 'missing_permissions', accessibility: true, screenRecording: false });
+    expect(run).toHaveBeenCalledWith('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'],
+      expect.any(Number), expect.any(AbortSignal));
+    expect(run.mock.calls.some(([, args]) => args.includes('permissions'))).toBe(false);
+
+    reportExecutable = join(root, 'other-copy');
+    writeFileSync(reportExecutable, '');
+    expect(await doctor.status()).toEqual({ state: 'unknown', version: '0.67.0' });
+    expect(resultFiles.every(path => !existsSync(path))).toBe(true);
+    doctor.close();
+  });
+
+  it('fails closed when the packaged driver is missing', async () => {
+    const { root } = fixture(false);
+    const app = join(root, 'Pegas.app', 'Contents', 'Helpers', 'CuaDriver.app');
+    const run = vi.fn();
+    expect(await createSetupDoctor(app, run, true).grant()).toEqual({ state: 'missing' });
+    expect(run).not.toHaveBeenCalled();
+    const daemon = new CuaDaemon(root, app);
+    const beforeLaunch = vi.fn();
+    await expect(daemon.start('com.apple.calculator', false, AbortSignal.timeout(2_000), beforeLaunch, beforeLaunch))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+    expect(beforeLaunch).not.toHaveBeenCalled();
+  });
+
+  const bundledFixture = process.env.PEGAS_TEST_BUNDLED_CUA_APP;
+  it.skipIf(process.platform !== 'darwin' || !bundledFixture)('verifies permissions and the private daemon from the signed packaged helper', async () => {
+    const app = realpathSync(bundledFixture!);
+    const directory = mkdtempSync('/tmp/pegas-cua-');
+    roots.push(directory);
+    const doctor = createSetupDoctor(app, undefined, true);
+    const daemon = new CuaDaemon(directory, app);
+    const client = new ExternalMcpClient({ name: 'Pegas packaged driver test', version: '1.0.0' });
+    const group = vi.fn();
+    const proxy = vi.fn();
+    const signal = AbortSignal.timeout(15_000);
+    let transport: Awaited<ReturnType<CuaDaemon['start']>> | undefined;
+    try {
+      const observed = await doctor.status();
+      expect(['granted', 'missing_permissions']).toContain(observed.state);
+      transport = await daemon.start('com.apple.calculator', false, signal, group, proxy);
+      await client.connect(transport, { signal, timeout: 2_000 });
+      const permissions = await client.callTool({ name: 'check_permissions', arguments: { prompt: false } }, undefined, { signal, timeout: 2_000 });
+      expect(permissions.structuredContent).toMatchObject({ source: { attribution: 'driver-daemon',
+        responsible_pid: daemon.pid, executable: join(app, 'Contents', 'MacOS', 'cua-driver') } });
+      expect(group).toHaveBeenCalledExactlyOnceWith(daemon.pgid, expect.stringMatching(/^[a-f0-9]{64}$/));
+      expect(proxy).toHaveBeenCalledExactlyOnceWith(transport.pgid);
+    } finally {
+      doctor.close();
+      await Promise.all([daemon.stop(), transport?.close()]);
+    }
+  }, 20_000);
+
+  it.skipIf(process.platform !== 'darwin' || !bundledFixture || !existsSync('/Applications/CuaDriver.app'))
+    ('recovers a prior standalone daemon from the packaged runtime using its recorded group and manifest', async () => {
+      const directory = mkdtempSync('/tmp/pegas-cua-');
+      roots.push(directory);
+      const oldDriver = new CuaDaemon(directory);
+      const packagedDriver = new CuaDaemon(directory, realpathSync(bundledFixture!));
+      const recorded = vi.fn<(group: number, hash: string) => void>();
+      try {
+        await oldDriver.start('com.apple.calculator', false, AbortSignal.timeout(8_000), recorded, vi.fn());
+        const [[group, hash]] = recorded.mock.calls;
+        const verifyLease = vi.fn();
+        await packagedDriver.recoverPrevious(group, hash, verifyLease);
+        expect(verifyLease).toHaveBeenCalled();
+        expect(existsSync(directory)).toBe(false);
+      } finally {
+        await oldDriver.stop();
+      }
+    }, 15_000);
 });
