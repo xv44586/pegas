@@ -21,16 +21,25 @@ export async function testTelegramConnection(
       method: 'POST',
       proxyUrl,
       timeoutMs: 12_000,
+      fallbackAfterFetchError: false,
+      rejectRedirects: true,
       body: {
         chat_id: chatId,
         text: '✅ Pegas Telegram 通道测试成功！后续将按你的设置推送简报、审批提醒与任务交付。',
       },
     });
-    if (!ok || !data.ok) {
-      return { ok: false, detail: String(data.description ?? `HTTP ${status}`) };
+    if (!ok || data?.ok !== true) {
+      const code = typeof data?.error_code === 'number' ? data.error_code : status;
+      const detail = code === 401 || code === 404 ? 'Telegram 拒绝请求，请核对 Bot Token 与 API 地址。'
+        : code === 403 ? 'Bot 可能已被屏蔽，请解除屏蔽并在私聊中发送 /start。'
+        : code === 400 ? '请先向 Bot 私聊发送 /start，并核对 Allowed User / Chat ID。'
+        : code === 429 ? '测试发送过于频繁，请稍后再试。'
+        : status >= 300 && status < 400 ? 'Telegram API 返回重定向，请填写最终 API 地址。'
+        : 'Telegram API 未确认发送成功，请检查 API 地址与服务状态，并先核对 Telegram 是否已收到消息。';
+      return { ok: false, detail };
     }
     return { ok: true, detail: '测试消息已发送至你的 Telegram。' };
-  } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  } catch {
+    return { ok: false, detail: '连接 Telegram 失败或超时，请检查代理是否可用、API 地址及网络连接。发送结果尚未确认，请先查看 Telegram 是否收到消息，再决定是否重试。' };
   }
 }

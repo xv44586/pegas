@@ -200,6 +200,8 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+import { requestTelegramTest, type TelegramTestDraft } from './telegram-test.js';
+
 export const pegasApi = {
   getEmergencyStatus: (signal: AbortSignal) => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { signal }),
   emergencyStop: () => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { method: 'POST', signal: AbortSignal.timeout(4000) }),
@@ -210,8 +212,7 @@ export const pegasApi = {
   getTelegramSettings: () => apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram'),
   updateTelegramSettings: (patch: Record<string, unknown>) =>
     apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram', { method: 'PUT', body: JSON.stringify(patch) }),
-  testTelegramSettings: (draft?: { botToken?: string; allowedUserId?: string; proxyUrl?: string; apiBaseUrl?: string }) =>
-    apiFetch<{ ok: boolean; detail: string }>('/v1/settings/telegram/test', { method: 'POST', body: JSON.stringify(draft ?? {}) }),
+  testTelegramSettings: (draft?: TelegramTestDraft) => requestTelegramTest(apiFetch, draft),
   uploadAttachment: async (file: File): Promise<{ attachment: UploadedAttachment }> => {
     const base64 = await readFileAsBase64(file);
     return apiFetch<{ attachment: UploadedAttachment }>('/v1/uploads', {
