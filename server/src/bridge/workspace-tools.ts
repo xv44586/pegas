@@ -14,6 +14,7 @@ import { readFilePrefix } from '../domain/read-file-prefix.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import { draftSkill, skillDraftLimit, skillName, skillVersion, type SkillSnapshot, type SkillWrite } from '../domain/skill-store.js';
+import { createWorkspaceFile, deleteWorkspaceFile, searchWorkspaceText } from './workspace-fs-extras.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -36,6 +37,9 @@ const toolSchema = z.discriminatedUnion('tool', [
     path: pathSchema, root: rootAlias, startLine: z.number().int().min(1).max(MAX_FILE_BYTES).optional(),
   }).strict() }).strict(),
   z.object({ callId, tool: z.literal('edit_file'), args: editArgs }).strict(),
+  z.object({ callId, tool: z.literal('create_file'), args: z.object({ path: pathSchema, root: rootAlias, content: z.string().max(MAX_FILE_BYTES) }).strict() }).strict(),
+  z.object({ callId, tool: z.literal('delete_file'), args: z.object({ path: pathSchema, root: rootAlias }).strict() }).strict(),
+  z.object({ callId, tool: z.literal('search_text'), args: z.object({ query: z.string().min(1).max(200), path: pathSchema.optional(), root: rootAlias }).strict() }).strict(),
   z.object({ callId, tool: z.literal('pegas_schedule_followup'), args: z.union([WorkerFollowUpProposalSchema, ReminderProposalSchema]) }).strict(),
   z.object({ callId, tool: z.literal('pegas_ask_clarification'), args: BridgeHandbackInputSchema }).strict(),
   z.object({ callId, tool: z.literal('read'), args: z.object({ path: pathSchema }).strict() }).strict(),
@@ -353,7 +357,7 @@ export class WorkspaceToolSession {
     if (previous && !memoryRead) {
       const stillWritable = memoryProposal ? this.scope.memory?.canPropose()
         : reminderCall ? this.scope.reminders?.canDraft() : input.tool === 'propose_skill' ? this.scope.skills?.canDraft()
-        : input.tool !== 'edit_file' || scope?.canEdit;
+        : (input.tool !== 'edit_file' && input.tool !== 'create_file' && input.tool !== 'delete_file') || scope?.canEdit;
       if (stillWritable) return previous.result;
       return { ok: false, error: 'workspace_read_only', message: 'This Run is read-only.' };
     }
@@ -361,7 +365,7 @@ export class WorkspaceToolSession {
 
     let result: ToolResult;
     const args = input.args;
-    const path = memoryCall ? input.args.operation : input.tool === 'read' ? '' : protector.mask('path' in args ? args.path : 'name' in args ? args.name : '')
+    const path = memoryCall ? input.args.operation : input.tool === 'read' ? '' : protector.mask('path' in args && typeof args.path === 'string' ? args.path : 'name' in args ? args.name : '')
       .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
     let outputPreview: string;
     try {
@@ -385,6 +389,26 @@ export class WorkspaceToolSession {
       } else if (input.tool === 'list_dir') {
         result = { ok: true, data: listDirectory(scope!.root, input.args.path, input.args.root !== undefined) };
         outputPreview = `Listed ${path}.`;
+      } else if (input.tool === 'search_text') {
+        const found = searchWorkspaceText(scope!.root, input.args.query, input.args.path, input.args.root !== undefined);
+        result = { ok: true, data: found };
+        outputPreview = `Found ${found.matches.length} match(es) for ${protector.mask(input.args.query).slice(0, 60)}.`;
+      } else if (input.tool === 'create_file') {
+        if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
+          throw new HttpError(403, 'workspace_review_required', 'Creating files outside the primary workspace or while tainted requires explicit approval.');
+        }
+        const created = createWorkspaceFile(scope.root, input.args.path, input.args.content, false);
+        result = { ok: true, data: created };
+        outputPreview = `Created ${path}.`;
+      } else if (input.tool === 'delete_file') {
+        if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
+        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
+          throw new HttpError(403, 'workspace_review_required', 'Deleting files outside the primary workspace or while tainted requires explicit approval.');
+        }
+        const removed = deleteWorkspaceFile(scope.root, input.args.path, false);
+        result = { ok: true, data: removed };
+        outputPreview = `Deleted ${path}.`;
       } else if (input.tool === 'read_file') {
         const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
         const file = readText(workspacePath(scope!.root, input.args.path, false, input.args.root !== undefined));

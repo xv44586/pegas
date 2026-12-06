@@ -8,10 +8,10 @@ import type { ConfirmedExternalWrite } from '../../mcp/external-write-approval.j
 import { PrivacyMasker } from '../../domain/privacy-masker.js';
 import { HttpError, WorkerStopUnconfirmedError } from '../../domain/errors.js';
 import { steerFrame } from '../../domain/steering-evidence.js';
-import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, type ExecutorEvent, type ExecutorHandle } from '../adapter.js';
+import { SteerUnavailableError, type ExecutionRequest, type ExecutorAdapter, type ExecutorEvent, type ExecutorHandle, type ExecutorLlmBinding } from '../adapter.js';
 import { resolveStandardProviderSpec } from '../llm-binding.js';
 import { buildPiTaskPrompt, buildEnrichedPath } from './pi-rpc-input.js';
-import { buildPiModelsJson, resolvePiOpenAiChatBaseUrl } from './pi-model.js';
+import { buildPiModelsJson, resolvePiBaseUrl } from './pi-model.js';
 import { confirmProcessGroupStopped, processGroupExists } from '../process-group.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
@@ -21,8 +21,50 @@ import { buildPiWorkspaceExtension, describePiRunTools, piRunTools } from './pi-
 const execFileAsync = promisify(execFile);
 const PI_RPC_VERSION = '1.7.0';
 const RESPONSE_TIMEOUT_MS = 120_000;
+const MAX_RUN_DURATION_MS = 15 * 60_000;
+const SUPPORTED_PROTOCOLS = new Set(['openai-chat', 'openai-responses', 'anthropic', 'gemini']);
+
+export interface PiRpcAdapterOptions {
+  idleTimeoutMs?: number;
+}
+
+function isCompatiblePiVersion(raw: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(raw.trim());
+  return m !== null && Number(m[1]) === 1 && Number(m[2]) >= 7;
+}
+function isSupportedPiAuthMode(protocol: ExecutorLlmBinding['protocol'], authMode: ExecutorLlmBinding['authMode']): boolean {
+  if (!authMode) return true;
+  if (protocol === 'anthropic') return authMode === 'x-api-key';
+  if (protocol === 'gemini') return authMode === 'x-goog-api-key';
+  return authMode === 'bearer';
+}
 function processEnv(bundledEntry: string | undefined): NodeJS.ProcessEnv {
   return { PATH: buildEnrichedPath(), ...(bundledEntry ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+}
+function findSafeFlushIndex(buffer: string): number {
+  let pemLimit = buffer.length;
+  for (let from = 0; from < buffer.length;) {
+    const start = buffer.indexOf('-----BEGIN', from);
+    if (start < 0) break;
+    const lineEnd = buffer.indexOf('\n', start);
+    if (lineEnd < 0) { pemLimit = start; break; }
+    const keyHeader = /^-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----$/.exec(buffer.slice(start, lineEnd).replace(/\r$/, ''));
+    if (!keyHeader) { from = lineEnd + 1; continue; }
+    const footer = `-----END ${keyHeader[1]}-----`;
+    const footerIdx = buffer.indexOf(footer, lineEnd + 1);
+    if (footerIdx < 0) { pemLimit = start; break; }
+    from = footerIdx + footer.length;
+  }
+  const candidate = buffer.slice(0, pemLimit);
+  const boundary = candidate ? /[\s。！？；，、][^\s。！？；，、]*$/u.exec(candidate) : null;
+  if (!boundary) return 0;
+  let cut = boundary.index + 1;
+  const prefix = candidate.slice(0, cut);
+  if (/(?:^|[^\w])(?:Bearer|Basic)\s+$/i.test(prefix)) {
+    const authMatch = /(?:Bearer|Basic)\s+$/i.exec(prefix);
+    if (authMatch) cut = Math.min(cut, authMatch.index);
+  }
+  return cut;
 }
 
 const replySchema = z.object({
@@ -43,36 +85,38 @@ const assistantSchema = z.object({
   }).optional(),
 });
 
-export function createPiRpcAdapter(binary = 'pi', bundledEntry?: string): ExecutorAdapter {
+export function createPiRpcAdapter(binary = 'pi', bundledEntry?: string, options?: PiRpcAdapterOptions): ExecutorAdapter {
   const prefix = bundledEntry ? [bundledEntry] : [];
+  const idleTimeoutMs = options?.idleTimeoutMs ?? RESPONSE_TIMEOUT_MS;
   return {
     id: 'pi',
     async healthCheck() {
       try {
         const { stdout } = await execFileAsync(binary, [...prefix, '--version'], { env: processEnv(bundledEntry), timeout: 5000 });
-        if (stdout.trim() === PI_RPC_VERSION) return { ok: true };
-        return { ok: false, detail: `V3 Pi RPC requires Pi ${PI_RPC_VERSION}.` };
+        if (isCompatiblePiVersion(stdout)) return { ok: true };
+        return { ok: false, detail: `V3 Pi RPC requires Pi >= ${PI_RPC_VERSION} (1.x).` };
       } catch {
         return { ok: false, detail: 'V3 Pi RPC executable is unavailable.' };
       }
     },
-    startRun: startPiRpcRun.bind(null, binary, bundledEntry),
+    startRun: startPiRpcRun.bind(null, binary, bundledEntry, idleTimeoutMs),
   };
 }
 
-async function startPiRpcRun(binary: string, bundledEntry: string | undefined, request: ExecutionRequest): Promise<ExecutorHandle> {
+async function startPiRpcRun(binary: string, bundledEntry: string | undefined, idleTimeoutMs: number, request: ExecutionRequest): Promise<ExecutorHandle> {
   const { executorStateDir, llmBinding, taskId } = request;
-  if (!executorStateDir || !taskId || llmBinding?.protocol !== 'openai-chat' || !llmBinding.model.trim()) {
-    throw new Error('V3 Pi RPC requires a task workspace and an OpenAI Chat model binding.');
+  if (!executorStateDir || !taskId || !llmBinding || !SUPPORTED_PROTOCOLS.has(llmBinding.protocol) || !llmBinding.model.trim()) {
+    throw new Error('V3 Pi RPC requires a task workspace and a supported model binding.');
   }
-  if ((llmBinding.authMode && llmBinding.authMode !== 'bearer') || Object.keys(llmBinding.customHeaders ?? {}).length > 0) {
-    throw new Error('V3 Pi RPC requires the validated OpenAI Chat bearer binding without custom headers.');
+  if (!isSupportedPiAuthMode(llmBinding.protocol, llmBinding.authMode)) {
+    throw new Error(`V3 Pi RPC does not support authMode "${llmBinding.authMode}" for protocol "${llmBinding.protocol}".`);
   }
   const imageRun = request.context.attachmentCatalog?.some(({ format }) => format === 'image') === true;
   if (imageRun && (!llmBinding.visionEnabled || !request.attachmentToolReceipt)) {
     throw new Error('当前模型未启用读图。图片已保留，请在模型设置为当前模型启用读图后重试。');
   }
-  const binding = { ...llmBinding, baseUrl: resolvePiOpenAiChatBaseUrl(llmBinding.baseUrl, llmBinding.model) };
+  const binding = { ...llmBinding, baseUrl: resolvePiBaseUrl(llmBinding.protocol, llmBinding.baseUrl, llmBinding.model) };
+  const modelsJson = buildPiModelsJson(binding);
   const spec = resolveStandardProviderSpec(binding);
   const taskDir = piTaskDirectory(executorStateDir, taskId);
   const sessionDir = join(taskDir, 'sessions');
@@ -87,7 +131,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
   const steeringFile = join(agentDir, 'pegas-steering.mjs');
   const steeringReady = join(agentDir, 'pegas-steering-ready');
   try {
-    await writeFile(join(agentDir, 'models.json'), JSON.stringify(buildPiModelsJson(binding)), { mode: 0o600 });
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify(modelsJson), { mode: 0o600 });
     for (const skill of skills) {
       const dir = join(agentDir, 'approved-skills', skill.name);
       await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -176,8 +220,14 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
       if (child.exitCode === null && child.signalCode === null) child.kill(name);
     }
   };
-  const timeout = setTimeout(() => signal('SIGKILL'), RESPONSE_TIMEOUT_MS);
-  void close.then(() => clearTimeout(timeout), () => clearTimeout(timeout));
+  let idleTimeout = setTimeout(() => signal('SIGKILL'), idleTimeoutMs);
+  const resetIdleTimeout = () => {
+    clearTimeout(idleTimeout);
+    idleTimeout = setTimeout(() => signal('SIGKILL'), idleTimeoutMs);
+  };
+  const maxRunTimeout = setTimeout(() => signal('SIGKILL'), MAX_RUN_DURATION_MS);
+  const clearTimers = () => { clearTimeout(idleTimeout); clearTimeout(maxRunTimeout); };
+  void close.then(clearTimers, clearTimers);
   let cancelling = false;
   async function cancel(): Promise<void> {
     active = false;
@@ -247,10 +297,25 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, r
         }
       };
       let activeTool: z.infer<typeof toolEventSchema> | null = null;
+      let pendingDelta = '';
+      const flushDelta = (force = false): string => {
+        if (!pendingDelta) return '';
+        if (force) {
+          const out = masker.mask(pendingDelta);
+          pendingDelta = '';
+          return out;
+        }
+        const cut = findSafeFlushIndex(pendingDelta);
+        if (cut <= 0) return '';
+        const out = masker.mask(pendingDelta.slice(0, cut));
+        pendingDelta = pendingDelta.slice(cut);
+        return out;
+      };
       const reportedCalls = new Set<string>();
       try {
         send('session', 'get_state');
         for await (const line of readRpcLines(child.stdout)) {
+          resetIdleTimeout();
           const event = JSON.parse(line);
           if (event.type === 'response') {
             const reply = replySchema.parse(event);
@@ -336,6 +401,8 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
               }
             }
           } else if (event.type === 'message_end' && accepted && !settled && event.message?.role === 'assistant') {
+            const tail = flushDelta(true);
+            if (tail) yield { type: 'text_delta', text: tail };
             const message = assistantSchema.parse(event.message);
             settledNormally = message.stopReason === 'stop';
             summary = masker.mask(message.content.filter((part) => part.type === 'text').map((part) => part.text ?? '').join(''));
@@ -358,12 +425,23 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
               }, 1500);
               checkRemainingSteers();
             } else child.stdin.end();
+          } else if (event.type === 'message_update' && accepted && !settled) {
+            const delta = event.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
+            if (delta?.type === 'text_delta' && typeof delta.delta === 'string' && delta.delta.length > 0) {
+              pendingDelta += delta.delta;
+              const safe = flushDelta(false);
+              if (safe) yield { type: 'text_delta', text: safe };
+            }
           } else if (event.type === 'tool_execution_start') {
             const started = toolEventSchema.parse(event);
             if (!accepted || settled || activeTool || !tools.some((name) => name === started.toolName)) {
               throw new Error('An unexpected tool was requested in the Pi candidate.');
             }
             activeTool = started;
+            yield {
+              type: 'tool_start', callId: started.toolCallId, toolName: started.toolName,
+              argsPreview: '', executorEnvelope: true,
+            };
           } else if (event.type === 'tool_execution_end') {
             const finished = toolEventSchema.parse(event);
             if (!activeTool || activeTool.toolCallId !== finished.toolCallId || activeTool.toolName !== finished.toolName) {
@@ -383,10 +461,6 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
                     ? request.memoryTools?.receipt(finished.toolCallId) : request.workspaceToolReceipt?.(finished.toolCallId);
             if (receipt && receipt.toolName !== finished.toolName) throw new Error('The workspace tool result does not match its receipt.');
             const ok = receipt?.ok === true;
-            yield {
-              type: 'tool_start', callId: finished.toolCallId, toolName: finished.toolName,
-              argsPreview: receipt?.argsPreview ?? '', executorEnvelope: true,
-            };
             yield {
               type: 'tool_end', callId: finished.toolCallId, ok, exitCode: ok ? 0 : 1,
               outputPreview: receipt?.outputPreview ?? 'Pegas rejected the workspace request.',
