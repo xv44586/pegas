@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Clock, Plus } from 'lucide-react';
 import { pegasApi, type ScheduleItem } from '../../api/client.js';
 
@@ -32,6 +32,8 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
   const [creating, setCreating] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [delayMin, setDelayMin] = useState('30');
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const handleToggle = async (item: ScheduleItem) => {
@@ -50,7 +52,9 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
     const text = prompt.trim();
     const parsed = Number.parseInt(delayMin, 10);
     const minutes = Math.min(10080, Math.max(1, Number.isFinite(parsed) ? parsed : 30));
-    if (!text) return;
+    if (!text || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     setNotice(null);
     try {
       await pegasApi.scheduleFollowUp({ prompt: text, delaySeconds: minutes * 60 });
@@ -59,6 +63,9 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
       onReload();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '创建定时任务失败');
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -100,7 +107,7 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
             <button type="button" onClick={() => setCreating(false)} className="px-2 py-1 rounded-lg hover-soft t-xs" style={{ color: 'var(--ink-3)' }}>
               取消
             </button>
-            <button type="submit" className="px-2.5 py-1 rounded-lg btn-ink t-xs">创建</button>
+            <button type="submit" disabled={submitting} className="px-2.5 py-1 rounded-lg btn-ink t-xs disabled:opacity-50">{submitting ? '创建中…' : '创建'}</button>
           </div>
         </form>
       )}
