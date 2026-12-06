@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DeliveryIntentSchema, RoutingClarificationChoiceSchema } from '@pegas/contracts';
 import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
+import { runV3Stage0Router } from '../domain/router.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { taskReadbackScope, taskReadbackScopes } from '../domain/task-transition.js';
 import { attachmentFormat } from '../domain/uploaded-attachments.js';
@@ -60,8 +61,10 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
     if (readbackScope) {
       throw new HttpError(409, 'readback_target_required', '进度或结果查询需要选择一个已有事项。');
     }
-    const projectId = answer.choice.projectId !== undefined ? answer.choice.projectId
-      : typeof origin.metadata.explicitProjectId === 'string' ? origin.metadata.explicitProjectId : null;
+    const inferredProjectId = typeof origin.metadata.explicitProjectId === 'string'
+      ? origin.metadata.explicitProjectId
+      : runV3Stage0Router({ text: rawText }, deps.projects.listActive(), []).matchedProjectId ?? null;
+    const projectId = answer.choice.projectId !== undefined ? answer.choice.projectId : inferredProjectId;
     return { kind: 'create', projectId, title: rawText.trim().slice(0, 60) || '处理附件',
       goal: origin.content, upstreamTaskIds: [] };
   };

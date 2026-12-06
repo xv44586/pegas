@@ -76,7 +76,7 @@ export async function selectV3MessageRoute(params: {
       return clarifyRouting({ ...trace, overriddenBy: 'unresolved_followup' }, readbackScope);
     }
     if (!decision || (params.hasImage && decision.action === 'chat') || (readbackScope && decision.action !== 'continue_task')
-      || (decision.action === 'create_task' && explicitProject && decision.projectId !== explicitProject)) {
+      || (decision.action === 'create_task' && explicitProject && decision.projectId && decision.projectId !== explicitProject)) {
       return clarifyRouting(trace, readbackScope);
     }
     if (decision.action === 'chat') return { kind: 'chat' as const, trace };
@@ -93,9 +93,11 @@ export async function selectV3MessageRoute(params: {
       if (!readbackScope) assertCurrentTarget(target, routed.activeRunId);
       return { kind: 'continue' as const, trace, target, readbackScope: readbackScope ?? undefined };
     }
-    const activeProject = !decision.projectId || deps.projects.listActive().some((project) => project.id === decision.projectId);
+    const resolvedProjectId = decision.projectId ?? explicitProject ?? projectHint ?? null;
+    const activeProject = !resolvedProjectId || deps.projects.listActive().some((project) => project.id === resolvedProjectId);
     if (!activeProject) throw new HttpError(409, 'route_target_changed', '项目已变更。请重新选择事项归属。');
-    return { kind: 'create' as const, decision, trace, candidateTaskIds: new Set(snapshot.candidateTasks.map((task) => task.id)) };
+    const resolvedDecision = resolvedProjectId === decision.projectId ? decision : { ...decision, projectId: resolvedProjectId };
+    return { kind: 'create' as const, decision: resolvedDecision, trace, candidateTaskIds: new Set(snapshot.candidateTasks.map((task) => task.id)) };
   } catch (error) {
     if (isTaskTargetConflict(error)) return clarifyRouting({ ...fallback, stage: 0, overriddenBy: error.code }, readbackScope);
     if (error instanceof HttpError) throw error;

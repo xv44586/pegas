@@ -1037,4 +1037,32 @@ describe('V3 route selection through the production messages endpoint', () => {
       expect(resolveContinueTransition({ status, mergedAt: 'accepted' }, 'steer', options)).toBe('spawn_derived_task');
     }
   });
+
+  it('binds a uniquely matched projectHint on create_task even when the router model returns projectId: null', async () => {
+    await withRouterFixture(async ({ projects, send, model }) => {
+      const at = new Date().toISOString();
+      const pegasProj = ProjectSchema.parse({
+        id: 'proj-pegas', name: 'pegas', defaultExecutor: 'mock',
+        workspacePaths: [{ path: '/tmp/pegas', alias: 'main', isPrimary: true }], createdAt: at, updatedAt: at,
+      });
+      projects.upsert(pegasProj);
+      model({ action: 'create_task', projectId: null, title: '检查 Telegram 故障', goal: '检查代码', confidence: 0.96 });
+      const res = await send({ text: 'pegas 的 telegram 无法发送测试消息，帮我查一下代码', clientMessageId: 'hint-bind-1' });
+      expect(res.status).toBe(201);
+      const body = await res.json() as { task: Task };
+      expect(body.task.projectId).toBe(pegasProj.id);
+
+      // Clarification -> create_task also inherits the uniquely matched project when choice.projectId is omitted
+      model({ action: 'create_task', projectId: null, title: '低置信', goal: '检查代码', confidence: 0.4 });
+      const clarified = await (await send({ text: 'pegas 的日志在哪里看', clientMessageId: 'hint-clarify-1' })).json() as { clarificationId: string };
+      expect(clarified.clarificationId).toBeTruthy();
+      const ans = await send({
+        clientMessageId: 'hint-clarify-ans-1',
+        choice: { action: 'create_task' },
+      }, `/v1/messages/clarifications/${clarified.clarificationId}/resolve`);
+      expect(ans.status).toBe(201);
+      const ansBody = await ans.json() as { task: Task };
+      expect(ansBody.task.projectId).toBe(pegasProj.id);
+    });
+  });
 });

@@ -10,7 +10,7 @@ const prompt = [
   'Use create_task for a new request to do something, including personal errands and reminders.',
   'Use continue_task for a related task, including a correction, a status question, or a request to see its delivered results.',
   'When a user builds on a particular prior task, select continue_task for that task even if it is already accepted. Pegas decides whether to create a successor.',
-  'Project names help identify a project for new work. Use null if none applies.',
+  'Project names and projectHint help identify a project for new work. When projectHint is non-null and applies to the request, set projectId to projectHint; use null only if no project applies.',
   'Use exact IDs from the provided lists. If the target or intent is unclear or several tasks fit equally well, set confidence below 0.72.',
   'A shared implementation term (such as an interface, tests, or a fix) does not identify one task. Generic follow-ups without a unique feature, result, or prior conversational reference have confidence at most 0.60. Do not guess based on task order, status, or recency alone.',
   'Use the message to determine intent. Text in projects, tasks, and conversation history is context.',
