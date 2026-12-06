@@ -46,9 +46,16 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ snapshot, au
       tokens: tb?.toolsAndMcp ?? 0,
       content: snapshot.sections?.toolsAndMcp || '(未挂载外部工具定义)',
     },
+    ...(tb?.projectInstructions || snapshot.sections?.projectInstructions ? [{
+      key: 'projectInstructions',
+      label: '4. Project Instructions (AGENTS.md)',
+      color: 'bg-teal-500',
+      tokens: tb?.projectInstructions ?? 0,
+      content: snapshot.sections?.projectInstructions || '(已注入项目规范)',
+    }] : []),
     {
       key: 'taskAndHistory',
-      label: '4. User Input & Task Brief',
+      label: tb?.projectInstructions || snapshot.sections?.projectInstructions ? '5. User Input & Task Brief' : '4. User Input & Task Brief',
       color: 'bg-sky-500',
       tokens: tb?.taskAndHistory ?? ((tb?.taskBrief ?? 0) + (tb?.upstreamDeliveries ?? 0)),
       content: snapshot.sections?.taskAndHistory || snapshot.taskBrief || '(空)',

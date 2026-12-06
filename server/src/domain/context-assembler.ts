@@ -121,6 +121,8 @@ export class ContextAssembler {
     const systemPrompt = estimateTokens(systemPromptText);
     const manualAndPinned = userPrefTok + projSumTok;
     const toolsAndMcp = estimateTokens(toolsAndMcpText);
+    const projectInstructionsText = this.masker.mask(projectInstructionsBody);
+    const projectInstructions = estimateTokens(projectInstructionsText);
     const taskAndHistory = estimateTokens(taskAndHistoryText);
     const toolResults = 0;
     const windowSize = params.windowSize ?? 128_000;
@@ -129,6 +131,7 @@ export class ContextAssembler {
       systemPrompt,
       manualAndPinned,
       toolsAndMcp,
+      projectInstructions,
       taskAndHistory,
       toolResults,
       userPreferences: userPrefTok,
@@ -156,6 +159,7 @@ export class ContextAssembler {
         systemPrompt: systemPromptText,
         manualAndPinned: manualAndPinnedText || '(暂无用户或项目记忆)',
         toolsAndMcp: toolsAndMcpText,
+        ...(projectInstructionsText ? { projectInstructions: projectInstructionsText } : {}),
         taskAndHistory: taskAndHistoryText,
       },
     };

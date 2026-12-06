@@ -119,6 +119,7 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
         <div className="space-y-1">
           {schedules.map((s) => {
             const finished = s.enabled === false;
+            const tripped = (s.consecutiveFailures ?? 0) >= 3 && s.dispatchMode === 'off';
             const active = !finished && s.dispatchMode !== 'off';
             const timeLabel = formatScheduleTime(s);
             return (
@@ -139,13 +140,13 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
                       className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 tr-fast"
                       style={active ? { background: 'var(--ok-soft)', color: 'var(--ok)' } : { background: 'var(--bg-soft)', color: 'var(--ink-3)' }}
                     >
-                      {active ? '已启用' : '已暂停'}
+                      {tripped ? '熔断暂停' : active ? '已启用' : '已暂停'}
                     </button>
                   )}
                 </div>
-                {timeLabel && (
+                {(timeLabel || s.until) && (
                   <div className="text-[11px] t-mono truncate" style={{ color: 'var(--ink-3)' }}>
-                    {timeLabel}
+                    {timeLabel}{s.until ? ` · 截止 ${s.until.slice(0, 10)}` : ''}
                   </div>
                 )}
               </div>

@@ -55,8 +55,8 @@ export interface TaskDetailPayload {
     projectSummary?: string | null;
     nativeInstructionHints?: string[];
     taskBrief?: string;
-    sections?: { systemPrompt: string; manualAndPinned: string; toolsAndMcp: string; taskAndHistory: string };
-    tokenBreakdown?: { systemPrompt?: number; manualAndPinned?: number; toolsAndMcp?: number; taskAndHistory?: number; toolResults?: number; userPreferences: number; projectSummary: number; taskBrief: number; upstreamDeliveries: number; total: number; windowSize?: number; compactAtTokens?: number; source?: 'counted' | 'estimated' };
+    sections?: { systemPrompt: string; manualAndPinned: string; toolsAndMcp: string; projectInstructions?: string; taskAndHistory: string };
+    tokenBreakdown?: { systemPrompt?: number; manualAndPinned?: number; toolsAndMcp?: number; projectInstructions?: number; taskAndHistory?: number; toolResults?: number; userPreferences: number; projectSummary: number; taskBrief: number; upstreamDeliveries: number; total: number; windowSize?: number; compactAtTokens?: number; source?: 'counted' | 'estimated' };
   } | null;
 }
 

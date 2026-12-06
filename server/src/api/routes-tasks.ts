@@ -303,6 +303,32 @@ export async function handleExtendedRoutes(
 
   if (await handleApprovalRoutes(req, res, path, deps, readJson)) return true;
 
+  if (method === 'GET' && path === '/v1/memory/manual' && deps.memoryService) {
+    try {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(deps.memoryService.readManual()));
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to read manual.md' }));
+    }
+    return true;
+  }
+  if (method === 'PUT' && path === '/v1/memory/manual' && deps.memoryService) {
+    const body = (await readJson(req)) as { content?: unknown };
+    if (typeof body?.content !== 'string') {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'content must be a string.' }));
+      return true;
+    }
+    try {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(deps.memoryService.writeManual(body.content)));
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to save manual.md' }));
+    }
+    return true;
+  }
   if (method === 'GET' && path === '/v1/memories' && deps.memories) {
     const projectId = url.searchParams.get('projectId');
     const scope = projectId ? 'project' : 'user';

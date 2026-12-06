@@ -35,6 +35,19 @@ class LiveLogStore {
     return () => { this.listeners.delete(listener); };
   };
 
+  hydrate(items: Array<{ seq: number; source: string; summary: string; taskId?: string | null; at: string }>): void {
+    if (items.length === 0) return;
+    this.entries = items.slice(0, MAX_LOG_ENTRIES).map((it) => ({
+      id: it.seq,
+      at: it.at,
+      kind: it.source,
+      summary: it.summary,
+      ...(it.taskId ? { taskId: it.taskId } : {}),
+    }));
+    this.seq = Math.max(this.seq, ...items.map((it) => it.seq));
+    for (const fn of this.listeners) fn();
+  }
+
   clear(): void {
     this.entries = [];
     for (const fn of this.listeners) fn();

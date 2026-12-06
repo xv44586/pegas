@@ -278,6 +278,45 @@ export class MemoryService {
     }
   }
 
+  readManual(): { content: string; path: string; updatedAt: string | null } {
+    const manualPath = join(this.memoryDir, 'manual.md');
+    if (!existsSync(manualPath)) {
+      return { content: '', path: manualPath, updatedAt: null };
+    }
+    const lst = lstatSync(manualPath);
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      throw new Error('manual.md must be a regular file.');
+    }
+    return {
+      content: readFileSync(manualPath, 'utf-8'),
+      path: manualPath,
+      updatedAt: lst.mtime.toISOString(),
+    };
+  }
+
+  writeManual(content: string): { ok: true; bytes: number; updatedAt: string } {
+    const bytes = Buffer.byteLength(content, 'utf-8');
+    if (bytes > 65_536) {
+      throw new Error('manual.md exceeds 64 KiB limit.');
+    }
+    mkdirSync(this.memoryDir, { recursive: true, mode: 0o700 });
+    const dirStat = lstatSync(this.memoryDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      throw new Error('Pegas memory directory must be a real directory.');
+    }
+    const manualPath = join(this.memoryDir, 'manual.md');
+    if (existsSync(manualPath)) {
+      const lst = lstatSync(manualPath);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        throw new Error('manual.md must be a regular file.');
+      }
+    }
+    const tmpPath = join(this.memoryDir, `.manual.md.tmp.${process.pid}.${Date.now()}`);
+    writeFileSync(tmpPath, content, { encoding: 'utf-8', mode: 0o600 });
+    renameSync(tmpPath, manualPath);
+    return { ok: true, bytes, updatedAt: new Date().toISOString() };
+  }
+
   #readManualLines(scope: MemoryScope, projectId: string | null): string[] {
     const dir = scope === 'user' ? this.memoryDir : join(this.projectsDir, projectId ?? 'default');
     const manualPath = join(dir, 'manual.md');

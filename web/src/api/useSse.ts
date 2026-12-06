@@ -61,6 +61,9 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
           const snapshots = res.snapshots ?? [];
           notifier.seedLiveness(snapshots);
           liveTaskStore.seedLiveness(snapshots);
+          pegasApi.getOpsLogs(40).then((r) => {
+            if (active && r.logs?.length) liveLogStore.hydrate(r.logs);
+          }).catch(() => undefined);
         })
         .catch(() => undefined);
     };
@@ -173,6 +176,10 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         }
       }
       notifier.handleMessage(msg);
+      if (msg.type === 'ops_log') {
+        liveLogStore.push(msg.source, msg.summary, msg.taskId ?? undefined);
+        return;
+      }
       if (msg.type === 'task_updated') {
         liveLogStore.push('task', `${msg.taskId.slice(0, 8)} → ${msg.status}`, msg.taskId);
       } else if (msg.type === 'approval_requested') {

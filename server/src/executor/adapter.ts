@@ -19,6 +19,7 @@ export interface AssembledContext {
     systemPrompt: string;
     manualAndPinned: string;
     toolsAndMcp: string;
+    projectInstructions?: string;
     taskAndHistory: string;
   };
 }

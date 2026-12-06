@@ -85,6 +85,14 @@ export async function tryHandleV23Routes(
   }
 
   // v2.5 Worker Slot Status (3 regular + 1 human reserved slot)
+  if (req.method === 'GET' && url.pathname === '/v1/ops/logs' && deps.sse) {
+    const rawLimit = Number.parseInt(url.searchParams.get('limit') ?? '40', 10);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, rawLimit)) : 40;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ logs: deps.sse.getRecentLogs(limit) }));
+    return true;
+  }
+
   if (req.method === 'GET' && url.pathname === '/v1/ops/slots' && deps.runManager) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ slots: deps.runManager.getSlotStatus() }));
