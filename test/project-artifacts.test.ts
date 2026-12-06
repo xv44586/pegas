@@ -134,7 +134,7 @@ describe('Independent Git project artifacts', () => {
     const declarations = JSON.stringify([{ path: target, title: 'keepawake' }, { path: target }]);
     const text = [summary, '', '```pegas-project-artifacts', declarations, '```'].join('\n');
     const { binary, trace } = createPiFixture(root, 'complete', {
-      text, expectedPrompt: 'pegas-project-artifacts', registeredTools: ['list_dir', 'read_file', 'edit_file'],
+      text, expectedPrompt: 'pegas-project-artifacts', registeredTools: ['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file'],
     });
     executors.register(createPiRpcAdapter(process.execPath, binary));
     await runManager.startRun(task, 'run-keepawake', undefined, undefined, 'human', { grantedDirs: [target] });

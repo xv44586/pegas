@@ -63,6 +63,28 @@ const definitions = {
     },
     required: ['path', 'version', 'oldText', 'newText'],
   },
+  create_file: {
+    label: 'Create workspace file',
+    description: 'Create a new UTF-8 file inside the primary workspace. Refuses to overwrite existing files.',
+    properties: { path: pathParameter, root: rootParameter, content: { type: 'string' } },
+    required: ['path', 'content'],
+  },
+  delete_file: {
+    label: 'Delete workspace file',
+    description: 'Delete an ordinary file inside the primary workspace.',
+    properties: { path: pathParameter, root: rootParameter },
+    required: ['path'],
+  },
+  search_text: {
+    label: 'Search workspace text',
+    description: 'Case-insensitive text search across ordinary UTF-8 files in the assigned workspace.',
+    properties: {
+      query: { type: 'string', maxLength: 200 },
+      path: { type: 'string', description: 'Optional subdirectory relative to the workspace root.' },
+      root: rootParameter,
+    },
+    required: ['query'],
+  },
   read: {
     label: 'Read a listed Skill',
     description: 'Read the Skill matching an exact location from available_skills. Use read_file for workspace files.',
@@ -108,7 +130,7 @@ const definitions = {
 } satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
-  return readOnly ? ['list_dir', 'read_file'] : ['list_dir', 'read_file', 'edit_file'];
+  return readOnly ? ['list_dir', 'read_file', 'search_text'] : ['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file'];
 }
 
 export type PiToolScope = Pick<ExecutionRequest, 'workspaceToolReceipt' | 'approvalPolicy' | 'skills'
