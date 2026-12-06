@@ -1,16 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   BookOpen,
+  CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Moon,
+  ClipboardCheck,
+  Clock,
+  HelpCircle,
+  ListChecks,
+  Loader2,
   PanelLeft,
+  PauseCircle,
   Settings,
-  Shield,
-  Sun,
+  ShieldAlert,
+  XCircle,
 } from 'lucide-react';
 import { PEGAS_VERSION, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
-import { pegasApi, type ApprovalPolicy, type ScheduleItem } from '../../api/client.js';
+import { pegasApi, type ScheduleItem } from '../../api/client.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import type { PrefSection } from './PreferencesModal.js';
@@ -26,23 +34,72 @@ export interface StudioLeftRailProps {
   railCollapsed: boolean;
   sseConnected: boolean;
   liveLogVisible: boolean;
-  approvalPolicy: ApprovalPolicy;
-  resolvedTheme: 'light' | 'dark';
   onCollapseRail: () => void;
   onSelectHome: () => void;
   onOpenTask: (task: Task) => void;
   onOpenCapabilities: () => void;
   onOpenPreferences: (sec: PrefSection) => void;
-  onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
   onToggleLiveLog: () => void;
-  onToggleTheme: () => void;
 }
 
-const POLICY_OPTIONS: Array<{ value: ApprovalPolicy; label: string }> = [
-  { value: 'read_only', label: '只读' },
-  { value: 'ask', label: '询问' },
-  { value: 'workspace_auto', label: '工作区自动' },
-];
+function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.floor((Date.now() - ts) / 60_000);
+  if (diffMin < 1) return '刚刚';
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const d = new Date(ts);
+  const now = new Date();
+  const timeStr = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const dayKey = (x: Date) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  if (dayKey(d) === dayKey(now)) return `今天 ${timeStr}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (dayKey(d) === dayKey(yesterday)) return `昨天 ${timeStr}`;
+  const diffDays = Math.max(1, Math.floor((Date.now() - ts) / 86_400_000));
+  return `${diffDays} 天前`;
+}
+
+function renderTaskStatusIcon(t: Task): React.ReactNode {
+  if (t.status === 'waiting_approval') {
+    return <span title="待批准" className="shrink-0 inline-flex"><ShieldAlert size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
+  }
+  if (t.status === 'clarifying') {
+    return <span title="待回答" className="shrink-0 inline-flex"><HelpCircle size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
+  }
+  if (t.status === 'waiting_continue') {
+    return <span title="预算暂停" className="shrink-0 inline-flex"><PauseCircle size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
+  }
+  if (t.status === 'running') {
+    return <span title="进行中" className="shrink-0 inline-flex"><Loader2 size={14} strokeWidth={1.8} className="animate-spin" style={{ color: 'var(--ok)' }} /></span>;
+  }
+  if (t.status === 'queued') {
+    return <span title="排队中" className="shrink-0 inline-flex"><Clock size={14} strokeWidth={1.8} style={{ color: 'var(--brand)' }} /></span>;
+  }
+  if (t.status === 'failed') {
+    return <span title="执行失败" className="shrink-0 inline-flex"><XCircle size={14} strokeWidth={1.8} style={{ color: 'var(--danger)' }} /></span>;
+  }
+  if (t.status === 'cancelled') {
+    return <span title="已中止" className="shrink-0 inline-flex"><Ban size={14} strokeWidth={1.8} style={{ color: 'var(--ink-3)' }} /></span>;
+  }
+  if (t.status === 'completed' && !t.mergedAt) {
+    return <span title="待验收" className="shrink-0 inline-flex"><ClipboardCheck size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
+  }
+  return <span title="已验收" className="shrink-0 inline-flex"><CheckCircle2 size={14} strokeWidth={1.8} style={{ color: 'var(--ok)', opacity: 0.78 }} /></span>;
+}
+
+function taskRowSubtitle(t: Task): string {
+  if (t.status === 'waiting_approval') return '需要你批准操作';
+  if (t.status === 'clarifying') return '需要你补充确认';
+  if (t.status === 'waiting_continue') return '已达预算上限，待继续';
+  if (t.status === 'running') return '正在执行…';
+  if (t.status === 'queued') return '排队等待执行…';
+  if (t.status === 'failed') return '执行失败，点击复盘/重试';
+  if (t.status === 'cancelled') return '已中止';
+  if (t.status === 'completed' && !t.mergedAt) return '待验收';
+  return '已验收';
+}
 
 export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   tasks,
@@ -51,16 +108,12 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   railCollapsed,
   sseConnected,
   liveLogVisible,
-  approvalPolicy,
-  resolvedTheme,
   onCollapseRail,
   onSelectHome,
   onOpenTask,
   onOpenCapabilities,
   onOpenPreferences,
-  onQuickSetting,
   onToggleLiveLog,
-  onToggleTheme,
 }) => {
   const [tab, setTab] = useState<RailTab>('tasks');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -88,36 +141,34 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const renderTaskRow = (t: Task, dotColor: string, isFailed = false) => {
+  const renderTaskRow = (t: Task) => {
     const active = focusedTaskId === t.id;
+    const title = cleanTaskTitle(t.title);
+    const timeText = formatRelativeTime(t.updatedAt ?? t.createdAt);
     return (
       <button
         key={t.id}
         type="button"
+        title={title}
         onClick={() => onOpenTask(t)}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-left tr-fast hover-soft"
+        className="w-full text-left px-2.5 py-2 rounded-[10px] tr-fast hover-soft"
         style={active ? { background: 'var(--bg-surface)', boxShadow: 'var(--shadow-btn-secondary)' } : undefined}
       >
-        <span
-          className="w-1.5 h-1.5 rounded-full shrink-0"
-          style={{ background: isFailed ? 'var(--danger)' : dotColor }}
-        />
-        <span className="flex-1 min-w-0 truncate t-xs font-medium" style={{ color: active ? 'var(--ink)' : 'var(--ink-2)' }}>
-          {cleanTaskTitle(t.title)}
-        </span>
-        {isFailed && (
-          <span className="text-[10px] px-1 rounded shrink-0" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}>
-            失败
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <span className="flex-1 min-w-0 truncate t-xs font-medium" style={{ color: 'var(--ink)' }}>
+            {title}
           </span>
-        )}
-        {!isFailed && t.status === 'completed' && !t.mergedAt && (
-          <span className="text-[10px] shrink-0" style={{ color: 'var(--warn)' }}>待验收</span>
-        )}
+          {renderTaskStatusIcon(t)}
+        </div>
+        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--ink-3)' }}>
+          <span className="truncate">{taskRowSubtitle(t)}</span>
+          {timeText && <span className="shrink-0 t-num">{timeText}</span>}
+        </div>
       </button>
     );
   };
 
-  const renderGroup = (key: string, label: string, items: Task[], dotColor: string, showCount = true) => {
+  const renderGroup = (key: string, label: string, items: Task[]) => {
     if (items.length === 0) return null;
     const isCollapsed = Boolean(collapsedGroups[key]);
     return (
@@ -132,11 +183,11 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
             {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             <span>{label}</span>
           </span>
-          {showCount && <span className="t-num">{items.length}</span>}
+          <span className="t-num opacity-75">{items.length}</span>
         </button>
         {!isCollapsed && (
           <div className="space-y-0.5">
-            {items.map((t) => renderTaskRow(t, dotColor, t.status === 'failed'))}
+            {items.map((t) => renderTaskRow(t))}
           </div>
         )}
       </div>
@@ -185,6 +236,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
               className="flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] t-xs font-medium tr-fast"
               style={tab === 'tasks' ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' } : { color: 'var(--ink-3)' }}
             >
+              <ListChecks size={13} strokeWidth={1.7} />
               <span>任务</span>
               {decideCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold t-num" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
@@ -200,6 +252,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
               className="flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] t-xs font-medium tr-fast"
               style={tab === 'schedules' ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' } : { color: 'var(--ink-3)' }}
             >
+              <CalendarClock size={13} strokeWidth={1.7} />
               <span>定时</span>
               {activeScheduleCount > 0 && (
                 <span className="text-[10px] t-num" style={{ color: 'var(--ink-3)' }}>{activeScheduleCount}</span>
@@ -211,17 +264,21 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
         <nav className="flex-1 overflow-y-auto clean-scroll px-2 pb-2 space-y-2.5" aria-label={tab === 'tasks' ? '任务列表' : '定时任务列表'}>
           {tab === 'tasks' ? (
             <>
-              {renderGroup('decide', '待我拍板', groups.decide, 'var(--warn)')}
-              {renderGroup('running', '进行中', groups.running, 'var(--ok)')}
+              {renderGroup('decide', '待我拍板', groups.decide)}
+              {renderGroup('running', '进行中', groups.running)}
               {(groups.decide.length > 0 || groups.running.length > 0) && hasHistory && (
                 <div className="border-t mx-2 my-1" style={{ borderColor: 'var(--border)' }} />
               )}
-              {renderGroup('today', '今天', groups.today, 'var(--ink-3)', false)}
-              {renderGroup('yesterday', '昨天', groups.yesterday, 'var(--ink-3)', false)}
-              {renderGroup('last7Days', '最近 7 天', groups.last7Days, 'var(--ink-3)', false)}
-              {groups.decide.length === 0 && groups.running.length === 0 && !hasHistory && (
+              {renderGroup('today', '今天', groups.today)}
+              {renderGroup('yesterday', '昨天', groups.yesterday)}
+              {renderGroup('last7Days', '最近 7 天', groups.last7Days)}
+              {groups.decide.length === 0 && groups.running.length === 0 && !hasHistory ? (
                 <div className="px-3 py-8 text-center t-xs" style={{ color: 'var(--ink-3)' }}>
                   暂无活跃或近 7 天任务
+                </div>
+              ) : (
+                <div className="px-2 pt-1 text-[11px] opacity-70" style={{ color: 'var(--ink-3)' }}>
+                  更早记录已自动归档 · 按 ⌘K 搜索
                 </div>
               )}
             </>
@@ -230,72 +287,45 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
           )}
         </nav>
 
-        <div className="px-2.5 py-2 border-t space-y-1 shrink-0" style={{ borderColor: 'var(--border)' }}>
-          <button
-            type="button"
-            onClick={onOpenCapabilities}
-            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] t-xs font-medium tr-fast hover-soft"
-            style={{ color: 'var(--ink-2)' }}
-          >
-            <BookOpen size={15} strokeWidth={1.6} />
-            <span>能力与记忆</span>
-          </button>
-
-          <div className="flex items-center justify-between gap-1">
+        <div className="px-2.5 py-2.5 border-t space-y-2 shrink-0" style={{ borderColor: 'var(--border)' }}>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenCapabilities}
+              className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-[10px] t-xs font-medium border tr-fast hover-soft"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--ink-2)' }}
+            >
+              <BookOpen size={13} strokeWidth={1.6} />
+              <span>能力与记忆</span>
+            </button>
             <button
               type="button"
               onClick={() => onOpenPreferences('models')}
-              className="flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-[10px] t-xs font-medium tr-fast hover-soft"
-              style={{ color: 'var(--ink-2)' }}
+              title="设置与用量 (⌘,)"
+              className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-[10px] t-xs font-medium border tr-fast hover-soft"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--ink-2)' }}
             >
-              <span className="flex items-center gap-2.5">
-                <Settings size={15} strokeWidth={1.6} />
-                <span>设置与用量</span>
-              </span>
-              <span className="text-[11px]" style={{ color: 'var(--ink-3)' }}>⌘,</span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              title={`切换浅色/暗色（当前：${resolvedTheme === 'dark' ? '暗色' : '浅色'}）`}
-              aria-label="切换外观主题"
-              className="p-1.5 rounded-[10px] hover-soft tr-fast shrink-0"
-              style={{ color: 'var(--ink-2)' }}
-            >
-              {resolvedTheme === 'dark' ? <Sun size={15} strokeWidth={1.6} /> : <Moon size={15} strokeWidth={1.6} />}
+              <Settings size={13} strokeWidth={1.6} />
+              <span>设置与用量</span>
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2 px-2 pt-1">
-            <label className="flex items-center gap-1.5 min-w-0">
-              <Shield size={12} style={{ color: 'var(--ink-3)' }} className="shrink-0" />
-              <select
-                aria-label="权限预设"
-                value={approvalPolicy}
-                onChange={(e) => void onQuickSetting({ approvalPolicy: e.target.value as ApprovalPolicy })}
-                className="bg-transparent text-[11px] font-medium focus:outline-none cursor-pointer"
-                style={{ color: 'var(--ink-2)' }}
-              >
-                {POLICY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </label>
-
+          <div className="flex items-center justify-between px-1">
             <button
               type="button"
               onClick={onToggleLiveLog}
               title={liveLogVisible ? '隐藏底部实时日志条' : '点击展开底部实时日志条 (LIVE LOG)'}
               aria-label="切换实时日志条"
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full hover-soft text-[11px] tr-fast"
+              className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full hover-soft text-[11px] tr-fast"
               style={{ color: liveLogVisible ? 'var(--brand)' : 'var(--ink-3)' }}
             >
               <span
-                className="w-2 h-2 rounded-full"
+                className="w-1.5 h-1.5 rounded-full"
                 style={{ background: sseConnected ? 'var(--ok)' : 'var(--warn)' }}
               />
-              <span>{sseConnected ? '在线' : '重连'}</span>
+              <span>{sseConnected ? '实时在线' : '连接中断'}</span>
             </button>
+            <span className="text-[11px] t-mono" style={{ color: 'var(--ink-3)' }}>⌘, 设置</span>
           </div>
         </div>
       </div>

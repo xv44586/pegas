@@ -35,7 +35,7 @@ const STATUS_STYLE: Record<Run['status'], { label: string; color: string }> = {
   running: { label: '执行中', color: 'var(--brand)' },
   queued: { label: '排队中', color: 'var(--ink-3)' },
   waiting_approval: { label: '已暂停', color: 'var(--warn)' },
-  failed: { label: '失败', color: 'var(--err)' },
+  failed: { label: '失败', color: 'var(--danger)' },
   superseded: { label: '已替代', color: 'var(--ink-3)' },
   cancelled: { label: '已中止', color: 'var(--ink-3)' },
 };
@@ -155,7 +155,7 @@ export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
         {goalOpen && (
           <div
             className="rounded-[12px] border px-3.5 py-2.5 t-sm leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto clean-scroll"
-            style={{ background: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--ink)' }}
+            style={{ background: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--ink)' }}
           >
             {goalText}
           </div>
@@ -240,7 +240,7 @@ export const ArchiveHistoryView: React.FC<ArchiveHistoryViewProps> = ({
           </div>
         )}
         {selectedRun?.errorMessage && !selectedRun.summary && (
-          <div className="rounded-[12px] border px-3.5 py-2.5 t-sm whitespace-pre-wrap" style={{ borderColor: 'var(--border)', color: 'var(--err)' }}>
+          <div className="rounded-[12px] border px-3.5 py-2.5 t-sm whitespace-pre-wrap" style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}>
             {selectedRun.errorMessage}
           </div>
         )}

@@ -57,7 +57,7 @@ export type DrawerTab = 'live' | 'diff' | 'context';
 export const RightDrawerTabBar: React.FC<{ active: DrawerTab; diffCount: number; onChange: (t: DrawerTab) => void }> = ({
   active, diffCount, onChange,
 }) => (
-  <div className="px-4 py-1.5 border-b flex items-center gap-1 shrink-0" style={{ borderColor: 'var(--border)' }} role="tablist" aria-label="任务抽屉标签">
+  <div className="px-3 sm:px-4 pb-2 pt-0.5 border-b flex items-center gap-1 shrink-0" style={{ borderColor: 'var(--border)', background: 'var(--bg)' }} role="tablist" aria-label="任务抽屉标签">
     {([['live', '实时现场'], ['diff', `产出与 Diff${diffCount > 0 ? ` (${diffCount})` : ''}`], ['context', 'Context 与详情']] as const).map(([id, label]) => (
       <button key={id} type="button" role="tab" aria-selected={active === id} onClick={() => onChange(id)}
         className="px-2.5 py-1 rounded-[8px] t-xs font-medium tr-fast"

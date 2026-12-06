@@ -1,11 +1,14 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { PEGAS_VERSION, type Project, type Task } from '../packages/contracts/src/index.js';
+import { PEGAS_VERSION, type Project, type Task, type TimelineEvent } from '../packages/contracts/src/index.js';
 import { liveLogStore } from '../web/src/api/live-log-store.js';
 import { PegasAvatar } from '../web/src/components/PegasAvatar.js';
 import { ComposerProjectPill } from '../web/src/components/studio/ComposerProjectPill.js';
+import { deliveryReceiptText, stripInlineMarkdown } from '../web/src/components/studio/conversation-feed.js';
 import { RightDrawerContextTab } from '../web/src/components/studio/RightDrawerContextTab.js';
+import { TaskFocusHeader } from '../web/src/components/studio/TaskFocusHeader.js';
 
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
 const { createElement } = requireWeb('react') as typeof import('../web/node_modules/@types/react');
@@ -79,5 +82,67 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     }));
     expect(ctxHtml).toContain('项目：pegas');
     expect(ctxHtml).toContain('状态：running');
+  });
+
+  it('defines .t-xs and every unfallback CSS custom property referenced in web/src', () => {
+    const css = readFileSync('web/src/index.css', 'utf8');
+    expect(css).toMatch(/\.t-xs\s*\{/);
+    const defined = new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]!));
+    const missing: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(tsx?|css)$/.test(entry.name) && full !== 'web/src/index.css') {
+          const text = readFileSync(full, 'utf8');
+          for (const match of text.matchAll(/var\((--[a-z0-9-]+)\)/g)) {
+            if (!defined.has(match[1]!)) missing.push(`${match[1]} in ${full}`);
+          }
+        }
+      }
+    };
+    walk('web/src');
+    expect(missing).toEqual([]);
+  });
+
+  it('strips inline markdown markers from delivery receipts and summaries', () => {
+    expect(stripInlineMarkdown('因为 **Pegas 的电脑操作由独立的 `CuaDriver` 进程执行**，macOS 会单独判断。'))
+      .toBe('因为 Pegas 的电脑操作由独立的 CuaDriver 进程执行，macOS 会单独判断。');
+    const ev = {
+      id: 'ev-1',
+      taskId: 't-1',
+      kind: 'delivery_card',
+      content: '因为 **Pegas 的电脑操作由独立的 `CuaDriver` 进程执行**。',
+      metadata: {},
+      createdAt: '2026-12-06T08:00:00.000Z',
+    } as unknown as TimelineEvent;
+    const receipt = deliveryReceiptText(ev, { id: 't-1', title: 'CUA 权限' } as Task);
+    expect(receipt.summary).not.toContain('**');
+    expect(receipt.summary).not.toContain('`');
+    expect(receipt.summary).toContain('CuaDriver');
+  });
+
+  it('renders right drawer header toggle as an icon button instead of text label', () => {
+    const html = renderToStaticMarkup(createElement(TaskFocusHeader, {
+      task: { id: 't1', status: 'completed', title: 'CUA 权限', intent: 'CUA 权限' } as Task,
+      archived: false,
+      routingV3: true,
+      expanded: false,
+      drawerOpen: false,
+      cumulativeFileCount: 0,
+      otherApprovals: [],
+      backLabel: '收起',
+      onBack: () => {},
+      onToggleExpand: () => {},
+      onToggleDrawer: () => {},
+      onOpenOtherTask: () => {},
+      onOpenArchive: () => {},
+      onToggleArchive: () => {},
+    }));
+    expect(html).toContain('aria-label="收起"');
+    expect(html).toContain('md:hidden');
+    expect(html).toContain('aria-label="完整档案"');
+    expect(html).toContain('aria-label="累计改动"');
+    expect(html).not.toContain('<span>收起</span>');
   });
 });

@@ -108,6 +108,6 @@ export function WorkerClarificationCard({ event, task, onRefresh }: {
       </form>
     )}
     <p role="status" className={status ? 't-xs m-0' : 'sr-only'} style={{ color: 'var(--ink-3)' }}>{status}</p>
-    {error && <p role="alert" className="t-sm m-0" style={{ color: 'var(--err)' }}>{error}</p>}
+    {error && <p role="alert" className="t-sm m-0" style={{ color: 'var(--danger)' }}>{error}</p>}
   </section>;
 }

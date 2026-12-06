@@ -80,7 +80,7 @@ export const ShellToolCard: React.FC<{ tool: ActivityToolEntry }> = ({ tool }) =
       {tool.outputPreview && <ScrollableFadePre text={tool.outputPreview} />}
       <div
         className="px-3.5 pb-2 pt-0.5 flex justify-end t-sm font-medium"
-        style={{ color: tool.status === 'error' ? 'var(--err)' : tool.status === 'running' ? 'var(--brand)' : 'var(--ok)' }}
+        style={{ color: tool.status === 'error' ? 'var(--danger)' : tool.status === 'running' ? 'var(--brand)' : 'var(--ok)' }}
       >
         {tool.status === 'error' ? '✗ 失败' : tool.status === 'running' ? '执行中…' : '✓ 成功'}
       </div>
@@ -139,14 +139,14 @@ export const EditToolCard: React.FC<{ tool: ActivityToolEntry }> = ({ tool }) =>
     >
       <div className="px-3.5 py-2 border-b flex items-center justify-between gap-2 t-sm" style={{ borderColor: 'var(--border)' }}>
         <span className="t-mono truncate" style={{ color: 'var(--ink)' }}>{tool.argsPreview || tool.toolName}</span>
-        <span className="shrink-0 font-medium" style={{ color: tool.status === 'error' ? 'var(--err)' : 'var(--ok)' }}>
+        <span className="shrink-0 font-medium" style={{ color: tool.status === 'error' ? 'var(--danger)' : 'var(--ok)' }}>
           {tool.status === 'error' ? '✗ 失败' : tool.status === 'running' ? '写入中…' : '✓ 已写入'}
         </span>
       </div>
       {lines.length > 0 && (
         <div className="px-3.5 py-2 t-mono t-sm space-y-0.5 max-h-52 overflow-y-auto clean-scroll">
           {lines.map((line, i) => {
-            const color = line.startsWith('+') ? 'var(--ok)' : line.startsWith('-') ? 'var(--err)' : 'var(--ink-2)';
+            const color = line.startsWith('+') ? 'var(--ok)' : line.startsWith('-') ? 'var(--danger)' : 'var(--ink-2)';
             return <div key={i} className="whitespace-pre-wrap break-words" style={{ color }}>{line}</div>;
           })}
         </div>
@@ -174,7 +174,7 @@ export const GenericToolCard: React.FC<{ tool: ActivityToolEntry }> = ({ tool })
     )}
     <div
       className="px-3.5 pb-2 pt-0.5 flex justify-end t-sm font-medium"
-      style={{ color: tool.status === 'error' ? 'var(--err)' : tool.status === 'running' ? 'var(--brand)' : 'var(--ok)' }}
+      style={{ color: tool.status === 'error' ? 'var(--danger)' : tool.status === 'running' ? 'var(--brand)' : 'var(--ok)' }}
     >
       {tool.status === 'error' ? '✗ 失败' : tool.status === 'running' ? '执行中…' : '✓ 成功'}
     </div>

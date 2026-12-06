@@ -78,13 +78,13 @@ export function SetupDoctorCard({ doctor }: { doctor: Doctor }) {
       {status && 'accessibility' in status && (
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 t-sm">
           <dt>辅助功能</dt>
-          <dd style={{ color: status.accessibility ? 'var(--ok)' : 'var(--err)' }}>{status.accessibility ? '已授权' : '待授权'}</dd>
+          <dd style={{ color: status.accessibility ? 'var(--ok)' : 'var(--danger)' }}>{status.accessibility ? '已授权' : '待授权'}</dd>
           <dt>屏幕录制</dt>
-          <dd style={{ color: status.screenRecording ? 'var(--ok)' : 'var(--err)' }}>{status.screenRecording ? '已授权' : '待授权'}</dd>
+          <dd style={{ color: status.screenRecording ? 'var(--ok)' : 'var(--danger)' }}>{status.screenRecording ? '已授权' : '待授权'}</dd>
         </dl>
       )}
       {guideFailed && (
-        <p role="alert" className="t-sm" style={{ color: 'var(--err)' }}>暂时无法打开授权引导。请重试。</p>
+        <p role="alert" className="t-sm" style={{ color: 'var(--danger)' }}>暂时无法打开授权引导。请重试。</p>
       )}
       <div className="flex flex-wrap gap-2">
         {showGuide && (

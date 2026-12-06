@@ -70,6 +70,6 @@ export function ApprovalRedirectCard({ event, task, onRefresh }: {
       {sending ? '正在确认…' : '放弃这次申请并按新指令继续'}
     </button>}
     <p role="status" className={status ? 't-xs' : 'sr-only'} style={{ color: 'var(--ink-3)' }}>{status}</p>
-    {error && <p role="alert" className="t-sm" style={{ color: 'var(--err)' }}>{error}</p>}
+    {error && <p role="alert" className="t-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
   </section>;
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowLeft, BellRing, FileDiff, FolderOpen, Loader2, Maximize2, Minimize2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import type { Project, Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
@@ -7,6 +7,7 @@ import { useTaskLiveSlice } from '../../api/live-task-store.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import { FocusTurnCard, ResolvedApprovalItem } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
+import { TaskFocusHeader } from './TaskFocusHeader.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
 import { RightDrawerContextTab, RightDrawerTabBar, type DrawerTab } from './RightDrawerContextTab.js';
@@ -108,6 +109,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [activeTab, setActiveTab] = useState<DrawerTab>(() => (task.status === 'completed' ? 'diff' : 'live'));
   const [snapshotRunKey, setSnapshotRunKey] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const prevActiveRunIdRef = useRef<string | null | undefined>(task.activeRunId);
+  const prevTurnCountRef = useRef<number>(0);
 
   const liveSlice = useTaskLiveSlice(task.id);
   const project = projects.find((p) => p.id === task.projectId);
@@ -188,6 +192,23 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     () => buildTaskTurns(displayedTask, activeDetail, liveSlice.activity, liveSlice.tools),
     [displayedTask, activeDetail, liveSlice.activity, liveSlice.tools],
   );
+
+  useEffect(() => {
+    const prevRunId = prevActiveRunIdRef.current;
+    const nextRunId = displayedTask.activeRunId;
+    prevActiveRunIdRef.current = nextRunId;
+    if (prevRunId && nextRunId && prevRunId !== nextRunId && selectedDelivery) {
+      selectedDelivery.onClose();
+    }
+  }, [displayedTask.activeRunId, selectedDelivery]);
+
+  useEffect(() => {
+    const grew = turns.length > prevTurnCountRef.current;
+    prevTurnCountRef.current = turns.length;
+    if (activeTab !== 'live' || selectedDelivery || !grew) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [turns.length, activeTab, selectedDelivery]);
   const approvalHistory = activeDetail?.approvalHistory;
   const notifiedApproval = selectedApprovalId ? approvalHistory?.find((decision) => decision.id === selectedApprovalId) : undefined;
   const notifiedTurn = notifiedApproval && turns.find((turn) => turn.runs.some((run) => run.id === notifiedApproval.runId));
@@ -213,67 +234,27 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
 
   return (
     <div className="h-full flex flex-col min-h-0" style={{ background: 'var(--bg)' }}>
-      <div
-        className="shrink-0 px-4 sm:px-6 py-2.5 border-b flex items-center justify-between gap-2 flex-wrap"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg)' }}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-sm shrink-0" title={`${backLabel} (Esc)`}>
-            <ArrowLeft size={14} strokeWidth={1.8} />
-            <span>{backLabel}</span>
-          </button>
-          <span style={{ color: 'var(--ink-3)' }}>/</span>
-          <h1 className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>{cleanTaskTitle(task.title)}</h1>
-          {project && (
-            <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full t-xs shrink-0" style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}>
-              {project.name}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {otherApprovals.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onOpenOtherTask(otherApprovals[0]!.taskId)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full t-xs font-medium tr-fast"
-              style={{ background: 'var(--warn-soft)', color: 'var(--warn)', border: '1px solid var(--warn-line)' }}
-            >
-              <BellRing size={12} strokeWidth={2} />
-              <span>另有 {otherApprovals.length} 项待拍板</span>
-            </button>
-          )}
-                    {onToggleExpand && (
-            <button type="button" onClick={onToggleExpand} title={expanded ? '回到分栏 (Esc)' : '展开聚焦占满主区'} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs">
-              {expanded ? <Minimize2 size={13} strokeWidth={1.7} /> : <Maximize2 size={13} strokeWidth={1.7} />}
-              <span>{expanded ? '回到分栏' : '展开聚焦'}</span>
-            </button>
-          )}
-          <button type="button" onClick={() => setDrawerOpen((v) => !v)} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs" aria-expanded={drawerOpen}>
-            <FileDiff size={13} strokeWidth={1.7} />
-            <span>累计改动{!routingV3 && ` (${cumulativeFiles.length})`}</span>
-          </button>
-          {onOpenArchive && (
-            <button type="button" onClick={() => onOpenArchive(task)} title="查看冻结上下文、审计日志、Run 谱系与项目产物登记" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs">
-              <FolderOpen size={13} strokeWidth={1.7} />
-              <span>完整档案</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onToggleArchive(task.id)}
-            title={archived ? '移除归档标记' : '加上归档标记，执行与审批继续'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
-          >
-            {archived ? <ArchiveRestore size={13} strokeWidth={1.7} /> : <Archive size={13} strokeWidth={1.7} />}
-            <span>{archived ? '恢复' : '归档'}</span>
-          </button>
-        </div>
-      </div>
+      <TaskFocusHeader
+        task={task}
+        project={project}
+        archived={archived}
+        routingV3={routingV3}
+        expanded={expanded}
+        drawerOpen={drawerOpen}
+        cumulativeFileCount={cumulativeFiles.length}
+        otherApprovals={otherApprovals}
+        backLabel={backLabel}
+        onBack={onBack}
+        onToggleExpand={onToggleExpand}
+        onToggleDrawer={() => setDrawerOpen((v) => !v)}
+        onOpenOtherTask={onOpenOtherTask}
+        onOpenArchive={onOpenArchive}
+        onToggleArchive={onToggleArchive}
+      />
             <RightDrawerTabBar active={activeTab} diffCount={cumulativeFiles.length} onChange={setActiveTab} />
       {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined}
         revision={changesRevision} onClose={() => setDrawerOpen(false)} />}
-      <div className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
         {activeTab === 'context' ? (
           <div className="max-w-[740px] mx-auto"><RightDrawerContextTab task={displayedTask} project={project} detail={activeDetail} /></div>
         ) : activeTab === 'diff' ? (

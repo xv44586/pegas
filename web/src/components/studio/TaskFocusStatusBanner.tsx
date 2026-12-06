@@ -5,7 +5,7 @@ import { ApiError, pegasApi, type PendingApprovalItem, type TaskDetailPayload } 
 import { InlineConversationApproval, isBoundOperationApproval } from './ConversationApprovals.js';
 import { BudgetDecisionCard } from './BudgetDecisionCard.js';
 import { isWorkspaceEditApproval, WorkspaceEditDecisionCard } from './WorkspaceEditDecisionCard.js';
-import { cleanTaskTitle } from './conversation-feed.js';
+import { cleanTaskTitle, stripInlineMarkdown } from './conversation-feed.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
 import type { ThreadTurn } from './turn-aggregator.js';
 
@@ -210,7 +210,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
       {taskApproval && !isBudgetApproval && !isWorkspaceEdit && !isBoundOperation && (
         <div
           className="rounded-[14px] border p-3.5 space-y-2.5"
-          style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-line)' }}
+          style={{ background: 'var(--warn-soft)', borderColor: 'var(--warn-border)' }}
         >
           <div className="flex items-start gap-2">
             <ShieldAlert size={16} strokeWidth={1.9} style={{ color: 'var(--warn)' }} className="shrink-0 mt-0.5" />
@@ -288,7 +288,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
             <p ref={statusRef} tabIndex={-1} className="t-sm line-clamp-2" style={{ color: 'var(--ink-2)' }}>
               {pendingReview && !isRunning ? (externalWriteReview ? `请在目标服务核对 ${externalWriteReview.tool} 的实际结果。Pegas 不会自动重发。`
                 : '请检查计算器中的结果。若窗口已关闭，可确认结束该次核对。')
-                : reviewedCua ? '已记录计算器操作核对。你可以决定是否重试。' : headline}
+                : reviewedCua ? '已记录计算器操作核对。你可以决定是否重试。' : stripInlineMarkdown(headline)}
             </p>
           )}
           {canReview && externalWriteReview && <p className="t-xs break-all" style={{ color: 'var(--ink-3)' }}>目标 {externalWriteReview.destination}</p>}

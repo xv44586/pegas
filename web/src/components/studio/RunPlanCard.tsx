@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Check, CornerDownRight, Loader2, RefreshCw, Terminal } from 'lucide-react';
+import { ArrowRight, CornerDownRight, RefreshCw, Terminal } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import type { ToolCallItem } from '../tool-trace/RunToolTrace.js';
 import { DotMatrixLoader, formatElapsed, healthMeta } from './DotMatrixLoader.js';
 import { auditRowsToActivity, type ActivityEntry } from './run-activity-grouping.js';
-import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
+import { cleanTaskTitle, stripInlineMarkdown, type FeedReplyRef } from './conversation-feed.js';
 import { deriveLiveSlotState } from './live-slot-state.js';
 import { ReplyQuoteBar } from './ReplyQuoteBar.js';
 
@@ -84,13 +84,19 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
   if (trimmedDelta && dedupedNotes.length > 0 && dedupedNotes[dedupedNotes.length - 1]?.text !== trimmedDelta) {
     dedupedNotes.push({ id: 'live-delta', text: trimmedDelta });
   }
-  const recentNotes = dedupedNotes.slice(-4);
+  const latestNote = dedupedNotes[dedupedNotes.length - 1]?.text;
+  const rawSlotText = latestNote || (slot.stage === 'narrating' ? slot.narrative : '') || slot.placeholder || '';
+  const slotText = rawSlotText ? stripInlineMarkdown(rawSlotText) : '';
+  const isPlaceholder = !latestNote && !(slot.stage === 'narrating' && slot.narrative);
 
   return (
     <article
       onClick={onOpenArchive}
-      className="pl-3.5 pr-2 py-2 space-y-2 cursor-pointer tr-fast"
-      style={{ background: focused ? 'var(--bg-soft)' : 'transparent' }}
+      className="rounded-[14px] border px-3.5 py-2.5 space-y-1.5 cursor-pointer tr-fast"
+      style={{
+        background: focused ? 'var(--bg-soft)' : 'var(--bg-surface)',
+        borderColor: 'var(--border)',
+      }}
       data-testid="live-run-card"
     >
       {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
@@ -101,9 +107,14 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
           <DotMatrixLoader />
           <span className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{displayTitle}</span>
           <span className="t-xs t-num shrink-0" style={{ color: 'var(--ink-3)' }}>
-            {workerStatus}{liveness ? ` ${formatElapsed(liveness.elapsedSec)}` : ''}
-            {slot.toolCount > 0 ? ` · ${slot.toolCount} 步` : ''}
+            {workerStatus}
           </span>
+          {(liveness || slot.toolCount > 0) && (
+            <span className="t-xs t-num shrink-0" style={{ color: 'var(--ink-3)' }}>
+              {liveness ? formatElapsed(liveness.elapsedSec) : ''}
+              {slot.toolCount > 0 ? ` · ${slot.toolCount} 步` : ''}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0 t-xs" style={{ color: 'var(--ink-3)' }}>
           {projectName && <span className="hidden sm:inline t-mono opacity-75">{projectName}</span>}
@@ -141,48 +152,31 @@ export const RunPlanCard: React.FC<RunPlanCardProps> = ({
         </div>
       </div>
 
-      {/* Slot 1: Sequential intermediate notes (so user sees Pegas train of thought & can intervene) */}
-      {recentNotes.length > 1 ? (
-        <div className="space-y-1 pl-2.5 border-l-2" style={{ borderColor: 'var(--border)' }}>
-          {recentNotes.map((note, idx) => {
-            const isLatest = idx === recentNotes.length - 1;
-            return (
-              <div key={note.id} className="flex items-start gap-1.5 t-sm" style={{ color: isLatest ? 'var(--ink)' : 'var(--ink-2)' }}>
-                {isLatest ? (
-                  <Loader2 size={12} strokeWidth={1.8} className="spin-subtle shrink-0 mt-1" style={{ color: 'var(--brand)' }} />
-                ) : (
-                  <Check size={12} strokeWidth={1.8} className="shrink-0 mt-1" style={{ color: 'var(--ok)' }} />
-                )}
-                <span className="min-w-0 flex-1 line-clamp-2 break-words">{note.text}</span>
-              </div>
-            );
-          })}
-        </div>
-      ) : slot.stage === 'narrating' && slot.narrative ? (
-        <div
-          className="t-body whitespace-pre-wrap break-words line-clamp-4"
-          style={{ color: 'var(--ink)' }}
-        >
-          {slot.narrative}
-        </div>
-      ) : slot.placeholder ? (
-        <div className="t-body pulse-subtle" style={{ color: 'var(--ink-3)' }}>
-          {slot.placeholder}
-        </div>
-      ) : null}
+      {/* Fixed-height Slot 1 (2 lines) to prevent vertical layout shift during streaming */}
+      <div className="h-[2.8em] overflow-hidden t-xs leading-[1.4]">
+        {slotText ? (
+          <p
+            className={`line-clamp-2 break-words m-0 ${isPlaceholder ? 'pulse-subtle' : ''}`}
+            style={{ color: isPlaceholder ? 'var(--ink-3)' : 'var(--ink-2)' }}
+          >
+            {slotText}
+          </p>
+        ) : null}
+      </div>
 
-      {/* Slot 2: Ephemeral single-line live footer (in-place tool call or quiet "正在思考") */}
-      {slot.footerKind === 'tool' && slot.footerText && (
-        <div className="flex items-center gap-1.5 min-w-0 t-sm" style={{ color: 'var(--ink-3)' }}>
-          <Terminal size={13} strokeWidth={1.7} className="shrink-0 opacity-80" />
-          <span className="truncate t-mono">{slot.footerText}</span>
-        </div>
-      )}
-      {slot.footerKind === 'thinking' && slot.footerText && (
-        <div className="t-sm pulse-subtle" style={{ color: 'var(--ink-3)' }}>
-          {slot.footerText}
-        </div>
-      )}
+      {/* Fixed-height Slot 2 (1 line) so footer transitions never jump the page */}
+      <div className="h-5 flex items-center min-w-0 t-xs" style={{ color: 'var(--ink-3)' }}>
+        {slot.footerKind === 'tool' && slot.footerText ? (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Terminal size={12} strokeWidth={1.7} className="shrink-0 opacity-80" />
+            <span className="truncate t-mono">{slot.footerText}</span>
+          </div>
+        ) : slot.footerKind === 'thinking' && slot.footerText ? (
+          <span className="truncate pulse-subtle">{slot.footerText}</span>
+        ) : (
+          <span className="truncate opacity-60">点击查看右侧实时现场</span>
+        )}
+      </div>
     </article>
   );
 };

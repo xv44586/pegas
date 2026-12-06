@@ -106,10 +106,11 @@ html, body, #root {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Strict 3-size typographic scale (zero < 13px) */
+/* Typographic scale */
 .t-heading { font-size: 18px; line-height: 1.35; font-weight: 600; letter-spacing: -0.02em; }
-.t-body { font-size: 14.5px; line-height: 1.68; }
+.t-body { font-size: 14.5px; line-height: 1.65; }
 .t-sm { font-size: 13px; line-height: 1.45; }
+.t-xs { font-size: 12px; line-height: 1.4; }
 .t-mono { font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace; }
 .t-num { font-variant-numeric: tabular-nums; }
 

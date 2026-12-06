@@ -40,6 +40,10 @@ export function TaskInstructionComposer({
     if (hidden) composing.current = false;
   }, [hidden]);
 
+  useEffect(() => {
+    if (!running && sendFeedback === '已排队。') setSendFeedback(null);
+  }, [running, task.activeRunId, task.status, sendFeedback]);
+
   const handleSend = async () => {
     const text = draft.trim();
     if (!text || sendingRequest.current || composing.current) return;
@@ -129,7 +133,7 @@ export function TaskInstructionComposer({
         {successor && <button type="button" className="font-medium hover:underline"
           onClick={() => onOpenTask(successor.id, successor)}>打开后续事项</button>}
       </div>}
-      <form className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      <form className="rounded-[18px] border px-3.5 py-2.5 flex items-end gap-2 tr-fast focus-within:ring-1 focus-within:ring-[var(--border-strong)]" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         onSubmit={(event) => { event.preventDefault(); void handleSend(); }}>
         <label htmlFor={instructionId} className="sr-only">{task.mergedAt ? '后续事项的执行要求' : '事项指令'}</label>
         <textarea
@@ -146,7 +150,7 @@ export function TaskInstructionComposer({
             if (consumeComposerEnter(event, composing.current)) event.currentTarget.form?.requestSubmit();
           }}
           placeholder={placeholder}
-          className="flex-1 resize-none bg-transparent t-body max-h-36 clean-scroll"
+          className="flex-1 resize-none bg-transparent t-body max-h-36 clean-scroll outline-none focus:outline-none focus-visible:outline-none"
           style={{ color: 'var(--ink)' }}
         />
         <button type="submit" disabled={sending || !draft.trim()} aria-label="发送"

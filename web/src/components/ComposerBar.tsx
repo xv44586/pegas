@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus, ArrowUp, SlidersHorizontal, X, Paperclip } from 'lucide-react';
 import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.js';
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
@@ -59,6 +59,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const runtimeMenuRef = useRef<HTMLDivElement | null>(null);
+  const runtimeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const inputId = useId();
   const composing = useRef(false);
   const draftVersion = useRef(0);
@@ -78,6 +80,27 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       input.style.height = `${Math.min(input.scrollHeight, 168)}px`;
     }
   }, [draft]);
+
+  useEffect(() => {
+    if (!openRuntimeMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (runtimeMenuRef.current?.contains(target) || runtimeTriggerRef.current?.contains(target))) return;
+      setOpenRuntimeMenu(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpenRuntimeMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openRuntimeMenu]);
 
   const completion = useMemo(() => {
     const m = /(?:^|\s)([@#/])([^\s]*)$/.exec(draft);
@@ -234,13 +257,17 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             ))}
           </div>
         )}
-        {openRuntimeMenu && <ComposerRuntimeMenu
-          routingV3={routingV3} approvalPolicy={approvalPolicy}
-          onSelectPolicy={(id, label) => void selectPolicy(id, label)}
-        />}
+        {openRuntimeMenu && (
+          <div ref={runtimeMenuRef}>
+            <ComposerRuntimeMenu
+              routingV3={routingV3} approvalPolicy={approvalPolicy}
+              onSelectPolicy={(id, label) => void selectPolicy(id, label)}
+            />
+          </div>
+        )}
 
         <form
-          className="rounded-[22px] p-2.5 space-y-2 tr-fast"
+          className="rounded-[22px] p-2.5 space-y-2 tr-fast focus-within:ring-1 focus-within:ring-[var(--border-strong)]"
           onSubmit={(event) => { event.preventDefault(); triggerSend(); }}
           style={{
             background: 'var(--bg-surface)',
@@ -306,7 +333,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
               onFocusChange?.(false);
             }}
             placeholder={dragOver ? '松开即可上传附件（图片 / PDF / Office / 代码）...' : '随便说点什么，或者直接交给 Pegas 处理...'}
-            className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body"
+            className="w-full resize-none bg-transparent px-2.5 pt-1 pb-0.5 t-body outline-none focus:outline-none focus-visible:outline-none"
             style={{ color: 'var(--ink)' }}
           />
 
@@ -336,6 +363,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
               </button>
 
               <button
+                ref={runtimeTriggerRef}
                 type="button"
                 disabled={policySave === 'saving'}
                 aria-expanded={openRuntimeMenu}

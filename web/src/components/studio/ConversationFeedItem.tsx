@@ -218,24 +218,40 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       const { title, summary, partial } = deliveryReceiptText(ev, linked);
       const currentLocation = typeof window === 'undefined' ? undefined : window.location;
       return (
-        <article data-feed-key={itemKey} aria-label="交付回执" className={`py-1.5 ${wrapClass}`}>
+        <article data-feed-key={itemKey} aria-label="交付回执" className={`space-y-1.5 ${wrapClass}`}>
+          <div className="flex items-center gap-2">
+            <PegasAvatar size={20} />
+            <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
+            {Number.isFinite(Date.parse(ev.createdAt)) && (
+              <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
+                {new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            )}
+          </div>
           <a
             href={taskHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash)}
-            className="group flex items-baseline justify-between gap-3 rounded-lg px-2 py-1.5 t-sm hover-soft"
+            className="group block ml-7 rounded-[14px] border px-3.5 py-2.5 space-y-1 tr-fast hover-soft"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             onClick={(event) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault();
               onOpenDelivery(taskId, ev.id);
             }}
           >
-            <span className="min-w-0">
-              <span className="font-medium text-[var(--ink)]">{title}</span>{' '}
-              {partial && <><span className="ml-2 text-[var(--warn)]">部分结果</span>{' '}</>}
-              <span className="ml-2 break-words text-[var(--ink-2)]">{summary}</span>
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--ink-2)] group-hover:underline">
-              查看结果 <ArrowRight size={13} strokeWidth={1.6} aria-hidden />
-            </span>
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="t-sm font-semibold truncate text-[var(--ink)]">{title}</span>
+                {partial && (
+                  <span className="px-1.5 py-0.5 rounded-full t-xs font-medium shrink-0" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
+                    部分结果
+                  </span>
+                )}
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 t-xs font-medium text-[var(--brand)] group-hover:underline">
+                查看结果 <ArrowRight size={12} strokeWidth={1.7} aria-hidden />
+              </span>
+            </div>
+            <p className="t-xs line-clamp-2 break-words text-[var(--ink-2)] m-0">{summary}</p>
           </a>
         </article>
       );

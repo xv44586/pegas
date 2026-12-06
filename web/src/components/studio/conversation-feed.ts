@@ -47,6 +47,20 @@ export function getFeedItemKey(item: FeedItem): string {
   return `ev:${ev.id}`;
 }
 
+export function stripInlineMarkdown(raw: string): string {
+  return raw
+    .replace(/^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
+    .replace(/(^|[\s(（【「『])(\*|_)(?=\S)([^*\n_]*?\S)\2(?=[\s.,!?;:)\u3002\uff0c\uff01\uff1f\uff1b\uff1a）】」』]|$)/g, '$1$3')
+    .replace(/^[ \t]*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function makePreview(raw: string, maxLen = 44): string {
   const singleLine = raw.replace(/\s+/g, ' ').trim();
   if (singleLine.length <= maxLen) return singleLine;
@@ -65,7 +79,7 @@ export function deliveryReceiptText(event: TimelineEvent, task?: Task) {
   });
   return {
     title: cleanTaskTitle(title) || '事项交付',
-    summary: makePreview(paragraph ?? '', 96) || '完整结果已保存在事项中。',
+    summary: makePreview(stripInlineMarkdown(paragraph ?? ''), 96) || '完整结果已保存在事项中。',
     partial: event.metadata?.partial === true,
   };
 }

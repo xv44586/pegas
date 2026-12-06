@@ -208,7 +208,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           </button>
         );
       })()}
-      {followUpError && <p role="status" className="t-sm" style={{ color: 'var(--err)' }}>{followUpError}</p>}
+      {followUpError && <p role="status" className="t-sm" style={{ color: 'var(--danger)' }}>{followUpError}</p>}
     </div>
   );
 };

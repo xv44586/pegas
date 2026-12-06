@@ -3,6 +3,7 @@ import { AlertCircle, ChevronRight, Cpu, Loader2, Send } from 'lucide-react';
 import type { ResolvedApproval } from '@pegas/contracts';
 import { hasDiffPreview } from '../../api/task-types.js';
 import { MarkdownView } from '../MarkdownView.js';
+import { PegasAvatar } from '../PegasAvatar.js';
 import { formatDurationChinese } from './run-activity-grouping.js';
 import { LiveActivityStream } from './RunActivityStream.js';
 import type { ThreadTurn } from './turn-aggregator.js';
@@ -68,8 +69,8 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
       {/* User Prompt Row (Right-aligned) */}
       <div className="flex flex-col items-end gap-1">
         <div
-          className="max-w-[85%] rounded-[18px] px-4 py-2.5 t-body whitespace-pre-wrap break-words"
-          style={{ background: 'var(--user-bubble)', color: 'var(--ink)' }}
+          className="max-w-[85%] rounded-[18px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap break-words"
+          style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
         >
           {turn.userText}
         </div>
@@ -88,20 +89,23 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
         </div>
       </div>
 
-      {/* Assistant / Execution Block (Left-aligned pure Codex style) */}
+      {/* Assistant / Execution Block */}
       <div className="space-y-3 pl-0.5">
-        {/* Dynamic Executor + Profile Metadata */}
-        {turn.dispatchMeta && (
-          <div className="flex items-center gap-1.5 t-xs t-mono" style={{ color: 'var(--ink-3)' }}>
-            <Cpu size={12} strokeWidth={1.7} />
-            <span>{turn.dispatchMeta}</span>
-            {turn.runs.length > 1 && (
-              <span className="px-1.5 py-0.5 rounded-full" style={{ background: 'var(--bg-soft)' }}>
-                含审批续跑 ({turn.runs.length} 次运行)
-              </span>
-            )}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <PegasAvatar size={20} />
+          <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
+          {turn.dispatchMeta && (
+            <span className="inline-flex items-center gap-1 t-xs t-mono" style={{ color: 'var(--ink-3)' }}>
+              <Cpu size={11} strokeWidth={1.7} />
+              <span>{turn.dispatchMeta}</span>
+            </span>
+          )}
+          {turn.runs.length > 1 && (
+            <span className="px-1.5 py-0.5 rounded-full t-xs" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
+              含审批续跑 ({turn.runs.length} 次运行)
+            </span>
+          )}
+        </div>
 
         {isRunning && (
           <div className="space-y-2.5">
@@ -143,7 +147,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
         {turn.status === 'failed' && turn.errorMessage && !shownFailure && (
           <div
             className="rounded-[12px] border px-3.5 py-2.5 flex items-start gap-2 t-sm"
-            style={{ background: 'var(--danger-soft)', borderColor: 'var(--danger-line)', color: 'var(--danger)' }}
+            style={{ background: 'var(--danger-soft)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }}
           >
             <AlertCircle size={15} strokeWidth={1.8} className="shrink-0 mt-0.5" />
             <div className="min-w-0 break-words">

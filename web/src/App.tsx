@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { PanelLeft, Search } from 'lucide-react';
+import { Moon, PanelLeft, PanelRight, Search, Sun } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { getDesktopBridge } from './api/client.js';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
@@ -35,6 +35,7 @@ export const App: React.FC = () => {
   const { taskId: focusedTaskId } = location;
   const mainRef = useRef<HTMLElement>(null);
   const previousFocus = useRef(focusedTaskId);
+  const lastFocusedTaskIdRef = useRef<string | null>(focusedTaskId);
   const [railCollapsed, setRailCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
@@ -48,24 +49,9 @@ export const App: React.FC = () => {
 
   const theme = useTheme();
   const {
-    projects,
-    tasks,
-    focusedTaskVersion,
-    timeline,
-    hasMoreTimeline,
-    loadingOlderTimeline,
-    loadOlderTimeline,
-    approvals,
-    outboxItems,
-    yesterdaySpendUsd,
-    hasApiKey,
-    routingV3,
-    settingsUnavailable,
-    approvalPolicy,
-    refresh,
-    refreshInbox,
-    patchTask,
-    handleQuickSetting,
+    projects, tasks, focusedTaskVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
+    approvals, outboxItems, yesterdaySpendUsd, hasApiKey, routingV3, settingsUnavailable, approvalPolicy,
+    refresh, refreshInbox, patchTask, handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
 
   const {
@@ -83,6 +69,7 @@ export const App: React.FC = () => {
   const livenessByTask = useAllLiveness();
 
   useEffect(() => {
+    if (focusedTaskId) lastFocusedTaskIdRef.current = focusedTaskId;
     if (previousFocus.current === focusedTaskId) return;
     previousFocus.current = focusedTaskId;
     setArchiveModalTask((task) => (task?.id === focusedTaskId ? task : null));
@@ -144,9 +131,14 @@ export const App: React.FC = () => {
 
   const openTaskFocus = useCallback((task: Task) => {
     navigate(task.id, 'chat');
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
       setRailCollapsed(true);
     }
+  }, [navigate]);
+
+  const goHome = useCallback(() => {
+    setDrawerExpanded(false);
+    navigate(null, 'chat');
   }, [navigate]);
 
   const openOtherTaskFocus = useCallback((id: string, snapshot?: Task) => {
@@ -155,10 +147,19 @@ export const App: React.FC = () => {
     navigate(id, 'chat');
   }, [focusedTaskId, navigate, patchTask]);
 
-  const goHome = useCallback(() => {
-    setDrawerExpanded(false);
-    navigate(null, 'chat');
-  }, [navigate]);
+  const fallbackDrawerTaskId = lastFocusedTaskIdRef.current ?? tasks[0]?.id ?? null;
+  const toggleRightDrawer = useCallback(() => {
+    if (focusedTaskId) {
+      goHome();
+      return;
+    }
+    if (fallbackDrawerTaskId) {
+      navigate(fallbackDrawerTaskId, 'chat');
+      if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setRailCollapsed(true);
+      }
+    }
+  }, [focusedTaskId, goHome, fallbackDrawerTaskId, navigate]);
 
   if (routingV3 === undefined) {
     return (
@@ -186,16 +187,12 @@ export const App: React.FC = () => {
         railCollapsed={railCollapsed}
         sseConnected={sseConnected}
         liveLogVisible={liveLogVisible}
-        approvalPolicy={approvalPolicy}
-        resolvedTheme={theme.resolvedTheme}
         onCollapseRail={() => setRailCollapsed(true)}
         onSelectHome={goHome}
         onOpenTask={openTaskFocus}
         onOpenCapabilities={() => setCapabilitiesOpen(true)}
         onOpenPreferences={openPreferences}
-        onQuickSetting={handleQuickSetting}
         onToggleLiveLog={() => setLiveLogVisible((v) => !v)}
-        onToggleTheme={theme.toggleQuick}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -233,15 +230,34 @@ export const App: React.FC = () => {
             onRefresh={refresh}
           />
 
-          <button
-            type="button"
-            onClick={() => setCmdOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full btn-sec t-sm shrink-0"
-            aria-label="全局检索 (⌘K)"
-          >
-            <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
-            <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button type="button" onClick={() => setCmdOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full btn-sec t-sm shrink-0" aria-label="全局检索 (⌘K)">
+              <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
+              <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleRightDrawer}
+              disabled={!focusedTaskId && !fallbackDrawerTaskId}
+              title={focusedTaskId ? '收起任务面板' : '展开任务面板'}
+              aria-label={focusedTaskId ? '收起任务面板' : '展开任务面板'}
+              aria-pressed={Boolean(focusedTaskId)}
+              className="p-1.5 rounded-[10px] hover-soft tr-fast shrink-0 disabled:opacity-35 disabled:pointer-events-none"
+              style={{ color: focusedTaskId ? 'var(--ink)' : 'var(--ink-2)', background: focusedTaskId ? 'var(--bg-soft)' : undefined }}
+            >
+              <PanelRight size={16} strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              onClick={theme.toggleQuick}
+              title={`切换浅色/暗色（当前：${theme.resolvedTheme === 'dark' ? '暗色' : '浅色'}）`}
+              aria-label="切换外观主题"
+              className="p-1.5 rounded-[10px] hover-soft tr-fast shrink-0"
+              style={{ color: 'var(--ink-2)' }}
+            >
+              {theme.resolvedTheme === 'dark' ? <Sun size={16} strokeWidth={1.6} /> : <Moon size={16} strokeWidth={1.6} />}
+            </button>
+          </div>
         </header>
 
         {/* Center Main Chat + Unified Single-Component Right Drawer */}
@@ -275,7 +291,7 @@ export const App: React.FC = () => {
               className={
                 drawerExpanded
                   ? 'flex-1 min-w-0 h-full flex flex-col overflow-hidden'
-                  : 'fixed inset-0 z-30 md:static md:z-auto md:w-[min(560px,50vw)] max-w-full shrink-0 h-full flex flex-col overflow-hidden md:border-l'
+                  : 'fixed inset-0 z-30 md:static md:z-auto md:w-[min(520px,48%)] xl:w-[min(560px,46%)] max-w-full shrink-0 h-full flex flex-col overflow-hidden md:border-l'
               }
               style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
             >

@@ -249,3 +249,52 @@ it('shows the latest owned snapshot for each workspace, including a later clean 
     ['/worktrees/second', 2],
   ]);
 });
+
+it('does not duplicate a turn opening user_message as a steer follow-up when its timestamp is slightly after the run', () => {
+  const task: Task = {
+    id: 'task-dup',
+    projectId: null,
+    title: '发测试消息',
+    intent: '发测试消息',
+    clarifiedGoal: '发测试消息',
+    status: 'completed',
+    executorId: 'pi',
+    workerProfile: 'life_ops',
+    activeRunId: 'run-2',
+    createdAt: '2026-12-06T09:17:00.000Z',
+    updatedAt: '2026-12-06T09:18:10.000Z',
+  };
+  const detail: TaskDetailPayload = {
+    task,
+    runs: [
+      {
+        id: 'run-1', taskId: task.id, executorId: 'pi', status: 'completed',
+        triggerKind: 'initial', triggerInstruction: '发测试消息',
+        createdAt: '2026-12-06T09:17:00.000Z', finishedAt: '2026-12-06T09:17:10.000Z',
+      },
+      {
+        id: 'run-2', taskId: task.id, executorId: 'pi', status: 'completed',
+        triggerKind: 'reopen', triggerInstruction: '依然无反应',
+        createdAt: '2026-12-06T09:18:00.000Z', finishedAt: '2026-12-06T09:18:10.000Z',
+      },
+    ],
+    events: [
+      {
+        id: 'ev-1', taskId: task.id, runId: 'run-1', kind: 'user_message',
+        content: '发测试消息', metadata: {}, sourceChannel: 'web',
+        createdAt: '2026-12-06T09:17:00.000Z',
+      },
+      {
+        id: 'ev-2', taskId: task.id, runId: 'run-2', kind: 'user_message',
+        content: '依然无反应', metadata: {}, sourceChannel: 'web',
+        createdAt: '2026-12-06T09:18:00.250Z',
+      },
+    ],
+    artifacts: [],
+    audit: [],
+  };
+  const turns = buildTaskTurns(task, detail);
+  expect(turns).toHaveLength(2);
+  expect(turns[1]!.userText).toBe('依然无反应');
+  expect(turns[1]!.followUpMessages).toEqual([]);
+});

@@ -271,14 +271,28 @@ export function buildTaskTurns(
   const primaryMsgByTurn: Array<TimelineEvent | undefined> = runGroups.map((group, idx) => {
     const firstRun = group[0]!;
     const prevGroupStart = idx > 0 ? runGroups[idx - 1]![0]!.createdAt : null;
+    const triggerText = firstRun.triggerInstruction?.trim() ?? '';
+    const runTs = Date.parse(firstRun.createdAt);
+    const matchesTriggerEvent = (m: TimelineEvent) => {
+      if (usedAsPrimaryIds.has(m.id) || isFollowUpEvent(m)) return false;
+      const meta = (m.metadata ?? {}) as { followUpStatus?: string };
+      if (meta.followUpStatus === 'cancelled') return false;
+      if (m.runId && m.runId !== firstRun.id) return false;
+      if (m.runId === firstRun.id) return true;
+      if (!triggerText || m.content.trim() !== triggerText) return false;
+      if (firstRun.turnId && m.turnId === firstRun.turnId) return true;
+      const msgTs = Date.parse(m.createdAt);
+      return Number.isFinite(runTs) && Number.isFinite(msgTs) && Math.abs(msgTs - runTs) <= 5000;
+    };
     if (idx === 0) {
       const candidate = userMsgs.find(
         (m) => !usedAsPrimaryIds.has(m.id) && !isFollowUpEvent(m) && m.createdAt <= firstRun.createdAt,
-      );
+      ) ?? userMsgs.find(matchesTriggerEvent);
       if (candidate) usedAsPrimaryIds.add(candidate.id);
       return candidate;
     }
     const byRun = userMsgs.find((m) => !usedAsPrimaryIds.has(m.id) && m.steerConsumedByRunId === firstRun.id);
+    const byTrigger = userMsgs.find(matchesTriggerEvent);
     const byWindow = [...userMsgs].reverse().find((m) => {
       if (usedAsPrimaryIds.has(m.id)) return false;
       const meta = (m.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string };
@@ -286,7 +300,7 @@ export function buildTaskTurns(
       if (m.runId && runToTurnIdx.has(m.runId) && runToTurnIdx.get(m.runId)! < idx) return false;
       return m.createdAt <= firstRun.createdAt && (!prevGroupStart || m.createdAt > prevGroupStart);
     });
-    const matched = byRun ?? byWindow;
+    const matched = byRun ?? byTrigger ?? byWindow;
     if (matched) usedAsPrimaryIds.add(matched.id);
     return matched;
   });
