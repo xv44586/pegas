@@ -7,6 +7,9 @@ import { createServer, type Server } from 'node:http';
 import { PEGAS_VERSION, ProjectSchema, type DesktopActivity } from '@pegas/contracts';
 import type { PegasConfig } from '../config.js';
 import type { BriefingService } from '../domain/briefing-service.js';
+import { join } from 'node:path';
+import { snapshotSkills } from '../domain/skill-store.js';
+import { loadExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import { HttpError } from '../domain/errors.js';
 import { PureRouterService } from '../domain/router-service.js';
 import { saveUploadedAttachment, testTelegramConnection } from './upload-and-telegram.js';
@@ -349,6 +352,37 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
       if (req.method === 'GET' && url.pathname === '/v1/capabilities' && deps.ops) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ items: deps.ops.listCapabilities() }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/skills') {
+        const skillsDir = join(deps.config.homeDir, 'skills');
+        const snapshots = snapshotSkills(deps.config.homeDir);
+        const skills = snapshots.map((s) => {
+          const descMatch = /^description:\s*(.+)$/m.exec(s.text.slice(0, 2048));
+          const description = descMatch?.[1]?.trim().replace(/^['"]|['"]$/g, '') ?? '';
+          return { name: s.name, description, location: s.location ?? join(skillsDir, s.name, 'SKILL.md'), content: s.text };
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ skills, skillsDir }));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/mcp') {
+        const registry = loadExternalMcpRegistry(deps.config.homeDir);
+        const servers = [...registry.servers.values()].map((srv) => ({
+          id: srv.id,
+          transport: srv.transport.kind,
+          builtin: Boolean(srv.config.builtin),
+          taintsRun: Boolean(srv.config.taintsRun),
+          exclusiveResource: srv.config.exclusiveResource ?? 'none',
+          description: srv.config.description ?? '',
+          readTools: srv.config.readTools,
+          writeTools: srv.config.writeTools,
+        }));
+        const capabilities = deps.ops ? deps.ops.listCapabilities() : [];
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ servers, capabilities, registryPath: join(deps.config.homeDir, 'registry.yaml') }));
         return;
       }
 

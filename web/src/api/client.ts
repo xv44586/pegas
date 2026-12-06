@@ -362,6 +362,8 @@ export const pegasApi = {
     apiFetch<{ rows: UsageBreakdownRow[] }>(`/v1/usage?days=${days}&dim=${dim}`),
   search: (q: string) => apiFetch<{ hits: Array<{ kind: string; id: string; snippet: string }> }>(`/v1/search?q=${encodeURIComponent(q)}`),
   listCapabilities: () => apiFetch<{ items: Array<{ name: string; status: string; path: string | null }> }>('/v1/capabilities'),
+  listSkills: () => apiFetch<{ skills: Array<{ name: string; description: string; location: string; content: string }>; skillsDir: string }>('/v1/skills'),
+  listMcpServers: () => apiFetch<{ servers: Array<{ id: string; transport: string; builtin: boolean; taintsRun: boolean; exclusiveResource: string; description: string; readTools: string[]; writeTools: string[] }>; capabilities: Array<{ name: string; status: string; path: string | null }>; registryPath: string }>('/v1/mcp'),
   getWorkerSlots: () => apiFetch<{ slots: WorkerSlotStatus }>('/v1/ops/slots'),
   getInbox: (limit = 150) => apiFetch<{ items: OutboxMessageRecord[]; unreadCount: number }>(`/v1/inbox?limit=${limit}`),
   updateInboxState: (action: InboxStateAction, ids: string[] = []) =>

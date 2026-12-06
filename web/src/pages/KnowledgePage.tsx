@@ -7,6 +7,7 @@ import { ManualMemoryEditor } from '../components/studio/ManualMemoryEditor.js';
 
 export interface KnowledgePageProps {
   projects: Project[];
+  embedded?: boolean;
   onRefresh: () => void;
   onOpenTask: (taskId: string) => void;
 }
@@ -26,7 +27,7 @@ const emptyMemoryText: Record<MemoryStatus, string> = {
   archived: '暂无已过期的记忆',
 };
 
-export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefresh, onOpenTask }) => {
+export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, embedded = false, onRefresh, onOpenTask }) => {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [memStatus, setMemStatus] = useState<MemoryStatus>('active');
   const [memoryProject, setMemoryProject] = useState('');
@@ -136,12 +137,14 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
   return (
     <div className="h-full overflow-y-auto clean-scroll px-4 sm:px-6 py-6">
       <div className="max-w-[880px] mx-auto space-y-6">
-        <div>
-          <h1 className="t-heading m-0" style={{ color: 'var(--ink)' }}>记忆与项目</h1>
-          <p className="t-sm m-0 mt-0.5" style={{ color: 'var(--ink-3)' }}>
-            幕后基础设施：常驻记忆（支持 `until` 时效自动归档）与已登记工作区由 Router 在后台自动匹配，不打扰日常开口。
-          </p>
-        </div>
+        {!embedded && (
+          <div>
+            <h1 className="t-heading m-0" style={{ color: 'var(--ink)' }}>记忆与项目</h1>
+            <p className="t-sm m-0 mt-0.5" style={{ color: 'var(--ink-3)' }}>
+              幕后基础设施：常驻记忆（支持 until 时效自动归档）与已登记工作区由 Router 在后台自动匹配，不打扰日常开口。
+            </p>
+          </div>
+        )}
 
         {/* Memories Section */}
         <section className="studio-card p-5 space-y-4">
@@ -173,12 +176,12 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({ projects, onRefres
 
           <ManualMemoryEditor />
 
-          <label htmlFor={memoryScopeId} className="inline-flex items-center gap-2 t-sm">
+          <label htmlFor={memoryScopeId} className="inline-flex items-center gap-2 t-xs" style={{ color: 'var(--ink-2)' }}>
             <span>应用范围</span>
             <select
               id={memoryScopeId}
-              className="min-h-8 rounded-md border px-2"
-              style={{ background: 'var(--bg-surface)', color: 'var(--ink)' }}
+              className="min-h-8 rounded-full border px-3 py-1 t-xs font-medium focus:outline-none cursor-pointer"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--ink)' }}
               value={projectScope ?? ''}
               onChange={(event) => {
                 setMemoryLoading(true);

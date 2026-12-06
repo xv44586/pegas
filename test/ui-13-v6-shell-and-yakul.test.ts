@@ -7,6 +7,7 @@ import { liveLogStore } from '../web/src/api/live-log-store.js';
 import { PegasAvatar } from '../web/src/components/PegasAvatar.js';
 import { ComposerProjectPill } from '../web/src/components/studio/ComposerProjectPill.js';
 import { deliveryReceiptText, stripInlineMarkdown } from '../web/src/components/studio/conversation-feed.js';
+import { CapabilitiesModal } from '../web/src/components/studio/CapabilitiesModal.js';
 import { RightDrawerContextTab } from '../web/src/components/studio/RightDrawerContextTab.js';
 import { TaskFocusHeader } from '../web/src/components/studio/TaskFocusHeader.js';
 
@@ -144,5 +145,18 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(html).toContain('aria-label="完整档案"');
     expect(html).toContain('aria-label="累计改动"');
     expect(html).not.toContain('<span>收起</span>');
+  });
+
+  it('renders CapabilitiesModal with 3 V6 tabs: 记忆与项目, Skills, and MCP 与工具', () => {
+    const html = renderToStaticMarkup(createElement(CapabilitiesModal, {
+      open: true,
+      projects: [],
+      onClose: () => {},
+      onRefresh: () => {},
+      onOpenTask: () => {},
+    }));
+    expect(html).toContain('记忆与项目');
+    expect(html).toContain('Skills');
+    expect(html).toContain('MCP 与工具');
   });
 });
