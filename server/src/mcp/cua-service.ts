@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { processGroupExists } from '../executor/process-group.js';
 import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import { CuaDaemon, cuaPidExists, runningCuaPids } from './cua-daemon.js';
-import { calculatorDisplay, cuaRequest, safeCuaRows, windowList, windowSnapshot, type CuaConfig, type CuaRequest } from './cua-policy.js';
+import { calculatorDisplay, cuaRequest, safeCuaRows, windowList, windowSnapshot, type CuaButtonMode, type CuaConfig, type CuaRequest } from './cua-policy.js';
 import { cuaActionKey, pendingCuaAction } from './cua-receipt.js';
 import { ExternalMcpClient } from './mcp-client.js';
 import type { ManagedMcpStdio } from './managed-stdio.js';
@@ -19,7 +19,7 @@ type LeaseRecord = {
   token: string; runId: string; serverPid: number; group?: ProcessMember; proxy: ProcessMember | 'starting';
   directory?: string; manifestHash?: string;
 };
-type Snapshot = { pid: number; windowId: number; buttons: Set<string>; revision?: number };
+type Snapshot = { pid: number; windowId: number; buttons: Set<string>; calculatorButtons: Set<string>; revision?: number };
 type Driver = Pick<CuaDaemon, 'start' | 'stop' | 'pid' | 'pgid'> & Partial<Pick<CuaDaemon, 'recoverPrevious'>>;
 interface Lease extends LeaseRecord {
   group: ProcessMember;
@@ -218,7 +218,8 @@ export class CuaService {
     if (input.kind === 'press' && !owned) return { ok: false, state: current ? 'cua_busy' : 'failed' };
     const acquire = () => {
       const startup = AbortSignal.any([signal, AbortSignal.timeout(toolStartupMs)]);
-      const lease = this.#begin(runId, input.bundleId, config.calculatorButtons && mayPress() && input.bundleId === 'com.apple.calculator', startup, live);
+      const allowPress = mayPress() && (config.allowActions || (config.calculatorButtons && input.bundleId === 'com.apple.calculator'));
+      const lease = this.#begin(runId, input.bundleId, allowPress, startup, live);
       lease.pending = true;
       return { lease, startup };
     };
@@ -241,11 +242,16 @@ export class CuaService {
         live();
       };
       authorize();
-      if (input.kind === 'observe') return await this.#observe(lease, input, config.calculatorButtons && mayPress(), active, authorize, taskId);
+      const buttonMode: CuaButtonMode = !mayPress() ? 'none'
+        : config.allowActions ? 'actions'
+        : config.calculatorButtons && lease.bundleId === 'com.apple.calculator' ? 'calculator'
+        : 'none';
+      if (input.kind === 'observe') return await this.#observe(lease, input, buttonMode, active, authorize, taskId);
       if (!mayPress()) return { ok: false, state: 'failed' };
       const last = lease.snapshot;
       lease.snapshot = undefined;
-      if (!last?.buttons.has(input.button) || last.windowId !== input.windowId || last.revision === undefined) return { ok: false, state: 'failed' };
+      const allowedButtons = input.scope === 'calculator' ? last?.calculatorButtons : last?.buttons;
+      if (!allowedButtons?.has(input.button) || last?.windowId !== input.windowId || last.revision === undefined) return { ok: false, state: 'failed' };
       const pid = await this.#appPid(lease, active, authorize);
       if (last.pid !== pid) return { ok: false, state: 'failed' };
       authorize();
@@ -258,7 +264,10 @@ export class CuaService {
         button: 'left', post_action_wait: 'none' }, active));
       authorize();
       this.ops.setKv(cuaActionKey(taskId), { ...action, state: 'acknowledged' });
-      return { ok: true, content: 'Calculator button sent. Observe the window to verify the result.', risk: 'local_ui' };
+      const content = lease.bundleId === 'com.apple.calculator'
+        ? 'Calculator button sent. Observe the window to verify the result.'
+        : 'UI action sent. Observe the window to verify the result.';
+      return { ok: true, content, risk: 'local_ui' };
     } catch (error) {
       if (sentAction && error instanceof CuaStale) {
         this.ops.deleteKv(cuaActionKey(taskId));
@@ -290,7 +299,7 @@ export class CuaService {
     return pids[0];
   }
 
-  async #observe(lease: Lease, input: Extract<CuaRequest, { kind: 'observe' }>, allowButtons: boolean, signal: AbortSignal,
+  async #observe(lease: Lease, input: Extract<CuaRequest, { kind: 'observe' }>, buttonMode: CuaButtonMode, signal: AbortSignal,
     live: () => void, taskId: string): Promise<CuaResult> {
     lease.snapshot = undefined;
     const pid = await this.#appPid(lease, signal, live);
@@ -308,15 +317,24 @@ export class CuaService {
       include_screenshot: false, tree_format: 'elements', max_elements: 100 }, signal));
     if (snapshot.pid !== pid || snapshot.window_id !== target.window_id) return { ok: false, state: 'failed' };
     const calculator = lease.bundleId === 'com.apple.calculator';
-    const rows = safeCuaRows(snapshot.elements ?? [], allowButtons && calculator);
+    const rows = safeCuaRows(snapshot.elements ?? [], buttonMode);
+    const calculatorTokens = calculator && buttonMode !== 'none'
+      ? new Set(safeCuaRows(snapshot.elements ?? [], 'calculator').flatMap(row => row.button ? [row.button] : []))
+      : new Set<string>();
     const display = calculator ? calculatorDisplay(snapshot.observations ?? []).slice(0, 4) : undefined;
     live();
     const pending = pendingCuaAction(this.ops, taskId);
-    if (display?.length && pending?.state === 'acknowledged' && pending.runId === lease.runId
+    const verified = calculator ? Boolean(display?.length) : (rows.length > 0 || snapshot.ui_tree_revision !== undefined);
+    if (verified && pending?.state === 'acknowledged' && pending.runId === lease.runId
         && pending.pid === pid && pending.windowId === target.window_id) {
       this.ops.deleteKv(cuaActionKey(taskId));
     }
-    lease.snapshot = { pid, windowId: target.window_id, buttons: new Set(rows.flatMap(row => row.button ? [row.button] : [])), revision: snapshot.ui_tree_revision };
+    lease.snapshot = {
+      pid, windowId: target.window_id,
+      buttons: new Set(rows.flatMap(row => row.button ? [row.button] : [])),
+      calculatorButtons: calculatorTokens,
+      revision: snapshot.ui_tree_revision,
+    };
     return { ok: true, content: JSON.stringify({ windowId: target.window_id, display, elements: rows }) };
   }
 
