@@ -1,0 +1,2956 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pegas V3 — 极简个人 Agent 交互原型</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>
+    tailwind.config = { darkMode: 'class' };
+  </script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+    :root {
+      --bg: #fafaf9;
+      --surface: #ffffff;
+      --surface-subtle: #f5f5f4;
+      --border: #e7e5e4;
+      --ink: #1c1917;
+      --ink-muted: #78716c;
+      --accent: #18181b;
+    }
+    .dark {
+      --bg: #0c0a09;
+      --surface: #141210;
+      --surface-subtle: #1c1917;
+      --border: #292524;
+      --ink: #fafaf9;
+      --ink-muted: #a8a29e;
+      --accent: #fafaf9;
+    }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      margin: 0;
+    }
+    .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .bg-app { background: var(--bg); }
+    .bg-surface { background: var(--surface); }
+    .bg-subtle { background: var(--surface-subtle); }
+    .border-hair { border-color: var(--border); }
+    .text-ink { color: var(--ink); }
+    .text-muted { color: var(--ink-muted); }
+    .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(120, 113, 108, 0.25); border-radius: 9999px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .pulse-dot { animation: pulseDot 1.8s ease-in-out infinite; }
+  </style>
+</head>
+<body class="h-dvh w-full overflow-hidden flex flex-col bg-app text-ink antialiased selection:bg-stone-200 dark:selection:bg-stone-700">
+
+  <!-- Top slim bar (mobile/tablet nav + global status) -->
+  <header class="relative h-12 shrink-0 border-b border-hair bg-surface flex items-center justify-between px-3 md:px-4 z-20">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <button id="btn-toggle-sidebar" type="button" class="p-1.5 rounded-lg hover:bg-subtle text-muted hover:text-ink transition" aria-label="展开/收起侧边栏" title="展开/收起左侧栏">
+        <i data-lucide="panel-left" class="w-4 h-4"></i>
+      </button>
+      <div class="flex items-center gap-2">
+        <span class="w-6 h-6 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 flex items-center justify-center text-xs font-bold tracking-tight">P</span>
+        <span class="font-semibold text-sm tracking-tight">Pegas</span>
+      </div>
+      <span id="header-breadcrumb" class="hidden"></span>
+    </div>
+
+    <!-- Centered live running status pill (Dynamic Island style; popover opens downward) -->
+    <div id="running-pill-wrap" class="hidden absolute left-1/2 -translate-x-1/2 items-center">
+      <div class="relative">
+        <button id="btn-running-menu" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-subtle/80 text-ink border border-hair hover:bg-subtle transition" title="查看运行中的任务，或按 ⌘⇧. 全部停止">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot"></span>
+          <span id="running-pill-label">1 个任务运行中</span>
+          <i data-lucide="chevron-down" class="w-3 h-3 text-muted"></i>
+        </button>
+        <div id="running-menu" class="hidden absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-72 rounded-xl border border-hair bg-surface shadow-xl p-2 space-y-1.5 text-xs z-40">
+          <div id="running-menu-list" class="space-y-1"></div>
+          <div class="pt-1.5 border-t border-hair">
+            <button id="btn-emergency-stop" type="button" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium transition">
+              <span>全部停止并冻结后台队列</span>
+              <span class="mono text-[10px] opacity-75">⌘⇧.</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button id="btn-open-cmdk" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-muted border border-hair bg-subtle/50 hover:bg-subtle hover:text-ink transition" title="全局搜索任务与指令">
+        <i data-lucide="search" class="w-3.5 h-3.5"></i>
+        <span>搜索</span>
+        <span class="mono text-[10px] opacity-75">⌘K</span>
+      </button>
+
+      <button id="btn-toggle-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair bg-surface hover:bg-subtle transition">
+        <i data-lucide="panel-right" class="w-3.5 h-3.5 text-muted"></i>
+        <span class="hidden sm:inline" id="drawer-toggle-label">产出与现场</span>
+      </button>
+
+      <button id="btn-theme" type="button" class="p-1.5 rounded-lg hover:bg-subtle text-muted transition" aria-label="切换深浅色">
+        <i data-lucide="moon" class="w-4 h-4"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- Emergency Stop Recovery Banner -->
+  <div id="emergency-banner" class="hidden shrink-0 bg-rose-600 text-white px-4 py-2 text-xs flex items-center justify-between z-20">
+    <div class="flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-white"></span>
+      <span class="font-medium">已触发三段式急停：Pi 进程组与 Playwright/CUA 子进程已终止并释放锁，后台队列已冻结。</span>
+    </div>
+    <button id="btn-resume-emergency" type="button" class="px-2.5 py-1 rounded-md bg-white text-rose-700 font-semibold hover:bg-rose-50 transition shrink-0 ml-3">恢复后台队列</button>
+  </div>
+
+  <!-- Main 3-column shell -->
+  <div class="flex-1 flex min-h-0 relative overflow-hidden">
+
+    <!-- Left Sidebar (Single unified sidebar: Orthogonal Tasks | Schedules Tabs) -->
+    <aside id="left-sidebar" class="w-64 shrink-0 border-r border-hair bg-surface flex flex-col transition-transform duration-200 z-30 fixed md:static inset-y-12 left-0 -translate-x-full md:translate-x-0">
+      <div class="p-2.5 border-b border-hair">
+        <div class="grid grid-cols-2 p-0.5 rounded-lg bg-subtle border border-hair">
+          <button id="nav-tab-tasks" type="button" class="flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-medium transition">
+            <i data-lucide="list-checks" class="w-3.5 h-3.5"></i>
+            <span>任务</span>
+            <span id="badge-attention-count" class="text-[10px] font-semibold px-1.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">2</span>
+          </button>
+          <button id="nav-tab-routines" type="button" class="flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-medium transition">
+            <i data-lucide="calendar-clock" class="w-3.5 h-3.5"></i>
+            <span>定时</span>
+            <span id="badge-routine-count" class="text-[10px] font-medium px-1.5 rounded-full bg-stone-200/80 text-muted dark:bg-stone-800">2</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Status-grouped task list (independent scroll panes, no outer scroll) -->
+      <div id="sidebar-task-groups" class="flex-1 min-h-0 flex flex-col overflow-hidden"></div>
+
+      <!-- Sidebar footer: Capabilities, Settings/Usage, and compact runtime status -->
+      <div class="p-2.5 border-t border-hair bg-subtle/40 space-y-1.5">
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="btn-open-capabilities" type="button" class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium border border-hair bg-surface hover:bg-subtle transition">
+            <i data-lucide="blocks" class="w-3.5 h-3.5 text-muted"></i>
+            <span>能力与记忆</span>
+          </button>
+          <button id="btn-open-settings" type="button" class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium border border-hair bg-surface hover:bg-subtle transition">
+            <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-muted"></i>
+            <span>设置与用量</span>
+          </button>
+        </div>
+        <div class="flex items-center justify-between text-xs pt-1">
+          <span class="text-muted">权限预设</span>
+          <select id="select-policy" class="bg-surface border border-hair rounded-md px-2 py-0.5 text-xs font-medium text-ink focus:outline-none">
+            <option value="ask">Ask（默认确认）</option>
+            <option value="workspace_auto">工作区自动</option>
+            <option value="read_only">只读模式</option>
+          </select>
+        </div>
+        <div class="flex items-center justify-between text-[11px] text-muted">
+          <button id="btn-toggle-ticker-bar" type="button" class="flex items-center gap-1.5 hover:text-ink transition" title="点击显示/隐藏底部开发者观测条（默认隐藏）">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+            <span>Pi RPC 1.7 · 今日 $0.09</span>
+          </button>
+          <span id="cua-pill" class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">CUA 就绪</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mobile sidebar backdrop -->
+    <div id="sidebar-backdrop" class="hidden fixed inset-0 bg-black/30 z-20 md:hidden"></div>
+
+    <!-- Center Stage -->
+    <main id="center-stage" class="flex-1 flex flex-col min-w-0 bg-app relative">
+      <!-- Dynamic top focus header (only shown in Task Focus mode to answer 做到哪 / 为什么卡住) -->
+      <div id="task-focus-header" class="hidden shrink-0 border-b border-hair bg-surface px-4 md:px-6 py-3"></div>
+
+      <!-- Scrollable main viewport (renders Main Chat OR Activity View OR Task Focus View) -->
+      <div id="main-viewport" class="flex-1 overflow-y-auto scrollbar-thin px-4 md:px-6 py-5"></div>
+
+      <!-- Pinned progress.md checklist -->
+      <div id="pinned-progress-bar" class="hidden shrink-0 px-4 md:px-6 pt-2 bg-app"></div>
+
+      <!-- Minimalist Composer (hidden on Activity view) -->
+      <div id="composer-shell" class="shrink-0 px-4 md:px-6 pb-4 pt-2 bg-app">
+        <div class="max-w-3xl mx-auto">
+          <!-- Subtle context bar ONLY when steering/appending a running task -->
+          <div id="composer-context-bar" class="hidden mb-1.5 flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-subtle border border-hair">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot shrink-0"></span>
+              <span id="composer-context-text" class="truncate text-ink"></span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 ml-2">
+              <button id="btn-delivery-toggle" type="button" class="px-2 py-0.5 rounded bg-surface border border-hair text-[11px] font-medium hover:bg-stone-100 dark:hover:bg-stone-800 transition">
+                ⚡ 立即插话
+              </button>
+              <button id="btn-clear-target" type="button" class="p-0.5 text-muted hover:text-ink" title="回到主对话">
+                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-hair bg-surface shadow-sm focus-within:border-stone-400 dark:focus-within:border-stone-500 transition relative">
+            <!-- Slash quick-command popover -->
+            <div id="slash-menu" class="hidden absolute bottom-full left-3 mb-2 w-64 rounded-xl border border-hair bg-surface shadow-lg p-1.5 text-xs z-30">
+              <div class="px-2 py-1 text-[10px] font-semibold text-muted uppercase">快捷指令</div>
+              <button data-slash-insert="/skill " type="button" class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-subtle flex items-center justify-between"><span class="mono font-medium text-ink">/skill</span><span class="text-muted">调用已启用 Skill</span></button>
+              <button data-slash-insert="下周二 15:00 提醒我 " type="button" class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-subtle flex items-center justify-between"><span class="mono font-medium text-ink">/schedule</span><span class="text-muted">创建定时提醒</span></button>
+              <button data-slash-insert="帮我审查当前分支改动并给出风险点 " type="button" class="w-full text-left px-2 py-1.5 rounded-lg hover:bg-subtle flex items-center justify-between"><span class="mono font-medium text-ink">/review</span><span class="text-muted">发起代码审查任务</span></button>
+            </div>
+            <!-- Pending attachments pills -->
+            <div id="composer-attachments" class="hidden px-3 pt-2.5 flex flex-wrap gap-1.5"></div>
+            <textarea id="composer-input" rows="2" placeholder="给 Pegas 发消息、派发后台任务，或输入 / 唤起快捷指令…（Enter 发送，Shift+Enter 换行）" class="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-ink placeholder:text-muted focus:outline-none"></textarea>
+            <div class="flex items-center justify-between px-3 pb-2.5 pt-1">
+              <div class="flex items-center gap-1.5 text-xs text-muted">
+                <button id="btn-attach-file" type="button" class="p-1.5 rounded-lg border border-hair hover:bg-subtle text-muted hover:text-ink transition" title="添加附件（支持拖拽 · RT-06）">
+                  <i data-lucide="paperclip" class="w-3.5 h-3.5"></i>
+                </button>
+                <button id="btn-slash-menu" type="button" class="px-2 py-1 rounded-lg border border-hair hover:bg-subtle text-muted hover:text-ink mono text-xs transition" title="快捷指令（Skill / 定时 / 审查）">/</button>
+                <select id="select-composer-project" class="bg-subtle border border-hair rounded-lg px-2 py-1 text-xs font-medium text-ink focus:outline-none" title="锁定当前发送的目标项目工作区">
+                  <option value="auto">项目：自动识别</option>
+                  <option value="pegas">@pegas</option>
+                  <option value="个人事务">@个人事务</option>
+                </select>
+                <button id="btn-quick-demo-task" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-subtle transition text-xs">
+                  <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                  <span>模拟新任务</span>
+                </button>
+              </div>
+              <button id="btn-send" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-medium hover:opacity-90 transition">
+                <span>发送</span>
+                <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Contextual Drawer -->
+    <aside id="right-drawer" class="hidden w-[460px] xl:w-[520px] max-w-full shrink-0 border-l border-hair bg-surface flex-col z-20 fixed lg:static inset-y-12 right-0 shadow-xl lg:shadow-none">
+      <div class="h-11 shrink-0 border-b border-hair px-3 flex items-center justify-between">
+        <div class="flex items-center gap-1" id="drawer-tabs">
+          <button data-tab="artifacts" type="button" class="drawer-tab px-2.5 py-1 rounded-md text-xs font-medium transition">产出与 Diff</button>
+          <button data-tab="live" type="button" class="drawer-tab px-2.5 py-1 rounded-md text-xs font-medium transition">实时现场</button>
+          <button data-tab="meta" type="button" class="drawer-tab px-2.5 py-1 rounded-md text-xs font-medium transition">Context 与详情</button>
+        </div>
+        <div class="flex items-center gap-1">
+          <button id="btn-expand-focus" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-hair hover:bg-subtle text-muted hover:text-ink transition" title="展开占满主区聚焦该任务">
+            <i data-lucide="maximize-2" class="w-3 h-3"></i>
+            <span>展开聚焦</span>
+          </button>
+          <button id="btn-close-drawer" type="button" class="p-1 rounded hover:bg-subtle text-muted" aria-label="收起右栏">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+      <div id="drawer-body" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-4"></div>
+    </aside>
+  </div>
+
+  <!-- Live Latest Log Ticker Bar (V6.0: hidden by default; toggle from bottom-left runtime indicator) -->
+  <footer id="live-log-footer" class="hidden shrink-0 border-t border-hair bg-surface z-20">
+    <div id="live-log-drawer" class="hidden border-b border-hair bg-subtle/80 max-h-44 overflow-y-auto scrollbar-thin px-4 py-2 space-y-1 mono text-[11px]"></div>
+    <button id="btn-toggle-live-log" type="button" class="w-full h-7 px-3 md:px-4 flex items-center justify-between text-[11px] hover:bg-subtle/60 transition">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot shrink-0"></span>
+        <span class="text-muted shrink-0 font-medium">LIVE LOG</span>
+        <span id="live-log-latest" class="mono text-ink truncate"></span>
+      </div>
+      <span class="text-muted shrink-0 ml-2 flex items-center gap-1">
+        <span id="live-log-count" class="mono opacity-75"></span>
+        <i data-lucide="chevron-up" class="w-3.5 h-3.5"></i>
+      </span>
+    </button>
+  </footer>
+
+  <!-- System Modal (Capabilities & Memory / Settings & Usage) -->
+  <div id="system-modal" class="hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div class="w-full max-w-3xl max-h-[88vh] rounded-2xl border border-hair bg-surface shadow-2xl flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-hair flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <h3 id="modal-title" class="text-sm font-semibold"></h3>
+          <div id="modal-tabs" class="flex items-center gap-1 ml-2"></div>
+        </div>
+        <button id="btn-close-modal" type="button" class="p-1 rounded-lg hover:bg-subtle text-muted">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="modal-body" class="flex-1 overflow-y-auto scrollbar-thin p-5 space-y-4 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Command Palette (⌘K) -->
+  <div id="cmdk-modal" class="hidden fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-start justify-center pt-20 p-4">
+    <div class="w-full max-w-lg rounded-2xl border border-hair bg-surface shadow-2xl overflow-hidden">
+      <div class="px-3.5 py-2.5 border-b border-hair flex items-center gap-2">
+        <i data-lucide="search" class="w-4 h-4 text-muted"></i>
+        <input id="cmdk-input" type="text" placeholder="搜索任务、归档记录、或跳转视图…（Esc 关闭）" class="flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none" />
+        <span class="mono text-[10px] px-1.5 py-0.5 rounded bg-subtle text-muted">ESC</span>
+      </div>
+      <div id="cmdk-results" class="max-h-72 overflow-y-auto scrollbar-thin p-2 space-y-1 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- In-page Toast -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    const state = {
+      sidebarTab: 'tasks', // 'tasks' | 'routines' (orthogonal; Center is ALWAYS Main Chat)
+      taskFilter: 'all', // 'all' | 'attention' | 'running'
+      sidebarCollapsed: false,
+      activeTaskId: 'task-auth-diff',
+      activeRoutineId: null,
+      drawerMode: 'task', // 'task' | 'routine'
+      drawerOpen: false, // V6.0: collapsed by default so Main Chat breathes
+      drawerExpanded: false, // Single-component expand-to-focus (no duplicate pane)
+      steerTargetTaskId: null, // Explicit steer target only (never silently grab runningTasks()[0])
+      attachments: [],
+      cmdkOpen: false,
+      slashMenuOpen: false,
+      collapsedGroups: {},
+      drawerTab: 'artifacts', // 'artifacts' | 'live' | 'meta'
+      activityFilter: 'all', // 'all' | 'attention' | 'running' | 'routines'
+      deliveryMode: 'steer', // 'steer' | 'append'
+      policy: 'ask',
+      composerProject: 'auto',
+      dark: false,
+      progressExpanded: true,
+      cuaTakenOver: false,
+      emergencyStopped: false,
+      expandedTraces: {},
+      expandedExecLogs: {},
+      expandedSessionHistory: {},
+      rejectInputOpen: {},
+      showNewRoutineForm: false,
+      modal: null, // null | { kind: 'capabilities' | 'settings', tab: string }
+      contextPreviewSeg: 'task',
+      liveLogOpen: false,
+      liveLogs: [
+        { ts: '08:15:12', tag: 'router-v3', detail: 'gemini-2.5-flash · action=continue_task(task-running-browser) · 142ms' },
+        { ts: '08:15:18', tag: 'pi-rpc', detail: 'anthropic/claude-sonnet-4-5 · call_tool(playwright__fetch_page) -> 200 OK (gzip, 18KB) · 312ms' },
+        { ts: '08:15:24', tag: 'guard-l2', detail: 'tainted=true persisted via pi.appendEntry() · outbound writes gated' },
+        { ts: '08:15:31', tag: 'bridge', detail: 'parked_for_approval(apr-91f2) · slot released · telegram inline keyboard sent' },
+      ],
+      editingSkillName: null,
+      showNewSkillForm: false,
+      showNewMcpForm: false,
+      showNewProjectForm: false,
+      selectedProviderId: 'p-gateway',
+      activeWorkerProviderId: 'p-gateway',
+      activeRouterProviderId: 'p-gemini',
+      fallbackProviderId: 'p-claude',
+      providerTestMsg: '',
+      manualMd: '# 个人铁律 (manual.md)\n- 严格遵循 Subtract Before You Add\n- 交付代码前必须跑通 pnpm check 与 ratchets\n- 涉及外部发送或写入 SKILL.md / AGENTS.md 一律先让我确认',
+      projects: [
+        { id: 'proj-pegas', name: 'pegas', path: '~/workspace/pegas', git: true, agentsMd: true },
+        { id: 'proj-personal', name: '个人事务', path: 'standalone', git: false, agentsMd: false },
+      ],
+      skills: [
+        { name: 'article-digest', desc: '抓取海外技术长文并输出结构化中文精读与术语表', source: '~/.pegas/skills/article-digest/SKILL.md', enabled: true, content: '---\nname: article-digest\ndescription: 抓取海外技术长文并输出结构化中文精读与术语表\n---\n1. 优先用 Playwright 抓取正文（自动解压 gzip/br）\n2. 输出核心结论、关键论据与术语对照表' },
+        { name: 'video-archive', desc: '下载视频并按主题自动整理到归档目录', source: '~/.pegas/skills/video-archive/SKILL.md', enabled: true, content: '---\nname: video-archive\ndescription: 下载视频并按主题自动整理\n---\n1. 提取标题与发布日期\n2. 归档到 ~/Videos/Archive/' },
+      ],
+      mcps: [
+        { id: 'playwright', name: 'Playwright MCP', mode: 'stdio', endpoint: 'npx @playwright/mcp', status: '就绪', risk: 'taintsRun', desc: '独立持久化浏览器 Profile（~/.pegas/browser-profile/），支持一键登录留存 Cookie' },
+        { id: 'cua-driver', name: 'CuaDriver MCP', mode: 'stdio', endpoint: 'cua-driver mcp', status: 'TCC 已授权', risk: 'taintsRun · 单槽锁', desc: '后台操控已授权 macOS 原生应用，支持 ⌘⇧. 0.5s 急停' },
+        { id: 'github-mcp', name: 'GitHub Remote MCP', mode: 'streamable_http', endpoint: 'https://api.githubcopilot.com/mcp/', status: '已连接', risk: '写操作需审批', desc: '只读查 PR/Issue 免审批，评论与合并强制人工确认' },
+      ],
+      providerPresets: [
+        { label: '本地聚合网关', protocol: 'openai-chat', authMode: 'bearer', baseUrl: 'http://127.0.0.1:3425/v1', model: 'anthropic/claude-sonnet-4-5' },
+        { label: 'Anthropic', protocol: 'anthropic', authMode: 'x-api-key', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+        { label: 'Google Gemini', protocol: 'gemini', authMode: 'x-goog-api-key', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
+        { label: 'DeepSeek', protocol: 'openai-chat', authMode: 'bearer', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+        { label: 'OpenRouter', protocol: 'openai-chat', authMode: 'bearer', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-5.2-codex' },
+        { label: '本机 Ollama', protocol: 'openai-chat', authMode: 'none', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+      ],
+      providers: [
+        { id: 'p-gateway', name: '本地聚合网关', protocol: 'openai-chat', authMode: 'bearer', baseUrl: 'http://127.0.0.1:3425/v1', apiKeyMasked: 'gw-•••••8f2a', model: 'anthropic/claude-sonnet-4-5', models: ['anthropic/claude-sonnet-4-5', 'openai/gpt-5.2-codex', 'deepseek/deepseek-chat'] },
+        { id: 'p-claude', name: 'Anthropic 直连', protocol: 'anthropic', authMode: 'x-api-key', baseUrl: 'https://api.anthropic.com/v1', apiKeyMasked: 'sk-ant-•••••91c0', model: 'claude-sonnet-4-5', models: ['claude-sonnet-4-5', 'claude-opus-4-5'] },
+        { id: 'p-gemini', name: 'Google Gemini', protocol: 'gemini', authMode: 'x-goog-api-key', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKeyMasked: 'AIza•••••4b11', model: 'gemini-2.5-flash', models: ['gemini-2.5-flash', 'gemini-2.5-pro'] },
+      ],
+      tasks: [
+        {
+          id: 'task-approval-skill',
+          intermediateSummary: '已提取原文 4 节核心论点与 12 个专有名词译法，生成 9 行 SKILL.md 草稿，当前停在写入审批前（已释放执行槽位）。',
+          executionLog: [
+            { id: 'ex-1', thought: '先查一下历史翻译偏好，避免重复定义格式规则。', ts: '06:58:02', tool: 'pegas_memory(search_memory)', status: 'ok', ms: '84ms', args: 'query="article translation"', output: '命中 2 条历史偏好：保留英文术语括注、输出三段式精读。', tainted: false },
+            { id: 'ex-2', thought: '抓一下目标长文校验正文结构和 gzip 解压是否正常。', ts: '06:58:05', tool: 'call_tool(playwright__fetch_page)', status: 'ok', ms: '640ms', args: 'url="https://blog.example.com/agent-ux"', output: 'HTTP 200 OK (Content-Encoding: gzip -> 18.4 KiB UTF-8)\n已标记运行态 tainted=true 并落盘。', tainted: true },
+            { id: 'ex-3', thought: '流程已跑通，按要求起草 SKILL.md 并在写入全局目录前触发审批。', ts: '06:58:14', tool: 'propose_skill', status: 'parked', ms: '19ms', args: 'name="article-digest"', output: '命中 L1 持久化写 + L2 污点门控 -> 写入审批卡 apr-91f2，Pi 子进程已干净退出并释放槽位。', tainted: true },
+          ],
+          title: '沉淀「海外技术长文抓取翻译」Skill',
+          project: '个人事务',
+          status: 'waiting_approval',
+          updatedAt: '2 分钟前',
+          elapsed: '38s',
+          cost: '$0.024',
+          tainted: true,
+          taintSource: 'playwright: blog.example.com',
+          blockReason: '任务在读取外部网页后（已标记外部内容污点），尝试写入持久 Skill 文件，需要你确认后再落盘。',
+          approval: {
+            id: 'apr-91f2',
+            tool: 'propose_skill',
+            target: '~/.pegas/skills/article-digest/SKILL.md',
+            summary: '新建可复用 Skill「article-digest」，包含 Playwright 抓取 + 术语表翻译规范。',
+            resolved: null,
+            note: '',
+          },
+          progress: [
+            { text: '抓取目标长文并提取核心段落', done: true },
+            { text: '生成中文精读摘要与术语对照', done: true },
+            { text: '等待批准写入 ~/.pegas/skills/article-digest/SKILL.md', done: false, current: true },
+            { text: '验证下一轮热加载生效', done: false },
+          ],
+          messages: [
+            { role: 'user', text: '把刚才跑通的海外长文抓取和翻译流程沉淀成一个 Skill，以后我丢链接就能直接用。' },
+            {
+              role: 'assistant',
+              traces: [
+                { label: '已读取 2 篇历史对话摘要', detail: 'memory_search("article translation") -> 2 hits (0.12s)' },
+                { label: '已用 Playwright 校验目标页结构', detail: 'call_tool("playwright__fetch_page") -> 200 OK (gzip, 18.4 KB) · 标记 tainted' },
+                { label: '已生成 SKILL.md 草稿并触发 L1/L2 审批', detail: 'propose_skill("article-digest") -> parked_for_approval' },
+              ],
+              text: '我已经把抓取、去噪和术语表翻译步骤整理好了。因为这轮读过外部网页且涉及写入持久化 Skill，需要你确认一下内容再落盘。',
+            },
+          ],
+          artifacts: [
+            {
+              name: 'SKILL.md（待批准草稿）',
+              path: '~/.pegas/skills/article-digest/SKILL.md',
+              kind: 'diff',
+              lines: [
+                '+ ---',
+                '+ name: article-digest',
+                '+ description: 抓取海外技术长文并输出结构化中文精读与术语表',
+                '+ ---',
+                '+ 1. 优先通过 Playwright MCP 抓取正文（自动解压 gzip/br）',
+                '+ 2. 保留关键数据、架构图要点与原文链接',
+                '+ 3. 输出「核心结论 / 关键论据 / 值得借鉴点」三段式中文摘要',
+              ],
+            },
+          ],
+        },
+        {
+          id: 'task-clarify-report',
+          intermediateSummary: '已完成 31 份竞品 JSON 完整性校验（字段覆盖率 100%），等待你确认导出 HTML 还是 PPT 后立刻进入生成阶段。',
+          executionLog: [
+            { id: 'ex-c1', thought: '先扫描调研结果目录，确认 31 份竞品底稿是否齐全。', ts: '06:51:10', tool: 'list_dir', status: 'ok', ms: '12ms', args: 'path="01_research_report/results"', output: '列出 31 个 JSON 文件（总计 592 KiB）。', tainted: false },
+            { id: 'ex-c2', thought: '31 份底稿都完整，但未指定导出形态，先向你确认 HTML 还是 PPT。', ts: '06:51:13', tool: 'pegas_ask_clarification', status: 'parked', ms: '15ms', args: 'question="选择 HTML 报告或 PPT"', output: '已写入 clarifying 状态并发送待确认卡片，槽位已释放。', tainted: false },
+          ],
+          title: '整理 Q4 竞品调研并导出汇报',
+          project: '工作项目',
+          status: 'clarifying',
+          updatedAt: '9 分钟前',
+          elapsed: '19s',
+          cost: '$0.011',
+          tainted: false,
+          blockReason: '你目录里有 2 份不同日期的调研底稿，且未指定最终交付格式，需要你拍板。',
+          clarification: {
+            question: '希望基于 12 月最新 31 项调研底稿，输出「1 页 HTML 精排报告」还是「10 页 PPT 汇报稿」？',
+            options: ['1 页 HTML 精排报告', '10 页 PPT 汇报稿'],
+            answered: null,
+          },
+          progress: [
+            { text: '扫描工作区现有调研底稿与字段定义', done: true },
+            { text: '等待你确认交付形态（HTML 报告 vs PPT）', done: false, current: true },
+            { text: '生成最终交付物并核验数据引用', done: false },
+          ],
+          messages: [
+            { role: 'user', text: '把这周的 Personal Agent 竞品调研整理成一份能直接给团队看的材料。' },
+            {
+              role: 'assistant',
+              traces: [
+                { label: '已扫描 31 份调研 JSON 与 outline.yaml', detail: 'list_dir("01_research_report/results") -> 31 files (0.08s)' },
+              ],
+              text: '底稿数据很全（31 个竞品、27 项字段）。开始排版前确认一下你更想要哪种交付形态？',
+            },
+          ],
+          artifacts: [],
+        },
+        {
+          id: 'task-running-browser',
+          intermediateSummary: '已完成 2/3 篇深度评测抓取：① 文档一（单主聊 + Activity 抽屉）；② 文档二（3 状态桶 + 卡片直批）；正在抓取第 3 篇 第三篇状态管理复盘。',
+          executionLog: [
+            { id: 'ex-r1', thought: '先抓 先抓第一篇架构设计文档，提炼核心设计要点。', ts: '06:44:12', tool: 'call_tool(playwright__fetch_page)', status: 'ok', ms: '420ms', args: 'url="https://docs.example.com/async-ux-spec"', output: 'HTTP 200 OK (br 解压 22.1 KiB) -> 提取出 Activity 视图与只读主动调研要点。', tainted: true },
+            { id: 'ex-r2', thought: '继续抓 继续抓第二篇交互规范，核对状态分组与审批流程。', ts: '06:44:21', tool: 'call_tool(playwright__fetch_page)', status: 'ok', ms: '510ms', args: 'url="https://docs.example.com/permission-patterns"', output: 'HTTP 200 OK (gzip 解压 16.8 KiB) -> 提取出 3 档权限与移动端 3 状态桶。', tainted: true },
+            { id: 'ex-r3', thought: '前两篇要点已提取，正在抓第 3 篇 第三篇状态管理复盘。', ts: '06:44:34', tool: 'call_tool(playwright__fetch_page)', status: 'running', ms: '进行中…', args: 'url="https://docs.example.com/agent-state-design"', output: '正在等待页面正文渲染与结构化抽取（空闲心跳保活中）…', tainted: true },
+          ],
+          title: '后台抓取并对比 3 篇 Agent UX 评测',
+          project: '个人事务',
+          status: 'running',
+          updatedAt: '刚刚',
+          elapsed: '42s',
+          cost: '$0.018',
+          tainted: true,
+          taintSource: 'playwright: docs.example.com',
+          liveBrowser: {
+            url: 'https://docs.example.com/agent-state-design',
+            action: '正在提取正文与关键交互截图要点…',
+            mode: 'Playwright 独立 Profile（后台静默）',
+          },
+          progress: [
+            { text: '打开并提取 目标架构设计说明文档', done: true },
+            { text: '打开并提取 前端权限交互设计规范', done: true },
+            { text: '正在提取 长周期任务状态管理复盘', done: false, current: true },
+            { text: '汇总横向对比表并输出交付摘要', done: false },
+          ],
+          messages: [
+            { role: 'user', text: '去抓一下这 3 篇最新的异步交互设计文档，对比它们怎么处理多任务与审批。' },
+            {
+              role: 'assistant',
+              traces: [
+                { label: '已完成 2/3 篇网页抓取（gzip 自动解压）', detail: 'playwright__fetch_page x2 -> 200 OK' },
+                { label: '正在读取第 3 篇：docs.example.com/agent-state-design', detail: 'running · idle watchdog active' },
+              ],
+              text: '前两篇已经提炼完核心差异：主对话 走单实体纯聊 + Activity 抽屉，协作 走 3 状态桶 + 卡片直批。正在抓第 3 篇 第三篇复盘文章，你可以随时发消息补充要重点对比的维度。',
+            },
+          ],
+          artifacts: [
+            {
+              name: 'ux-benchmark-draft.md（实时生成中）',
+              path: '~/.pegas/artifacts/task-running-browser/ux-benchmark-draft.md',
+              kind: 'doc',
+              content: '# Agent UI/UX 对比草稿（进行中 2/3）\n\n- **文档一**：主对话极简化，后台监控收进 Activity。\n- **文档二**：顶部按状态分组，审批按钮直出。\n- **文档三**：提取中…',
+            },
+          ],
+        },
+        {
+          id: 'task-auth-diff',
+          intermediateSummary: '已修改 pi-rpc-adapter.ts 与 pi-model.ts，新增跨 chunk 隐私脱敏流式输出与多协议支持；typecheck、ratchets 与 110 项测试全部通过。',
+          executionLog: [
+            { id: 'ex-a1', thought: '先读 pi-rpc-adapter.ts，排查 2 分钟强杀和无流式输出的根因。', ts: '06:42:08', tool: 'read_file', status: 'ok', ms: '9ms', args: 'path="server/src/executor/adapters/pi-rpc-adapter.ts"', output: '读取 416 行，定位一次性 120s 墙钟定时器与缺失 message_update 处理。', tainted: false },
+            { id: 'ex-a2', thought: '定位到问题：120s 定时器在 spawn 时写死且未转发 text_delta。改为可重置空闲心跳 + 分界安全脱敏流式推送。', ts: '06:42:35', tool: 'edit_file', status: 'ok', ms: '14ms', args: 'path="server/src/executor/adapters/pi-rpc-adapter.ts"', output: '替换为可重置空闲心跳超时 + 分界脱敏 text_delta + 即时 tool_start。', tainted: false },
+            { id: 'ex-a3', thought: '顺手解绑 pi-model.ts 对 openai-chat 的唯一限制，补齐 Anthropic / Gemini / Responses URL 规范化。', ts: '06:42:58', tool: 'edit_file', status: 'ok', ms: '11ms', args: 'path="server/src/executor/adapters/pi-model.ts"', output: '新增 resolvePiBaseUrl 支持 anthropic / gemini / openai-responses。', tainted: false },
+            { id: 'ex-a4', thought: '改动完成，跑全仓 typecheck、ratchets 和 11 组核心回归测试确认零回归。', ts: '06:43:20', tool: 'project_check', status: 'ok', ms: '9.7s', args: 'pnpm typecheck && vitest (11 suites)', output: 'Exit 0 · 11/11 files · 110/110 tests passed · ratchets 791 checks OK。', tainted: false },
+          ],
+          title: '修复 Pi RPC 流式脱敏与空闲心跳超时',
+          project: 'pegas',
+          status: 'completed',
+          timeBucket: 'today',
+          updatedAt: '18 分钟前',
+          elapsed: '1m 14s',
+          cost: '$0.039',
+          tainted: false,
+          resultSummary: '已将 120s 墙钟硬杀改为可重置空闲心跳超时，接入跨分片隐私脱敏流式 `text_delta`，并放开 Claude / Gemini / OpenAI Responses 多协议；11 组回归测试 110/110 全绿。',
+          progress: [
+            { text: '定位 120s 定时器与流式事件吞没根因', done: true },
+            { text: '改造 pi-rpc-adapter.ts 与 pi-model.ts', done: true },
+            { text: '补齐跨 chunk 脱敏回归并跑通 pnpm check', done: true },
+          ],
+          messages: [
+            { role: 'user', text: '把 Pi RPC 超过 2 分钟被误杀、前端看不到流式输出、以及只支持 openai-chat 的问题一起修掉。' },
+            {
+              role: 'assistant',
+              traces: [
+                { label: '已读取 3 个执行器文件', detail: 'read_file: pi-rpc-adapter.ts, pi-model.ts, chat-stream-redactor.ts' },
+                { label: '已修改 2 个文件并新增 1 个回归测试', detail: 'edit_file x2, create_file x1' },
+                { label: '已通过全部类型检查与 110 项测试', detail: 'pnpm typecheck + vitest -> 110 passed' },
+              ],
+              text: '已经修完并跑绿全部回归测试。长任务现在按空闲心跳保活（上限 15 分钟），正文与工具状态都会实时推送到前端，你可以在右侧直接审阅这次的代码 Diff。',
+            },
+          ],
+          artifacts: [
+            {
+              name: 'server/src/executor/adapters/pi-rpc-adapter.ts',
+              path: 'server/src/executor/adapters/pi-rpc-adapter.ts',
+              kind: 'diff',
+              lines: [
+                '- const timeout = setTimeout(() => signal(\'SIGKILL\'), RESPONSE_TIMEOUT_MS);',
+                '+ let idleTimeout = setTimeout(() => signal(\'SIGKILL\'), RESPONSE_TIMEOUT_MS);',
+                '+ const resetIdleTimeout = () => {',
+                '+   clearTimeout(idleTimeout);',
+                '+   idleTimeout = setTimeout(() => signal(\'SIGKILL\'), RESPONSE_TIMEOUT_MS);',
+                '+ };',
+                '+ const maxRunTimeout = setTimeout(() => signal(\'SIGKILL\'), MAX_RUN_DURATION_MS);',
+                '  for await (const line of readRpcLines(child.stdout)) {',
+                '+   resetIdleTimeout();',
+                '    const event = JSON.parse(line);',
+              ],
+            },
+            {
+              name: 'server/src/executor/adapters/pi-model.ts',
+              path: 'server/src/executor/adapters/pi-model.ts',
+              kind: 'diff',
+              lines: [
+                '+ export function resolvePiBaseUrl(protocol, baseUrl, model) {',
+                '+   if (protocol === \'anthropic\') return url.href.replace(/\\/+$/, \'\').replace(/\\/v1$/i, \'\');',
+                '+   if (protocol === \'openai-responses\') return resolveProviderEndpoint(...);',
+                '+   return url.href.replace(/\\/+$/, \'\');',
+                '+ }',
+              ],
+            },
+          ],
+        },
+        {
+          id: 'task-hist-agents-md',
+          title: '落地项目级 AGENTS.md 自动加载与 L1 保护',
+          project: 'pegas',
+          status: 'completed',
+          mergedAt: '2026-12-06T09:14:00Z',
+          timeBucket: 'today',
+          updatedAt: '今天 09:14',
+          elapsed: '2m 08s',
+          cost: '$0.042',
+          tainted: false,
+          resultSummary: '已完成 project-instructions.ts 级联加载（含 O_NOFOLLOW 有界读取与 UTF-8 安全截断）及 workspace-tools.ts L1 写保护，PR #31 已合入 main。',
+          executionLog: [
+            { id: 'ex-h1', thought: '实现根目录到子目录 AGENTS.md 级联读取并接入 ContextAssembler。', ts: '09:12:04', tool: 'edit_file', status: 'ok', ms: '18ms', args: 'path="server/src/domain/project-instructions.ts"', output: '已写入有界读取与 UTF-8 安全截断逻辑。', tainted: false },
+          ],
+          progress: [{ text: '实现级联加载与 L1 写保护', done: true }, { text: '通过全仓 pnpm check 并合并 PR #31', done: true }],
+          messages: [],
+          artifacts: [{ name: 'server/src/domain/project-instructions.ts', path: 'server/src/domain/project-instructions.ts', kind: 'doc', content: 'PR #31 已合入 main，698 项单测全绿。' }],
+        },
+        {
+          id: 'task-hist-cua-guide',
+          title: '修复 Setup Doctor 引导期 CUA 权限检查恢复',
+          project: 'pegas',
+          status: 'completed',
+          mergedAt: '2026-12-05T18:40:00Z',
+          timeBucket: 'yesterday',
+          updatedAt: '昨天 18:40',
+          elapsed: '1m 32s',
+          cost: '$0.031',
+          tainted: false,
+          resultSummary: '已允许在 TCC 权限引导等待期间并发复检，支持窗口重新聚焦自动刷新状态，PR #24 已合入。',
+          executionLog: [],
+          progress: [{ text: '修复并发复检与焦点刷新', done: true }],
+          messages: [],
+          artifacts: [{ name: 'web/src/components/studio/SetupDoctorCard.tsx', path: 'web/src/components/studio/SetupDoctorCard.tsx', kind: 'doc', content: 'PR #24 已合入 main。' }],
+        },
+        {
+          id: 'task-hist-telegram',
+          title: 'Telegram 审批卡直带内联按钮去重',
+          project: 'pegas',
+          status: 'completed',
+          mergedAt: '2026-12-05T11:20:00Z',
+          timeBucket: 'yesterday',
+          updatedAt: '昨天 11:20',
+          elapsed: '54s',
+          cost: '$0.018',
+          tainted: false,
+          resultSummary: 'sendMessage 直接携带 inlineButtons，消除 2 秒延迟与二次 editMessageReplyMarkup。',
+          executionLog: [],
+          progress: [{ text: '直出 inlineButtons 并补齐单测', done: true }],
+          messages: [],
+          artifacts: [{ name: 'server/src/channels/telegram/approval-buttons.ts', path: 'server/src/channels/telegram/approval-buttons.ts', kind: 'doc', content: 'PR #27 已合入 main。' }],
+        },
+        {
+          id: 'task-hist-failed-scrape',
+          title: '抓取受登录墙保护的竞品定价页',
+          project: '个人事务',
+          status: 'failed',
+          timeBucket: 'week',
+          updatedAt: '3 天前',
+          elapsed: '22s',
+          cost: '$0.005',
+          tainted: true,
+          resultSummary: '目标站点返回 403 且需要人工登录后再重试。',
+          executionLog: [],
+          progress: [{ text: '尝试无头抓取定价页（返回 403）', done: false }],
+          messages: [],
+          artifacts: [],
+        },
+        {
+          id: 'task-hist-playwright-gzip',
+          title: 'Playwright 抓取支持 gzip/br 解压与防 zip-bomb',
+          project: 'pegas',
+          status: 'completed',
+          mergedAt: '2026-12-02T15:10:00Z',
+          timeBucket: 'week',
+          updatedAt: '4 天前',
+          elapsed: '1m 05s',
+          cost: '$0.022',
+          tainted: false,
+          resultSummary: '已支持 gzip/deflate/br 自动解压与 maxOutputLength 限制，10 条回归测试全绿。',
+          executionLog: [],
+          progress: [{ text: '补齐压缩解压与 zip-bomb 防护', done: true }],
+          messages: [],
+          artifacts: [{ name: 'server/src/mcp/playwright-page-policy.ts', path: 'server/src/mcp/playwright-page-policy.ts', kind: 'doc', content: 'PR #26 已合入 main。' }],
+        },
+      ],
+      routines: [
+        { id: 'rt-1', name: '工作日早间简报', schedule: '每天 08:30', scope: '只读扫描邮件 / 日历 / 待拍板任务', active: true },
+        { id: 'rt-2', name: '主力项目依赖与 CI 巡检', schedule: '每周一 09:00', scope: '只读检查 pegas 仓库状态', active: true },
+      ],
+      mainFeed: [
+        {
+          id: 'm0',
+          dayLabel: '昨天',
+          role: 'user',
+          source: 'telegram',
+          time: '21:15',
+          text: '下周二下午三点提醒我续签公寓保险，发到 Telegram。',
+        },
+        {
+          id: 'm0-reply',
+          role: 'assistant',
+          time: '21:15',
+          text: '好的，已为你准备一次性日程提醒，确认时间无误后点击批准即可生效：',
+          scheduleProposal: {
+            id: 'sch-1215',
+            title: '续签公寓保险',
+            when: '2026-12-15（周二）15:00 JST',
+            kind: '一次性提醒（触发后自动归档）',
+            channel: 'Telegram',
+            approved: false,
+          },
+        },
+        {
+          id: 'm1',
+          dayLabel: '今天',
+          role: 'user',
+          source: 'desktop',
+          time: '06:42',
+          text: '把 Pi RPC 超时、流式输出和多协议的问题修掉，顺便帮我抓一下最新的 Agent UX 评测对比。',
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          time: '06:44',
+          text: '好，拆成两件事并行推进了。代码修复已经全部跑绿，点下方卡片就能在右侧看 Diff；网页对比正在后台抓最后一篇，状态会在这张卡片原地刷新。',
+          linkedTaskIds: ['task-auth-diff', 'task-running-browser'],
+        },
+        {
+          id: 'm3',
+          role: 'assistant',
+          time: '07:02',
+          text: '另外有 2 件事需要你拍一下板：一个是新沉淀的 Skill 等你批准写入，另一个是竞品汇报需要确认输出格式。',
+          linkedTaskIds: ['task-approval-skill', 'task-clarify-report'],
+        },
+      ],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function pushLiveLog(tag, detail) {
+      const now = new Date();
+      const ts = now.toTimeString().slice(0, 8);
+      state.liveLogs.push({ ts, tag, detail });
+      if (state.liveLogs.length > 40) state.liveLogs.shift();
+      renderLiveLog();
+    }
+
+    function renderLiveLog() {
+      const latest = state.liveLogs[state.liveLogs.length - 1];
+      $('live-log-latest').textContent = latest ? `${latest.ts} · [${latest.tag}] ${latest.detail}` : '等待运行事件…';
+      $('live-log-count').textContent = `${state.liveLogs.length} 条`;
+      const drawer = $('live-log-drawer');
+      drawer.classList.toggle('hidden', !state.liveLogOpen);
+      if (state.liveLogOpen) {
+        drawer.innerHTML = [...state.liveLogs].reverse().map((row) => `
+          <div class="flex items-start gap-2 text-ink">
+            <span class="text-muted shrink-0">${row.ts}</span>
+            <span class="px-1.5 rounded bg-surface border border-hair text-[10px] shrink-0">${escapeHtml(row.tag)}</span>
+            <span class="break-all">${escapeHtml(row.detail)}</span>
+          </div>
+        `).join('');
+      }
+    }
+
+    function showToast(msg, tone = 'default') {
+      const el = document.createElement('div');
+      const cls = tone === 'danger'
+        ? 'bg-rose-600 text-white'
+        : tone === 'success'
+        ? 'bg-emerald-600 text-white'
+        : 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900';
+      el.className = `pointer-events-auto px-3.5 py-2 rounded-xl text-xs font-medium shadow-lg transition ${cls}`;
+      el.textContent = msg;
+      $('toast-container').appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 2600);
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function statusMeta(status, mergedAt) {
+      if (status === 'waiting_approval') return { label: '待批准', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800' };
+      if (status === 'clarifying' || status === 'waiting_clarification') return { label: '待回答', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800' };
+      if (status === 'waiting_continue') return { label: '预算暂停', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800' };
+      if (status === 'running') return { label: '进行中', dot: 'bg-emerald-500 pulse-dot', pill: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800' };
+      if (status === 'queued') return { label: '排队中', dot: 'bg-sky-500', pill: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800' };
+      if (status === 'failed') return { label: '已失败', dot: 'bg-rose-500', pill: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800' };
+      if (status === 'cancelled') return { label: '已中止', dot: 'bg-stone-400', pill: 'bg-stone-100 text-stone-600 border-stone-200 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700' };
+      if (status === 'completed' && !mergedAt) return { label: '待验收', dot: 'bg-amber-500', pill: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800' };
+      return { label: '已验收', dot: 'bg-stone-400', pill: 'bg-stone-100 text-stone-700 border-stone-200 dark:bg-stone-800 dark:text-stone-300 dark:border-stone-700' };
+    }
+
+    function getActiveTask() {
+      return state.tasks.find((t) => t.id === state.activeTaskId) || state.tasks[0];
+    }
+
+    function attentionTasks() {
+      return state.tasks.filter((t) =>
+        t.status === 'waiting_approval' ||
+        t.status === 'clarifying' ||
+        t.status === 'waiting_clarification' ||
+        t.status === 'waiting_continue' ||
+        (t.status === 'completed' && !t.mergedAt)
+      );
+    }
+
+    function runningTasks() {
+      return state.tasks.filter((t) => t.status === 'running' || t.status === 'queued');
+    }
+
+    function doneTasks() {
+      return state.tasks.filter((t) =>
+        (t.status === 'completed' && Boolean(t.mergedAt)) ||
+        t.status === 'failed' ||
+        t.status === 'cancelled'
+      );
+    }
+
+    function statusIconHtml(t) {
+      if (t.status === 'waiting_approval') return '<i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-500 shrink-0" title="待批准"></i>';
+      if (t.status === 'clarifying' || t.status === 'waiting_clarification') return '<i data-lucide="help-circle" class="w-3.5 h-3.5 text-amber-500 shrink-0" title="待回答"></i>';
+      if (t.status === 'waiting_continue') return '<i data-lucide="pause-circle" class="w-3.5 h-3.5 text-amber-500 shrink-0" title="预算暂停"></i>';
+      if (t.status === 'running') return '<i data-lucide="loader-2" class="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0" title="进行中"></i>';
+      if (t.status === 'queued') return '<i data-lucide="clock" class="w-3.5 h-3.5 text-sky-500 shrink-0" title="排队中"></i>';
+      if (t.status === 'failed') return '<i data-lucide="x-circle" class="w-3.5 h-3.5 text-rose-500 shrink-0" title="执行失败"></i>';
+      if (t.status === 'cancelled') return '<i data-lucide="ban" class="w-3.5 h-3.5 text-stone-400 shrink-0" title="已中止"></i>';
+      if (t.status === 'completed' && !t.mergedAt) return '<i data-lucide="clipboard-check" class="w-3.5 h-3.5 text-amber-500 shrink-0" title="待验收"></i>';
+      return '<i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600/70 dark:text-emerald-400/70 shrink-0" title="已验收"></i>';
+    }
+
+    function renderSidebar() {
+      const att = attentionTasks();
+      const run = runningTasks();
+      const done = doneTasks();
+
+      const badge = $('badge-attention-count');
+      badge.textContent = String(att.length);
+      badge.classList.toggle('hidden', att.length === 0);
+
+      const rtBadge = $('badge-routine-count');
+      if (rtBadge) rtBadge.textContent = String(state.routines.filter((r) => r.active).length);
+
+      const tasksBtn = $('nav-tab-tasks');
+      const routinesBtn = $('nav-tab-routines');
+      tasksBtn.className = `flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-medium transition ${state.sidebarTab === 'tasks' ? 'bg-surface text-ink shadow-xs' : 'text-muted hover:text-ink'}`;
+      routinesBtn.className = `flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-medium transition ${state.sidebarTab === 'routines' ? 'bg-surface text-ink shadow-xs' : 'text-muted hover:text-ink'}`;
+
+      const renderGroup = (key, title, items) => {
+        if (!items.length) return '';
+        const collapsed = Boolean(state.collapsedGroups[key]);
+        return `
+          <div>
+            <button data-toggle-group="${key}" type="button" class="sticky top-0 z-10 bg-surface/95 backdrop-blur-xs w-full px-2 py-1 mb-0.5 flex items-center justify-between text-[11px] font-medium text-muted hover:text-ink transition">
+              <span class="flex items-center gap-1">
+                <i data-lucide="${collapsed ? 'chevron-right' : 'chevron-down'}" class="w-3 h-3 opacity-60"></i>
+                <span>${title}</span>
+              </span>
+              <span class="mono text-[10px] opacity-70">${items.length}</span>
+            </button>
+            ${collapsed ? '' : `<div class="space-y-0.5">
+              ${items.map((t) => {
+                const m = statusMeta(t.status, t.mergedAt);
+                const selected = state.drawerOpen && state.activeTaskId === t.id;
+                const sub = t.status === 'waiting_approval' ? '需要你批准写入'
+                  : (t.status === 'clarifying' || t.status === 'waiting_clarification') ? '需要你确认格式'
+                  : t.status === 'waiting_continue' ? '已达预算上限，待继续'
+                  : t.status === 'running' ? (t.liveBrowser ? 'Playwright 后台抓取中…' : '正在执行…')
+                  : t.status === 'queued' ? '排队等待执行…'
+                  : t.status === 'failed' ? '执行失败，点击复盘/重试'
+                  : t.status === 'cancelled' ? '已中止'
+                  : (t.status === 'completed' && !t.mergedAt) ? `待验收 · ${t.artifacts.length} 项产出`
+                  : `已验收 · ${t.artifacts.length} 项产出`;
+                return `
+                  <button data-open-task="${t.id}" type="button" title="${escapeHtml(t.title)}" class="w-full text-left px-2.5 py-2 rounded-lg transition ${selected ? 'bg-subtle ring-1 ring-stone-300 dark:ring-stone-700' : 'hover:bg-subtle/60'}">
+                    <div class="flex items-center justify-between gap-2 min-w-0">
+                      <span class="text-xs font-medium truncate flex-1 min-w-0 text-ink">${escapeHtml(t.title)}</span>
+                      ${statusIconHtml(t)}
+                    </div>
+                    <div class="mt-0.5 flex items-center justify-between text-[11px] text-muted">
+                      <span class="truncate">${escapeHtml(sub)}</span>
+                      <span class="shrink-0 ml-1">${t.updatedAt}</span>
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>`}
+          </div>
+        `;
+      };
+
+      const aside = $('left-sidebar');
+      if (aside) {
+        aside.classList.toggle('md:hidden', state.sidebarCollapsed);
+      }
+
+      if (state.sidebarTab === 'routines') {
+        const newForm = state.showNewRoutineForm ? `
+          <div class="rounded-xl border border-hair bg-subtle/60 p-2.5 space-y-2 text-xs">
+            <input id="rt-name-input" type="text" placeholder="名称（如：周五周报提醒）" class="w-full px-2 py-1.5 rounded-lg border border-hair bg-surface text-xs" />
+            <input id="rt-when-input" type="text" placeholder="2026-12-15 15:00 或每周五 17:00" class="w-full px-2 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+            <select id="rt-channel-input" class="w-full px-2 py-1.5 rounded-lg border border-hair bg-surface text-xs">
+              <option value="桌面 + Telegram">桌面 + Telegram</option>
+              <option value="仅桌面主对话">仅桌面主对话</option>
+              <option value="仅 Telegram">仅 Telegram</option>
+            </select>
+            <div class="flex justify-end gap-1.5">
+              <button id="btn-cancel-routine" type="button" class="px-2 py-1 rounded-md border border-hair text-[11px]">取消</button>
+              <button id="btn-save-routine" type="button" class="px-2.5 py-1 rounded-md bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-[11px] font-medium">保存</button>
+            </div>
+          </div>
+        ` : '';
+        $('sidebar-task-groups').innerHTML = `
+          <div class="shrink-0 p-2.5 border-b border-hair space-y-2">
+            <button id="btn-new-routine" type="button" class="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border border-hair bg-subtle/60 hover:bg-subtle text-xs font-medium text-ink transition">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+              <span>新建定时任务</span>
+            </button>
+            ${newForm}
+          </div>
+          <div class="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-2.5 space-y-1">
+            ${state.routines.map((r) => {
+              const selected = state.drawerOpen && state.drawerMode === 'routine' && state.activeRoutineId === r.id;
+              return `
+                <button data-open-routine="${r.id}" type="button" class="w-full text-left px-2.5 py-2 rounded-lg transition ${selected ? 'bg-subtle ring-1 ring-stone-300 dark:ring-stone-700' : 'hover:bg-subtle/60'}">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="flex items-center gap-2 min-w-0">
+                      <span class="w-1.5 h-1.5 rounded-full shrink-0 ${r.active ? 'bg-emerald-500' : 'bg-stone-400'}"></span>
+                      <span class="text-xs font-medium truncate text-ink">${escapeHtml(r.name)}</span>
+                    </span>
+                    <span class="text-[10px] shrink-0 ${r.active ? 'text-emerald-700 dark:text-emerald-300' : 'text-muted'}">${r.active ? '已启用' : '已暂停'}</span>
+                  </div>
+                  <div class="pl-3.5 mt-0.5 text-[11px] text-muted truncate mono">${escapeHtml(r.schedule)}</div>
+                </button>
+              `;
+            }).join('')}
+            <div class="px-2 pt-2 text-[11px] text-muted opacity-75">也可在主对话直接用自然语言创建定时</div>
+          </div>
+        `;
+      } else {
+        const histToday = done.filter((t) => !t.timeBucket || t.timeBucket === 'today');
+        const histYesterday = done.filter((t) => t.timeBucket === 'yesterday');
+        const histWeek = done.filter((t) => t.timeBucket === 'week');
+        const activeBlock = renderGroup('att', '待我拍板', att) + renderGroup('run', '进行中', run);
+        const historyBlock = renderGroup('today', '今天', histToday) + renderGroup('yesterday', '昨天', histYesterday) + renderGroup('week', '最近 7 天', histWeek);
+        $('sidebar-task-groups').innerHTML = `
+          <div class="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-2.5 space-y-3.5">
+            ${activeBlock}
+            ${activeBlock && historyBlock ? '<div class="border-t border-hair my-1"></div>' : ''}
+            ${historyBlock}
+            <div class="px-2 pt-1 text-[11px] text-muted opacity-70">更早记录已自动归档 · 按 ⌘K 搜索</div>
+          </div>
+        `;
+      }
+
+      // Running status pill visibility & dropdown list (centered in top header)
+      const hasLive = run.length > 0 && !state.emergencyStopped;
+      const runWrap = $('running-pill-wrap');
+      if (runWrap) {
+        runWrap.classList.toggle('hidden', !hasLive);
+        runWrap.classList.toggle('flex', hasLive);
+        if (!hasLive) $('running-menu')?.classList.add('hidden');
+      }
+      const runLabel = $('running-pill-label');
+      if (runLabel) runLabel.textContent = `${run.length} 个任务运行中`;
+      const runList = $('running-menu-list');
+      if (runList) {
+        runList.innerHTML = run.map((t) => `
+          <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-subtle">
+            <button data-open-task="${t.id}" type="button" class="flex items-center gap-2 min-w-0 text-left flex-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot shrink-0"></span>
+              <span class="truncate text-ink font-medium">${escapeHtml(t.title)}</span>
+            </button>
+            <button data-abort-task="${t.id}" type="button" class="shrink-0 px-2 py-0.5 rounded border border-hair text-[11px] text-muted hover:text-rose-600 hover:border-rose-300 transition">停止</button>
+          </div>
+        `).join('');
+      }
+    }
+
+    function renderTraceGroup(traces, msgKey) {
+      if (!traces || !traces.length) return '';
+      const expanded = Boolean(state.expandedTraces[msgKey]);
+      return `
+        <div class="mb-2">
+          <button data-toggle-trace="${msgKey}" type="button" class="inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink transition py-0.5">
+            <i data-lucide="${expanded ? 'chevron-down' : 'chevron-right'}" class="w-3.5 h-3.5"></i>
+            <span>${escapeHtml(traces[traces.length - 1].label)}</span>
+            <span class="opacity-60">· 共 ${traces.length} 步</span>
+          </button>
+          ${expanded ? `
+            <div class="mt-1.5 pl-4 border-l border-hair space-y-1">
+              ${traces.map((tr) => `
+                <div class="text-[11px] text-muted">
+                  <span class="font-medium text-ink">${escapeHtml(tr.label)}</span>
+                  <span class="ml-1.5 mono opacity-75">${escapeHtml(tr.detail)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderCompactTaskCard(t) {
+      const m = statusMeta(t.status, t.mergedAt);
+      const isPendingApproval = t.status === 'waiting_approval' && t.approval && !t.approval.resolved;
+      const isClarifying = (t.status === 'clarifying' || t.status === 'waiting_clarification') && t.clarification && !t.clarification.answered;
+      const isAwaitingAccept = t.status === 'completed' && !t.mergedAt;
+      const subtitle = t.status === 'waiting_approval' ? `动作：写入 ${t.approval.target}`
+        : (t.status === 'clarifying' || t.status === 'waiting_clarification') ? t.clarification.question
+        : t.status === 'waiting_continue' ? '已达单次预算上限，等待继续'
+        : t.status === 'running' ? `执行中 · ${t.elapsed}`
+        : t.status === 'queued' ? '排队等待执行…'
+        : t.status === 'cancelled' ? `已中止 · ${t.elapsed}`
+        : t.status === 'failed' ? `执行失败 · ${t.elapsed}`
+        : isAwaitingAccept ? `已完成待验收 · ${t.elapsed} · ${t.artifacts.length} 项产出`
+        : `已验收 · ${t.elapsed} · ${t.artifacts.length} 项产出`;
+
+      return `
+        <div class="rounded-xl border border-hair bg-surface p-3.5 shadow-xs space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full shrink-0 ${m.dot}"></span>
+                <button data-open-task="${t.id}" type="button" class="text-sm font-medium text-ink hover:underline truncate text-left">${escapeHtml(t.title)}</button>
+                ${t.tainted ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 shrink-0">外部源 tainted</span>' : ''}
+              </div>
+              <p class="text-xs text-muted mt-0.5 truncate">${escapeHtml(subtitle)}</p>
+            </div>
+            <span class="shrink-0 text-[11px] px-2 py-0.5 rounded-full border ${m.pill}">${m.label}</span>
+          </div>
+
+          ${isPendingApproval ? `
+            <div class="rounded-lg bg-subtle/70 border border-hair px-2.5 py-2 space-y-1 text-[11px]">
+              <div class="text-muted">${t.tainted ? '风险来源：由外部网页抓取触发（tainted），已自动降级为必须人工审批' : '风险来源：命中 L1 写保护文件（SKILL.md / AGENTS.md）'}</div>
+              <pre class="mono text-[10px] text-emerald-700 dark:text-emerald-300 whitespace-pre-wrap leading-snug">+ target: ${escapeHtml(t.approval.target)}\n+ summary: ${escapeHtml(t.approval.summary)}\n+ boundary: read-only fetch + taint preserved</pre>
+            </div>
+          ` : ''}
+
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            ${isPendingApproval ? `
+              <button data-approve="${t.id}" type="button" class="px-3 py-1 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">批准写入</button>
+              <button data-peek-task="${t.id}" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition">查看完整现场 / 拒绝</button>
+            ` : isClarifying ? `
+              ${t.clarification.options.map((opt) => `
+                <button data-answer-clarify="${t.id}" data-answer-val="${escapeHtml(opt)}" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium border border-hair bg-subtle hover:bg-stone-200 dark:hover:bg-stone-700 transition">${escapeHtml(opt)}</button>
+              `).join('')}
+            ` : isAwaitingAccept ? `
+              <button data-accept-task="${t.id}" type="button" class="px-3 py-1 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">验收通过</button>
+              <button data-inspect-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition">
+                <i data-lucide="file-diff" class="w-3.5 h-3.5 text-muted"></i>
+                <span>右侧核对 ${t.artifacts.length} 项产出 →</span>
+              </button>
+            ` : t.status === 'completed' ? `
+              <button data-inspect-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition">
+                <i data-lucide="file-diff" class="w-3.5 h-3.5 text-muted"></i>
+                <span>查看 ${t.artifacts.length} 项产出 →</span>
+              </button>
+            ` : (t.status === 'cancelled' || t.status === 'failed') ? `
+              <button data-peek-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition">查看现场</button>
+              <button data-steer-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition text-muted hover:text-ink">补充说明并重试</button>
+            ` : `
+              <button data-peek-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition">
+                <span>右侧打开现场 →</span>
+              </button>
+              <button data-steer-task="${t.id}" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair hover:bg-subtle transition text-muted hover:text-ink">
+                <span>⚡ 插话跟进</span>
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMainChat() {
+      $('task-focus-header').classList.add('hidden');
+      $('pinned-progress-bar').classList.add('hidden');
+      $('composer-shell').classList.remove('hidden');
+      $('header-breadcrumb').textContent = '主对话 · 极简纯聊流';
+
+      // Only show steer context bar when user EXPLICITLY targeted a task (prevents multi-task mis-routing)
+      const steerTarget = state.steerTargetTaskId ? state.tasks.find((x) => x.id === state.steerTargetTaskId) : null;
+      if (steerTarget) {
+        $('composer-context-bar').classList.remove('hidden');
+        $('composer-context-text').textContent = `已定向跟进：「${steerTarget.title}」`;
+        $('btn-delivery-toggle').textContent = state.deliveryMode === 'steer' ? '⚡ 立即插话' : '⏳ 跑完再做';
+      } else {
+        $('composer-context-bar').classList.add('hidden');
+      }
+
+      // Render attached files pills
+      const attWrap = $('composer-attachments');
+      if (attWrap) {
+        if (state.attachments.length) {
+          attWrap.classList.remove('hidden');
+          attWrap.innerHTML = state.attachments.map((f, i) => `
+            <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-subtle border border-hair text-[11px] text-ink">
+              <i data-lucide="file-text" class="w-3 h-3 text-muted"></i>
+              <span class="mono">${escapeHtml(f)}</span>
+              <button data-remove-att="${i}" type="button" class="text-muted hover:text-ink">×</button>
+            </span>
+          `).join('');
+        } else {
+          attWrap.classList.add('hidden');
+          attWrap.innerHTML = '';
+        }
+      }
+
+      const agentAvatar = `
+        <div class="w-7 h-7 rounded-xl bg-gradient-to-br from-stone-900 to-stone-700 dark:from-stone-100 dark:to-stone-300 text-white dark:text-stone-900 flex items-center justify-center text-xs font-bold shrink-0 shadow-xs ring-1 ring-black/5 dark:ring-white/10">
+          P
+        </div>
+      `;
+
+      $('main-viewport').innerHTML = `
+        <div class="max-w-3xl mx-auto pb-4">
+          ${state.mainFeed.map((msg, idx) => {
+            const prev = idx > 0 ? state.mainFeed[idx - 1] : null;
+            const showTurnHairline = idx > 0 && !msg.dayLabel && msg.role === 'user' && prev?.role === 'assistant';
+            const daySep = msg.dayLabel ? `
+              <div class="${idx > 0 ? 'mt-7 mb-5' : 'mb-5'} flex items-center gap-3">
+                <div class="flex-1 border-t border-hair"></div>
+                <span class="text-[11px] font-medium text-muted px-2.5 py-0.5 rounded-full bg-subtle border border-hair">${escapeHtml(msg.dayLabel)}</span>
+                <div class="flex-1 border-t border-hair"></div>
+              </div>
+            ` : showTurnHairline ? `<div class="my-6 border-t border-hair/80"></div>` : `<div class="mt-4"></div>`;
+
+            if (msg.role === 'user') {
+              const sourceBadge = msg.source === 'telegram'
+                ? `<span class="inline-flex items-center gap-1 text-[10px] text-sky-600 dark:text-sky-400 mr-1.5">✈ Telegram</span>`
+                : '';
+              return `
+                ${daySep}
+                <div class="flex flex-col items-end gap-1">
+                  <div class="text-[11px] text-muted px-1">${sourceBadge}${escapeHtml(msg.time || '')}</div>
+                  <div class="max-w-[82%] rounded-2xl rounded-tr-sm bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 px-4 py-2.5 text-sm leading-relaxed shadow-xs">
+                    ${escapeHtml(msg.text)}
+                  </div>
+                </div>
+              `;
+            }
+            const linked = (msg.linkedTaskIds || []).map((id) => state.tasks.find((t) => t.id === id)).filter(Boolean);
+            const sch = msg.scheduleProposal;
+            const schCard = sch ? `
+              <div class="rounded-xl border border-hair bg-surface p-3.5 max-w-xl space-y-2.5 shadow-xs">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="text-xs font-semibold text-ink flex items-center gap-1.5">
+                      <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-muted"></i>
+                      <span>${escapeHtml(sch.title)}</span>
+                    </div>
+                    <div class="text-xs text-muted mt-1 mono">${escapeHtml(sch.when)} · ${escapeHtml(sch.channel)}</div>
+                    <div class="text-[11px] text-muted mt-0.5">${escapeHtml(sch.kind)}</div>
+                  </div>
+                  <span class="text-[11px] px-2 py-0.5 rounded-full border ${sch.approved ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800'}">
+                    ${sch.approved ? '已生效' : '待确认'}
+                  </span>
+                </div>
+                ${!sch.approved ? `
+                  <div class="flex items-center gap-2">
+                    <button data-approve-schedule="${sch.id}" type="button" class="px-3 py-1 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">批准定时提醒</button>
+                  </div>
+                ` : ''}
+              </div>
+            ` : '';
+
+            return `
+              ${daySep}
+              <div class="flex items-start gap-3">
+                ${agentAvatar}
+                <div class="flex-1 min-w-0 space-y-2.5">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-ink">Pegas</span>
+                    <span class="text-[11px] text-muted">${escapeHtml(msg.time || '')}</span>
+                  </div>
+                  <div>
+                    ${renderTraceGroup(msg.traces, 'main-' + msg.id)}
+                    <div class="text-sm leading-relaxed text-ink">${escapeHtml(msg.text)}</div>
+                  </div>
+                  ${schCard}
+                  ${linked.length ? `<div class="grid grid-cols-1 gap-2.5 max-w-2xl">${linked.map(renderCompactTaskCard).join('')}</div>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderActivityView() {
+      $('task-focus-header').classList.add('hidden');
+      $('pinned-progress-bar').classList.add('hidden');
+      $('composer-shell').classList.add('hidden');
+      $('header-breadcrumb').textContent = 'Activity 总览 · 待拍板 / 进行中 / 定时';
+
+      const filter = state.activityFilter;
+      const filters = [
+        { id: 'all', label: `全部 (${state.tasks.length})` },
+        { id: 'attention', label: `待我拍板 (${attentionTasks().length})` },
+        { id: 'running', label: `进行中 (${runningTasks().length})` },
+        { id: 'routines', label: `定时任务 (${state.routines.length})` },
+      ];
+
+      let content = '';
+      if (filter === 'routines') {
+        const form = state.showNewRoutineForm ? `
+          <div class="rounded-xl border border-hair bg-surface p-4 space-y-3">
+            <div class="text-xs font-semibold text-ink">新建定时任务 / 日期提醒</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input id="rt-name-input" type="text" placeholder="任务名称（如：12月15日续签保险 / 每日早报）" class="px-3 py-1.5 rounded-lg border border-hair bg-app text-xs focus:outline-none" />
+              <input id="rt-when-input" type="text" placeholder="时间或周期（如：2026-12-15 15:00 或 每天 09:00）" class="px-3 py-1.5 rounded-lg border border-hair bg-app text-xs focus:outline-none" />
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <select id="rt-channel-input" class="px-2.5 py-1.5 rounded-lg border border-hair bg-app text-xs focus:outline-none">
+                <option value="桌面 + Telegram">桌面 + Telegram 提醒</option>
+                <option value="仅桌面 Activity">仅桌面 Activity（静默）</option>
+              </select>
+              <div class="flex items-center gap-2">
+                <button id="btn-cancel-routine" type="button" class="px-3 py-1.5 rounded-lg text-xs border border-hair hover:bg-subtle">取消</button>
+                <button id="btn-save-routine" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">保存并启用</button>
+              </div>
+            </div>
+          </div>
+        ` : '';
+        content = `
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-muted">支持一次性日期提醒（到期自动归档）与周期 Cron（内置预算上限与 3 次失败熔断）</span>
+              <button id="btn-new-routine" type="button" class="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                <span>新建定时</span>
+              </button>
+            </div>
+            ${form}
+            <div class="space-y-2.5">
+              ${state.routines.map((rt) => `
+                <div class="rounded-xl border border-hair bg-surface p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div class="text-sm font-medium text-ink">${escapeHtml(rt.name)}</div>
+                    <div class="text-xs text-muted mt-0.5">${escapeHtml(rt.schedule)} · ${escapeHtml(rt.scope)}</div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button data-run-routine="${rt.id}" type="button" class="px-2.5 py-1 rounded-lg text-xs border border-hair hover:bg-subtle transition">试跑一次</button>
+                    <button data-toggle-routine="${rt.id}" type="button" class="px-3 py-1 rounded-full text-xs font-medium border transition ${rt.active ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' : 'bg-subtle text-muted border-hair'}">
+                      ${rt.active ? '已启用' : '已暂停'}
+                    </button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else {
+        const list = filter === 'attention' ? attentionTasks()
+          : filter === 'running' ? runningTasks()
+          : [...attentionTasks(), ...runningTasks(), ...doneTasks()];
+        content = list.length
+          ? `<div class="space-y-3">${list.map(renderCompactTaskCard).join('')}</div>`
+          : `<div class="text-center py-12 text-sm text-muted">当前分组没有事项 🎉</div>`;
+      }
+
+      $('main-viewport').innerHTML = `
+        <div class="max-w-3xl mx-auto space-y-5">
+          <div>
+            <h1 class="text-lg font-semibold tracking-tight">Activity 总览</h1>
+            <p class="text-xs text-muted mt-0.5">所有待拍板审批、进行中任务与定时巡检统一收口于此，无需在多个页面间切换。</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${filters.map((f) => `
+              <button data-activity-filter="${f.id}" type="button" class="px-3 py-1.5 rounded-full text-xs font-medium transition ${filter === f.id ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900' : 'bg-surface border border-hair text-muted hover:text-ink'}">
+                ${f.label}
+              </button>
+            `).join('')}
+          </div>
+          ${content}
+        </div>
+      `;
+    }
+
+    function renderTaskFocus() {
+      const t = getActiveTask();
+      const m = statusMeta(t.status);
+      $('header-breadcrumb').textContent = `${t.project} / ${t.title}`;
+      $('composer-shell').classList.remove('hidden');
+
+      // 1. Focus Header: Answers 做到哪 + 为什么卡住 + 需要我决定什么 right at top
+      const doneCount = t.progress.filter((p) => p.done).length;
+      const focusHeader = $('task-focus-header');
+      focusHeader.classList.remove('hidden');
+      focusHeader.innerHTML = `
+        <div class="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <button id="btn-back-main" type="button" class="p-1 rounded-lg hover:bg-subtle text-muted" title="返回主对话">
+              <i data-lucide="arrow-left" class="w-4 h-4"></i>
+            </button>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <h2 class="text-sm font-semibold truncate">${escapeHtml(t.title)}</h2>
+                <span class="shrink-0 text-[11px] px-2 py-0.5 rounded-full border ${m.pill}">${m.label}</span>
+              </div>
+              <div class="text-[11px] text-muted mt-0.5 flex items-center gap-2">
+                <span>进度 ${doneCount}/${t.progress.length}</span>
+                <span>·</span>
+                <span>耗时 ${t.elapsed}</span>
+                <span>·</span>
+                <span>费用 ${t.cost}</span>
+                ${t.tainted ? `<span class="text-amber-600 dark:text-amber-400">· 含外部内容污点</span>` : ''}
+              </div>
+            </div>
+          </div>
+          ${t.artifacts.length ? `
+            <button data-inspect-task="${t.id}" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-hair bg-subtle hover:bg-stone-200 dark:hover:bg-stone-700 transition">
+              <i data-lucide="file-diff" class="w-3.5 h-3.5"></i>
+              <span>查看 ${t.artifacts.length} 项产出</span>
+            </button>
+          ` : ''}
+        </div>
+      `;
+
+      // Top decision banner (if blocked or completed with summary)
+      let topCard = '';
+      if (t.status === 'waiting_approval' && t.approval && !t.approval.resolved) {
+        const rejectOpen = Boolean(state.rejectInputOpen[t.id]);
+        topCard = `
+          <div class="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-4 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="space-y-1">
+                <div class="text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                  <i data-lucide="shield-alert" class="w-4 h-4"></i>
+                  <span>为什么卡住：需要你拍板批准</span>
+                </div>
+                <p class="text-xs text-amber-900/80 dark:text-amber-100/80 leading-relaxed">${escapeHtml(t.blockReason)}</p>
+              </div>
+            </div>
+            <div class="rounded-xl bg-surface border border-hair px-3 py-2 text-xs space-y-1">
+              <div><span class="text-muted">工具：</span><span class="mono font-medium">${escapeHtml(t.approval.tool)}</span></div>
+              <div><span class="text-muted">目标：</span><span class="mono">${escapeHtml(t.approval.target)}</span></div>
+              ${t.tainted ? `<div><span class="text-muted">污点来源：</span><span class="text-amber-700 dark:text-amber-300 mono">${escapeHtml(t.taintSource)}</span></div>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button data-approve="${t.id}" type="button" class="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">批准（一次性放行）</button>
+              <button data-toggle-reject="${t.id}" type="button" class="px-3 py-1.5 rounded-xl text-xs font-medium border border-hair bg-surface hover:bg-subtle transition">附理由拒绝并续跑</button>
+              <button data-abort-task="${t.id}" type="button" class="px-3 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition">直接中止</button>
+            </div>
+            ${rejectOpen ? `
+              <div class="flex items-center gap-2 pt-1">
+                <input id="reject-reason-input" type="text" placeholder="写一句调整要求（如：先不要写全局目录，放到当前项目 docs/ 下）" class="flex-1 px-3 py-1.5 rounded-lg border border-hair bg-surface text-xs focus:outline-none" />
+                <button data-submit-reject="${t.id}" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">提交并续跑</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      } else if (t.status === 'clarifying' && t.clarification && !t.clarification.answered) {
+        topCard = `
+          <div class="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-4 space-y-3">
+            <div class="text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+              <i data-lucide="help-circle" class="w-4 h-4"></i>
+              <span>需要你确认 1 个问题后继续</span>
+            </div>
+            <p class="text-sm text-ink font-medium">${escapeHtml(t.clarification.question)}</p>
+            <div class="flex flex-wrap gap-2">
+              ${t.clarification.options.map((opt) => `
+                <button data-answer-clarify="${t.id}" data-answer-val="${escapeHtml(opt)}" type="button" class="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-surface border border-hair hover:bg-subtle transition">${escapeHtml(opt)}</button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (t.status === 'completed' && t.resultSummary) {
+        topCard = `
+          <div class="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 p-4 space-y-2">
+            <div class="text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+              <span>已完成 · 结果摘要</span>
+            </div>
+            <p class="text-sm text-ink leading-relaxed">${escapeHtml(t.resultSummary)}</p>
+          </div>
+        `;
+      }
+
+      $('main-viewport').innerHTML = `
+        <div class="max-w-3xl mx-auto space-y-5 pb-4">
+          ${topCard}
+          ${t.messages.map((msg, idx) => {
+            const divider = idx > 0 && msg.role === 'user' ? `<div class="my-4 border-t border-hair/70"></div>` : '';
+            if (msg.role === 'user') {
+              return `
+                ${divider}
+                <div class="flex justify-end">
+                  <div class="max-w-[82%] rounded-2xl rounded-tr-sm bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 px-4 py-2.5 text-sm leading-relaxed">
+                    ${escapeHtml(msg.text)}
+                  </div>
+                </div>
+              `;
+            }
+            return `
+              <div class="flex items-start gap-3">
+                <div class="w-6 h-6 rounded-lg bg-gradient-to-br from-stone-900 to-stone-700 dark:from-stone-100 dark:to-stone-300 text-white dark:text-stone-900 flex items-center justify-center text-[11px] font-bold shrink-0 mt-0.5">P</div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-semibold text-ink mb-1">Pegas</div>
+                  ${renderTraceGroup(msg.traces, `${t.id}-${idx}`)}
+                  <div class="text-sm leading-relaxed text-ink">${escapeHtml(msg.text)}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+      // Pinned progress.md checklist right above composer (Codex-style)
+      const progBar = $('pinned-progress-bar');
+      progBar.classList.remove('hidden');
+      progBar.innerHTML = `
+        <div class="max-w-3xl mx-auto rounded-xl border border-hair bg-surface overflow-hidden">
+          <button id="btn-toggle-progress" type="button" class="w-full px-3.5 py-2 flex items-center justify-between text-xs font-medium hover:bg-subtle/60 transition">
+            <span class="flex items-center gap-2">
+              <i data-lucide="list-checks" class="w-3.5 h-3.5 text-muted"></i>
+              <span>${doneCount} / ${t.progress.length} 步已完成（progress.md）</span>
+            </span>
+            <i data-lucide="${state.progressExpanded ? 'chevron-down' : 'chevron-up'}" class="w-3.5 h-3.5 text-muted"></i>
+          </button>
+          ${state.progressExpanded ? `
+            <div class="px-3.5 pb-2.5 pt-1 border-t border-hair space-y-1.5">
+              ${t.progress.map((step, i) => `
+                <div class="flex items-center gap-2 text-xs ${step.done ? 'text-muted line-through' : step.current ? 'text-ink font-medium' : 'text-muted'}">
+                  <span class="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
+                    ${step.done ? '✓' : step.current ? '●' : `${i + 1}.`}
+                  </span>
+                  <span>${escapeHtml(step.text)}</span>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+
+      // Composer context bar
+      if (t.status === 'running') {
+        $('composer-context-bar').classList.remove('hidden');
+        $('composer-context-text').textContent = `正在向「${t.title}」发送跟进`;
+        $('btn-delivery-toggle').textContent = state.deliveryMode === 'steer' ? '⚡ 立即插话' : '⏳ 跑完再做';
+      } else {
+        $('composer-context-bar').classList.add('hidden');
+      }
+    }
+
+    function renderDrawer() {
+      const drawer = $('right-drawer');
+      const center = $('center-stage');
+      const toggleBtn = $('btn-toggle-drawer');
+      if (toggleBtn) {
+        toggleBtn.classList.toggle('hidden', state.drawerOpen);
+        toggleBtn.classList.toggle('inline-flex', !state.drawerOpen);
+      }
+      if (state.drawerOpen) {
+        drawer.classList.remove('hidden');
+        drawer.classList.add('flex');
+        if (state.drawerExpanded) {
+          center.classList.add('hidden');
+          drawer.classList.remove('w-[460px]', 'xl:w-[520px]', 'lg:static', 'fixed', 'inset-y-12', 'right-0', 'border-l');
+          drawer.classList.add('flex-1', 'w-auto');
+        } else {
+          center.classList.remove('hidden');
+          drawer.classList.remove('flex-1', 'w-auto');
+          drawer.classList.add('w-[460px]', 'xl:w-[520px]', 'border-l', 'lg:static', 'fixed', 'inset-y-12', 'right-0');
+        }
+      } else {
+        state.drawerExpanded = false;
+        center.classList.remove('hidden');
+        drawer.classList.add('hidden');
+        drawer.classList.remove('flex', 'flex-1', 'w-auto');
+        drawer.classList.add('w-[460px]', 'xl:w-[520px]', 'border-l');
+      }
+
+      const expBtn = $('btn-expand-focus');
+      if (expBtn) expBtn.innerHTML = state.drawerExpanded
+        ? '<i data-lucide="minimize-2" class="w-3 h-3"></i><span>回到分栏</span>'
+        : '<i data-lucide="maximize-2" class="w-3 h-3"></i><span>展开聚焦</span>';
+      document.querySelectorAll('.drawer-tab').forEach((btn) => {
+        const active = btn.dataset.tab === state.drawerTab;
+        btn.className = `drawer-tab px-2.5 py-1 rounded-md text-xs font-medium transition ${active ? 'bg-subtle text-ink' : 'text-muted hover:text-ink'}`;
+      });
+
+      const body = $('drawer-body');
+      const tabsWrap = $('drawer-tabs');
+
+      if (state.drawerMode === 'routine') {
+        const rt = state.routines.find((r) => r.id === state.activeRoutineId) || state.routines[0];
+        if (tabsWrap) tabsWrap.classList.add('invisible');
+        if (!rt) {
+          body.innerHTML = '<div class="py-12 text-center text-xs text-muted">暂无选中的定时任务</div>';
+          return;
+        }
+        body.innerHTML = `
+          <div class="space-y-4 text-xs">
+            <div class="pb-3 border-b border-hair space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-sm font-semibold text-ink">${escapeHtml(rt.name)}</div>
+                <span class="text-[11px] px-2 py-0.5 rounded-full border ${rt.active ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' : 'bg-subtle text-muted border-hair'}">${rt.active ? '已启用' : '已暂停'}</span>
+              </div>
+              <div class="mono text-[11px] text-muted">${escapeHtml(rt.schedule)} · ${escapeHtml(rt.scope)}</div>
+            </div>
+            <div class="rounded-xl border border-hair p-3 space-y-2">
+              <div class="font-semibold text-ink">执行边界与投递</div>
+              <div class="text-muted">到达触发时间后自动在后台执行，结果以卡片推入主对话流并按渠道规则投递（受单次预算上限保护）。</div>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button data-run-routine="${rt.id}" type="button" class="px-3 py-1.5 rounded-lg font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">立即试跑一次</button>
+              <button data-toggle-routine="${rt.id}" type="button" class="px-3 py-1.5 rounded-lg border border-hair hover:bg-subtle transition">${rt.active ? '暂停此定时' : '重新启用'}</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (tabsWrap) tabsWrap.classList.remove('invisible');
+      const t = getActiveTask();
+
+      if (state.drawerTab === 'artifacts') {
+        const diffArts = t.artifacts.filter((a) => a.kind === 'diff');
+        const added = diffArts.reduce((acc, a) => acc + (a.lines || []).filter((l) => l.startsWith('+')).length, 0);
+        const removed = diffArts.reduce((acc, a) => acc + (a.lines || []).filter((l) => l.startsWith('-')).length, 0);
+        const acceptBar = `
+          <div class="rounded-xl border border-hair bg-subtle/50 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-ink truncate">${escapeHtml(t.title)}</div>
+                <div class="flex items-center gap-2 mt-0.5 text-[11px] text-muted mono">
+                  <span class="text-emerald-700 dark:text-emerald-400">pnpm check ✓</span>
+                  <span>·</span>
+                  <span>${t.artifacts.length} 个产出</span>
+                  ${diffArts.length ? `<span>·</span><span class="text-emerald-700 dark:text-emerald-400">+${added}</span><span class="text-rose-600 dark:text-rose-400">-${removed}</span>` : ''}
+                </div>
+              </div>
+              <span class="shrink-0 text-[11px] px-2 py-0.5 rounded-full border ${statusMeta(t.status, t.mergedAt).pill}">${statusMeta(t.status, t.mergedAt).label}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+              ${t.status === 'completed' && !t.mergedAt ? `<button data-accept-task="${t.id}" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">验收通过</button>` : ''}
+              <button data-steer-task="${t.id}" type="button" class="px-2.5 py-1 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle transition">打回 / 补充跟进</button>
+              <button data-toast="已在本地编辑器打开工作区文件" type="button" class="px-2.5 py-1 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle transition text-muted hover:text-ink">在编辑器打开</button>
+            </div>
+          </div>
+        `;
+        if (!t.artifacts.length) {
+          body.innerHTML = `${acceptBar}<div class="text-center py-10 text-xs text-muted">当前任务「${escapeHtml(t.title)}」尚未生成文件或 Diff 产出。</div>`;
+          return;
+        }
+        body.innerHTML = `
+          ${acceptBar}
+          ${t.artifacts.map((art) => {
+            if (art.kind === 'diff') {
+              return `
+                <div class="rounded-xl border border-hair overflow-hidden">
+                  <div class="px-3 py-2 bg-subtle border-b border-hair flex items-center justify-between text-[11px]">
+                    <span class="mono font-medium truncate">${escapeHtml(art.name)}</span>
+                    <span class="text-emerald-600 dark:text-emerald-400 shrink-0 ml-2">Diff</span>
+                  </div>
+                  <pre class="p-3 text-[11px] leading-relaxed mono overflow-x-auto bg-surface">${art.lines.map((ln) => {
+                    const c = ln.startsWith('+') ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/40 block px-1 -mx-1'
+                      : ln.startsWith('-') ? 'text-rose-700 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/40 block px-1 -mx-1'
+                      : 'text-muted block';
+                    return `<span class="${c}">${escapeHtml(ln)}</span>`;
+                  }).join('')}</pre>
+                </div>
+              `;
+            }
+            return `
+              <div class="rounded-xl border border-hair overflow-hidden">
+                <div class="px-3 py-2 bg-subtle border-b border-hair text-[11px] mono font-medium">${escapeHtml(art.name)}</div>
+                <pre class="p-3 text-xs leading-relaxed whitespace-pre-wrap text-ink bg-surface">${escapeHtml(art.content)}</pre>
+              </div>
+            `;
+          }).join('')}
+        `;
+      } else if (state.drawerTab === 'live') {
+        const logs = t.executionLog || [];
+        const allExpanded = logs.length > 0 && logs.every((r) => state.expandedExecLogs[r.id]);
+
+        const renderInlineCode = (str) => escapeHtml(str || '').replace(/`([^`]+)`/g, '<code class="mono text-[11px] px-1 py-0.5 rounded bg-subtle border border-hair text-ink">$1</code>');
+
+        const formatToolAction = (row) => {
+          const argMatch = /(?:path|url|name|query)="([^"]+)"/.exec(row.args || '');
+          const raw = argMatch ? argMatch[1] : (row.args || '');
+          if (row.tool.includes('read_file')) return { verb: 'Read', badge: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300', target: raw, isPath: true };
+          if (row.tool.includes('edit_file')) return { verb: 'Edit', badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300', target: raw, isPath: true };
+          if (row.tool.includes('list_dir')) return { verb: 'List', badge: 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-300', target: raw, isPath: true };
+          if (row.tool.includes('playwright')) return { verb: 'Fetch', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300', target: raw.replace(/^https?:\/\//, ''), isPath: false };
+          if (row.tool.includes('propose_skill')) return { verb: 'Propose', badge: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300', target: `~/.pegas/skills/${raw}/SKILL.md`, isPath: true };
+          if (row.tool.includes('project_check')) return { verb: 'Run', badge: 'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300', target: raw, isPath: false };
+          if (row.tool.includes('memory')) return { verb: 'Memory', badge: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300', target: raw, isPath: false };
+          if (row.tool.includes('clarification')) return { verb: 'Ask', badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300', target: raw, isPath: false };
+          return { verb: row.tool, badge: 'bg-subtle text-ink', target: raw, isPath: false };
+        };
+
+        const renderTargetLabel = (target, isPath) => {
+          if (isPath && target.includes('/')) {
+            const parts = target.split('/');
+            const file = parts.pop();
+            const dir = parts.length > 2 ? `${parts[0]}/…/${parts[parts.length - 1]}` : parts.join('/');
+            return `<span class="mono text-[11px] font-medium text-ink shrink-0">${escapeHtml(file)}</span><span class="mono text-[10px] text-muted/75 truncate">${escapeHtml(dir)}</span>`;
+          }
+          return `<span class="mono text-[11px] text-ink/90 truncate">${escapeHtml(target)}</span>`;
+        };
+
+        const renderChronologicalStep = (row) => {
+          const isActive = row.status === 'running' || row.status === 'parked';
+          const open = state.expandedExecLogs[row.id] !== undefined ? Boolean(state.expandedExecLogs[row.id]) : isActive;
+          const { verb, target, isPath } = formatToolAction(row);
+          const leadIcon = row.status === 'running'
+            ? '<i data-lucide="loader-2" class="w-3 h-3 text-emerald-500 animate-spin shrink-0"></i>'
+            : row.status === 'parked'
+            ? '<i data-lucide="shield-alert" class="w-3 h-3 text-amber-500 shrink-0"></i>'
+            : '<i data-lucide="check" class="w-3 h-3 text-emerald-600/70 dark:text-emerald-400/70 shrink-0"></i>';
+          return `
+            <div class="space-y-1">
+              ${row.thought ? `<p class="text-[13px] text-ink/90 leading-relaxed">${escapeHtml(row.thought)}</p>` : ''}
+              <div>
+                <button data-toggle-exec="${row.id}" type="button" title="${escapeHtml(target)}" class="w-full py-1 px-1.5 -mx-1.5 flex items-center justify-between gap-2 text-left rounded-md hover:bg-subtle/70 transition group">
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    ${leadIcon}
+                    <span class="text-xs font-medium text-muted group-hover:text-ink shrink-0">${escapeHtml(verb)}</span>
+                    ${renderTargetLabel(target, isPath)}
+                    ${row.tainted ? '<span class="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">· tainted</span>' : ''}
+                  </span>
+                  <span class="flex items-center gap-1 shrink-0 mono text-[10px] text-muted/70">
+                    <span>${escapeHtml(row.ms)}</span>
+                    <i data-lucide="${open ? 'chevron-down' : 'chevron-right'}" class="w-3 h-3 opacity-0 group-hover:opacity-70 ${open ? 'opacity-70' : ''} transition"></i>
+                  </span>
+                </button>
+                ${open ? `
+                  <div class="mt-1 ml-1.5 pl-3 border-l-2 ${row.status === 'parked' ? 'border-amber-400/70' : row.status === 'running' ? 'border-emerald-400/70' : 'border-stone-200 dark:border-stone-700'} py-0.5 text-[11px] mono text-muted whitespace-pre-wrap leading-relaxed">${escapeHtml(row.output)}</div>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        };
+
+        const liveBrowserStrip = t.status === 'running' && !state.emergencyStopped && t.liveBrowser ? `
+          <div class="rounded-xl border border-hair bg-subtle/40 p-2.5 space-y-2">
+            <div class="rounded-lg bg-stone-950 text-stone-300 px-3 py-2 space-y-1">
+              <div class="text-[10px] text-stone-500 mono truncate">${escapeHtml(t.liveBrowser.url)}</div>
+              <div class="text-[11px] text-emerald-400 mono truncate">${escapeHtml(t.liveBrowser.action)}</div>
+            </div>
+            <div class="flex items-center justify-between text-[11px]">
+              <button data-toast="V6.0 对齐无头 lease：已暂停当前步骤并打开独立浏览器供人工登录" type="button" class="text-muted hover:text-ink underline underline-offset-2">暂停并打开浏览器登录</button>
+              <button data-abort-task="${t.id}" type="button" class="text-rose-600 dark:text-rose-400 hover:underline font-medium">停止此任务</button>
+            </div>
+          </div>
+        ` : '';
+
+        const footerOutcome = t.status === 'completed' ? `
+          <div class="rounded-xl border ${t.mergedAt ? 'border-hair bg-subtle/35' : 'border-amber-200 dark:border-amber-900/70 bg-amber-50/40 dark:bg-amber-950/20'} p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold flex items-center gap-1.5 ${t.mergedAt ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}">
+                <i data-lucide="${t.mergedAt ? 'check-circle-2' : 'clipboard-check'}" class="w-3.5 h-3.5"></i>
+                <span>${t.mergedAt ? '已验收结果' : '已完成 · 等待你验收'}</span>
+              </span>
+            </div>
+            <p class="text-xs text-ink leading-relaxed">${renderInlineCode(t.resultSummary || '')}</p>
+            <div class="flex flex-wrap gap-2 pt-0.5">
+              ${!t.mergedAt ? `
+                <button data-accept-task="${t.id}" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition">验收通过</button>
+              ` : ''}
+              ${t.artifacts.length ? `
+                <button data-tab="artifacts" type="button" class="inline-flex items-center gap-1.5 text-xs font-medium text-ink px-2.5 py-1.5 rounded-lg border border-hair bg-surface hover:bg-subtle transition">
+                  <i data-lucide="file-diff" class="w-3.5 h-3.5 text-muted"></i>
+                  <span>查看 ${t.artifacts.length} 个产出与 Diff</span>
+                </button>
+              ` : ''}
+              <button data-steer-task="${t.id}" type="button" class="px-2.5 py-1.5 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle text-muted hover:text-ink transition">补充跟进</button>
+            </div>
+          </div>
+        ` : (t.status === 'waiting_approval' || t.status === 'clarifying') ? `
+          <div class="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 space-y-2.5">
+            <div class="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+              <i data-lucide="${t.status === 'waiting_approval' ? 'shield-alert' : 'help-circle'}" class="w-3.5 h-3.5"></i>
+              <span>${t.status === 'waiting_approval' ? '等待批准' : '等待确认'}</span>
+            </div>
+            <p class="text-xs text-ink leading-relaxed">${escapeHtml(t.blockReason || '')}</p>
+            <div class="flex flex-wrap gap-2">
+              ${t.status === 'waiting_approval' ? `
+                <button data-approve="${t.id}" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">批准放行</button>
+                <button data-reject-open="${t.id}" type="button" class="px-2.5 py-1.5 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle">附理由拒绝</button>
+              ` : (t.clarification?.options || []).map((opt) => `
+                <button data-answer-clarify="${t.id}" data-answer-val="${escapeHtml(opt)}" type="button" class="px-2.5 py-1.5 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle">${escapeHtml(opt)}</button>
+              `).join('')}
+            </div>
+            ${t.status === 'waiting_approval' && state.rejectInputOpen[t.id] ? `
+              <div class="flex items-center gap-1.5 pt-1">
+                <input id="reject-reason-input" type="text" placeholder="写一句调整理由（如：改写到项目 docs/ 下）" class="flex-1 px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs focus:outline-none" />
+                <button data-submit-reject="${t.id}" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">提交</button>
+              </div>
+            ` : ''}
+          </div>
+        ` : t.status === 'cancelled' ? `
+          <div class="rounded-xl border border-hair bg-subtle/40 p-3.5 space-y-2">
+            <div class="text-xs font-semibold text-muted flex items-center gap-1.5">
+              <i data-lucide="ban" class="w-3.5 h-3.5"></i>
+              <span>已中止（三段式清理已完成）</span>
+            </div>
+            <p class="text-xs text-muted leading-relaxed">Pi 进程组与外部子进程已干净退出，独占锁已释放。</p>
+            <button data-steer-task="${t.id}" type="button" class="px-2.5 py-1 rounded-lg text-xs border border-hair bg-surface hover:bg-subtle">补充说明并重跑</button>
+          </div>
+        ` : t.status === 'failed' ? `
+          <div class="rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/40 dark:bg-rose-950/20 p-3.5 space-y-2.5">
+            <div class="text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+              <i data-lucide="x-circle" class="w-3.5 h-3.5"></i>
+              <span>执行失败</span>
+            </div>
+            <p class="text-xs text-ink leading-relaxed">${escapeHtml(t.resultSummary || '执行过程中发生错误')}</p>
+            <button data-steer-task="${t.id}" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">补充说明并重试</button>
+          </div>
+        ` : '';
+
+        const tm = statusMeta(t.status, t.mergedAt);
+        body.innerHTML = `
+          <div class="space-y-4">
+            <div class="pb-3 border-b border-hair space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <div class="text-sm font-semibold text-ink leading-snug">${escapeHtml(t.title)}</div>
+                <span class="shrink-0 text-[10px] font-medium px-2 py-0.5 rounded-full border ${tm.pill}">${tm.label}</span>
+              </div>
+              <div class="flex items-center justify-between text-[11px] text-muted">
+                <span class="inline-flex items-center gap-2.5 mono">
+                  <span class="inline-flex items-center gap-1"><i data-lucide="clock" class="w-3 h-3 opacity-70"></i>${escapeHtml(t.elapsed)}</span>
+                  <span class="inline-flex items-center gap-1"><i data-lucide="layers" class="w-3 h-3 opacity-70"></i>${logs.length} 步</span>
+                  <span>${escapeHtml(t.cost)}</span>
+                </span>
+                ${logs.length ? `<button data-toggle-all-exec="${t.id}" type="button" class="px-2 py-0.5 rounded-md border border-hair bg-subtle/50 hover:bg-subtle text-ink text-[11px] transition">${allExpanded ? '收起输出' : '展开输出'}</button>` : ''}
+              </div>
+            </div>
+
+            ${logs.length ? `<div class="space-y-3.5">${logs.map(renderChronologicalStep).join('')}</div>` : '<div class="py-8 text-center text-xs text-muted">暂无详细执行步骤日志</div>'}
+
+            ${liveBrowserStrip}
+            ${footerOutcome}
+          </div>
+        `;
+      } else {
+        const segs = [
+          { id: 'system', label: 'System Prompt', tok: 420, color: 'bg-stone-500', text: 'You are a Pegas Worker. Enforce L0/L1/L2 deterministic guardrails. Never override user manual.md.' },
+          { id: 'memory', label: 'manual & pinned', tok: 980, color: 'bg-sky-500', text: '## User Manual (~/.pegas/memory/manual.md)\n- 严格遵循 Subtract Before You Add\n- 交付前必须跑通 pnpm check 与 ratchets' },
+          { id: 'tools', label: 'Tools & MCP', tok: 640, color: 'bg-amber-500', text: 'Registered: list_dir, read_file, search_text, edit_file, create_file, delete_file, find_tools, call_tool (Playwright / CUA 折叠按需懒加载)' },
+          { id: 'task', label: 'Task & History (含 AGENTS.md)', tok: 3310, color: 'bg-emerald-500', text: `### AGENTS.md (级联加载 · 1,450 tok · L1 写保护)\n- 单文件严格 <= 500 行\n- 标准变更须先建任务单 docs/tasks/<id>-<slug>.md\n\n### Task Context\nTask: ${t.title}\nProgress Checkpoint: ${t.progress.filter((x) => x.done).length}/${t.progress.length} done` },
+          { id: 'toolResults', label: 'Tool Results', tok: 520, color: 'bg-violet-500', text: '已脱敏的最近工具返回摘要（大段输出按需展开）' },
+        ];
+        const totalTok = segs.reduce((a, b) => a + b.tok, 0);
+        const activeSeg = segs.find((x) => x.id === state.contextPreviewSeg) || segs[2];
+        body.innerHTML = `
+          <div class="space-y-3.5 text-xs">
+            <div class="rounded-xl border border-hair p-3 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-ink">Context Inspector（5 段透明构成）</span>
+                <span class="mono text-[11px] text-muted">${totalTok.toLocaleString()} / 128k tok</span>
+              </div>
+              <div class="h-2.5 rounded-full overflow-hidden flex bg-subtle">
+                ${segs.map((sg) => `<button data-ctx-seg="${sg.id}" type="button" style="width:${Math.max(8, Math.round((sg.tok / totalTok) * 100))}%" class="${sg.color} hover:opacity-80 transition" title="${sg.label}: ${sg.tok} tok"></button>`).join('')}
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                ${segs.map((sg) => `
+                  <button data-ctx-seg="${sg.id}" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition ${activeSeg.id === sg.id ? 'border-stone-400 dark:border-stone-500 bg-subtle text-ink font-medium' : 'border-hair text-muted hover:text-ink'}">
+                    <span class="w-2 h-2 rounded-full ${sg.color}"></span>
+                    <span>${sg.label}</span>
+                    <span class="mono opacity-75">${sg.tok}</span>
+                  </button>
+                `).join('')}
+              </div>
+              <pre class="p-2.5 rounded-lg bg-subtle border border-hair text-[11px] mono whitespace-pre-wrap leading-relaxed text-ink">${escapeHtml(activeSeg.text)}</pre>
+            </div>
+
+            <div class="rounded-xl border border-hair p-3 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="text-muted">归属项目</span>
+                <span class="font-medium text-ink">${escapeHtml(t.project)}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-muted">本轮消耗</span>
+                <span class="font-medium mono text-ink">${t.elapsed} · ${t.cost} · Cache 命中 68%</span>
+              </div>
+              <div class="pt-1 border-t border-hair">
+                <span class="text-muted">安全与污点：</span>
+                <span class="font-medium ${t.tainted ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}">
+                  ${t.tainted ? `已污点（${escapeHtml(t.taintSource)}）` : '纯净本地工作区'}
+                </span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function renderModal() {
+      const wrap = $('system-modal');
+      if (!state.modal) {
+        wrap.classList.add('hidden');
+        return;
+      }
+      wrap.classList.remove('hidden');
+      const isCap = state.modal.kind === 'capabilities';
+      $('modal-title').textContent = isCap ? '能力与记忆' : '设置与用量';
+      const tabs = isCap
+        ? [{ id: 'skills', label: 'Skills' }, { id: 'mcp', label: 'MCP 与工具' }, { id: 'memory', label: '记忆与项目' }]
+        : [{ id: 'models', label: '大模型渠道池' }, { id: 'channels', label: '外部渠道 (Telegram)' }, { id: 'doctor', label: '运行时体检' }, { id: 'usage', label: 'Token 与费用' }];
+      $('modal-tabs').innerHTML = tabs.map((tb) => `
+        <button data-modal-tab="${tb.id}" type="button" class="px-2.5 py-1 rounded-md text-xs font-medium transition ${state.modal.tab === tb.id ? 'bg-subtle text-ink' : 'text-muted hover:text-ink'}">${tb.label}</button>
+      `).join('');
+
+      const body = $('modal-body');
+      const tab = state.modal.tab;
+      if (tab === 'skills') {
+        const newForm = state.showNewSkillForm ? `
+          <div class="rounded-xl border border-hair bg-subtle/40 p-3.5 space-y-2.5">
+            <div class="font-semibold text-ink">新建 Skill（写入 ~/.pegas/skills/&lt;name&gt;/SKILL.md）</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input id="sk-new-name" type="text" placeholder="名称（kebab-case，如 daily-digest）" class="px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+              <input id="sk-new-desc" type="text" placeholder="一句话触发说明" class="px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs" />
+            </div>
+            <textarea id="sk-new-content" rows="4" placeholder="填写 SKILL.md 指令步骤…" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono"></textarea>
+            <div class="flex justify-end gap-2">
+              <button id="btn-cancel-skill" type="button" class="px-2.5 py-1 rounded-lg border border-hair">取消</button>
+              <button id="btn-save-new-skill" type="button" class="px-3 py-1 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">保存并热生效</button>
+            </div>
+          </div>
+        ` : '';
+        body.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-muted">支持对话中由 Agent 起草审批，也可在此直接新增、在线编辑或删除。</span>
+            <button id="btn-new-skill" type="button" class="shrink-0 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">+ 新建 Skill</button>
+          </div>
+          ${newForm}
+          <div class="space-y-2.5">
+            ${state.skills.map((sk) => {
+              const editing = state.editingSkillName === sk.name;
+              return `
+                <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between gap-3">
+                    <div class="min-w-0">
+                      <div class="font-semibold text-ink mono">${escapeHtml(sk.name)}</div>
+                      <div class="text-muted mt-0.5">${escapeHtml(sk.desc)}</div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button data-edit-skill="${sk.name}" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle">${editing ? '收起' : '编辑'}</button>
+                      <button data-toggle-skill="${sk.name}" type="button" class="px-2.5 py-1 rounded-full border font-medium ${sk.enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' : 'bg-subtle text-muted border-hair'}">${sk.enabled ? '启用' : '停用'}</button>
+                      <button data-delete-skill="${sk.name}" type="button" class="px-2 py-1 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">删除</button>
+                    </div>
+                  </div>
+                  ${editing ? `
+                    <div class="space-y-2 pt-1 border-t border-hair">
+                      <textarea id="sk-edit-content" rows="5" class="w-full p-2.5 rounded-lg border border-hair bg-app mono text-[11px]">${escapeHtml(sk.content)}</textarea>
+                      <div class="flex justify-end">
+                        <button data-save-edit-skill="${sk.name}" type="button" class="px-3 py-1 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">保存修改</button>
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else if (tab === 'mcp') {
+        const newMcp = state.showNewMcpForm ? `
+          <div class="rounded-xl border border-hair bg-subtle/40 p-3.5 space-y-2.5">
+            <div class="font-semibold text-ink">添加外部 MCP 服务器（写入 ~/.pegas/registry.yaml）</div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input id="mcp-new-name" type="text" placeholder="名称（如 Notion MCP）" class="px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs" />
+              <select id="mcp-new-mode" class="px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs">
+                <option value="stdio">stdio（本地懒启动）</option>
+                <option value="streamable_http">streamable_http（远程）</option>
+              </select>
+              <input id="mcp-new-ep" type="text" placeholder="命令或 URL" class="px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+            </div>
+            <div class="flex items-center justify-between">
+              <label class="inline-flex items-center gap-1.5 text-muted">
+                <input id="mcp-new-taint" type="checkbox" checked />
+                <span>标记为外部不可信源（taintsRun: true）</span>
+              </label>
+              <div class="flex gap-2">
+                <button id="btn-cancel-mcp" type="button" class="px-2.5 py-1 rounded-lg border border-hair">取消</button>
+                <button id="btn-save-mcp" type="button" class="px-3 py-1 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">添加并注册</button>
+              </div>
+            </div>
+          </div>
+        ` : '';
+        body.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-muted">外部工具默认折叠在 <span class="mono text-ink">find_tools / call_tool</span> 下，保 KV-Cache 不膨胀。</span>
+            <button id="btn-new-mcp" type="button" class="shrink-0 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">+ 添加 MCP</button>
+          </div>
+          ${newMcp}
+          <div class="space-y-2.5">
+            ${state.mcps.map((mc) => `
+              <div class="rounded-xl border border-hair p-3.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold text-ink">${escapeHtml(mc.name)}</span>
+                    <span class="text-[11px] px-1.5 py-0.5 rounded bg-subtle text-muted mono">${escapeHtml(mc.mode)}</span>
+                    <span class="text-[11px] text-muted mono hidden sm:inline">${escapeHtml(mc.endpoint)}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">${escapeHtml(mc.status)}</span>
+                    ${mc.id !== 'playwright' && mc.id !== 'cua-driver' ? `<button data-delete-mcp="${mc.id}" type="button" class="px-2 py-0.5 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">删除</button>` : ''}
+                  </div>
+                </div>
+                <p class="text-muted">${escapeHtml(mc.desc)}</p>
+                <div class="flex items-center justify-between pt-1">
+                  <span class="text-[11px] text-amber-700 dark:text-amber-300 mono">风险：${escapeHtml(mc.risk)}</span>
+                  ${mc.id === 'playwright' ? `<button data-toast="已打开独立 Pegas 浏览器窗口，登录后 Cookie 自动留存" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle">打开独立浏览器登录</button>` : ''}
+                  ${mc.id === 'cua-driver' ? `<button data-toast="Setup Doctor：CuaDriver.app 辅助功能与屏幕录制均已授权" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle">重新体检 TCC 权限</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else if (tab === 'memory') {
+        const newProj = state.showNewProjectForm ? `
+          <div class="rounded-lg border border-hair bg-app p-2.5 flex flex-wrap gap-2 items-center">
+            <input id="proj-new-name" type="text" placeholder="项目名（如 my-api）" class="flex-1 min-w-28 px-2.5 py-1 rounded border border-hair bg-surface text-xs" />
+            <input id="proj-new-path" type="text" placeholder="本地目录路径（如 ~/workspace/my-api）" class="flex-[2] min-w-44 px-2.5 py-1 rounded border border-hair bg-surface text-xs mono" />
+            <button id="btn-save-project" type="button" class="px-3 py-1 rounded bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">保存</button>
+          </div>
+        ` : '';
+        body.innerHTML = `
+          <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <div class="font-semibold text-ink">已注册项目工作区（自动级联加载 AGENTS.md）</div>
+              <button id="btn-new-project" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle font-medium">+ 注册项目</button>
+            </div>
+            ${newProj}
+            <div class="space-y-1.5">
+              ${state.projects.map((pr) => `
+                <div class="flex items-center justify-between p-2 rounded-lg bg-subtle">
+                  <div><span class="font-medium text-ink">${escapeHtml(pr.name)}</span> <span class="mono text-muted ml-1">${escapeHtml(pr.path)}</span></div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] ${pr.agentsMd ? 'text-emerald-700 dark:text-emerald-300' : 'text-muted'}">${pr.agentsMd ? 'Git worktree · 已读 AGENTS.md' : '独立工作区'}</span>
+                    ${pr.id !== 'proj-personal' ? `<button data-delete-project="${pr.id}" type="button" class="text-rose-600 dark:text-rose-400 hover:underline">移除</button>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <div class="rounded-xl border border-hair p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <div class="font-semibold text-ink">L1 个人铁律（manual.md &amp; pinned.md · V6.0 只读预览，V6.1 补在线保存 API）</div>
+              <button data-toast="已在本地编辑器打开 ~/.pegas/memory/manual.md" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle font-medium">在本地打开</button>
+            </div>
+            <pre class="w-full p-2.5 rounded-lg border border-hair bg-app mono text-[11px] whitespace-pre-wrap text-muted">${escapeHtml(state.manualMd)}</pre>
+          </div>
+          <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+            <div class="font-semibold text-ink">候选记忆与时效记忆（MEM-02 / MEM-05）</div>
+            <div class="flex items-center justify-between p-2 rounded-lg bg-subtle">
+              <div><span class="font-medium text-ink">候选记忆：偏好用中文写 PR 说明与 commit 摘要</span> <span class="text-[11px] text-amber-700 dark:text-amber-300 ml-1">待确认</span></div>
+              <div class="flex items-center gap-1.5">
+                <button data-toast="已确认写入长期记忆" type="button" class="px-2 py-0.5 rounded bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900">确认</button>
+                <button data-toast="已忽略该候选记忆" type="button" class="px-2 py-0.5 rounded border border-hair">忽略</button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between p-2 rounded-lg bg-subtle">
+              <div><span class="font-medium text-ink">时效记忆：本周聚焦 V6.0 前端 IA 收敛，暂不改数据库 Schema</span> <span class="mono text-[11px] text-muted ml-1">until 2026-12-13</span></div>
+              <button data-toast="已归档该时效记忆" type="button" class="text-muted hover:text-ink underline">提前归档</button>
+            </div>
+          </div>
+        `;
+      } else if (tab === 'channels') {
+        body.innerHTML = `
+          <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <div class="font-semibold text-ink">Telegram 外部渠道（OPS-01）</div>
+              <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">已连接 · 单卡审批就绪</span>
+            </div>
+            <p class="text-muted">私聊消息通过 <span class="mono text-ink">sourceChannel + externalMessageId</span> 幂等汇入主对话流，审批卡片直接携带内联按钮，跨端状态同步。</p>
+            <div class="flex items-center justify-between p-2.5 rounded-lg bg-subtle">
+              <span class="mono text-ink">@pegas_assistant_bot · 私聊白名单已锁定</span>
+              <button data-toast="Telegram Bot 连通性检测通过（182ms）" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-surface">测连</button>
+            </div>
+          </div>
+        `;
+      } else if (tab === 'doctor') {
+        body.innerHTML = `
+          <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <div class="font-semibold text-ink">运行时体检 Setup Doctor（DSK-04 · 含 PR #24 引导等待恢复）</div>
+              <button data-toast="Setup Doctor 复检完成：Pi 1.7.x / Playwright / CuaDriver 0.67.x 均就绪" type="button" class="px-2.5 py-1 rounded-lg border border-hair hover:bg-subtle">重新体检</button>
+            </div>
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between p-2 rounded-lg bg-subtle"><span>Pi RPC 运行时（&gt;= 1.7.0 1.x）</span><span class="text-emerald-700 dark:text-emerald-300">就绪</span></div>
+              <div class="flex items-center justify-between p-2 rounded-lg bg-subtle"><span>Playwright 独立浏览器</span><span class="text-emerald-700 dark:text-emerald-300">就绪</span></div>
+              <div class="flex items-center justify-between p-2 rounded-lg bg-subtle"><span>macOS CuaDriver（&gt;= 0.67.0 · 辅助功能 / 屏幕录制）</span><span class="text-emerald-700 dark:text-emerald-300">已授权</span></div>
+            </div>
+          </div>
+        `;
+      } else if (tab === 'models') {
+        const cur = state.providers.find((x) => x.id === state.selectedProviderId) || state.providers[0];
+        body.innerHTML = `
+          <div class="space-y-3">
+            <!-- Presets bar -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-muted mr-1">快捷预设：</span>
+              ${state.providerPresets.map((ps, i) => `
+                <button data-apply-preset="${i}" type="button" class="px-2.5 py-1 rounded-full border border-hair bg-subtle hover:bg-stone-200 dark:hover:bg-stone-700 text-[11px] font-medium transition">${escapeHtml(ps.label)}</button>
+              `).join('')}
+            </div>
+
+            <!-- Role binding bar (Worker / Router / Fallback) -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-xl border border-hair bg-subtle/40 p-2.5">
+              <label class="space-y-1">
+                <span class="text-[11px] text-muted block">主力 Worker 渠道</span>
+                <select id="sel-worker-prov" class="w-full px-2 py-1 rounded-md border border-hair bg-surface text-xs">
+                  ${state.providers.map((pr) => `<option value="${pr.id}" ${pr.id === state.activeWorkerProviderId ? 'selected' : ''}>${escapeHtml(pr.name)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="space-y-1">
+                <span class="text-[11px] text-muted block">高速 Router / Chat</span>
+                <select id="sel-router-prov" class="w-full px-2 py-1 rounded-md border border-hair bg-surface text-xs">
+                  ${state.providers.map((pr) => `<option value="${pr.id}" ${pr.id === state.activeRouterProviderId ? 'selected' : ''}>${escapeHtml(pr.name)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="space-y-1">
+                <span class="text-[11px] text-muted block">故障自动接管 (Fallback)</span>
+                <select id="sel-fallback-prov" class="w-full px-2 py-1 rounded-md border border-hair bg-surface text-xs">
+                  <option value="">不启用</option>
+                  ${state.providers.map((pr) => `<option value="${pr.id}" ${pr.id === state.fallbackProviderId ? 'selected' : ''}>${escapeHtml(pr.name)}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+
+            <!-- Left Provider List + Right Full Editor -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="space-y-1.5">
+                <button id="btn-add-provider" type="button" class="w-full py-1.5 rounded-lg border border-dashed border-hair hover:bg-subtle font-medium text-ink">+ 新增模型渠道</button>
+                ${state.providers.map((pr) => `
+                  <button data-select-provider="${pr.id}" type="button" class="w-full text-left p-2.5 rounded-xl border transition ${cur && cur.id === pr.id ? 'border-stone-400 dark:border-stone-500 bg-subtle' : 'border-hair hover:bg-subtle/50'}">
+                    <div class="font-semibold text-ink truncate">${escapeHtml(pr.name)}</div>
+                    <div class="text-[11px] text-muted mono truncate mt-0.5">${escapeHtml(pr.protocol)} · ${escapeHtml(pr.model)}</div>
+                  </button>
+                `).join('')}
+              </div>
+
+              ${cur ? `
+                <div class="sm:col-span-2 rounded-xl border border-hair p-3.5 space-y-2.5 bg-app/50">
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-muted">渠道名称</span>
+                      <input id="prov-name" value="${escapeHtml(cur.name)}" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs" />
+                    </label>
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-muted">接口协议</span>
+                      <select id="prov-protocol" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono">
+                        ${['openai-chat', 'openai-responses', 'anthropic', 'gemini'].map((pt) => `<option value="${pt}" ${cur.protocol === pt ? 'selected' : ''}>${pt}</option>`).join('')}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="space-y-1 block">
+                    <span class="text-[11px] text-muted">Base URL</span>
+                    <input id="prov-url" value="${escapeHtml(cur.baseUrl)}" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+                  </label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-muted">默认模型 ID</span>
+                      <input id="prov-model" value="${escapeHtml(cur.model)}" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+                    </label>
+                    <label class="space-y-1">
+                      <span class="text-[11px] text-muted">API Key（留空保持已存密钥）</span>
+                      <input id="prov-key" type="password" placeholder="${escapeHtml(cur.apiKeyMasked || '粘贴新密钥')}" class="w-full px-2.5 py-1.5 rounded-lg border border-hair bg-surface text-xs mono" />
+                    </label>
+                  </div>
+                  ${state.providerTestMsg ? `<div class="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 mono text-[11px]">${escapeHtml(state.providerTestMsg)}</div>` : ''}
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div class="flex items-center gap-1.5">
+                      <button id="btn-fetch-models" type="button" class="px-2.5 py-1 rounded-lg border border-hair bg-surface hover:bg-subtle">拉取模型列表</button>
+                      <button id="btn-test-provider" type="button" class="px-2.5 py-1 rounded-lg border border-hair bg-surface hover:bg-subtle">测连</button>
+                      ${state.providers.length > 1 ? `<button data-delete-provider="${cur.id}" type="button" class="px-2 py-1 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">删除</button>` : ''}
+                    </div>
+                    <button id="btn-save-provider" type="button" class="px-3.5 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-medium">保存热生效</button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      } else {
+        body.innerHTML = `
+          <div class="grid grid-cols-3 gap-2.5">
+            <div class="rounded-xl border border-hair p-3">
+              <div class="text-muted">今日费用</div>
+              <div class="text-lg font-semibold mono mt-1">$0.092</div>
+              <div class="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">日上限 $5.00</div>
+            </div>
+            <div class="rounded-xl border border-hair p-3">
+              <div class="text-muted">本周 Token</div>
+              <div class="text-lg font-semibold mono mt-1">1.42M</div>
+              <div class="text-[11px] text-muted mt-0.5">Prompt Cache 命中 64%</div>
+            </div>
+            <div class="rounded-xl border border-hair p-3">
+              <div class="text-muted">本周总费用</div>
+              <div class="text-lg font-semibold mono mt-1">$1.84</div>
+              <div class="text-[11px] text-muted mt-0.5">19 个任务 · 0 次超预算</div>
+            </div>
+          </div>
+          <div class="rounded-xl border border-hair p-3.5 space-y-2.5">
+            <div class="font-semibold text-ink">按项目费用分布（本周）</div>
+            <div class="space-y-2">
+              <div>
+                <div class="flex justify-between mb-1"><span>pegas（主力开发）</span><span class="mono">$1.26 (68%)</span></div>
+                <div class="h-2 rounded-full bg-subtle overflow-hidden"><div class="h-full bg-stone-800 dark:bg-stone-200" style="width:68%"></div></div>
+              </div>
+              <div>
+                <div class="flex justify-between mb-1"><span>个人事务（网页抓取 / 提醒）</span><span class="mono">$0.41 (22%)</span></div>
+                <div class="h-2 rounded-full bg-subtle overflow-hidden"><div class="h-full bg-emerald-500" style="width:22%"></div></div>
+              </div>
+              <div>
+                <div class="flex justify-between mb-1"><span>工作项目（调研汇报）</span><span class="mono">$0.17 (10%)</span></div>
+                <div class="h-2 rounded-full bg-subtle overflow-hidden"><div class="h-full bg-sky-500" style="width:10%"></div></div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function renderCmdK() {
+      const modal = $('cmdk-modal');
+      if (!modal) return;
+      modal.classList.toggle('hidden', !state.cmdkOpen);
+      if (!state.cmdkOpen) return;
+      const q = ($('cmdk-input')?.value || '').trim().toLowerCase();
+      const matches = state.tasks.filter((t) => !q || t.title.toLowerCase().includes(q) || t.project.toLowerCase().includes(q));
+      $('cmdk-results').innerHTML = matches.length ? matches.map((t) => {
+        const m = statusMeta(t.status, t.mergedAt);
+        return `
+          <button data-cmdk-pick="${t.id}" type="button" class="w-full text-left px-3 py-2 rounded-lg hover:bg-subtle flex items-center justify-between gap-2">
+            <span class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0 ${m.dot}"></span>
+              <span class="font-medium text-ink truncate">${escapeHtml(t.title)}</span>
+              <span class="text-[11px] text-muted mono">@${escapeHtml(t.project)}</span>
+            </span>
+            <span class="text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${m.pill}">${m.label}</span>
+          </button>
+        `;
+      }).join('') : '<div class="py-6 text-center text-muted">没有匹配的任务或归档记录</div>';
+    }
+
+    function renderAll() {
+      document.documentElement.classList.toggle('dark', state.dark);
+      const themeBtn = $('btn-theme');
+      if (themeBtn) themeBtn.innerHTML = `<i data-lucide="${state.dark ? 'sun' : 'moon'}" class="w-4 h-4"></i>`;
+      const emBanner = $('emergency-banner');
+      if (emBanner) emBanner.classList.toggle('hidden', !state.emergencyStopped);
+      renderSidebar();
+      renderMainChat();
+      renderDrawer();
+      renderModal();
+      renderLiveLog();
+      renderCmdK();
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    function triggerEmergencyStop() {
+      if (state.emergencyStopped) {
+        state.emergencyStopped = false;
+        showToast('已恢复后台执行队列', 'success');
+      } else {
+        state.emergencyStopped = true;
+        state.tasks.forEach((t) => { if (t.status === 'running') t.status = 'cancelled'; });
+        showToast('已触发三段式急停：Pi 进程组与 Playwright/CUA 子进程均已终止并释放锁', 'danger');
+      }
+      renderAll();
+    }
+
+    function approveTask(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t || !t.approval) return;
+      t.approval.resolved = 'approved';
+      t.status = 'completed';
+      t.timeBucket = 'today';
+      t.updatedAt = '刚刚';
+      t.progress.forEach((p) => { p.done = true; p.current = false; });
+      if (t.executionLog) {
+        t.executionLog.forEach((r) => { if (r.status === 'parked') r.status = 'ok'; });
+        t.executionLog.push({ id: 'ex-apr-' + Date.now(), thought: '已消费一次性审批票据并完成写入。', ts: '刚刚', tool: 'edit_file', status: 'ok', ms: '12ms', args: `path="${t.approval.target}"`, output: `approvedGrants[${t.approval.id}] consumed · 写入成功，下一轮热加载生效。`, tainted: t.tainted });
+      }
+      t.resultSummary = `已一次性放行并写入 \`${t.approval.target}\`，下一轮任务将自动热加载该 Skill。`;
+      showToast('已批准并完成一次性放行写入', 'success');
+      renderAll();
+    }
+
+    function rejectWithReason(taskId, reason) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t || !t.approval) return;
+      const clean = reason.trim();
+      if (!clean) {
+        showToast('请输入一句调整理由，或直接点「停止」');
+        return;
+      }
+      t.approval.resolved = 'rejected_with_reason';
+      t.status = 'running';
+      t.updatedAt = '刚刚';
+      state.rejectInputOpen[taskId] = false;
+      if (t.executionLog) {
+        t.executionLog.forEach((r) => { if (r.status === 'parked') r.status = 'ok'; });
+        t.executionLog.push({ id: 'ex-rej-' + Date.now(), thought: `已按你的拒绝理由「${clean}」调整方案并续跑。`, ts: '刚刚', tool: 'edit_file', status: 'running', ms: '进行中', args: `path="docs/draft.md"`, output: `resume_child 已按新约束续跑：${clean}`, tainted: t.tainted });
+      }
+      showToast('已带理由拒绝，Agent 正按新约束续跑');
+      renderAll();
+    }
+
+    function sendComposerMessage() {
+      const input = $('composer-input');
+      const text = input.value.trim();
+      if (!text && !state.attachments.length) return;
+      input.value = '';
+      const attSuffix = state.attachments.length ? ` [附件: ${state.attachments.join(', ')}]` : '';
+      state.attachments = [];
+      const fullText = (text || '请处理附加文件') + attSuffix;
+
+      if (state.steerTargetTaskId) {
+        const t = state.tasks.find((x) => x.id === state.steerTargetTaskId);
+        state.steerTargetTaskId = null;
+        if (t) {
+          const modeLabel = state.deliveryMode === 'steer' ? '已实时插话注入（Steering 已应用）' : '已加入本轮结束后队列';
+          if (t.status === 'cancelled' || t.status === 'failed') t.status = 'running';
+          t.updatedAt = '刚刚';
+          if (t.executionLog) {
+            t.executionLog.push({ id: 'ex-steer-' + Date.now(), thought: `收到你的定向补充：「${fullText}」`, ts: '刚刚', tool: 'project_check', status: 'running', ms: '进行中', args: `deliveryIntent="${state.deliveryMode}"`, output: modeLabel, tainted: false });
+          }
+          state.mainFeed.push({ id: 'u-' + Date.now(), role: 'user', time: '刚刚', text: `[@${t.title}] ${fullText}` });
+          state.mainFeed.push({
+            id: 'a-' + Date.now(),
+            role: 'assistant',
+            time: '刚刚',
+            traces: [{ label: modeLabel, detail: `target=${t.id} · deliveryIntent=${state.deliveryMode}` }],
+            text: `已将你的补充同步给「${t.title}」，右侧「实时现场」已更新。`,
+            linkedTaskIds: [t.id],
+          });
+          state.activeTaskId = t.id;
+          state.drawerMode = 'task';
+          state.drawerOpen = true;
+          state.drawerTab = 'live';
+        }
+      } else {
+        state.mainFeed.push({ id: 'u-' + Date.now(), role: 'user', time: '刚刚', text: fullText });
+        state.mainFeed.push({
+          id: 'a-' + Date.now(),
+          role: 'assistant',
+          time: '刚刚',
+          traces: [{ label: '路由完成 · 直接回复（未拉起重型子进程）', detail: 'routerV3: action=chat (confidence=0.94)' }],
+          text: `收到：「${fullText}」。日常问答直接流式回复；涉及代码或外部抓取时会自动拆成后台任务，只在需要你拍板或交付结果时用轻卡片提醒。`,
+        });
+      }
+      renderAll();
+      const vp = $('main-viewport');
+      vp.scrollTop = vp.scrollHeight;
+    }
+
+    // Event delegation
+    document.addEventListener('click', (e) => {
+      // Close popovers when clicking anywhere outside them
+      if (!e.target.closest('#running-pill-wrap')) {
+        $('running-menu')?.classList.add('hidden');
+      }
+      if (!e.target.closest('#slash-menu') && !e.target.closest('#btn-slash-menu')) {
+        state.slashMenuOpen = false;
+        $('slash-menu')?.classList.add('hidden');
+      }
+      // Backdrop click closes modal or cmdk
+      if (e.target.id === 'system-modal') {
+        state.modal = null;
+        renderModal();
+        return;
+      }
+      if (e.target.id === 'cmdk-modal') {
+        state.cmdkOpen = false;
+        renderCmdK();
+        return;
+      }
+      const target = e.target.closest('button');
+      if (!target) return;
+
+      if (target.id === 'btn-toggle-sidebar') {
+        if (window.innerWidth >= 768) {
+          state.sidebarCollapsed = !state.sidebarCollapsed;
+          renderSidebar();
+          if (window.lucide) window.lucide.createIcons();
+        } else {
+          $('left-sidebar').classList.toggle('-translate-x-full');
+          $('sidebar-backdrop').classList.toggle('hidden');
+        }
+        return;
+      }
+      if (target.id === 'btn-toggle-drawer') {
+        state.drawerOpen = true;
+        renderSidebar();
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-close-drawer') {
+        state.drawerOpen = false;
+        state.drawerExpanded = false;
+        renderSidebar();
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-open-cmdk') {
+        state.cmdkOpen = true;
+        renderCmdK();
+        setTimeout(() => $('cmdk-input')?.focus(), 10);
+        return;
+      }
+      if (target.dataset.cmdkPick) {
+        const picked = state.tasks.find((x) => x.id === target.dataset.cmdkPick);
+        state.cmdkOpen = false;
+        if (picked) {
+          state.activeTaskId = picked.id;
+          state.drawerMode = 'task';
+          state.drawerOpen = true;
+          state.drawerTab = picked.status === 'completed' ? 'artifacts' : 'live';
+        }
+        renderAll();
+        return;
+      }
+      if (target.id === 'btn-resume-emergency') {
+        triggerEmergencyStop();
+        return;
+      }
+      if (target.id === 'btn-attach-file') {
+        const sample = `spec-notes-${state.attachments.length + 1}.md`;
+        state.attachments.push(sample);
+        showToast(`已附加 ${sample}（RT-06）`, 'success');
+        renderMainChat();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.removeAtt !== undefined) {
+        state.attachments.splice(Number(target.dataset.removeAtt), 1);
+        renderMainChat();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-slash-menu') {
+        state.slashMenuOpen = !state.slashMenuOpen;
+        $('slash-menu')?.classList.toggle('hidden', !state.slashMenuOpen);
+        return;
+      }
+      if (target.dataset.slashInsert) {
+        const input = $('composer-input');
+        if (input) {
+          input.value = target.dataset.slashInsert + input.value;
+          input.focus();
+        }
+        state.slashMenuOpen = false;
+        $('slash-menu')?.classList.add('hidden');
+        return;
+      }
+      if (target.dataset.steerTask) {
+        state.steerTargetTaskId = target.dataset.steerTask;
+        state.view = 'main';
+        state.drawerExpanded = false;
+        renderAll();
+        $('composer-input')?.focus();
+        showToast('已锁定跟进目标，输入后将定向发送给该任务');
+        return;
+      }
+      if (target.id === 'btn-clear-target') {
+        state.steerTargetTaskId = null;
+        renderAll();
+        return;
+      }
+      if (target.id === 'btn-theme') {
+        state.dark = !state.dark;
+        renderAll();
+        return;
+      }
+      if (target.id === 'nav-tab-tasks') {
+        state.sidebarTab = 'tasks';
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'nav-tab-routines') {
+        state.sidebarTab = 'routines';
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.openRoutine) {
+        state.activeRoutineId = target.dataset.openRoutine;
+        state.drawerMode = 'routine';
+        state.drawerOpen = true;
+        $('left-sidebar').classList.add('-translate-x-full');
+        $('sidebar-backdrop').classList.add('hidden');
+        renderAll();
+        return;
+      }
+      if (target.id === 'btn-running-menu') {
+        $('running-menu')?.classList.toggle('hidden');
+        return;
+      }
+      if (target.id === 'btn-emergency-stop' || target.id === 'btn-drawer-stop') {
+        $('running-menu')?.classList.add('hidden');
+        triggerEmergencyStop();
+        return;
+      }
+      if (target.id === 'btn-take-over') {
+        state.cuaTakenOver = !state.cuaTakenOver;
+        showToast(state.cuaTakenOver ? '已接管浏览器控制权，可手动完成登录或验证' : '已交还控制权给 Pegas');
+        renderDrawer();
+        return;
+      }
+      if (target.id === 'btn-delivery-toggle') {
+        state.deliveryMode = state.deliveryMode === 'steer' ? 'append' : 'steer';
+        renderAll();
+        return;
+      }
+      if (target.id === 'btn-toggle-progress') {
+        state.progressExpanded = !state.progressExpanded;
+        renderTaskFocus();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-send') {
+        sendComposerMessage();
+        return;
+      }
+      if (target.id === 'btn-quick-demo-task') {
+        const id = 'task-demo-' + Date.now();
+        state.tasks.unshift({
+          id,
+          title: '检查 pegas 仓库未提交改动并生成摘要',
+          project: 'pegas',
+          status: 'running',
+          timeBucket: 'today',
+          updatedAt: '刚刚',
+          elapsed: '6s',
+          cost: '$0.004',
+          tainted: false,
+          executionLog: [
+            { id: 'ex-d1-' + Date.now(), thought: '先扫描工作区变更文件，确认未提交改动范围。', ts: '刚刚', tool: 'list_dir', status: 'ok', ms: '11ms', args: 'path="server/src"', output: '命中 4 个修改文件，无冲突标记。', tainted: false },
+            { id: 'ex-d2-' + Date.now(), thought: '正在汇总关键 diff 与潜在风险点…', ts: '刚刚', tool: 'project_check', status: 'running', ms: '进行中', args: 'pnpm typecheck', output: 'Running typecheck across 4 workspace packages…', tainted: false },
+          ],
+          progress: [
+            { text: '扫描工作区变更文件（list_dir / search_text）', done: true },
+            { text: '正在汇总关键 diff 与风险点', done: false, current: true },
+          ],
+          messages: [],
+          artifacts: [],
+        });
+        state.mainFeed.push({
+          id: 'demo-msg-' + Date.now(),
+          role: 'assistant',
+          time: '刚刚',
+          traces: [{ label: '已派发后台任务（独立 worktree）', detail: `taskId=${id}` }],
+          text: '已开始扫描 pegas 仓库未提交改动，你可以在右侧「实时现场」查看进度。',
+          linkedTaskIds: [id],
+        });
+        state.activeTaskId = id;
+        state.drawerMode = 'task';
+        state.drawerOpen = true;
+        state.drawerTab = 'live';
+        showToast('已派发后台任务并在右侧打开实时现场', 'success');
+        renderAll();
+        const vp = $('main-viewport');
+        vp.scrollTop = vp.scrollHeight;
+        return;
+      }
+
+      if (target.dataset.peekTask) {
+        state.activeTaskId = target.dataset.peekTask;
+        state.drawerMode = 'task';
+        state.drawerOpen = true;
+        state.drawerTab = 'live';
+        renderAll();
+        return;
+      }
+      if (target.id === 'btn-toggle-ticker-bar') {
+        const footer = $('live-log-footer');
+        if (footer) footer.classList.toggle('hidden');
+        return;
+      }
+      if (target.dataset.acceptTask) {
+        const task = state.tasks.find((x) => x.id === target.dataset.acceptTask);
+        if (task) {
+          task.mergedAt = new Date().toISOString();
+          task.timeBucket = 'today';
+          task.updatedAt = '刚刚';
+          showToast('已验收该任务交付物，已归入「今天」历史列表', 'success');
+          renderAll();
+        }
+        return;
+      }
+      if (target.id === 'btn-expand-focus') {
+        state.drawerOpen = true;
+        state.drawerExpanded = !state.drawerExpanded;
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.toggleSessionHistory) {
+        const id = target.dataset.toggleSessionHistory;
+        state.expandedSessionHistory[id] = !state.expandedSessionHistory[id];
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.toggleAllExec) {
+        const task = state.tasks.find((x) => x.id === target.dataset.toggleAllExec);
+        if (task?.executionLog?.length) {
+          const allOpen = task.executionLog.every((r) => state.expandedExecLogs[r.id]);
+          task.executionLog.forEach((r) => { state.expandedExecLogs[r.id] = !allOpen; });
+          renderDrawer();
+          if (window.lucide) window.lucide.createIcons();
+        }
+        return;
+      }
+      if (target.dataset.toggleExec) {
+        const k = target.dataset.toggleExec;
+        const activeTask = getActiveTask();
+        const row = (activeTask?.executionLog || []).find((r) => r.id === k);
+        const isDefaultOpen = row && (row.status === 'running' || row.status === 'parked');
+        const currentlyOpen = state.expandedExecLogs[k] !== undefined ? Boolean(state.expandedExecLogs[k]) : Boolean(isDefaultOpen);
+        state.expandedExecLogs[k] = !currentlyOpen;
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.taskFilter) {
+        state.taskFilter = target.dataset.taskFilter;
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.toggleGroup) {
+        const k = target.dataset.toggleGroup;
+        state.collapsedGroups[k] = !state.collapsedGroups[k];
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.openTask) {
+        const picked = state.tasks.find((x) => x.id === target.dataset.openTask);
+        state.activeTaskId = target.dataset.openTask;
+        state.drawerMode = 'task';
+        state.drawerOpen = true;
+        state.drawerTab = picked && picked.status === 'completed' ? 'artifacts' : 'live';
+        $('left-sidebar').classList.add('-translate-x-full');
+        $('sidebar-backdrop').classList.add('hidden');
+        renderAll();
+        return;
+      }
+      if (target.dataset.inspectTask) {
+        state.activeTaskId = target.dataset.inspectTask;
+        state.drawerMode = 'task';
+        state.drawerOpen = true;
+        state.drawerTab = 'artifacts';
+        renderAll();
+        return;
+      }
+      if (target.dataset.tab) {
+        state.drawerTab = target.dataset.tab;
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.activityFilter) {
+        state.activityFilter = target.dataset.activityFilter;
+        state.view = 'activity';
+        state.drawerExpanded = false;
+        renderAll();
+        return;
+      }
+      if (target.dataset.toggleTrace) {
+        const k = target.dataset.toggleTrace;
+        state.expandedTraces[k] = !state.expandedTraces[k];
+        renderAll();
+        return;
+      }
+      if (target.dataset.approve) {
+        approveTask(target.dataset.approve);
+        return;
+      }
+      if (target.dataset.rejectOpen || target.dataset.toggleReject) {
+        const id = target.dataset.rejectOpen || target.dataset.toggleReject;
+        state.rejectInputOpen[id] = !state.rejectInputOpen[id];
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        if (state.rejectInputOpen[id]) setTimeout(() => $('reject-reason-input')?.focus(), 10);
+        return;
+      }
+      if (target.dataset.submitReject) {
+        const input = $('reject-reason-input');
+        rejectWithReason(target.dataset.submitReject, input ? input.value : '');
+        return;
+      }
+      if (target.dataset.abortTask) {
+        const t = state.tasks.find((x) => x.id === target.dataset.abortTask);
+        if (t) {
+          t.status = 'cancelled';
+          t.updatedAt = '刚刚';
+          if (t.approval) t.approval.resolved = 'aborted';
+          showToast('已中止该任务并释放槽位');
+          renderAll();
+        }
+        return;
+      }
+      if (target.dataset.answerClarify) {
+        const t = state.tasks.find((x) => x.id === target.dataset.answerClarify);
+        const val = target.dataset.answerVal;
+        if (t && t.clarification) {
+          t.clarification.answered = val;
+          t.status = 'running';
+          t.updatedAt = '刚刚';
+          t.progress[1].done = true;
+          t.progress[1].current = false;
+          t.progress[2].current = true;
+          t.messages.push({ role: 'user', text: `选择：${val}` });
+          t.messages.push({
+            role: 'assistant',
+            traces: [{ label: '已接收澄清并续接 Pi Session', detail: `clarifiedGoal += "${val}"` }],
+            text: `明白，我已按「${val}」开始排版生成，完成后会在右侧产出栏直接呈现。`,
+          });
+          showToast(`已确认「${val}」，任务继续执行`, 'success');
+          renderAll();
+        }
+        return;
+      }
+      if (target.dataset.approveSchedule) {
+        const msg = state.mainFeed.find((m) => m.scheduleProposal?.id === target.dataset.approveSchedule);
+        if (msg && msg.scheduleProposal) {
+          msg.scheduleProposal.approved = true;
+          state.routines.unshift({
+            id: msg.scheduleProposal.id,
+            name: msg.scheduleProposal.title,
+            schedule: msg.scheduleProposal.when,
+            scope: msg.scheduleProposal.kind + ' · ' + msg.scheduleProposal.channel,
+            active: true,
+          });
+          showToast('一次性定时提醒已批准生效，已同步至 Activity → 定时任务', 'success');
+          renderAll();
+        }
+        return;
+      }
+      if (target.id === 'btn-toggle-live-log') {
+        state.liveLogOpen = !state.liveLogOpen;
+        renderLiveLog();
+        return;
+      }
+      if (target.id === 'btn-new-skill') { state.showNewSkillForm = !state.showNewSkillForm; renderModal(); return; }
+      if (target.id === 'btn-cancel-skill') { state.showNewSkillForm = false; renderModal(); return; }
+      if (target.id === 'btn-save-new-skill') {
+        const name = ($('sk-new-name')?.value || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
+        const desc = ($('sk-new-desc')?.value || '').trim();
+        const content = ($('sk-new-content')?.value || '').trim();
+        if (!name || !content) { showToast('请填写 Skill 名称与内容'); return; }
+        state.skills.unshift({ name, desc: desc || '自定义 Skill', source: `~/.pegas/skills/${name}/SKILL.md`, enabled: true, content });
+        state.showNewSkillForm = false;
+        pushLiveLog('skill', `created ~/.pegas/skills/${name}/SKILL.md (hot-loaded)`);
+        showToast(`Skill「${name}」已保存并热生效`, 'success');
+        renderModal();
+        return;
+      }
+      if (target.dataset.editSkill) {
+        state.editingSkillName = state.editingSkillName === target.dataset.editSkill ? null : target.dataset.editSkill;
+        renderModal();
+        return;
+      }
+      if (target.dataset.saveEditSkill) {
+        const sk = state.skills.find((x) => x.name === target.dataset.saveEditSkill);
+        if (sk) {
+          sk.content = $('sk-edit-content')?.value || sk.content;
+          state.editingSkillName = null;
+          pushLiveLog('skill', `updated ~/.pegas/skills/${sk.name}/SKILL.md`);
+          showToast(`Skill「${sk.name}」修改已保存`, 'success');
+          renderModal();
+        }
+        return;
+      }
+      if (target.dataset.deleteSkill) {
+        state.skills = state.skills.filter((x) => x.name !== target.dataset.deleteSkill);
+        pushLiveLog('skill', `deleted ${target.dataset.deleteSkill}`);
+        showToast(`已删除 Skill「${target.dataset.deleteSkill}」`);
+        renderModal();
+        return;
+      }
+      if (target.id === 'btn-new-mcp') { state.showNewMcpForm = !state.showNewMcpForm; renderModal(); return; }
+      if (target.id === 'btn-cancel-mcp') { state.showNewMcpForm = false; renderModal(); return; }
+      if (target.id === 'btn-save-mcp') {
+        const name = ($('mcp-new-name')?.value || '').trim();
+        const mode = $('mcp-new-mode')?.value || 'stdio';
+        const ep = ($('mcp-new-ep')?.value || '').trim();
+        const taint = Boolean($('mcp-new-taint')?.checked);
+        if (!name || !ep) { showToast('请填写 MCP 名称与命令/URL'); return; }
+        state.mcps.push({ id: 'mcp-' + Date.now(), name, mode, endpoint: ep, status: '已登记', risk: taint ? 'taintsRun' : '受控只读', desc: `自定义 ${mode} MCP 服务器` });
+        state.showNewMcpForm = false;
+        pushLiveLog('mcp', `registered ${name} (${mode})`);
+        showToast(`已添加 MCP「${name}」`, 'success');
+        renderModal();
+        return;
+      }
+      if (target.dataset.deleteMcp) {
+        state.mcps = state.mcps.filter((x) => x.id !== target.dataset.deleteMcp);
+        pushLiveLog('mcp', `removed ${target.dataset.deleteMcp}`);
+        showToast('已移除该 MCP 服务器');
+        renderModal();
+        return;
+      }
+      if (target.id === 'btn-new-project') { state.showNewProjectForm = !state.showNewProjectForm; renderModal(); return; }
+      if (target.id === 'btn-save-project') {
+        const name = ($('proj-new-name')?.value || '').trim();
+        const pathVal = ($('proj-new-path')?.value || '').trim();
+        if (!name || !pathVal) { showToast('请填写项目名称和本地目录路径'); return; }
+        state.projects.push({ id: 'proj-' + Date.now(), name, path: pathVal, git: true, agentsMd: true });
+        state.showNewProjectForm = false;
+        pushLiveLog('workspace', `registered project ${name} -> ${pathVal}`);
+        showToast(`已注册项目「${name}」`, 'success');
+        renderModal();
+        return;
+      }
+      if (target.dataset.deleteProject) {
+        state.projects = state.projects.filter((x) => x.id !== target.dataset.deleteProject);
+        showToast('已移除项目绑定（不删除本地文件）');
+        renderModal();
+        return;
+      }
+      if (target.id === 'btn-save-manual') {
+        state.manualMd = $('manual-md-editor')?.value || state.manualMd;
+        pushLiveLog('memory', 'updated ~/.pegas/memory/manual.md');
+        showToast('manual.md 已保存，下一轮任务立即生效', 'success');
+        return;
+      }
+      if (target.dataset.selectProvider) {
+        state.selectedProviderId = target.dataset.selectProvider;
+        state.providerTestMsg = '';
+        renderModal();
+        return;
+      }
+      if (target.id === 'btn-add-provider') {
+        const id = 'p-' + Date.now().toString().slice(-4);
+        state.providers.push({ id, name: '新渠道', protocol: 'openai-chat', authMode: 'bearer', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: '', model: 'gpt-5.2-codex', models: [] });
+        state.selectedProviderId = id;
+        state.providerTestMsg = '';
+        renderModal();
+        return;
+      }
+      if (target.dataset.applyPreset !== undefined) {
+        const ps = state.providerPresets[Number(target.dataset.applyPreset)];
+        const cur = state.providers.find((x) => x.id === state.selectedProviderId);
+        if (ps && cur) {
+          cur.name = ps.label; cur.protocol = ps.protocol; cur.authMode = ps.authMode; cur.baseUrl = ps.baseUrl; cur.model = ps.model;
+          state.providerTestMsg = `已套用预设：${ps.label}（${ps.protocol}）`;
+          renderModal();
+        }
+        return;
+      }
+      if (target.id === 'btn-fetch-models') {
+        const cur = state.providers.find((x) => x.id === state.selectedProviderId);
+        if (cur) {
+          state.providerTestMsg = `已拉取 3 个可用模型：${cur.model} 等`;
+          pushLiveLog('llm', `fetched model catalog from ${cur.baseUrl}`);
+          renderModal();
+        }
+        return;
+      }
+      if (target.id === 'btn-test-provider') {
+        const cur = state.providers.find((x) => x.id === state.selectedProviderId);
+        if (cur) {
+          state.providerTestMsg = `✓ 测连通过 · 214ms · ${cur.baseUrl} (${cur.protocol})`;
+          pushLiveLog('llm', `healthcheck OK: ${cur.name}/${cur.model} (214ms)`);
+          renderModal();
+        }
+        return;
+      }
+      if (target.id === 'btn-save-provider') {
+        const cur = state.providers.find((x) => x.id === state.selectedProviderId);
+        if (cur) {
+          cur.name = $('prov-name')?.value.trim() || cur.name;
+          cur.protocol = $('prov-protocol')?.value || cur.protocol;
+          cur.baseUrl = $('prov-url')?.value.trim() || cur.baseUrl;
+          cur.model = $('prov-model')?.value.trim() || cur.model;
+          const key = $('prov-key')?.value.trim();
+          if (key) cur.apiKeyMasked = key.slice(0, 4) + '•••••' + key.slice(-4);
+          state.activeWorkerProviderId = $('sel-worker-prov')?.value || state.activeWorkerProviderId;
+          state.activeRouterProviderId = $('sel-router-prov')?.value || state.activeRouterProviderId;
+          state.fallbackProviderId = $('sel-fallback-prov')?.value || '';
+          pushLiveLog('llm', `saved provider pool (worker=${state.activeWorkerProviderId}, router=${state.activeRouterProviderId})`);
+          showToast('模型渠道池已保存并热生效', 'success');
+          renderModal();
+        }
+        return;
+      }
+      if (target.dataset.deleteProvider) {
+        state.providers = state.providers.filter((x) => x.id !== target.dataset.deleteProvider);
+        state.selectedProviderId = state.providers[0]?.id || '';
+        showToast('已删除该模型渠道');
+        renderModal();
+        return;
+      }
+      if (target.id === 'btn-open-capabilities') {
+        state.modal = { kind: 'capabilities', tab: 'skills' };
+        renderModal();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-open-settings') {
+        state.modal = { kind: 'settings', tab: 'models' };
+        renderModal();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-close-modal') {
+        state.modal = null;
+        renderModal();
+        return;
+      }
+      if (target.dataset.modalTab && state.modal) {
+        state.modal.tab = target.dataset.modalTab;
+        renderModal();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.ctxSeg) {
+        state.contextPreviewSeg = target.dataset.ctxSeg;
+        renderDrawer();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.dataset.toggleSkill) {
+        const sk = state.skills.find((x) => x.name === target.dataset.toggleSkill);
+        if (sk) {
+          sk.enabled = !sk.enabled;
+          showToast(`Skill「${sk.name}」已${sk.enabled ? '启用（下一轮热生效）' : '停用'}`);
+          renderModal();
+        }
+        return;
+      }
+      if (target.dataset.activateProvider) {
+        const pr = state.providers.find((x) => x.id === target.dataset.activateProvider);
+        if (pr) {
+          pr.active = !pr.active;
+          showToast(`${pr.name}：${pr.active ? '已启用' : '已停用'}`);
+          renderModal();
+        }
+        return;
+      }
+      if (target.dataset.toast) {
+        showToast(target.dataset.toast, 'success');
+        return;
+      }
+      if (target.id === 'btn-new-routine') {
+        state.showNewRoutineForm = !state.showNewRoutineForm;
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-cancel-routine') {
+        state.showNewRoutineForm = false;
+        renderSidebar();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      }
+      if (target.id === 'btn-save-routine') {
+        const name = ($('rt-name-input')?.value || '').trim();
+        const when = ($('rt-when-input')?.value || '').trim();
+        const ch = $('rt-channel-input')?.value || '桌面 + Telegram';
+        if (!name || !when) {
+          showToast('请填写任务名称和触发时间/周期');
+          return;
+        }
+        const newId = 'rt-' + Date.now();
+        state.routines.unshift({ id: newId, name, schedule: when, scope: ch, active: true });
+        state.showNewRoutineForm = false;
+        state.activeRoutineId = newId;
+        state.drawerMode = 'routine';
+        state.drawerOpen = true;
+        showToast(`定时任务「${name}」已创建并启用`, 'success');
+        renderAll();
+        return;
+      }
+      if (target.dataset.runRoutine) {
+        const rt = state.routines.find((x) => x.id === target.dataset.runRoutine);
+        if (rt) showToast(`已立即试跑「${rt.name}」，结果卡片将推入主对话流`, 'success');
+        return;
+      }
+      if (target.dataset.toggleRoutine) {
+        const rt = state.routines.find((r) => r.id === target.dataset.toggleRoutine);
+        if (rt) {
+          rt.active = !rt.active;
+          showToast(`${rt.name}：${rt.active ? '已启用' : '已暂停'}`);
+          renderAll();
+        }
+      }
+    });
+
+    $('sidebar-backdrop').addEventListener('click', () => {
+      $('left-sidebar').classList.add('-translate-x-full');
+      $('sidebar-backdrop').classList.add('hidden');
+    });
+
+    $('select-composer-project').addEventListener('change', (e) => {
+      state.composerProject = e.target.value;
+      showToast(state.composerProject === 'auto' ? '已切回自动识别项目' : `已锁定目标工作区：@${state.composerProject}`);
+    });
+
+    $('select-policy').addEventListener('change', (e) => {
+      state.policy = e.target.value;
+      showToast(`已切换权限预设：${e.target.options[e.target.selectedIndex].text}`);
+    });
+
+    $('composer-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendComposerMessage();
+      }
+    });
+
+    $('composer-input').addEventListener('input', (e) => {
+      if (e.target.value === '/') {
+        state.slashMenuOpen = true;
+        $('slash-menu')?.classList.remove('hidden');
+      } else if (state.slashMenuOpen && !e.target.value.startsWith('/')) {
+        state.slashMenuOpen = false;
+        $('slash-menu')?.classList.add('hidden');
+      }
+    });
+
+    $('cmdk-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const first = $('cmdk-results')?.querySelector('[data-cmdk-pick]');
+        if (first) { e.preventDefault(); first.click(); }
+      }
+    });
+
+    $('cmdk-input')?.addEventListener('input', () => {
+      renderCmdK();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        state.cmdkOpen = !state.cmdkOpen;
+        renderCmdK();
+        if (state.cmdkOpen) setTimeout(() => $('cmdk-input')?.focus(), 10);
+        return;
+      }
+      if (e.key === 'Escape') {
+        const rm = $('running-menu');
+        if (rm && !rm.classList.contains('hidden')) { rm.classList.add('hidden'); return; }
+        if (state.cmdkOpen) { state.cmdkOpen = false; renderCmdK(); return; }
+        if (state.slashMenuOpen) { state.slashMenuOpen = false; $('slash-menu')?.classList.add('hidden'); return; }
+        if (state.modal) { state.modal = null; renderModal(); return; }
+        if (state.drawerExpanded) { state.drawerExpanded = false; renderDrawer(); if (window.lucide) window.lucide.createIcons(); return; }
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '.') {
+        e.preventDefault();
+        triggerEmergencyStop();
+      }
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>
