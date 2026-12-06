@@ -207,9 +207,9 @@ export class ExternalMcpRun {
       if (outcome.parked) return outcome;
       live();
       const entry = this.#calls.get(callId);
-      const localUi = parsed.data.tool === 'call_tool' && parsed.data.args.name === 'pegas-cua__press_calculator_button';
+      const localUi = parsed.data.tool === 'call_tool' && (parsed.data.args.name === 'pegas-cua__press_calculator_button' || parsed.data.args.name === 'pegas-cua__perform_action');
       if (entry) entry.receipt = { toolName: tool, argsPreview: '', ok: outcome.ok,
-        outputPreview: outcome.ok ? (localUi ? '已向本机计算器发送操作。' : '已执行只读外部工具。') : '未获得外部工具结果。' };
+        outputPreview: outcome.ok ? (localUi ? '已向本机应用发送界面操作。' : '已执行只读外部工具。') : '未获得外部工具结果。' };
       return outcome;
     });
     this.#calls.set(callId, { fingerprint, result });
