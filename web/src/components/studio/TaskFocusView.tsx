@@ -9,6 +9,7 @@ import { FocusTurnCard, ResolvedApprovalItem } from './FocusTurnCard.js';
 import { CurrentRunResult } from './CurrentRunResult.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
+import { RightDrawerContextTab } from './RightDrawerContextTab.js';
 import { TaskDeliverySelection, useTaskDelivery } from './TaskDeliverySelection.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 import { WorkerClarificationCard } from './WorkerClarificationCard.js';
@@ -101,6 +102,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [earliestExpandedTurnId, setEarliestExpandedTurnId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'live' | 'diff' | 'context'>(() => (task.status === 'completed' ? 'diff' : 'live'));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const liveSlice = useTaskLiveSlice(task.id);
@@ -257,9 +259,29 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
           </button>
         </div>
       </div>
+            <div className="px-4 py-1.5 border-b flex items-center gap-1 shrink-0" style={{ borderColor: 'var(--border)' }} role="tablist" aria-label="任务抽屉标签">
+        {([['live', '实时现场'], ['diff', `产出与 Diff${cumulativeFiles.length > 0 ? ` (${cumulativeFiles.length})` : ''}`], ['context', 'Context 与详情']] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={activeTab === id} onClick={() => setActiveTab(id)}
+            className="px-2.5 py-1 rounded-[8px] t-xs font-medium tr-fast"
+            style={activeTab === id ? { background: 'var(--bg-soft)', color: 'var(--ink)' } : { color: 'var(--ink-3)' }}>
+            {label}
+          </button>
+        ))}
+      </div>
       {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined}
         revision={changesRevision} onClose={() => setDrawerOpen(false)} />}
       <div className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
+        {activeTab === 'context' ? (
+          <div className="max-w-[740px] mx-auto"><RightDrawerContextTab task={displayedTask} project={project} detail={activeDetail} /></div>
+        ) : activeTab === 'diff' ? (
+          <div className="max-w-[740px] mx-auto space-y-4">
+            <TaskFocusStatusBanner task={displayedTask} acceptanceRunId={activeDetail?.acceptanceRunId} turnCount={turns.length} currentTurnIndex={currentTurnIndex}
+              headline={headline} archived={archived} isRunning={isRunning} recovery={activeDetail ?? undefined}
+              onRevise={routingV3 ? () => { setActiveTab('live'); textareaRef.current?.focus(); } : undefined}
+              onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined} taskApproval={taskApproval} onRefresh={() => { void refreshDetail(); onRefresh(); }} />
+            <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined} revision={changesRevision} onClose={() => setActiveTab('live')} />
+          </div>
+        ) : (
         <div className="max-w-[740px] mx-auto space-y-6">
           <TaskFocusStatusBanner
             task={displayedTask}
@@ -350,6 +372,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
       <TaskInstructionComposer

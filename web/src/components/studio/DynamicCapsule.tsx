@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw } from 'lucide-react';
+import { ChevronDown, Loader2, ShieldAlert, CheckCircle2, Activity, RefreshCw, Square } from 'lucide-react';
 import type { Task, TaskLivenessSnapshot, WorkerSlotStatus } from '@pegas/contracts';
-import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
+import { pegasApi, type EmergencyStatus, type PendingApprovalItem } from '../../api/client.js';
 import { InlineConversationApproval, isBoundOperationApproval } from './ConversationApprovals.js';
 import { formatElapsed, healthMeta } from './DotMatrixLoader.js';
 import { UNVERIFIED_APPROVAL_NOTICE, useApprovalAction } from './useApprovalAction.js';
@@ -30,6 +30,8 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   const [open, setOpen] = useState(false);
   const [slots, setSlots] = useState<WorkerSlotStatus | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [emergency, setEmergency] = useState<EmergencyStatus | null>(null);
   const { submittingId, notice: approvalNotice, setNotice: setApprovalNotice, resolve: resolveApprovalAction } = useApprovalAction(onRefresh);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -38,6 +40,13 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
   const stalledCount = runningTasks.filter((t) => !approvalTaskIds.has(t.id) && livenessByTask[t.id]?.health === 'stalled').length;
   const failedOrClarifyingCount = tasks.filter((t) => !approvalTaskIds.has(t.id) && (t.status === 'failed' || t.status === 'clarifying')).length;
   const needHumanCount = approvals.length + stalledCount + failedOrClarifyingCount;
+
+  useEffect(() => {
+    if (!open && runningTasks.length === 0) return;
+    const ctrl = new AbortController();
+    pegasApi.getEmergencyStatus(ctrl.signal).then(setEmergency).catch(() => undefined);
+    return () => ctrl.abort();
+  }, [open, runningTasks.length]);
 
   useEffect(() => {
     if (!open) { setApprovalNotice(null); return; }
@@ -69,10 +78,13 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
 
 
 
+  const cuaActive = Boolean(emergency?.cuaOccupied) || emergency?.phase === 'stop_failed';
   const capsuleStyle: React.CSSProperties =
-    needHumanCount > 0
-      ? { background: 'var(--warn-soft)', color: 'var(--warn)', boxShadow: '0 0 0 1px var(--warn-border), 0 2px 8px rgba(0,0,0,0.05)' }
-      : { background: 'var(--bg-surface)', color: 'var(--ink-2)', boxShadow: 'var(--shadow-pill)' };
+    cuaActive
+      ? { background: 'var(--danger-soft)', color: 'var(--danger)', boxShadow: '0 0 0 1px var(--danger), 0 2px 8px rgba(0,0,0,0.08)' }
+      : needHumanCount > 0
+        ? { background: 'var(--warn-soft)', color: 'var(--warn)', boxShadow: '0 0 0 1px var(--warn-border), 0 2px 8px rgba(0,0,0,0.05)' }
+        : { background: 'var(--bg-surface)', color: 'var(--ink-2)', boxShadow: 'var(--shadow-pill)' };
 
   return (
     <div ref={wrapRef} className="relative">
@@ -262,6 +274,18 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
                         <span className="t-sm t-num font-medium" style={{ color: hm.color }}>{hm.label}</span>
                         <button
                           type="button"
+                          disabled={stoppingId === t.id}
+                          onClick={async () => {
+                            setStoppingId(t.id);
+                            try { await pegasApi.cancelTask(t.id); onRefresh(); } finally { setStoppingId(null); }
+                          }}
+                          className="px-2 py-0.5 rounded-md t-xs hover-soft disabled:opacity-50"
+                          style={{ color: 'var(--danger)' }}
+                        >
+                          {stoppingId === t.id ? '停止中' : '停止'}
+                        </button>
+                        <button
+                          type="button"
                           disabled={probingId === t.id}
                           onClick={() => void handleProbe(t.id)}
                           title="立即巡检"
@@ -285,6 +309,22 @@ export const DynamicCapsule: React.FC<DynamicCapsuleProps> = ({
           </div>
 
           
+          {(runningTasks.length > 0 || cuaActive) && (
+            <div className="pt-2 border-t flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
+              <span className="t-xs" style={{ color: 'var(--ink-3)' }}>
+                {cuaActive ? '桌面操控活跃中，可随时全局急停' : '全局急停快捷键 ⌘⇧.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => { void pegasApi.emergencyStop().then((st) => { setEmergency(st); onRefresh(); }).catch(() => undefined); }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg t-xs font-medium"
+                style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+              >
+                <Square size={11} />
+                <span>全部停止</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
