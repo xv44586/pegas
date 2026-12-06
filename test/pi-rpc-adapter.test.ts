@@ -88,11 +88,14 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       });
       await vi.waitFor(() => expect(readFileSync(trace, 'utf8').trim().split('\n')).toHaveLength(1));
       const events = await Array.fromAsync(handle.events());
-      expect(events).toEqual([
+      const deltas = events.filter((e) => e.type === 'text_delta').map((e) => e.text).join('');
+      expect(deltas).toBe('[REDACTED_API_KEY]');
+      expect(events.filter((e) => e.type !== 'text_delta')).toEqual([
         { type: 'session_bound', sessionRef: expect.any(String) },
         expect.objectContaining({ type: 'usage', inputTokens: 32, outputTokens: 7, cacheReadTokens: 10, estimatedCostUsd: undefined }),
         { type: 'completed', summary: 'Answer [REDACTED_API_KEY]' },
       ]);
+      expect(JSON.stringify(events)).not.toContain('sk-');
       const messages = readFileSync(trace, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
       expect(messages[0]).toMatchObject({ args: expect.arrayContaining(['--no-tools', '--no-mcp']), hasProviderKey: true });
       expect(messages).toHaveLength(3);
@@ -264,6 +267,309 @@ describe.skipIf(process.platform === 'win32')('V3 Pi RPC process contract', () =
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('masks multi-token Bearer/Basic auth and multi-line PEM private keys across streaming chunks', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-secret-stream-'));
+    try {
+      const binary = join(root, 'pi-secret-stream');
+      writeFileSync(binary, `#!/usr/bin/env node
+const { randomUUID } = require('node:crypto');
+const { join } = require('node:path');
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('1.7.0'); process.exit(0); }
+const sessionId = randomUUID();
+const sessionFile = join(args[args.indexOf('--session-dir') + 1], 'secret_' + sessionId + '.jsonl');
+const emit = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const { id, type } = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (type === 'get_state') {
+      emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
+    } else if (type === 'prompt') {
+      emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
+      writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: sessionId }) + '\\n');
+      const chunks = [
+        'Header: Bea',
+        'rer ',
+        'mySecretToken1234567890 ',
+        'and Basic ',
+        'dXNlcjpwYXNzMTIzNDU2Nzg=\\n',
+        'Key:\\n----',
+        '-BEGIN RSA PRIVATE KEY-----\\n',
+        'MIIEowIBAAKCAQEAsecretline1\\n',
+        'secondLineOfBase64Secret\\n',
+        '-----END RSA PRIVATE KEY-----\\n',
+        'Done.',
+      ];
+      for (const delta of chunks) {
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } });
+      }
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: chunks.join('') }] } });
+      emit({ type: 'agent_settled', aborted: false });
+    }
+  }
+});
+`, { mode: 0o700 });
+      const handle = await createPiRpcAdapter(binary).startRun({ ...baseReq, workingDirectory: root, executorStateDir: root });
+      const events = await Array.fromAsync(handle.events());
+      const deltas = events.filter((e) => e.type === 'text_delta').map((e) => e.text);
+      const joined = deltas.join('');
+      for (const piece of [...deltas, JSON.stringify(events)]) {
+        expect(piece).not.toContain('mySecretToken1234567890');
+        expect(piece).not.toContain('dXNlcjpwYXNzMTIzNDU2Nzg=');
+        expect(piece).not.toContain('MIIEowIBAAKCAQEAsecretline1');
+        expect(piece).not.toContain('secondLineOfBase64Secret');
+      }
+      expect(joined).toContain('Bearer [REDACTED_AUTH]');
+      expect(joined).toContain('Basic [REDACTED_AUTH]');
+      expect(joined).toContain('[REDACTED_PRIVATE_KEY]');
+      expect(joined).toContain('Done.');
+      expect(events.at(-1)).toMatchObject({ type: 'completed' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resets idle timeout on active RPC streams and kills stalled runs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-idle-timeout-'));
+    try {
+      const makeSlowFixture = (name: string, mode: 'active' | 'stalled') => {
+        const binary = join(root, name);
+        writeFileSync(binary, `#!/usr/bin/env node
+const { randomUUID } = require('node:crypto');
+const { join } = require('node:path');
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('1.8.2'); process.exit(0); }
+const sessionId = randomUUID();
+const sessionFile = join(args[args.indexOf('--session-dir') + 1], 'slow_' + sessionId + '.jsonl');
+const emit = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const { id, type } = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (type === 'get_state') {
+      emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
+    } else if (type === 'prompt') {
+      emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
+      writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: sessionId }) + '\\n');
+      if (${JSON.stringify(mode)} === 'stalled') {
+        setTimeout(() => {}, 10000);
+        return;
+      }
+      let count = 0;
+      const timer = setInterval(() => {
+        count += 1;
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'step ' + count + ' ' } });
+        if (count >= 5) {
+          clearInterval(timer);
+          emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'streamed ok' }] } });
+          emit({ type: 'agent_settled', aborted: false });
+        }
+      }, 220);
+    }
+  }
+});
+`, { mode: 0o700 });
+        return binary;
+      };
+
+      const activeBinary = makeSlowFixture('pi-active', 'active');
+      const activeAdapter = createPiRpcAdapter(activeBinary, undefined, { idleTimeoutMs: 800 });
+      expect(await activeAdapter.healthCheck()).toEqual({ ok: true });
+      const activeHandle = await activeAdapter.startRun({ ...baseReq, workingDirectory: root, executorStateDir: root });
+      const activeEvents = await Array.fromAsync(activeHandle.events());
+      expect(activeEvents.at(-1)).toEqual({ type: 'completed', summary: 'streamed ok' });
+
+      const stalledBinary = makeSlowFixture('pi-stalled', 'stalled');
+      const stalledAdapter = createPiRpcAdapter(stalledBinary, undefined, { idleTimeoutMs: 250 });
+      const stalledHandle = await stalledAdapter.startRun({ ...baseReq, workingDirectory: root, executorStateDir: root });
+      const stalledEvents = await Array.fromAsync(stalledHandle.events());
+      expect(stalledEvents.at(-1)).toMatchObject({ type: 'failed' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('yields tool_start immediately before tool_execution_end arrives', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-tool-start-'));
+    try {
+      const binary = join(root, 'pi-tool-immediate');
+      writeFileSync(binary, `#!/usr/bin/env node
+const { randomUUID } = require('node:crypto');
+const { join } = require('node:path');
+const { writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('1.7.0'); process.exit(0); }
+const agentDir = args[args.indexOf('--agent-dir') + 1];
+const sessionId = randomUUID();
+const sessionFile = join(args[args.indexOf('--session-dir') + 1], 'tool_' + sessionId + '.jsonl');
+const emit = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const { id, type } = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (type === 'get_state') {
+      writeFileSync(join(agentDir, 'pegas-workspace-ready.json'), JSON.stringify(['edit_file', 'list_dir', 'read_file']));
+      emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
+    } else if (type === 'prompt') {
+      emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
+      writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: sessionId }) + '\\n');
+      emit({ type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'read_file' });
+      setTimeout(() => {
+        emit({ type: 'tool_execution_end', toolCallId: 'call-1', toolName: 'read_file' });
+        emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'read done' }] } });
+        emit({ type: 'agent_settled', aborted: false });
+      }, 150);
+    }
+  }
+});
+`, { mode: 0o700 });
+      const handle = await createPiRpcAdapter(binary).startRun({
+        ...baseReq,
+        workingDirectory: root,
+        executorStateDir: root,
+        workspaceToolReceipt: () => ({ toolName: 'read_file', ok: true, outputPreview: 'ok' }),
+      });
+      const iter = handle.events()[Symbol.asyncIterator]();
+      const first = await iter.next();
+      expect(first.value).toMatchObject({ type: 'session_bound' });
+      const startedAt = Date.now();
+      const second = await iter.next();
+      const toolStartAt = Date.now();
+      expect(second.value).toMatchObject({ type: 'tool_start', callId: 'call-1', toolName: 'read_file' });
+      const third = await iter.next();
+      const toolEndAt = Date.now();
+      expect(third.value).toMatchObject({ type: 'tool_end', callId: 'call-1', ok: true });
+      expect(toolEndAt - toolStartAt).toBeGreaterThanOrEqual(80);
+      expect(toolStartAt - startedAt).toBeLessThan(toolEndAt - startedAt);
+      const rest: unknown[] = [];
+      for await (const ev of { [Symbol.asyncIterator]: () => iter }) rest.push(ev);
+      expect(rest.at(-1)).toEqual({ type: 'completed', summary: 'read done' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts Pi RPC runs for anthropic and gemini protocols, validates authMode, and reports >= 1.7.0 (1.x) on healthCheck mismatch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pegas-rpc-multiprotocol-'));
+    try {
+      const inspectLog = join(root, 'inspect.jsonl');
+      const binary = join(root, 'pi-multi');
+      writeFileSync(binary, `#!/usr/bin/env node
+const { randomUUID } = require('node:crypto');
+const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log(process.env.FAKE_PI_VERSION || '1.7.0'); process.exit(0); }
+const agentDir = args[args.indexOf('--agent-dir') + 1];
+const modelsJson = JSON.parse(readFileSync(join(agentDir, 'models.json'), 'utf8'));
+appendFileSync(${JSON.stringify(inspectLog)}, JSON.stringify({
+  provider: args[args.indexOf('--provider') + 1],
+  anthropicKey: process.env.ANTHROPIC_API_KEY,
+  geminiKey: process.env.GEMINI_API_KEY,
+  modelsJson,
+}) + '\\n');
+const sessionId = randomUUID();
+const sessionFile = join(args[args.indexOf('--session-dir') + 1], 'multi_' + sessionId + '.jsonl');
+const emit = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const { id, type } = JSON.parse(buf.slice(0, nl));
+    buf = buf.slice(nl + 1);
+    if (type === 'get_state') {
+      emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
+    } else if (type === 'prompt') {
+      emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
+      writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: sessionId }) + '\\n');
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'protocol ok' }] } });
+      emit({ type: 'agent_settled', aborted: false });
+    }
+  }
+});
+`, { mode: 0o700 });
+
+      const adapter = createPiRpcAdapter(binary);
+      const anthropicHandle = await adapter.startRun({
+        ...baseReq,
+        workingDirectory: root,
+        executorStateDir: root,
+        llmBinding: {
+          protocol: 'anthropic',
+          providerName: 'Anthropic',
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          apiKey: 'anth-key',
+          authMode: 'x-api-key',
+          model: 'claude-sonnet-4-5',
+        },
+      });
+      expect((await Array.fromAsync(anthropicHandle.events())).at(-1)).toEqual({ type: 'completed', summary: 'protocol ok' });
+
+      const geminiHandle = await adapter.startRun({
+        ...baseReq,
+        workingDirectory: root,
+        executorStateDir: root,
+        llmBinding: {
+          protocol: 'gemini',
+          providerName: 'Gemini',
+          baseUrl: 'http://127.0.0.1:3425',
+          apiKey: 'gem-key',
+          authMode: 'x-goog-api-key',
+          customHeaders: { 'x-proxy-route': 'v3' },
+          model: 'gemini-2.5-pro',
+        },
+      });
+      expect((await Array.fromAsync(geminiHandle.events())).at(-1)).toEqual({ type: 'completed', summary: 'protocol ok' });
+
+      const records = readFileSync(inspectLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      expect(records[0]).toMatchObject({ provider: 'anthropic', anthropicKey: 'anth-key' });
+      expect(records[1]).toMatchObject({
+        provider: 'google',
+        geminiKey: 'gem-key',
+        modelsJson: { providers: { google: { headers: { 'x-proxy-route': 'v3' } } } },
+      });
+
+      await expect(adapter.startRun({
+        ...baseReq,
+        workingDirectory: root,
+        executorStateDir: root,
+        llmBinding: { ...baseReq.llmBinding, protocol: 'openai-chat', authMode: 'x-api-key' },
+      })).rejects.toThrow('does not support authMode');
+
+      const oldBinary = join(root, 'pi-old');
+      writeFileSync(oldBinary, '#!/usr/bin/env node\nconsole.log("1.6.9");\n', { mode: 0o700 });
+      expect(await createPiRpcAdapter(oldBinary).healthCheck()).toEqual({
+        ok: false,
+        detail: 'V3 Pi RPC requires Pi >= 1.7.0 (1.x).',
+      });
+      const majorBinary = join(root, 'pi-v2');
+      writeFileSync(majorBinary, '#!/usr/bin/env node\nconsole.log("2.0.0");\n', { mode: 0o700 });
+      expect(await createPiRpcAdapter(majorBinary).healthCheck()).toEqual({
+        ok: false,
+        detail: 'V3 Pi RPC requires Pi >= 1.7.0 (1.x).',
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Pi RPC input and shared Run behavior', () => {
@@ -300,6 +606,24 @@ describe('Pi RPC input and shared Run behavior', () => {
     expect(anthropic).toMatchObject({ providers: { anthropic: {
       baseUrl: 'http://127.0.0.1:3425', api: 'anthropic-messages', apiKey: '$ANTHROPIC_API_KEY',
     } } });
+    const withHeaders = buildPiModelsJson({
+      ...baseReq.llmBinding, protocol: 'gemini', providerName: 'Gemini', model: 'gemini-2.5-pro',
+      customHeaders: { 'x-proxy-route': 'v3' },
+    });
+    expect(withHeaders).toMatchObject({ providers: { google: {
+      api: 'google-generative-ai', apiKey: '$GEMINI_API_KEY', headers: { 'x-proxy-route': 'v3' },
+    } } });
+    expect(() => buildPiModelsJson({
+      ...baseReq.llmBinding, customHeaders: { 'x-test': 'ok\r\nX-Injected: 1' },
+    })).toThrow('Invalid custom header value');
+    expect(() => buildPiModelsJson({
+      ...baseReq.llmBinding, customHeaders: { 'bad header': '1' },
+    })).toThrow('Invalid custom header name');
+    for (const forbidden of ['Authorization', 'Host', 'Content-Length', 'Connection', 'Transfer-Encoding', 'x-api-key']) {
+      expect(() => buildPiModelsJson({
+        ...baseReq.llmBinding, customHeaders: { [forbidden]: 'value' },
+      })).toThrow('Forbidden custom header');
+    }
   });
 
   it('recognizes blocking status without treating historical mentions as new requests', () => {
