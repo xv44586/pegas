@@ -45,6 +45,12 @@ describe('AO-05: Controlled run_command policy, runner, and Park-and-Resume appr
     expect(classifyCommand('git commit -m "fix"').tier).toBe('workspace_local');
     expect(classifyCommand('git push origin main').tier).toBe('approval_required');
     expect(classifyCommand('git status && rm -rf src').tier).toBe('approval_required');
+    expect(classifyCommand("pwd && git status --short && git remote -v && rg --files -g AGENTS.md -g '*telegram*' -g '*user*manual*' -g package.json").tier).toBe('read_only');
+    expect(classifyCommand('git log -n 5 | head -n 5').tier).toBe('read_only');
+    expect(classifyCommand('git add README.md && git commit -m "fix"').tier).toBe('workspace_local');
+    expect(classifyCommand('git status && git push origin main').tier).toBe('approval_required');
+    expect(classifyCommand('git status > out.txt').tier).toBe('approval_required');
+    expect(classifyCommand('git status && echo $(whoami)').tier).toBe('approval_required');
 
     expect(() => classifyCommand('cat ~/.pegas/pegas.db')).toThrow(/受保护/);
     expect(() => classifyCommand('cat .env')).toThrow(/受保护/);

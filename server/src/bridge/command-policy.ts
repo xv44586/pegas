@@ -13,7 +13,7 @@ export interface CommandClassification {
 const MAX_COMMAND_LEN = 2000;
 const masker = new PrivacyMasker();
 
-const SHELL_CHAIN_OR_REDIRECT = /[;&|`<>]|\$\(|\n|\r/;
+const UNSAFE_SHELL_SYNTAX = /[;`<>]|\$\(|\|\||\n|\r/;
 const L0_BLOCKED_PATTERNS = [
   /(?:^|[\s"'=/:])(?:\.pegas|\.ssh|\.aws|\.gnupg|\.kube)(?:\/|\b)/i,
   /(?:^|[\s"'=])(?:\/etc\/|\/private\/etc\/|\/System\/|\/Library\/Keychains\/)/i,
@@ -41,11 +41,51 @@ export function validateCommandInput(rawCommand: string): string {
   return command;
 }
 
-export function classifyCommand(rawCommand: string): CommandClassification {
-  const command = validateCommandInput(rawCommand);
-  if (SHELL_CHAIN_OR_REDIRECT.test(command)) {
-    return { tier: 'approval_required', riskLevel: 'high', summary: '包含管道、重定向或复合子句的命令' };
+function splitSafeChain(command: string): string[] | null {
+  const parts: string[] = [];
+  let buf = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote) {
+      buf += ch;
+      if (ch === quote && command[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    if (ch === '&') {
+      if (command[i + 1] !== '&') return null; // background '&' is not allowed in auto-chain
+      const trimmed = buf.trim();
+      if (!trimmed) return null;
+      parts.push(trimmed);
+      buf = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (command[i + 1] === '|') return null;
+      const trimmed = buf.trim();
+      if (!trimmed) return null;
+      parts.push(trimmed);
+      buf = '';
+      continue;
+    }
+    buf += ch;
   }
+  if (quote) return null;
+  const tail = buf.trim();
+  if (!tail) return null;
+  parts.push(tail);
+  return parts;
+}
+
+const TIER_RANK: Record<CommandTier, number> = { read_only: 0, workspace_local: 1, approval_required: 2 };
+
+function classifySingleCommand(command: string): CommandClassification {
   const tokens = command.split(/\s+/);
   const bin = tokens[0] ?? '';
   const sub = tokens[1] ?? '';
@@ -82,6 +122,26 @@ export function classifyCommand(rawCommand: string): CommandClassification {
     return { tier: 'workspace_local', riskLevel: 'medium', summary: `工作区构建/测试命令（${bin}${sub ? ` ${sub}` : ''}）` };
   }
   return { tier: 'approval_required', riskLevel: 'high', summary: `外部或自定义命令（${bin}）` };
+}
+
+export function classifyCommand(rawCommand: string): CommandClassification {
+  const command = validateCommandInput(rawCommand);
+  if (UNSAFE_SHELL_SYNTAX.test(command)) {
+    return { tier: 'approval_required', riskLevel: 'high', summary: '包含重定向、命令替换或复合子句的命令' };
+  }
+  const segments = splitSafeChain(command);
+  if (!segments) {
+    return { tier: 'approval_required', riskLevel: 'high', summary: '包含未闭合引号或特殊控制符的命令' };
+  }
+  if (segments.length === 1) return classifySingleCommand(segments[0]!);
+  let worst = classifySingleCommand(segments[0]!);
+  for (let i = 1; i < segments.length; i += 1) {
+    const next = classifySingleCommand(segments[i]!);
+    if (TIER_RANK[next.tier] > TIER_RANK[worst.tier]) worst = next;
+  }
+  return worst.tier === 'read_only'
+    ? { tier: 'read_only', riskLevel: 'low', summary: `组合只读查询（${segments.length} 条）` }
+    : worst;
 }
 
 export function decideCommandExecution(params: {
