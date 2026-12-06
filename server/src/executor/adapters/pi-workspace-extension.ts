@@ -85,6 +85,16 @@ const definitions = {
     },
     required: ['query'],
   },
+  run_command: {
+    label: 'Run workspace command',
+    description: 'Run a shell command in the assigned workspace (e.g. git status/diff/commit/push, pnpm test/check). Read-only commands run immediately; mutating or external commands pause for user approval according to the current policy.',
+    properties: {
+      command: { type: 'string', maxLength: 2000, description: 'Single-line shell command to run in the workspace root.' },
+      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 180, description: 'Optional timeout in seconds (default 60, max 180).' },
+      reason: { type: 'string', maxLength: 400, description: 'Brief explanation shown to the user if approval is required.' },
+    },
+    required: ['command'],
+  },
   read: {
     label: 'Read a listed Skill',
     description: 'Read the Skill matching an exact location from available_skills. Use read_file for workspace files.',
@@ -130,7 +140,9 @@ const definitions = {
 } satisfies Record<BridgeToolName, object>;
 
 export function piWorkspaceTools(readOnly: boolean): WorkspaceToolName[] {
-  return readOnly ? ['list_dir', 'read_file', 'search_text'] : ['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file'];
+  return readOnly
+    ? ['list_dir', 'read_file', 'search_text', 'run_command']
+    : ['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file', 'run_command'];
 }
 
 export type PiToolScope = Pick<ExecutionRequest, 'workspaceToolReceipt' | 'approvalPolicy' | 'skills'
@@ -180,8 +192,8 @@ function invokeBridgeTool(tool, callId, args, signal) {
   const mcpRoute = tool === 'find_tools' ? '/bridge/mcp/find-tools'
     : tool === 'call_tool' ? '/bridge/mcp/call-tool' : null;
   const controlRoute = asksQuestion ? '/bridge/ask-clarification' : handsBack ? '/bridge/handback'
-    : tool === 'read_attachment' ? '/bridge/attachment' : '/bridge/workspace';
-  const canWaitForDesktop = tool === 'call_tool' && args?.name === 'pegas-cua__observe_window';
+    : tool === 'read_attachment' ? '/bridge/attachment' : tool === 'run_command' ? '/bridge/command' : '/bridge/workspace';
+  const canWaitForDesktop = tool === 'run_command' || (tool === 'call_tool' && args?.name === 'pegas-cua__observe_window');
   const payload = JSON.stringify(asksQuestion ? args : { tool, callId, args });
   const maxResponse = tool === 'read_attachment' ? ${4 * Math.ceil(MAX_ATTACHMENT_IMAGE_BYTES / 3) + 4096} : 256 * 1024;
   return new Promise((resolve, reject) => {

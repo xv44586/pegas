@@ -373,6 +373,12 @@ export class LocalBridgeServer {
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
           return;
         }
+        if (req.method === 'POST' && parsedUrl.pathname === '/bridge/command') {
+          if (!cap.workspaceTools) throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace tools.');
+          const result = await cap.workspaceTools.runCommand(body);
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          return;
+        }
         const handback = parsedUrl.pathname === '/bridge/handback';
         if (req.method === 'POST' && (parsedUrl.pathname === '/bridge/workspace' || handback)) {
           if (handback && (!cap.requireLiveRun || !cap.taskId || !cap.workspaceTools)) {

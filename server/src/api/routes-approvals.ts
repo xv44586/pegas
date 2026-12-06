@@ -4,6 +4,7 @@ import { HttpError } from '../domain/errors.js';
 import { bindProjectCommandTicket, isProjectCommandApproval, skipAdditionalProjectChecks } from '../executor/project-command-approval.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { bindWorkspaceEditTicket, isWorkspaceEditApproval, workspaceApprovalTool } from '../executor/workspace-approval.js';
+import { bindRunCommandTicket, isRunCommandApproval } from '../executor/command-approval.js';
 import { dispatchQueuedResume, queueParkedResume } from '../scheduler/approval-resume.js';
 import { resolveBudgetContinuation } from './resolve-budget-continuation.js';
 import { routingSource } from './routes-v3-clarification.js';
@@ -37,7 +38,7 @@ export async function handleApprovalRoutes(
     const approvals = deps.config.piRpcBinary ? current.map((approval) => {
       const taintSource = ops.getKv<ExternalMcpTaint>(taskExternalTaintKey(approval.taskId));
       const task = isWorkspaceEditApproval(approval.id) ? deps.tasks.getTask(approval.taskId) : null;
-      const operationTool = task ? workspaceApprovalTool(ops, approval, task) ?? null : undefined;
+      const operationTool = isRunCommandApproval(approval.id) ? 'run_command' : (task ? workspaceApprovalTool(ops, approval, task) ?? null : undefined);
       return { ...approval, taintSource: taintSource ?? undefined, operationTool };
     }) : current;
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -72,10 +73,11 @@ export async function handleApprovalRoutes(
       throw new HttpError(400, 'validation_error', 'decision must be approved or rejected.');
     }
     const workspaceEdit = isWorkspaceEditApproval(approvalId);
+    const runCommand = isRunCommandApproval(approvalId);
     const projectCommand = isProjectCommandApproval(approvalId);
     const externalWrite = isExternalWriteApproval(approvalId);
     const reminder = isReminderApproval(approvalId);
-    const parkedOperation = workspaceEdit || projectCommand || externalWrite || reminder;
+    const parkedOperation = workspaceEdit || runCommand || projectCommand || externalWrite || reminder;
     const resolutionNote = typeof body.note === 'string' ? body.note : null;
     const note = resolutionNote?.trim() ?? '';
     const shouldResume = decision === 'approved' || (parkedOperation && Boolean(note));
@@ -144,6 +146,8 @@ export async function handleApprovalRoutes(
           : pendingBefore.actionKind === 'human_intervention'
             ? `人工介入已回复${resolutionNote ? `：${resolutionNote}` : '（已处理阻塞条件，请继续执行）'}。请基于上轮阻塞上下文与 progress.md 断点继续完成任务。`
             : `审批已通过 (${pendingBefore.summary})${lockNote}${dirNote}${resolutionNote ? `，备注：${resolutionNote}` : ''}。请严格按已批准参数与 progress.md 断点继续完成任务，不得擅自更改参数。`;
+        if (runCommand) resumeNote = decision === 'approved' ? 'Pegas 将在原授权工作目录执行已批准的命令，并把输出回传给当前事项。'
+          : `用户拒绝执行该命令。理由：${note}\n请按理由继续原事项，不要重复申请同一被拒命令。`;
         if (projectCommand) resumeNote = decision === 'approved' ? '继续执行已批准的项目检查。'
           : `用户拒绝了额外项目检查。理由：${note}\n请按理由继续原事项。`;
         if (externalWrite) resumeNote = decision === 'approved' ? 'Pegas 将按绑定的请求执行外部操作，收到回执后继续本事项。'
@@ -158,6 +162,7 @@ export async function handleApprovalRoutes(
           kind: 'approval', resumeNote, grantedDirs, triggerInstruction: note || pendingBefore.summary,
         });
         if (workspaceEdit && decision === 'approved') bindWorkspaceEditTicket(ops, task, pendingBefore, resumed.run.id);
+        if (runCommand && decision === 'approved') bindRunCommandTicket(ops, task, pendingBefore, resumed.run.id);
         if (reminder && decision === 'approved') {
           if (deps.emergencyStop?.paused || policy === 'read_only' || runWorkspacePolicy(ops, parentRun.id) === 'read_only') {
             throw new HttpError(409, 'reminder_write_unavailable', '当前权限或全局暂停状态不允许保存提醒。');

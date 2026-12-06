@@ -71,8 +71,8 @@ describe('AO-05: Workspace FS tools (create_file, delete_file, search_text)', ()
   });
 
   it('wires search_text in read-only mode and create_file/delete_file in writable mode via WorkspaceToolSession', () => {
-    expect(piWorkspaceTools(true)).toEqual(['list_dir', 'read_file', 'search_text']);
-    expect(piWorkspaceTools(false)).toEqual(['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file']);
+    expect(piWorkspaceTools(true)).toEqual(['list_dir', 'read_file', 'search_text', 'run_command']);
+    expect(piWorkspaceTools(false)).toEqual(['list_dir', 'read_file', 'search_text', 'edit_file', 'create_file', 'delete_file', 'run_command']);
 
     const dir = makeTempDir('pegas-ao05-wt-');
     const ext = makeTempDir('pegas-ao05-ext-');

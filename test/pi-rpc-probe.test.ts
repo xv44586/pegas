@@ -75,7 +75,7 @@ const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const cmd = JSON.parse(line);
   if (cmd.type === 'get_state') {
-    if (${ready}) writeFileSync(join(arg('--agent-dir'), 'pegas-workspace-ready.json'), '["list_dir","read_file","search_text"]');
+    if (${ready}) writeFileSync(join(arg('--agent-dir'), 'pegas-workspace-ready.json'), '["list_dir","read_file","run_command","search_text"]');
     send({ id: cmd.id, type: 'response', command: 'get_state', success: true, data: {
       sessionId: 'tool-run-fixture', sessionFile: join(arg('--session-dir'), 'test_tool-run-fixture.jsonl'),
     } });
@@ -120,7 +120,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       expect(existsSync(promptFlag)).toBe(ready);
       if (ready) {
         const prompt = readFileSync(promptFlag, 'utf8');
-        expect(prompt).toContain('Registered Pegas tools: list_dir, read_file, search_text.');
+        expect(prompt).toContain('Registered Pegas tools: list_dir, read_file, search_text, run_command.');
         expect(prompt).toContain('Previous Progress Checkpoint: checked.');
         expect(prompt).toContain('Past Messages: already sent.');
         expect(events.map((event) => event.type)).toEqual(['session_bound', 'tool_start', 'tool_end', 'completed']);

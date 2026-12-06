@@ -8,6 +8,8 @@ import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAtt
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { approvedFollowUpTaskKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
+import { classifyCommand, decideCommandExecution } from '../bridge/command-policy.js';
+import { runControlledCommand } from '../bridge/command-runner.js';
 import { snapshotWorkspaceFile } from '../bridge/workspace-snapshots.js';
 import { createWorkerMemoryTools } from '../bridge/worker-memory-tools.js';
 import type { MemoryService } from '../domain/memory-service.js';
@@ -31,6 +33,7 @@ import { enableProjectCheck } from './project-checks.js';
 import { projectCommandControl } from './project-command-approval.js';
 import { parkWorkerClarification } from './worker-clarification.js';
 import { applyWorkspaceEditTicket, parkWorkspaceEdit } from './workspace-approval.js';
+import { applyRunCommandTicket, parkRunCommand, runCommandTicketKey } from './command-approval.js';
 import { applyReminderTicket, parkReminder } from './reminder-approval.js';
 import { installSkill, snapshotSkills } from '../domain/skill-store.js';
 import type { WorktreeManager } from './worktree-manager.js';
@@ -314,6 +317,7 @@ export function createWorkspaceToolScope(params: {
   authorizeExternal?: WorkspaceToolScope['authorizeExternal'];
   requiresWriteApproval?: boolean;
   snapshotBeforeWrite?: WorkspaceToolScope['snapshotBeforeWrite'];
+  runCommand?: WorkspaceToolScope['runCommand'];
   parkEdit?: WorkspaceToolScope['parkEdit'];
   requiresReview?: WorkspaceToolScope['requiresReview'];
   abortPark?: WorkspaceToolScope['abortPark'];
@@ -327,6 +331,7 @@ export function createWorkspaceToolScope(params: {
     authorizeExternal: params.authorizeExternal,
     requiresWriteApproval: params.requiresWriteApproval,
     snapshotBeforeWrite: params.snapshotBeforeWrite,
+    runCommand: params.runCommand,
     parkEdit: params.parkEdit,
     requiresReview: params.requiresReview,
     abortPark: params.abortPark,
@@ -398,6 +403,23 @@ export async function prepareWorkspaceControls(params: {
     snapshotBeforeWrite: workspace.requiresWriteApproval
       ? (targetPath) => snapshotWorkspaceFile(join(config.homeDir, 'snapshots', task.id, runId), targetPath)
       : undefined,
+    runCommand: workspace.authorizeToolWorkspace ? async (input) => {
+      const root = workspace.authorizeToolWorkspace!();
+      if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The Run is stopping.');
+      const effectivePolicy = approvalPolicy === 'read_only' || readPolicy() === 'read_only' ? 'read_only'
+        : approvalPolicy === 'workspace_auto' && readPolicy() === 'workspace_auto' ? 'workspace_auto' : 'ask';
+      const decision = decideCommandExecution({
+        classification: classifyCommand(input.command), policy: effectivePolicy,
+        tainted: Boolean(ops.getKv<ExternalMcpTaint>(taintKey)), nonGitWorkspace: Boolean(workspace.requiresWriteApproval),
+      });
+      if (decision === 'deny') throw new HttpError(403, 'command_read_only', '当前为只读权限，仅允许只读命令。');
+      if (decision === 'approve') {
+        const extra = workspace.requiresWriteApproval ? '非 Git 目录命令需人工确认。' : ops.getKv<ExternalMcpTaint>(taintKey) ? '该事项含外部污点，命令需人工确认。' : undefined;
+        parkRunCommand(params.approvals.ledger, task, runId, { ...input, cwd: root }, params.approvals.stop, extra);
+        return { parked: true, message: '该命令正在等待用户批准。' };
+      }
+      return runControlledCommand({ cwd: root, command: input.command, timeoutSeconds: input.timeoutSeconds });
+    } : undefined,
     requiresReview: () => Boolean(ops.getKv<ExternalMcpTaint>(taintKey)),
     parkEdit: (operation) => {
       const source = ops.getKv<ExternalMcpTaint>(taintKey);
@@ -428,7 +450,9 @@ export async function prepareWorkspaceControls(params: {
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
-  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canWrite, workspace.project) ?? applyWorkspaceEditTicket(
+  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canWrite, workspace.project)
+    ?? (ops.getKv(runCommandTicketKey(runId)) ? await applyRunCommandTicket(ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace && scope ? () => scope.authorize() : undefined) : undefined)
+    ?? applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,
     config.piRpcBinary ? (operation) => {
       requireSkillWrite();

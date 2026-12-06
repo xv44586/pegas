@@ -14,6 +14,7 @@ import { externalWriteReviewMessage, externalWriteTicketKey, type ExternalWriteT
 import { recordWorkerApproval } from './run-approval.js';
 import type { SkillWrite } from '../domain/skill-store.js';
 import { reminderTicketKey, type ReminderTicket } from './reminder-approval.js';
+import { runCommandTicketKey, type RunCommandTicket } from './command-approval.js';
 
 const prefix = 'workspace-edit:';
 const masker = new PrivacyMasker();
@@ -181,8 +182,9 @@ export function recoverWorkspaceEditRuns(
     }
     if ((projectTicket || writeTicket) && interruptedRuns.has(run.id)) continue;
     if (run.pgid && (!writeTicket || process.platform === 'win32' || run.pgid < 2 || processGroupExists(run.pgid))) continue;
-    const key = projectTicket ? projectCommandTicketKey(run.id) : workspaceEditTicketKey(run.id);
-    const ticket = writeTicket ?? projectTicket ?? ops.getKv<ReminderTicket>(reminderTicketKey(run.id)) ?? ops.getKv<WorkspaceEditTicket>(key);
+    const cmdTicket = ops.getKv<RunCommandTicket>(runCommandTicketKey(run.id));
+    const key = projectTicket ? projectCommandTicketKey(run.id) : cmdTicket ? runCommandTicketKey(run.id) : workspaceEditTicketKey(run.id);
+    const ticket = writeTicket ?? projectTicket ?? cmdTicket ?? ops.getKv<ReminderTicket>(reminderTicketKey(run.id)) ?? ops.getKv<WorkspaceEditTicket>(key);
     const payload = ops.getKv<ResumePayload>(resumePayloadKey(run.id));
     const input = ops.getKv<RunInput>(runInputKey(run.id));
     if (ticket?.state === 'claimed' || ticket?.state === 'unknown') {

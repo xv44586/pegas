@@ -16,6 +16,7 @@ import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import { isInstructionFile } from '../domain/project-instructions.js';
 import { draftSkill, skillDraftLimit, skillName, skillVersion, type SkillSnapshot, type SkillWrite } from '../domain/skill-store.js';
 import { checkCreateWorkspaceFile, checkDeleteWorkspaceFile, createWorkspaceFile, deleteWorkspaceFile, searchWorkspaceText } from './workspace-fs-extras.js';
+import { commandToolInputSchema, dispatchCommandTool, type CommandToolHandler } from './command-runner.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -49,7 +50,7 @@ const toolSchema = z.discriminatedUnion('tool', [
   }).strict() }).strict(),
 ]);
 type ToolInput = z.infer<typeof toolSchema>;
-export type WorkspaceToolName = ToolInput['tool'];
+export type WorkspaceToolName = ToolInput['tool'] | 'run_command';
 type SkillToolInput = Extract<ToolInput, { tool: 'read' | 'propose_skill' }>;
 
 export interface WorkspaceToolReceipt {
@@ -64,6 +65,7 @@ export interface WorkspaceToolScope {
   authorizeExternal?: (alias: string) => string;
   requiresWriteApproval?: boolean;
   snapshotBeforeWrite?: (targetPath: string) => string;
+  runCommand?: CommandToolHandler;
   parkEdit?: (operation: WorkspaceWriteOp) => void;
   requiresReview?: () => boolean;
   abortPark?: () => void;
@@ -71,12 +73,7 @@ export interface WorkspaceToolScope {
   reminders?: { canDraft: () => boolean; park: (proposal: ReminderProposal | WorkerFollowUpProposal) => void };
   handback?: (input: BridgeHandbackInput) => { eventId: string };
   reserve: () => void;
-  skills?: {
-    home: string;
-    snapshot: SkillSnapshot[];
-    canDraft: () => boolean;
-    park: (operation: SkillWrite) => void;
-  };
+  skills?: { home: string; snapshot: SkillSnapshot[]; canDraft: () => boolean; park: (operation: SkillWrite) => void };
 }
 
 type EditArgs = z.infer<typeof editArgs>;
@@ -478,6 +475,22 @@ export class WorkspaceToolSession {
     this.#calls.set(input.callId, { digest: requestDigest, result, receipt: {
       toolName: input.tool, argsPreview: path, ok: result.ok, outputPreview,
     } });
+    return result;
+  }
+
+  async runCommand(body: unknown): Promise<ToolResult> {
+    if (this.#parkFailed) throw new HttpError(409, 'workspace_run_stopping', 'This Run is stopping after an approval error.');
+    const parsed = commandToolInputSchema.safeParse(body);
+    if (!parsed.success) throw new HttpError(400, 'workspace_tool_input', 'The command tool request is invalid.');
+    const input = parsed.data;
+    const requestDigest = digest(JSON.stringify(input));
+    const previous = this.#calls.get(input.callId);
+    if (previous && previous.digest !== requestDigest) throw new HttpError(409, 'workspace_call_changed', 'Tool call ID already used with different input.');
+    if (previous) return previous.result;
+    this.scope.reserve();
+    const argsPreview = protector.mask(input.args.command).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 180);
+    const { result, outputPreview } = await dispatchCommandTool(this.scope.runCommand, input.args);
+    this.#calls.set(input.callId, { digest: requestDigest, result, receipt: { toolName: 'run_command', argsPreview, ok: result.ok, outputPreview } });
     return result;
   }
 }
