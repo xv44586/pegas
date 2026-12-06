@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { WorkerHandbackReceiptSchema, type Task, type TaskLivenessSnapshot, type TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
+import { PegasAvatar } from '../PegasAvatar.js';
 import { taskHref } from '../../hooks/useTaskLocation.js';
 import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
 import {
@@ -279,7 +280,21 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         </a>
         {handback.preview && <> · {handback.preview}</>}
       </p>}
-      <div className="t-body" style={{ color: 'var(--ink)' }}>
+      <div className="flex items-center gap-2">
+        <PegasAvatar size={20} />
+        <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
+        {ev.sourceChannel && ev.sourceChannel !== 'web' && (
+          <span className="text-[10px] px-1.5 py-0.2 rounded-full studio-well" style={{ color: 'var(--ink-3)' }}>
+            {ev.sourceChannel === 'telegram' ? '✈ Telegram' : ev.sourceChannel}
+          </span>
+        )}
+        {Number.isFinite(Date.parse(ev.createdAt)) && (
+          <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
+            {new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
+      </div>
+      <div className="t-body pl-7" style={{ color: 'var(--ink)' }}>
         <MarkdownView text={ev.content} />
       </div>
       {!handback && !ev.taskId && meta.sourceUserText && (

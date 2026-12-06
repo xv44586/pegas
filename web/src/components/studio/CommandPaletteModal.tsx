@@ -3,7 +3,6 @@ import { Search, X, CheckSquare, FileText } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import { StudioDialog } from './StudioDialog.js';
-import type { CoreView } from './StudioLeftRail.js';
 import { taskStatusLabel } from './DotMatrixLoader.js';
 
 export interface CommandPaletteModalProps {
@@ -11,7 +10,7 @@ export interface CommandPaletteModalProps {
   tasks: Task[];
   onClose: () => void;
   onOpenTask: (task: Task) => void;
-  onNavigate: (view: CoreView) => void;
+  onOpenCapabilities: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -19,7 +18,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   tasks,
   onClose,
   onOpenTask,
-  onNavigate,
+  onOpenCapabilities,
 }) => {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<Array<{ kind: string; id: string; snippet: string }>>([]);
@@ -42,8 +41,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [open, query]);
 
   const matchingTasks = query.trim()
-    ? tasks.filter((t) => `${t.title} ${t.intent} ${t.id}`.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 6)
-    : tasks.slice(0, 5);
+    ? tasks.filter((t) => `${t.title} ${t.intent} ${t.id}`.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8)
+    : tasks.slice(0, 6);
 
   return (
     <StudioDialog open={open} onClose={onClose} ariaLabel="全局检索与快捷跳转" maxWidthClass="w-[min(600px,calc(100vw-24px))]">
@@ -53,7 +52,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           autoFocus
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索历史事项、记忆或快速跳转视图..."
+          placeholder="搜索历史事项、记忆或任务编号..."
           className="flex-1 min-w-0 bg-transparent t-body focus:outline-none"
           style={{ color: 'var(--ink)' }}
         />
@@ -95,7 +94,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   const found = tasks.find((t) => t.id === h.id);
                   onClose();
                   if (found) onOpenTask(found);
-                  else onNavigate('knowledge');
+                  else onOpenCapabilities();
                 }}
                 className="w-full px-3 py-2 rounded-[12px] hover-soft flex items-start gap-2 text-left tr-fast"
               >

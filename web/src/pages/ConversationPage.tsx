@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import type { OutboxMessageRecord, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   type ApprovalPolicy,
   type PendingApprovalItem,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
+import { PegasAvatar } from '../components/PegasAvatar.js';
+import { DailyBriefingCard } from '../components/studio/DailyBriefingCard.js';
+import { OutboxRemindersCard } from '../components/studio/OutboxRemindersCard.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
@@ -20,6 +23,8 @@ export interface ConversationPageProps {
   tasks: Task[];
   projects: Project[];
   approvals: PendingApprovalItem[];
+  outboxItems?: OutboxMessageRecord[];
+  onRefreshInbox?: () => void;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   hasApiKey: boolean;
   routingV3?: boolean;
@@ -52,6 +57,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   tasks,
   projects,
   approvals,
+  outboxItems = [],
+  onRefreshInbox,
   livenessByTask,
   hasApiKey,
   routingV3 = false,
@@ -130,6 +137,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
+            <DailyBriefingCard onOpenTask={onOpenTask} />
+            <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />
+
             {!hasApiKey && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -145,7 +155,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
 
             {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
-              <div className="py-16 text-center">
+              <div className="py-16 flex flex-col items-center gap-3 text-center">
+                <PegasAvatar size={52} />
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
               </div>
             )}

@@ -3,6 +3,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, ChevronDown, ChevronU
 import type { Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
+import { PegasAvatar } from '../PegasAvatar.js';
 import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
 import { ReplyQuoteBar } from './ReplyQuoteBar.js';
 import { CompletedActivityDisclosure } from './RunActivityStream.js';
@@ -97,6 +98,15 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
       data-testid="delivery-version-card"
     >
       {replyTo && <ReplyQuoteBar replyTo={replyTo} onJumpToKey={onJumpToKey} />}
+      <div className="flex items-center gap-2">
+        <PegasAvatar size={20} />
+        <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
+        {Number.isFinite(Date.parse(ev.createdAt)) && (
+          <span className="t-xs t-num" style={{ color: 'var(--ink-3)' }}>
+            {new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
+      </div>
 
       {/* Compact task identity header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b" style={{ borderColor: 'var(--border)' }}>

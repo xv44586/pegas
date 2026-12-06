@@ -97,7 +97,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const [accepting, setAccepting] = useState(false);
   const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
   const { retryRunId, cuaReview, cuaSetup, externalWriteReview } = recovery ?? {};
-  const statusMeta = STATUS_META[task.status];
+  const statusMeta = (STATUS_META[task.status] ?? { label: task.status, color: 'var(--ink-3)', bg: 'var(--bg-soft)', owner: 'Pegas' });
   const canAccept = !isRunning && !task.mergedAt && task.status === 'completed'
     && Boolean(acceptanceRunId && acceptanceRunId === task.activeRunId);
   const statusLabel = task.mergedAt ? '已验收' : canAccept ? '待验收' : statusMeta.label;

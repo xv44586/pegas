@@ -4,6 +4,7 @@ import { inferToolCategory, type ActivityEntry } from '../components/studio/run-
 import type { ToolCallItem } from '../components/tool-trace/RunToolTrace.js';
 import { getApiBaseUrl, getApiToken, getDesktopBridge, pegasApi } from './client.js';
 import { liveTaskStore } from './live-task-store.js';
+import { liveLogStore } from './live-log-store.js';
 import { createSseNotificationTracker } from './notifications.js';
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -172,6 +173,19 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
         }
       }
       notifier.handleMessage(msg);
+      if (msg.type === 'task_updated') {
+        liveLogStore.push('task', `${msg.taskId.slice(0, 8)} → ${msg.status}`, msg.taskId);
+      } else if (msg.type === 'approval_requested') {
+        liveLogStore.push('approval', msg.summary || '待审批', msg.taskId);
+      } else if (msg.type === 'timeline_updated') {
+        liveLogStore.push('timeline', msg.taskId ? `对话更新 (${msg.taskId.slice(0, 8)})` : '主对话更新', msg.taskId ?? undefined);
+      } else if (msg.type === 'run_progress_note' && msg.taskId) {
+        liveLogStore.push('note', msg.text.slice(0, 80), msg.taskId);
+      } else if (msg.type === 'run_tool' && msg.taskId) {
+        liveLogStore.push('tool', `${msg.toolName} (${msg.phase})`, msg.taskId);
+      } else if (msg.type === 'run_liveness') {
+        liveLogStore.push('liveness', `${msg.snapshot.taskId.slice(0, 8)} · ${msg.snapshot.health}`, msg.snapshot.taskId);
+      }
       if (msg.type === 'run_liveness') {
         liveTaskStore.setLiveness(msg.snapshot);
         return;

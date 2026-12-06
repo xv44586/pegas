@@ -319,11 +319,11 @@ dialog.studio-dialog::backdrop {
 .clean-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 
 /* Collapsible Minimalist Left Rail (204px -> 0px Zen Mode) */
-.studio-rail { width: 204px; flex-shrink: 0; }
+.studio-rail { width: 244px; flex-shrink: 0; overflow: hidden; }
 .studio-rail.collapsed { width: 0; border-right-width: 0; overflow: hidden; }
 @media (max-width: 767px) {
-  .studio-rail { position: fixed; inset: 0 auto 0 0; z-index: 40; width: 236px; box-shadow: var(--shadow-sheet); }
-  .studio-rail.collapsed { transform: translateX(-100%); width: 236px; }
+  .studio-rail { position: fixed; inset: 0 auto 0 0; z-index: 40; width: 244px; box-shadow: var(--shadow-sheet); }
+  .studio-rail.collapsed { transform: translateX(-100%); width: 244px; }
 }
 
 .pegas-markdown :is(h1, h2, h3, h4, h5, h6) {
@@ -351,3 +351,9 @@ dialog.studio-dialog::backdrop {
   background: var(--code-bg);
   color: var(--code-fg);
 }
+
+/* Yakul mascot avatar theme switching */
+.pegas-avatar-light { display: block; }
+.pegas-avatar-dark { display: none; }
+[data-theme="dark"] .pegas-avatar-light { display: none; }
+[data-theme="dark"] .pegas-avatar-dark { display: block; }

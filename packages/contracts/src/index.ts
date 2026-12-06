@@ -9,7 +9,7 @@ export * from './always-on.js';
 export * from './security.js';
 export * from './v25.js';
 export * from './watchdog.js';
-export const PEGAS_VERSION = '2.8.0';
+export const PEGAS_VERSION = '2.9.0';
 export * from './delivery-file.js';
 export * from './worker-clarification.js';
 export * from './desktop-setup.js';

@@ -24,6 +24,8 @@ export interface PreferencesModalProps {
   systemTheme: ResolvedTheme;
   onThemeChange: (pref: ThemePreference) => void;
   onClose: () => void;
+  liveLogVisible?: boolean;
+  onToggleLiveLog?: () => void;
   onSettingsSaved: () => void;
 }
 
@@ -33,6 +35,8 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   themePreference,
   systemTheme,
   onThemeChange,
+  liveLogVisible = false,
+  onToggleLiveLog,
   onClose,
   onSettingsSaved,
 }) => {
@@ -189,6 +193,24 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
 
             {section === 'usage' && (
               <div className="space-y-4">
+              {onToggleLiveLog && (
+                <div className="studio-card p-3.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="t-sm font-medium" style={{ color: 'var(--ink)' }}>开发者观测条（Live Log Ticker）</div>
+                    <div className="t-xs" style={{ color: 'var(--ink-3)' }}>默认隐藏；开启后在窗口底部展示最近 40 条实时 SSE 事件流</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={liveLogVisible}
+                    onClick={onToggleLiveLog}
+                    className="px-3 py-1 rounded-full text-xs font-medium tr-fast shrink-0"
+                    style={liveLogVisible ? { background: 'var(--brand)', color: '#fff' } : { background: 'var(--bg-soft)', color: 'var(--ink-2)' }}
+                  >
+                    {liveLogVisible ? '已开启' : '已隐藏'}
+                  </button>
+                </div>
+              )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex rounded-full p-0.5" style={{ background: 'var(--bg-soft)' }}>
                     {([1, 7, 30] as const).map((d) => (

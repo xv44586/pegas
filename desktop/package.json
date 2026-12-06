@@ -1,6 +1,6 @@
 {
   "name": "@pegas/desktop",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -48,29 +48,50 @@
       {
         "from": "dist/pi-runtime",
         "to": "runtime/pi"
+      },
+      {
+        "from": "assets",
+        "to": "assets",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "extraFiles": [{
-        "from": "release/.cua-runtime",
-        "to": "Helpers",
-        "filter": ["CuaDriver.app/**/*"]
-      }],
-      "extraResources": [{
-        "from": "release/.cua-runtime",
-        "to": "licenses/cua-driver",
-        "filter": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
-      }],
-      "signIgnore": ["/Contents/Helpers/CuaDriver\\.app($|/)"],
+      "extraFiles": [
+        {
+          "from": "release/.cua-runtime",
+          "to": "Helpers",
+          "filter": [
+            "CuaDriver.app/**/*"
+          ]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "release/.cua-runtime",
+          "to": "licenses/cua-driver",
+          "filter": [
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md"
+          ]
+        }
+      ],
+      "signIgnore": [
+        "/Contents/Helpers/CuaDriver\\.app($|/)"
+      ],
       "target": [
         "dmg"
-      ]
+      ],
+      "icon": "assets/app-icon-1024.png"
     },
     "win": {
       "target": [
         "nsis"
-      ]
-    }
+      ],
+      "icon": "assets/app-icon-256.png"
+    },
+    "icon": "assets/app-icon-512.png"
   }
 }

@@ -2,6 +2,7 @@ import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Plus, ArrowUp, SlidersHorizontal, X, Paperclip } from 'lucide-react';
 import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.js';
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
+import { ComposerProjectPill } from './studio/ComposerProjectPill.js';
 import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
 import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
@@ -65,6 +66,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
+  const [lockedProjectId, setLockedProjectId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const savingPolicy = useRef(false);
   const [policySave, setPolicySave] = useState<'saving' | 'failed' | null>(null);
@@ -149,7 +151,12 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   };
 
   const triggerSend = (mode?: 'append') => {
-    const text = draft.trim();
+    const rawText = draft.trim();
+    const lockedProj = !targetTask && lockedProjectId ? projects.find((p) => p.id === lockedProjectId) : null;
+    const isControlCmd = rawText.startsWith('/');
+    const text = lockedProj && rawText && !isControlCmd && !rawText.startsWith(`@${lockedProj.name}`)
+      ? `@${lockedProj.name} ${rawText}`
+      : rawText;
     if ((!text && attachments.length === 0) || uploading || composing.current || savingPolicy.current || policySave) return;
     const sentAtts = attachments.map((a) => a.attachment);
     const version = ++draftVersion.current;
@@ -339,6 +346,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 <SlidersHorizontal size={13} strokeWidth={1.6} />
                 <span>{policyLabel(approvalPolicy)}</span>
               </button>
+              {!targetTask && <ComposerProjectPill projects={projects} lockedProjectId={lockedProjectId} onChange={setLockedProjectId} />}
               {routingV3 && <ComposerEmergencyStatus />}
               {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>
