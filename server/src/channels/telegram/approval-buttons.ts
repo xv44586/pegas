@@ -74,8 +74,8 @@ export class TelegramApprovalButtons {
     void this.reconcile().catch(() => console.warn('[pegas] Telegram approval keyboard reconciliation failed.'));
   }
 
-  async #sendCard(text: string, urgent: boolean, persist: (messageId: number) => void) {
-    const pending = this.bot.sendText(text, { urgent, disableLinkPreview: true }).then(messageId => {
+  async #sendCard(text: string, urgent: boolean, inlineButtons: TelegramKeyboard | undefined, persist: (messageId: number) => void) {
+    const pending = this.bot.sendText(text, { urgent, disableLinkPreview: true, inlineButtons }).then(messageId => {
       // The Bot confirmed delivery. Persist the binding even if the channel is being reloaded.
       persist(messageId);
       if (this.#running) this.#wake();
@@ -115,8 +115,9 @@ export class TelegramApprovalButtons {
     const card = this.#binding(approvalId);
     if (!this.#running || !this.deps.isAuthorized() || !card) return;
     const action = `查看${telegramApprovalSubject(approvalId)}`;
-    return this.#sendCard(`${text}\n点「${action}」，或回复这条消息「${action}」。`, urgent, messageId => {
-      this.deps.ops.setKv(this.#openKey(messageId), { ...card, messageId, kind: 'notice', installed: false } satisfies Card);
+    const buttons = noticeButtons(telegramApprovalSubject(approvalId));
+    return this.#sendCard(`${text}\n点「${action}」，或回复这条消息「${action}」。`, urgent, buttons, messageId => {
+      this.deps.ops.setKv(this.#openKey(messageId), { ...card, messageId, kind: 'notice', installed: true } satisfies Card);
     });
   }
 
@@ -124,10 +125,10 @@ export class TelegramApprovalButtons {
     if (!this.#running || !this.deps.isAuthorized() || !this.#current(review)) return;
     const previous = from?.reviewMessageId;
     if (previous) return previous;
-    return this.#sendCard(text, false, messageId => {
+    return this.#sendCard(text, false, reviewButtons, messageId => {
       this.deps.ops.inTransaction(() => {
         this.deps.ops.setKv(telegramApprovalReviewKey(this.externalId(messageId)), review);
-        this.deps.ops.setKv(this.#openKey(messageId), { ...review, messageId, kind: 'review', installed: false } satisfies Card);
+        this.deps.ops.setKv(this.#openKey(messageId), { ...review, messageId, kind: 'review', installed: true } satisfies Card);
         const origin = from && this.deps.ops.getKv<Card>(this.#openKey(from.messageId));
         if (origin) this.deps.ops.setKv(this.#openKey(origin.messageId), { ...origin, reviewMessageId: messageId });
       });
