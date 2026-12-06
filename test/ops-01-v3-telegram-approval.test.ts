@@ -320,7 +320,8 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
     await exercise(async f => {
       f.seed('保存文章核验步骤。 https://example.com/private-draft');
       const messageId = (await f.notice())!;
-      await vi.waitFor(() => expect(f.gateway.messages.get(messageId)?.buttons.flat().map(x => x.callback_data)).toEqual(['apr:view', 'apr:no']));
+      expect(f.gateway.messages.get(messageId)?.buttons.flat().map(x => x.callback_data)).toEqual(['apr:view', 'apr:no']);
+      expect(f.gateway.edits).toEqual([]);
       expect(f.gateway.messages.get(messageId)?.text).not.toContain('保存文章核验步骤。');
       expect(f.gateway.messages.get(messageId)?.previewDisabled).toBe(true);
       const foreign = f.send(messageId, 'apr:view', owner+1);
@@ -342,8 +343,11 @@ describe('OPS-01 V3 Telegram approval callbacks', () => {
       const reviewed = f.gateway.messages.get(2)!;
       expect(reviewed.text).toContain('保存文章核验步骤。');
       expect(reviewed.previewDisabled).toBe(true);
-      await vi.waitFor(() => expect(reviewed.buttons.flat().map(x => x.callback_data)).toEqual(['apr:ok', 'apr:no']));
-      expect(f.gateway.edits.flatMap(x => x.buttons.flat()).map(x => Buffer.byteLength(x.callback_data, 'utf8')).every(n => n > 0 && n <= 64)).toBe(true);
+      expect(reviewed.buttons.flat().map(x => x.callback_data)).toEqual(['apr:ok', 'apr:no']);
+      expect(f.gateway.edits).toEqual([]);
+      const deliveredButtons = [...f.gateway.messages.values()].flatMap(x => x.buttons.flat());
+      expect(deliveredButtons).toHaveLength(4);
+      expect(deliveredButtons.map(x => Buffer.byteLength(x.callback_data, 'utf8')).every(n => n > 0 && n <= 64)).toBe(true);
 
       f.gateway.failEditing(true);
       const [approved, repeated] = [f.send(2, 'apr:ok'), f.send(2, 'apr:ok')];
