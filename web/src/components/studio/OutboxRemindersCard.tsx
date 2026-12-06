@@ -20,6 +20,7 @@ export const OutboxRemindersCard: React.FC<OutboxRemindersCardProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const unread = items.filter((it) => !it.readAt && !it.archivedAt);
   if (unread.length === 0) return null;
+  const visible = unread.slice(0, 6);
 
   const markRead = async (id: string) => {
     setBusyId(id);
@@ -52,7 +53,7 @@ export const OutboxRemindersCard: React.FC<OutboxRemindersCardProps> = ({
             onClick={async () => {
               setBusyId('__all__');
               try {
-                await pegasApi.updateInboxState('read_all', []);
+                await pegasApi.updateInboxState('read', visible.map((it) => it.id));
                 onRefreshInbox();
               } finally {
                 setBusyId(null);
@@ -61,13 +62,13 @@ export const OutboxRemindersCard: React.FC<OutboxRemindersCardProps> = ({
             className="px-2 py-0.5 rounded-lg hover-soft t-xs disabled:opacity-50"
             style={{ color: 'var(--ink-3)' }}
           >
-            全部已读
+            {unread.length > visible.length ? `已读当前 ${visible.length} 条` : '全部已读'}
           </button>
         )}
       </div>
 
       <div className="space-y-1.5">
-        {unread.slice(0, 6).map((item) => {
+        {visible.map((item) => {
           const linked = item.taskId ? tasks.find((t) => t.id === item.taskId) : undefined;
           const payload = (item.payload ?? {}) as { title?: string; markdown?: string };
           const text = item.summaryText || payload.title || payload.markdown || '定时提醒已触发';
