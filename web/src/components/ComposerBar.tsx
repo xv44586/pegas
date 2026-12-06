@@ -3,6 +3,7 @@ import { Plus, ArrowUp, SlidersHorizontal, X, Paperclip } from 'lucide-react';
 import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.js';
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
 import { ComposerProjectPill } from './studio/ComposerProjectPill.js';
+import { ComposerDirectoryPill } from './studio/ComposerDirectoryPill.js';
 import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
 import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
@@ -28,7 +29,7 @@ export interface ComposerBarProps {
   approvalPolicy: ApprovalPolicy;
   sending: boolean;
   deliveryNotice?: string;
-  onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery) => void;
+  onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null) => void;
   onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
 }
 
@@ -41,21 +42,9 @@ const SLASH_COMMANDS = [
 ];
 
 export const ComposerBar: React.FC<ComposerBarProps> = ({
-  draft,
-  onDraftChange,
-  projects,
-  tasks,
-  targetTask = null,
-  steerMode = 'append',
-  onSteerModeChange,
-  onClearTarget,
-  onFocusChange,
-  routingV3 = false,
-  approvalPolicy,
-  sending,
-  deliveryNotice,
-  onSubmit,
-  onQuickSetting,
+  draft, onDraftChange, projects, tasks, targetTask = null, steerMode = 'append',
+  onSteerModeChange, onClearTarget, onFocusChange, routingV3 = false, approvalPolicy,
+  sending, deliveryNotice, onSubmit, onQuickSetting,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -69,6 +58,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
   const [lockedProjectId, setLockedProjectId] = useState<string | null>(null);
+  const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const savingPolicy = useRef(false);
   const [policySave, setPolicySave] = useState<'saving' | 'failed' | null>(null);
@@ -182,14 +172,17 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       : rawText;
     if ((!text && attachments.length === 0) || uploading || composing.current || savingPolicy.current || policySave) return;
     const sentAtts = attachments.map((a) => a.attachment);
+    const sentDir = !targetTask && !lockedProj ? workspaceDir : null;
     const version = ++draftVersion.current;
     onDraftChange('');
     setAttachments([]);
+    if (sentDir) setWorkspaceDir(null);
     setOpenRuntimeMenu(false);
     onSubmit(text, sentAtts, mode, {
       restore: () => {
         if (draftVersion.current !== version) return undefined;
         setAttachments(attachments);
+        if (sentDir) setWorkspaceDir(sentDir);
         return draft;
       },
       clearIfUntouched: () => {
@@ -197,7 +190,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         setAttachments([]);
         return true;
       },
-    });
+    }, sentDir);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -374,7 +367,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 <SlidersHorizontal size={13} strokeWidth={1.6} />
                 <span>{policyLabel(approvalPolicy)}</span>
               </button>
-              {!targetTask && <ComposerProjectPill projects={projects} lockedProjectId={lockedProjectId} onChange={setLockedProjectId} />}
+              {!targetTask && <ComposerProjectPill projects={projects} lockedProjectId={lockedProjectId} onChange={(id) => { setLockedProjectId(id); if (id) setWorkspaceDir(null); }} />}
+              {!targetTask && <ComposerDirectoryPill workspaceDir={workspaceDir} onChange={(dir) => { setWorkspaceDir(dir); if (dir) setLockedProjectId(null); }} />}
               {routingV3 && <ComposerEmergencyStatus />}
               {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>

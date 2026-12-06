@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
@@ -8,6 +8,7 @@ import { attachmentFormat, readUploadedImage, readUploadedText, type UploadedAtt
 import { runInputKey, type RunInput } from '../scheduler/approval-resume.js';
 import { approvedFollowUpTaskKey, followUpWorkspaceMatches, type ApprovedFollowUp } from '../scheduler/approved-followup.js';
 import type { WorkspaceToolScope } from '../bridge/workspace-tools.js';
+import { snapshotWorkspaceFile } from '../bridge/workspace-snapshots.js';
 import { createWorkerMemoryTools } from '../bridge/worker-memory-tools.js';
 import type { MemoryService } from '../domain/memory-service.js';
 import type { BudgetLimits } from '../domain/budget-guard.js';
@@ -37,6 +38,7 @@ interface Workspace {
   workDir: string;
   branchName: string | null;
   baseHead?: string;
+  requiresWriteApproval?: boolean;
   authorizeToolWorkspace?: () => string;
   authorizeExternal?: (alias: string) => string;
   authorizeLegacyTicketRoot?: (alias: string) => string;
@@ -192,7 +194,8 @@ export async function prepareRunWorkspace(params: {
     }
   });
   recordWorkspace(tasks, ops, runId, { ...binding, externalDirectories, stopped: false });
-  const authorizeToolWorkspace = binding.branchName ? () => {
+  const hasAuthorizedDirectory = Boolean(binding.branchName || task.projectId !== null || task.workspaceMode.kind === 'directory');
+  const authorizeToolWorkspace = hasAuthorizedDirectory ? () => {
     const changed = () => new HttpError(409, 'workspace_changed', 'The current Run no longer owns the workspace.');
     const current = getCurrent();
     const run = tasks.getRun(runId);
@@ -227,7 +230,8 @@ export async function prepareRunWorkspace(params: {
   const authorizeLegacyTicketRoot = strictResume && previousBinding && !previousBinding.externalDirectories && task.projectId
     ? (alias: string) => projectExternalRoot(projects.getById(task.projectId!), alias, homeDir)
     : undefined;
-  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead, project: latestProject,
+  return { workDir: binding.workDir, branchName: binding.branchName, baseHead: binding.baseHead,
+    requiresWriteApproval: hasAuthorizedDirectory && !binding.branchName, project: latestProject,
     authorizeToolWorkspace, authorizeExternal, authorizeLegacyTicketRoot, externalAliases: externalDirectories.map((entry) => entry.alias) };
 }
 
@@ -308,6 +312,8 @@ export function createWorkspaceToolScope(params: {
   limits: BudgetLimits;
   ops: OpsRepository;
   authorizeExternal?: WorkspaceToolScope['authorizeExternal'];
+  requiresWriteApproval?: boolean;
+  snapshotBeforeWrite?: WorkspaceToolScope['snapshotBeforeWrite'];
   parkEdit?: WorkspaceToolScope['parkEdit'];
   requiresReview?: WorkspaceToolScope['requiresReview'];
   abortPark?: WorkspaceToolScope['abortPark'];
@@ -319,6 +325,8 @@ export function createWorkspaceToolScope(params: {
       return { root: authorizeToolWorkspace(), canEdit: initialPolicy !== 'read_only' && readPolicy() !== 'read_only' };
     },
     authorizeExternal: params.authorizeExternal,
+    requiresWriteApproval: params.requiresWriteApproval,
+    snapshotBeforeWrite: params.snapshotBeforeWrite,
     parkEdit: params.parkEdit,
     requiresReview: params.requiresReview,
     abortPark: params.abortPark,
@@ -386,12 +394,17 @@ export async function prepareWorkspaceControls(params: {
       throw new HttpError(403, 'workspace_tools_unavailable', 'This Run has no workspace file access.');
     }), initialPolicy: approvalPolicy, readPolicy, budget, ops, checkRunning,
     authorizeExternal: workspace.authorizeExternal,
+    requiresWriteApproval: workspace.requiresWriteApproval,
+    snapshotBeforeWrite: workspace.requiresWriteApproval
+      ? (targetPath) => snapshotWorkspaceFile(join(config.homeDir, 'snapshots', task.id, runId), targetPath)
+      : undefined,
     requiresReview: () => Boolean(ops.getKv<ExternalMcpTaint>(taintKey)),
     parkEdit: (operation) => {
       const source = ops.getKv<ExternalMcpTaint>(taintKey);
-      parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop,
-        source?.serverId === 'attachment' && source.tool === 'read_attachment' ? '该事项已读取用户发送的图片。'
-          : source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。` : undefined);
+      const reason = source?.serverId === 'attachment' && source.tool === 'read_attachment' ? '该事项已读取用户发送的图片。'
+        : source ? `该事项已读取外部工具 ${source.serverId}__${source.tool}。`
+          : workspace.requiresWriteApproval ? '非 Git 目录写入需经确认，修改或删除前将自动备份原文件快照。' : undefined;
+      parkWorkspaceEdit(params.approvals.ledger, task, runId, operation, params.approvals.stop, reason);
     },
     abortPark: () => params.approvals.stop('无法保存审批。该轮已停止，待审批操作未执行。'),
     limits,

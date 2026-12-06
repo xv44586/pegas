@@ -14,6 +14,7 @@ export interface MessageRoutingOptions {
   expectedRunId?: string | null;
   clientMessageId?: string;
   deliveryIntent?: DeliveryIntent;
+  workspaceDir?: string | null;
 }
 
 export interface RoutedMessageReceipt {

@@ -36,6 +36,84 @@ function isManualFile(segments: string[]): boolean {
   return segments.at(-1)?.toLowerCase() === 'manual.md';
 }
 
+export interface PlannedCreateFile {
+  target: string;
+  directoryIdentity: string;
+  segments: string[];
+}
+
+export function checkCreateWorkspaceFile(root: string, relative: string, content: string, external: boolean): PlannedCreateFile {
+  const segments = validateSegments(root, relative, external);
+  if (isManualFile(segments)) throw denied();
+  if (content.includes('\0')) {
+    throw new HttpError(415, 'workspace_file_type', 'The workspace tool accepts UTF-8 text only.');
+  }
+  if (masker.mask(content) !== content) throw denied();
+  const buf = Buffer.from(content, 'utf8');
+  if (buf.byteLength > MAX_CREATE_BYTES) {
+    throw new HttpError(413, 'workspace_file_too_large', 'New file content exceeds the 256 KiB workspace limit.');
+  }
+  let current = root;
+  let lastExisting = root;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    current = join(current, segments[i]!);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(current) !== current) throw denied();
+      lastExisting = current;
+    } else {
+      break;
+    }
+  }
+  const target = join(root, ...segments);
+  if (lstatSync(target, { throwIfNoEntry: false })) {
+    throw new HttpError(409, 'workspace_file_exists', 'File already exists; use edit_file to modify it.');
+  }
+  const dirStat = lstatSync(lastExisting, { bigint: true });
+  return { target, directoryIdentity: `${dirStat.dev}:${dirStat.ino}`, segments };
+}
+
+export interface PlannedDeleteFile {
+  target: string;
+  fileIdentity: string;
+  directoryIdentity: string;
+  previewText: string;
+}
+
+export function checkDeleteWorkspaceFile(root: string, relative: string, external: boolean): PlannedDeleteFile {
+  const segments = validateSegments(root, relative, external);
+  if (isManualFile(segments)) throw denied();
+  let current = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = join(current, segments[i]!);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) throw new HttpError(404, 'workspace_file_missing', 'The workspace path does not exist.');
+    if (stat.isSymbolicLink() || realpathSync(current) !== current) throw denied();
+    if (i < segments.length - 1) {
+      if (!stat.isDirectory()) throw denied();
+    } else if (!stat.isFile() || stat.nlink !== 1) {
+      throw denied();
+    }
+  }
+  const fileStat = lstatSync(current, { bigint: true });
+  const parentDir = join(root, ...segments.slice(0, -1));
+  const dirStat = lstatSync(parentDir, { bigint: true });
+  const fd = openSync(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let previewText = '';
+  try {
+    const sample = readFilePrefix(fd, 2000);
+    previewText = sample.includes(0) ? '[binary file]' : masker.mask(sample.toString('utf8'));
+  } finally {
+    closeSync(fd);
+  }
+  return {
+    target: current,
+    fileIdentity: `${fileStat.dev}:${fileStat.ino}`,
+    directoryIdentity: `${dirStat.dev}:${dirStat.ino}`,
+    previewText,
+  };
+}
+
 export function createWorkspaceFile(root: string, relative: string, content: string, external: boolean) {
   const segments = validateSegments(root, relative, external);
   if (isManualFile(segments)) throw denied();

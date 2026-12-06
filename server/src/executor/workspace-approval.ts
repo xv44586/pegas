@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Task } from '@pegas/contracts';
-import { applyApprovedWorkspaceEdit, type WorkspaceEdit, type WorkspaceToolScope } from '../bridge/workspace-tools.js';
+import { applyApprovedWorkspaceEdit, type WorkspaceToolScope, type WorkspaceWriteOp } from '../bridge/workspace-tools.js';
 import { verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
@@ -25,37 +25,53 @@ interface EditRequest {
   taskId: string;
   projectId: string | null;
   parentRunId: string;
-  operation: WorkspaceEdit | SkillWrite;
+  operation: WorkspaceWriteOp | SkillWrite;
 }
 
 export interface WorkspaceEditTicket {
   approvalId: string;
   state: 'ready' | 'claimed' | 'applied' | 'not_executed' | 'unknown';
-  result?: { version: string; changed: boolean };
+  result?: { version: string; changed: boolean; snapshotPath?: string };
 }
 
-function describeEdit(operation: WorkspaceEdit | SkillWrite): string {
-  const { path, oldText, newText } = 'args' in operation ? operation.args
-    : { path: operation.target, oldText: operation.previous?.text ?? '', newText: operation.replacement };
+function operationToolName(operation: WorkspaceWriteOp | SkillWrite): 'edit_file' | 'create_file' | 'delete_file' | 'propose_skill' {
+  if ('kind' in operation) return 'propose_skill';
+  return operation.tool ?? 'edit_file';
+}
+
+function describeEdit(operation: WorkspaceWriteOp | SkillWrite): string {
+  const tool = operationToolName(operation);
+  const fields = 'kind' in operation
+    ? { path: operation.target, before: operation.previous?.text ?? '', after: operation.replacement }
+    : operation.tool === 'create_file'
+      ? { path: operation.args.path, before: '', after: operation.args.content }
+      : operation.tool === 'delete_file'
+        ? { path: operation.args.path, before: operation.previewText, after: '' }
+        : { path: operation.args.path, before: operation.args.oldText, after: operation.args.newText };
   return JSON.stringify({
-    tool: 'edit_file', target: masker.mask(operation.target), file: masker.mask(path), before: oldText, after: newText,
+    tool: tool === 'propose_skill' ? 'edit_file' : tool,
+    target: masker.mask(operation.target), file: masker.mask(fields.path), before: fields.before, after: fields.after,
     operationDigest: createHash('sha256').update(JSON.stringify(operation)).digest('hex'),
   });
 }
 
 export function parkWorkspaceEdit(
-  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceEdit | SkillWrite, stop: () => void, reason?: string,
+  deps: Parameters<typeof recordWorkerApproval>[0], task: Task, runId: string, operation: WorkspaceWriteOp | SkillWrite, stop: () => void, reason?: string,
 ): void {
-  if ('args' in operation && (operation.args.oldText.length > 4000 || operation.args.newText.length > 4000)) {
-    throw new HttpError(413, 'approval_edit_too_large', '请缩小修改范围，让审批卡可以展示完整内容。');
+  if (!('kind' in operation)) {
+    const tooLarge = operation.tool === 'create_file' ? operation.args.content.length > 4000
+      : operation.tool === 'delete_file' ? false
+        : operation.args.oldText.length > 4000 || operation.args.newText.length > 4000;
+    if (tooLarge) throw new HttpError(413, 'approval_edit_too_large', '请缩小修改范围，让审批卡可以展示完整内容。');
   }
   const approvalId = prefix + randomUUID();
   const request: EditRequest = { taskId: task.id, projectId: task.projectId, parentRunId: runId, operation };
   const completed = deps.tasks.listAuditByTask(task.id, 20)
     .filter((entry) => entry.runId === runId && entry.entryType === 'tool_call').reverse().map((entry) => entry.summary);
+  const verb = 'kind' in operation ? '保存 Skill' : operation.tool === 'create_file' ? '新建文件' : operation.tool === 'delete_file' ? '删除文件' : '修改文件';
   recordWorkerApproval(deps, task, runId, {
     type: 'approval_needed', approvalId, actionKind: 'system_change',
-    summary: `${'kind' in operation ? '保存 Skill' : '修改文件'}「${masker.mask(operation.target)}」需要批准。${reason ?? ''}`,
+    summary: `${verb}「${masker.mask(operation.target)}」需要批准。${reason ?? ''}`,
     payloadPreview: describeEdit(operation),
   }, completed, { persist: () => deps.ops.setKv(requestKey(approvalId), request), afterCommit: stop });
 }
@@ -69,9 +85,9 @@ function loadOperation(ops: OpsRepository, approval: ApprovalRecord, task: Task)
   return request;
 }
 
-export function workspaceApprovalTool(ops: OpsRepository, approval: ApprovalRecord, task: Task): 'edit_file' | 'propose_skill' | undefined {
+export function workspaceApprovalTool(ops: OpsRepository, approval: ApprovalRecord, task: Task): 'edit_file' | 'create_file' | 'delete_file' | 'propose_skill' | undefined {
   try {
-    return 'kind' in loadOperation(ops, approval, task).operation ? 'propose_skill' : 'edit_file';
+    return operationToolName(loadOperation(ops, approval, task).operation);
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
     return undefined;

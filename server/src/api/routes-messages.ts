@@ -27,7 +27,7 @@ import { composeChatReply, generateChatReply, recordAssistantReply, type ChatRep
 import { commitChatReply, readChatFlight, sendV3ChatReply } from './routes-v3-chat.js';
 import { isTaskTargetConflict, selectV3MessageRoute } from './routes-v3-message.js';
 import { commitRoutingReceipt, openRoutingClarification, readRoutingReceipt, refreshRoutingReceipt, requireCurrentTelegramPhoto, routingAccount, routingClarificationKey, routingSource, sendRoutingReceipt } from './routes-v3-clarification.js';
-import { dispatchV3Message, type V3TaskSelection } from './routes-v3-dispatch.js';
+import { dispatchV3Message, resolveRequestedWorkspaceDir, type V3TaskSelection } from './routes-v3-dispatch.js';
 import { stopFromMessage, telegramStopRequest } from './routes-v3-stop.js';
 
 export async function handlePostMessage(
@@ -38,19 +38,12 @@ export async function handlePostMessage(
   getRouterService: () => PureRouterService | null,
 ): Promise<void> {
   const body = (await readJson(req)) as {
-    text?: string;
-    mode?: 'auto' | 'chat' | 'task';
-    taskId?: string | null;
-    replyToTaskId?: string | null;
-    sourceChannel?: 'web' | 'telegram';
-    telegramChatId?: string;
-    externalMessageId?: string | null;
-    dedupeKey?: string | null;
-    clientMessageId?: string;
-    deliveryIntent?: unknown;
-    expectedRunId?: string | null;
-    attachments?: UploadedAttachment[];
+    text?: string; mode?: 'auto' | 'chat' | 'task'; taskId?: string | null; replyToTaskId?: string | null;
+    sourceChannel?: 'web' | 'telegram'; telegramChatId?: string; externalMessageId?: string | null;
+    dedupeKey?: string | null; clientMessageId?: string; deliveryIntent?: unknown;
+    expectedRunId?: string | null; workspaceDir?: string | null; attachments?: UploadedAttachment[];
   };
+  const requestedWorkspaceDir = resolveRequestedWorkspaceDir(body.workspaceDir, deps.config.homeDir);
   const candidate = Boolean(deps.config.piRpcBinary);
   const workspacePolicy = candidate ? (deps.settings?.getStored().approvalPolicy ?? 'ask') : undefined;
   const intent = DeliveryIntentSchema.safeParse(candidate ? (body.deliveryIntent ?? 'steer') : 'steer');
@@ -65,7 +58,7 @@ export async function handlePostMessage(
   const clarificationRequest = stopCommand && sourceChannel === 'telegram' ? telegramStopRequest(account, identity)
     : candidate ? routingClarificationKey(account, identity, {
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
-      expectedRunId: body.expectedRunId, deliveryIntent: intent.data, attachments: requestedAttachments.map((attachment) => attachment?.id),
+      expectedRunId: body.expectedRunId, deliveryIntent: intent.data, ...(requestedWorkspaceDir ? { workspaceDir: requestedWorkspaceDir } : {}), attachments: requestedAttachments.map((attachment) => attachment?.id),
     }) : undefined;
   const readPriorReply = () => readRoutingReceipt(deps, clarificationRequest) ?? readChatFlight(deps, clarificationRequest);
   const recorded = readPriorReply();
@@ -133,7 +126,7 @@ export async function handlePostMessage(
     const receipt = openRoutingClarification(deps, {
       taskId: null, runId: null, sourceChannel, externalMessageId: body.externalMessageId ?? null, content: text,
       steerConsumedByRunId: null, metadata: { routerTrace, attachments, originalText: body.text ?? '',
-        explicitProjectId, workspacePolicy, ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
+        explicitProjectId, workspacePolicy, ...(requestedWorkspaceDir ? { workspaceDir: requestedWorkspaceDir } : {}), ...(clientMessageId ? { clientMessageId } : {}) }, createdAt: now,
     }, reply, routerTrace, clarificationRequest, { intent: intent.data, account, readbackScope });
     sendRoutingReceipt(res, receipt);
   };
@@ -289,7 +282,7 @@ export async function handlePostMessage(
       if (result.kind === 'create') {
         const { projectId, title, goal } = result.decision;
         const upstreamTaskIds = [...new Set(result.decision.upstreamTaskIds)].filter((id) => result.candidateTaskIds.has(id));
-        return dispatch({ kind: 'create', projectId, title, goal, upstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
+        return dispatch({ kind: 'create', projectId, title, goal, upstreamTaskIds, workerProfile: routedWorkerProfile, workspaceDir: requestedWorkspaceDir }, routerTrace);
       }
       const { activeProjects: projects, priorEvents: history } = loadRoutingSnapshot();
       await generateV3Chat(history, projects);
@@ -433,7 +426,7 @@ export async function handlePostMessage(
 
   if (candidate && shouldCreateTask) {
     await dispatch({ kind: 'create', projectId: routedProjectId, title: routedTitle, goal: routedGoal,
-      upstreamTaskIds: routedUpstreamTaskIds, workerProfile: routedWorkerProfile }, routerTrace);
+      upstreamTaskIds: routedUpstreamTaskIds, workerProfile: routedWorkerProfile, workspaceDir: requestedWorkspaceDir }, routerTrace);
     return;
   }
 
@@ -460,8 +453,9 @@ export async function handlePostMessage(
       }
     }
     const enrichedGoal = enrichReferentialGoal(rawText, routedGoal, priorEvents);
+    const effectiveDir = requestedWorkspaceDir ?? suppliedDirAtCreate;
     const workspaceMode: Task['workspaceMode'] =
-      suppliedDirAtCreate && !routedProjectId ? { kind: 'directory', targetPath: suppliedDirAtCreate } : { kind: 'none' };
+      effectiveDir && !routedProjectId ? { kind: 'directory', targetPath: effectiveDir } : { kind: 'none' };
     const task: Task = {
       id: taskId,
       projectId: routedProjectId,

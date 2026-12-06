@@ -15,7 +15,7 @@ import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { protectedWorkspacePath } from '../domain/protected-workspace-path.js';
 import { isInstructionFile } from '../domain/project-instructions.js';
 import { draftSkill, skillDraftLimit, skillName, skillVersion, type SkillSnapshot, type SkillWrite } from '../domain/skill-store.js';
-import { createWorkspaceFile, deleteWorkspaceFile, searchWorkspaceText } from './workspace-fs-extras.js';
+import { checkCreateWorkspaceFile, checkDeleteWorkspaceFile, createWorkspaceFile, deleteWorkspaceFile, searchWorkspaceText } from './workspace-fs-extras.js';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 24 * 1024;
@@ -62,7 +62,9 @@ export interface WorkspaceToolReceipt {
 export interface WorkspaceToolScope {
   authorize: () => { root: string; canEdit: boolean };
   authorizeExternal?: (alias: string) => string;
-  parkEdit?: (operation: WorkspaceEdit) => void;
+  requiresWriteApproval?: boolean;
+  snapshotBeforeWrite?: (targetPath: string) => string;
+  parkEdit?: (operation: WorkspaceWriteOp) => void;
   requiresReview?: () => boolean;
   abortPark?: () => void;
   memory?: WorkerMemoryTools;
@@ -78,13 +80,13 @@ export interface WorkspaceToolScope {
 }
 
 type EditArgs = z.infer<typeof editArgs>;
+type CreateArgs = Extract<ToolInput, { tool: 'create_file' }>['args'];
+type DeleteArgs = Extract<ToolInput, { tool: 'delete_file' }>['args'];
 
-export interface WorkspaceEdit {
-  args: EditArgs;
-  target: string;
-  fileIdentity: string;
-  directoryIdentity: string;
-}
+export interface WorkspaceEdit { tool?: 'edit_file'; args: EditArgs; target: string; fileIdentity: string; directoryIdentity: string; }
+export interface WorkspaceCreate { tool: 'create_file'; args: CreateArgs; target: string; directoryIdentity: string; }
+export interface WorkspaceDelete { tool: 'delete_file'; args: DeleteArgs; target: string; fileIdentity: string; directoryIdentity: string; previewText: string; }
+export type WorkspaceWriteOp = WorkspaceEdit | WorkspaceCreate | WorkspaceDelete;
 
 type ToolResult = { ok: true; data: object } | { ok: false; error: string; message: string; parked?: true };
 
@@ -286,12 +288,27 @@ function editFile(root: string, args: EditArgs, authorize: WorkspaceToolScope['a
   }
 }
 
-export function applyApprovedWorkspaceEdit(scope: WorkspaceToolScope, operation: WorkspaceEdit) {
+export function applyApprovedWorkspaceEdit(scope: WorkspaceToolScope, operation: WorkspaceWriteOp) {
   const authorize = () => workspaceTarget(scope, operation.args.root);
   const { root, canEdit } = authorize();
   if (!canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
   scope.reserve();
-  return editFile(root, operation.args, authorize, operation);
+  if (operation.tool === 'create_file') {
+    const plan = checkCreateWorkspaceFile(root, operation.args.path, operation.args.content, operation.args.root !== undefined);
+    if (plan.target !== operation.target || plan.directoryIdentity !== operation.directoryIdentity) throw deniedPath();
+    const created = createWorkspaceFile(root, operation.args.path, operation.args.content, operation.args.root !== undefined);
+    return { version: created.version, changed: true };
+  }
+  if (operation.tool === 'delete_file') {
+    const plan = checkDeleteWorkspaceFile(root, operation.args.path, operation.args.root !== undefined);
+    if (plan.target !== operation.target || plan.fileIdentity !== operation.fileIdentity || plan.directoryIdentity !== operation.directoryIdentity) throw deniedPath();
+    const snapshotPath = scope.snapshotBeforeWrite?.(plan.target);
+    deleteWorkspaceFile(root, operation.args.path, operation.args.root !== undefined);
+    return { version: 'deleted', changed: true, ...(snapshotPath ? { snapshotPath } : {}) };
+  }
+  const snapshotPath = scope.snapshotBeforeWrite?.(operation.target);
+  const result = editFile(root, operation.args, authorize, operation);
+  return { ...result, ...(snapshotPath && result.changed ? { snapshotPath } : {}) };
 }
 
 export class WorkspaceToolSession {
@@ -396,26 +413,34 @@ export class WorkspaceToolSession {
         outputPreview = `Found ${found.matches.length} match(es) for ${protector.mask(input.args.query).slice(0, 60)}.`;
       } else if (input.tool === 'create_file') {
         if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
-        if (isInstructionFile(input.args.path)) {
-          throw new HttpError(403, 'workspace_review_required', 'Creating L1-protected project instruction files requires explicit approval.');
-        }
+        if (isInstructionFile(input.args.path)) throw new HttpError(403, 'workspace_review_required', 'Creating L1-protected project instruction files requires explicit approval.');
         if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
           throw new HttpError(403, 'workspace_review_required', 'Creating files outside the primary workspace or while tainted requires explicit approval.');
         }
-        const created = createWorkspaceFile(scope.root, input.args.path, input.args.content, false);
-        result = { ok: true, data: created };
-        outputPreview = `Created ${path}.`;
+        if (this.scope.requiresWriteApproval) {
+          if (!this.scope.parkEdit) throw new HttpError(403, 'workspace_review_required', 'Creating files in a non-Git directory requires explicit approval.');
+          const plan = checkCreateWorkspaceFile(scope.root, input.args.path, input.args.content, false);
+          outputPreview = 'This file creation is waiting for approval.';
+          result = this.#park(() => this.scope.parkEdit!({ tool: 'create_file', args: input.args, target: plan.target, directoryIdentity: plan.directoryIdentity }), outputPreview);
+        } else {
+          result = { ok: true, data: createWorkspaceFile(scope.root, input.args.path, input.args.content, false) };
+          outputPreview = `Created ${path}.`;
+        }
       } else if (input.tool === 'delete_file') {
         if (!scope?.canEdit) throw new HttpError(403, 'workspace_read_only', 'This Run is read-only.');
-        if (isInstructionFile(input.args.path)) {
-          throw new HttpError(403, 'workspace_review_required', 'Deleting L1-protected project instruction files requires explicit approval.');
-        }
+        if (isInstructionFile(input.args.path)) throw new HttpError(403, 'workspace_review_required', 'Deleting L1-protected project instruction files requires explicit approval.');
         if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md') {
           throw new HttpError(403, 'workspace_review_required', 'Deleting files outside the primary workspace or while tainted requires explicit approval.');
         }
-        const removed = deleteWorkspaceFile(scope.root, input.args.path, false);
-        result = { ok: true, data: removed };
-        outputPreview = `Deleted ${path}.`;
+        if (this.scope.requiresWriteApproval) {
+          if (!this.scope.parkEdit) throw new HttpError(403, 'workspace_review_required', 'Deleting files in a non-Git directory requires explicit approval.');
+          const plan = checkDeleteWorkspaceFile(scope.root, input.args.path, false);
+          outputPreview = 'This file deletion is waiting for approval.';
+          result = this.#park(() => this.scope.parkEdit!({ tool: 'delete_file', args: input.args, target: plan.target, fileIdentity: plan.fileIdentity, directoryIdentity: plan.directoryIdentity, previewText: plan.previewText }), outputPreview);
+        } else {
+          result = { ok: true, data: deleteWorkspaceFile(scope.root, input.args.path, false) };
+          outputPreview = `Deleted ${path}.`;
+        }
       } else if (input.tool === 'read_file') {
         const versionKey = JSON.stringify([input.args.root ?? null, input.args.path]);
         const file = readText(workspacePath(scope!.root, input.args.path, false, input.args.root !== undefined));
@@ -428,7 +453,7 @@ export class WorkspaceToolSession {
         if (this.#readVersions.get(versionKey) !== input.args.version) {
           throw new HttpError(409, 'workspace_version_required', 'Read this file in the current Run before editing.');
         }
-        if (this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md' || isInstructionFile(input.args.path)) {
+        if (this.scope.requiresWriteApproval || this.scope.requiresReview?.() || input.args.root !== undefined || input.args.path.split('/').at(-1)?.toLowerCase() === 'skill.md' || isInstructionFile(input.args.path)) {
           const parkEdit = this.scope.parkEdit;
           if (!parkEdit) throw deniedPath();
           const { operation } = checkEdit(scope.root, input.args);

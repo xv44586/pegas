@@ -76,7 +76,7 @@ export function useConversationSend(
     text: string,
     attachments: UploadedAttachment[],
     overrideMode: 'auto' | 'task' = 'auto',
-    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null;
+    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null; workspaceDir?: string | null;
       refill?: (message: PendingMessage) => boolean },
   ) => {
     const resolvedTargetId = opts?.ignoreTarget ? null : (opts?.explicitTargetId !== undefined ? opts.explicitTargetId : targetTaskId);
@@ -98,6 +98,7 @@ export function useConversationSend(
         rememberPendingMessage(message);
         const receipt = await pegasApi.sendMessage(text, overrideMode, attachments.map(({ id }) => ({ id })), {
           taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
+          ...(opts?.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
         }, !resolvedTargetId && overrideMode === 'auto' ? (delta) => {
           setOptimistic((prev) => prev.map((message) => message.id === tempId
             ? { ...message, preview: (message.preview ?? '') + delta }
@@ -113,7 +114,7 @@ export function useConversationSend(
       } else if (resolvedTargetId) {
         await pegasApi.sendMessage(text, overrideMode, attachments, { taskId: resolvedTargetId });
       } else {
-        await pegasApi.sendMessage(text, overrideMode, attachments);
+        await pegasApi.sendMessage(text, overrideMode, attachments, opts?.workspaceDir ? { workspaceDir: opts.workspaceDir } : undefined);
       }
       if (!routingV3) setOptimistic((prev) => prev.filter((m) => m.id !== tempId));
       onRefresh();
@@ -133,7 +134,7 @@ export function useConversationSend(
     }
   };
 
-  const submitDraft = (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery) => {
+  const submitDraft = (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null) => {
     if (isRetiredTeamCommand(text)) {
       setDraft(recovery?.restore() ?? text);
       setComposerNotice(retiredTeamCommandMessage);
@@ -146,7 +147,7 @@ export function useConversationSend(
     if (previous && !replay) setOptimistic((messages) => [...messages, { ...previous, status: 'error', error: unknownDelivery }]);
     setRefilled(undefined);
     void sendOptimistic(text, attachments, 'auto', {
-      explicitSteerMode: intent, requestId: replay?.id, expectedRunId: replay?.expectedRunId,
+      explicitSteerMode: intent, requestId: replay?.id, expectedRunId: replay?.expectedRunId, workspaceDir,
       refill: (message) => {
         if (composerTurn.current !== epoch || !recovery) return false;
         const restoredDraft = recovery.restore();

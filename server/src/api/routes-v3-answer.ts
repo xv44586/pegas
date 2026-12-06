@@ -65,8 +65,9 @@ export async function handleRoutingAnswer(req: IncomingMessage, res: ServerRespo
       ? origin.metadata.explicitProjectId
       : runV3Stage0Router({ text: rawText }, deps.projects.listActive(), []).matchedProjectId ?? null;
     const projectId = answer.choice.projectId !== undefined ? answer.choice.projectId : inferredProjectId;
+    const workspaceDir = typeof origin.metadata.workspaceDir === 'string' ? origin.metadata.workspaceDir : undefined;
     return { kind: 'create', projectId, title: rawText.trim().slice(0, 60) || '处理附件',
-      goal: origin.content, upstreamTaskIds: [] };
+      goal: origin.content, upstreamTaskIds: [], workspaceDir };
   };
 
   const trace: RouterTrace = {

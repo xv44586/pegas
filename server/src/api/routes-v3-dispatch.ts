@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
 import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
 import { HttpError } from '../domain/errors.js';
+import { expandHome } from '../executor/run-manager-helpers.js';
+import { protectedProjectRoot } from '../executor/run-workspace-source.js';
 import { bindTelegramTaskAccount, telegramTaskAccount } from '../channels/telegram/account.js';
 import type { RouterTrace } from '../domain/router-service.js';
 import { changesApprovalDirection, resolveContinueTransition, taskReadbackScope, type TaskReadbackScope } from '../domain/task-transition.js';
@@ -14,8 +17,25 @@ import type { ServerDeps } from './server.js';
 import type { UploadedAttachment } from './upload-and-telegram.js';
 
 export type V3TaskSelection =
-  | { kind: 'create'; projectId: string | null; title: string; goal: string; upstreamTaskIds: string[]; workerProfile?: string }
+  | { kind: 'create'; projectId: string | null; title: string; goal: string; upstreamTaskIds: string[]; workerProfile?: string; workspaceDir?: string }
   | { kind: 'continue'; taskId: string; expectedRunId?: string | null };
+
+export function resolveRequestedWorkspaceDir(rawDir: string | null | undefined, homeDir: string): string | undefined {
+  const trimmed = rawDir?.trim();
+  if (!trimmed) return undefined;
+  const expanded = expandHome(trimmed);
+  let canonical: string;
+  try {
+    canonical = realpathSync(expanded);
+    if (!statSync(canonical).isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw new HttpError(400, 'invalid_workspace_dir', '临时目录不存在或不可访问，请检查路径后重试。');
+  }
+  if (protectedProjectRoot(expanded, canonical, homeDir)) {
+    throw new HttpError(403, 'workspace_path_denied', '临时目录与受保护的系统或凭据路径重叠，请更换目录。');
+  }
+  return canonical;
+}
 
 export interface V3DispatchMessage {
   source: RoutingSource;
@@ -77,10 +97,13 @@ function makeNewTask(deps: ServerDeps, message: V3DispatchMessage, choice: Extra
   if (choice.projectId && !deps.projects.listActive().some((project) => project.id === choice.projectId)) {
     throw new HttpError(409, 'route_target_changed', '项目已变更。请重新选择事项归属。');
   }
+  const workspaceMode: Task['workspaceMode'] = choice.workspaceDir && !choice.projectId
+    ? { kind: 'directory', targetPath: choice.workspaceDir }
+    : { kind: 'none' };
   const now = new Date().toISOString();
   return {
     id: `task-${randomUUID().slice(0, 8)}`, projectId: choice.projectId, title: choice.title,
-    intent: message.text, clarifiedGoal: choice.goal, workspaceMode: { kind: 'none' }, workerProfile: choice.workerProfile ?? 'general',
+    intent: message.text, clarifiedGoal: choice.goal, workspaceMode, workerProfile: choice.workerProfile ?? 'general',
     executionMode: 'standard', executorId: configuredExecutor(deps), status: 'queued', mergedAt: null,
     reopenedCount: 0, upstreamTaskIds: choice.upstreamTaskIds, activeRunId, createdAt: now, updatedAt: now,
   };
