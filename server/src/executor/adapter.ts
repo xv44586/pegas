@@ -68,6 +68,7 @@ export interface ExecutionRequest {
 export type ExecutorEvent =
   | { type: 'session_bound'; sessionRef: string }
   | { type: 'text_delta'; text: string; committed?: true; truncated?: true }
+  | { type: 'progress_note'; text: string }
   | { type: 'budget_progress'; progress: BudgetProgress }
   | { type: 'tool_start'; callId: string; toolName: string; category?: ToolCategory; argsPreview: string; executorEnvelope?: true }
   | {

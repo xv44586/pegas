@@ -205,7 +205,7 @@ export const ApprovalRequestSchema = z.object({
 });
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 
-export type ResolvedApproval = Pick<ApprovalRequest, 'id' | 'runId' | 'summary' | 'resolvedAt'>
+export type ResolvedApproval = Pick<ApprovalRequest, 'id' | 'runId' | 'summary' | 'resolutionNote' | 'resolvedAt'>
   & { status: Exclude<ApprovalStatus, 'pending'> };
 
 export const ArtifactDirectionSchema = z.enum(['inbound', 'outbound']);

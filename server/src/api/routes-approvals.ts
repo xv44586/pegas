@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
@@ -204,12 +205,37 @@ export async function handleApprovalRoutes(
         tasks.updateTaskStatus(appr.taskId, status);
       }
 
-      return { approval: appr, resumed, status };
+      let rejectionEventId: string | null = null;
+      if (decision === 'rejected' && note) {
+        rejectionEventId = `ev-${randomUUID()}`;
+        tasks.insertTimelineEvent({
+          id: rejectionEventId,
+          taskId: task.id,
+          runId: resumed?.run.id ?? parentRun.id,
+          turnId: parentRun.turnId ?? parentRun.id,
+          sourceChannel: source,
+          externalMessageId: null,
+          kind: 'user_message',
+          content: note,
+          steerConsumedByRunId: null,
+          createdAt: new Date().toISOString(),
+          metadata: {
+            approvalRejectionId: appr.id,
+            approvalRejectionForRunId: parentRun.id,
+            ...(resumed ? { approvalRejectionRunId: resumed.run.id } : {}),
+          },
+        });
+      }
+
+      return { approval: appr, resumed, status, rejectionEventId };
     });
 
     if (!resolved) throw new HttpError(404, 'not_found', 'Approval not found.');
 
     deps.sse.broadcast({ type: 'task_updated', taskId: resolved.approval.taskId, status: resolved.status });
+    if (resolved.rejectionEventId) {
+      deps.sse.broadcast({ type: 'timeline_updated', taskId: resolved.approval.taskId, eventId: resolved.rejectionEventId });
+    }
     if (resolved.resumed && runManager) {
       void dispatchQueuedResume({ config, tasks, ops, runManager, sse: deps.sse }, resolved.resumed.run)
         .catch((error: unknown) => console.error('[pegas] Approval resume dispatch failed.', error));

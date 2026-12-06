@@ -406,6 +406,9 @@ Use read_attachment with the ID when you need text or image contents. Do not inf
             const message = assistantSchema.parse(event.message);
             settledNormally = message.stopReason === 'stop';
             summary = masker.mask(message.content.filter((part) => part.type === 'text').map((part) => part.text ?? '').join(''));
+            if (!settledNormally && summary.trim()) {
+              yield { type: 'progress_note', text: summary.trim() };
+            }
             if (message.usage) {
               const { input, output, cacheRead, cacheWrite, cost } = message.usage;
               yield {

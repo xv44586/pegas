@@ -10,6 +10,8 @@ export interface TurnFollowUpMessage {
   status: string;
   sourceChannel: TimelineEvent['sourceChannel'];
   createdAt: string;
+  approvalRejectionId?: string;
+  approvalRejectionForRunId?: string;
 }
 
 export interface ThreadTurn {
@@ -31,15 +33,7 @@ export interface ThreadTurn {
   checkOutput?: string;
 }
 
-export interface CumulativeFileItem {
-  workspace?: string;
-  path: string;
-  add: number;
-  del: number;
-  branch?: string;
-  baseRef?: string;
-  artifactTitle: string;
-}
+export { collectCumulativeFiles, type CumulativeFileItem } from './turn-cumulative-files.js';
 
 function extractLiveCallId(id: string, runId: string): string | null {
   let raw = id.trim();
@@ -190,16 +184,25 @@ function attributeArtifactsToTurns(runGroups: Run[][], artifacts: TaskArtifactPa
 }
 
 function toFollowUpMessage(ev: TimelineEvent): TurnFollowUpMessage {
-  const meta = (ev.metadata ?? {}) as { followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string; followUpNeedsReview?: boolean };
+  const meta = (ev.metadata ?? {}) as {
+    followUpMode?: string; followUpStatus?: string; v3SteerStatus?: string; followUpNeedsReview?: boolean;
+    approvalRejectionId?: string; approvalRejectionForRunId?: string;
+  };
   const mode = meta.followUpMode === 'append' ? 'append' : 'steer';
-  const status = ev.metadata.workerClarificationQuestionId ? 'clarified' : ev.metadata.approvalRedirectRunId ? 'redirected'
+  const status = ev.metadata.workerClarificationQuestionId ? 'clarified'
+    : ev.metadata.approvalRedirectRunId ? 'redirected'
+    : typeof meta.approvalRejectionId === 'string' ? 'approval_rejected'
     : meta.followUpStatus === 'cancelled' && meta.v3SteerStatus === 'unknown' ? 'dismissed_unknown'
     : meta.followUpStatus !== 'cancelled' && typeof meta.v3SteerStatus === 'string' ? meta.v3SteerStatus
     : meta.followUpStatus === 'queued' && meta.followUpNeedsReview ? 'replaced_queue'
     : typeof meta.followUpStatus === 'string'
     ? meta.followUpStatus
     : ev.steerConsumedByRunId ? 'consumed' : mode === 'append' ? 'queued' : 'steered';
-  return { id: ev.id, content: ev.content, mode, status, sourceChannel: ev.sourceChannel, createdAt: ev.createdAt };
+  return {
+    id: ev.id, content: ev.content, mode, status, sourceChannel: ev.sourceChannel, createdAt: ev.createdAt,
+    ...(typeof meta.approvalRejectionId === 'string' ? { approvalRejectionId: meta.approvalRejectionId } : {}),
+    ...(typeof meta.approvalRejectionForRunId === 'string' ? { approvalRejectionForRunId: meta.approvalRejectionForRunId } : {}),
+  };
 }
 
 export function buildTaskTurns(
@@ -264,7 +267,8 @@ export function buildTaskTurns(
 
   const isFollowUpEvent = (m: TimelineEvent): boolean => {
     const mode = ((m.metadata ?? {}) as { followUpMode?: string }).followUpMode;
-    return mode === 'steer' || mode === 'append' || Boolean(m.metadata.approvalRedirectForRunId || m.metadata.workerClarificationQuestionId);
+    return mode === 'steer' || mode === 'append'
+      || Boolean(m.metadata.approvalRedirectForRunId || m.metadata.workerClarificationQuestionId || m.metadata.approvalRejectionId);
   };
 
   // First pass: pick each turn's primary opening user_message safely
@@ -309,10 +313,15 @@ export function buildTaskTurns(
   const followUpsByTurn: TurnFollowUpMessage[][] = runGroups.map(() => []);
   for (const m of userMsgs) {
     if (usedAsPrimaryIds.has(m.id)) continue;
-    const meta = (m.metadata ?? {}) as { queuedForAfterRunId?: string; approvalRedirectRunId?: string };
+    const meta = (m.metadata ?? {}) as {
+      queuedForAfterRunId?: string; approvalRedirectRunId?: string;
+      approvalRejectionForRunId?: string; approvalRejectionRunId?: string;
+    };
     const turnIdxByTurnId = m.turnId ? runGroups.findIndex((g) => g.some((r) => r.turnId === m.turnId)) : -1;
     const targetIdx =
       (meta.approvalRedirectRunId ? runToTurnIdx.get(meta.approvalRedirectRunId) : undefined)
+      ?? (meta.approvalRejectionRunId ? runToTurnIdx.get(meta.approvalRejectionRunId) : undefined)
+      ?? (meta.approvalRejectionForRunId ? runToTurnIdx.get(meta.approvalRejectionForRunId) : undefined)
       ?? (m.steerConsumedByRunId ? runToTurnIdx.get(m.steerConsumedByRunId) : undefined)
       ?? (turnIdxByTurnId >= 0 ? turnIdxByTurnId : undefined)
       ?? (m.runId && runToTurnIdx.has(m.runId) ? runToTurnIdx.get(m.runId)! : undefined)
@@ -368,31 +377,4 @@ export function buildTaskTurns(
   });
 }
 
-export function collectCumulativeFiles(artifacts: TaskArtifactPayload[]): CumulativeFileItem[] {
-  const byPath = new Map<string, CumulativeFileItem>();
-  const ordered = [...artifacts].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const latestSnapshot = new Map<string, TaskArtifactPayload>();
-  for (const artifact of ordered) {
-    if (artifact.diff?.ownedSnapshot && artifact.diff.worktreePath) latestSnapshot.set(artifact.diff.worktreePath, artifact);
-  }
-  for (const art of ordered) {
-    const workspace = art.diff?.ownedSnapshot ? art.diff.worktreePath : undefined;
-    if (workspace && (latestSnapshot.get(workspace) !== art || (art.diff?.files.length === 0 && !art.diff.truncated))) continue;
-    if (art.kind === 'diff' && art.diff?.files && art.diff.files.length > 0) {
-      for (const file of art.diff.files) {
-        byPath.set(JSON.stringify([workspace, file.path]), {
-          workspace, path: file.path, add: file.add, del: file.del,
-          branch: art.diff.branch, baseRef: art.diff.baseRef,
-          artifactTitle: art.title,
-        });
-      }
-    } else if (art.filePath) {
-      byPath.set(JSON.stringify([workspace, art.filePath]), {
-        workspace, path: art.filePath, add: 0, del: 0,
-        branch: art.diff?.branch, baseRef: art.diff?.baseRef,
-        artifactTitle: art.title,
-      });
-    }
-  }
-  return Array.from(byPath.values());
-}
+

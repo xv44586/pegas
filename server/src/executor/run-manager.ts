@@ -370,6 +370,11 @@ export class RunManager {
           }
           this.control.watchdog?.recordRunActivity(task.id, { runId, outputChunk: ev.text });
           this.control.sse.broadcast({ type: 'run_delta', taskId: task.id, runId, text: ev.text });
+        } else if (ev.type === 'progress_note') {
+          const noteText = ev.text.trim();
+          if (noteText && !parseWorkerBudgetProgress(noteText, true)) {
+            recordRunProgressNote(this.stores.ops, this.control.sse, task.id, runId, noteText);
+          }
         } else if (ev.type === 'budget_progress') {
           budget.captureReport(ev.progress);
           publishProgress();

@@ -129,7 +129,7 @@ it('looks up an authenticated delivery outside the first page and rejects unrela
     });
     expect(current.approvalHistory).toEqual([{
       id: 'former-approval', runId: run.id, summary: '修改工作区文件', status: 'rejected',
-      resolvedAt: expect.any(String),
+      resolutionNote: '内部操作说明', resolvedAt: expect.any(String),
     }]);
     expect((await fetch(path(task.id, delivery.id))).status).toBe(401);
 

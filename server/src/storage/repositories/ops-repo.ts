@@ -168,7 +168,7 @@ export class OpsRepository {
 
   listResolvedApprovalsForTask(taskId: string): ResolvedApproval[] {
     return this.tx.db.prepare(`
-      SELECT id, run_id AS runId, summary, status, resolved_at AS resolvedAt
+      SELECT id, run_id AS runId, summary, status, resolution_note AS resolutionNote, resolved_at AS resolvedAt
       FROM approvals WHERE task_id = ? AND action_kind != 'budget_override'
         AND status IN ('approved', 'rejected', 'expired')
       ORDER BY resolved_at ASC, id ASC
