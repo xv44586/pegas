@@ -81,3 +81,7 @@
 ## LESSON-14: Router Prompt 枚举与 Zod Schema 漂移 + 仅注入 `activeTasks` 导致任务追问断链（Seen: 2026-11-30）
 - **现象**：`STATIC_ROUTER_PROMPT` 写了 Schema 中不存在的 `reopen_delivery` / `spawn_followup` 枚举值，且 `/v1/messages` 仅向 Router 传入 `listActiveTasks()`（不含刚完成的任务）、`continue_task` 仅调 `steer()` 不重开、`mode=task` 强行新建孤立 Task，导致用户补充仓库路径等跟进信息时先被误判为 `route_to_chat`、点击「转为后台任务」又新建无上下文的新 Task。
 - **防护**：`test/lesson-guard.test.ts` 永久校验 `STATIC_ROUTER_PROMPT` 中所有 `subAction` 与 `RouterDecisionSchema` 100% 一致；Router 注入 `Active & Recent Tasks`（含最近交付摘要与项目路径），`routes-messages.ts` 完整支持 `continue_task` 重开与目录更新、`RunManager` 注入上轮交付到 `upstreamDeliveries`，前端 `RouterTracePanel` 展示完整 System/User Prompt、Raw Response、解析错误与覆写原因。
+
+## LESSON-17: 独立 Worktree 启动 `dev:web` 预览前须同步 `.env` 与本机回环代理（Seen: 2026-12-06）
+- **现象**：在独立 worktree 启动 `pnpm dev:web` 预览前端时，因为 `.env` 被 `.gitignore` 忽略未随 worktree 检出，且 Vite 避开已占用的 `4311` 切到新端口（如 `4312`）后与主实例不同源、缺少 `localStorage` 中的 `pegas_api_token`，前端拿不到 `VITE_PEGAS_API_TOKEN` 导致 `/v1` 请求鉴权失败（界面表现为「无法连接后端」）；同时若 `dev:web` 在禁止回环出站的沙箱中运行，代理至 `127.0.0.1:4310` 也会被拦截。
+- **规范**：在 worktree 启动前端预览前，先从主仓库复制 `.env`（不提交 Git）并确保 Vite 进程具备本机回环代理权限；启动后先验证新端口 `/healthz` 返回 `200 OK` 再把地址交给用户。
