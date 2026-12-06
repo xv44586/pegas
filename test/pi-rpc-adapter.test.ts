@@ -16,6 +16,7 @@ import { buildPiTaskPrompt, buildEnrichedPath } from '../server/src/executor/ada
 import { createPiRpcAdapter } from '../server/src/executor/adapters/pi-rpc-adapter.js';
 import { piTaskDirectory } from '../server/src/executor/adapters/pi-rpc-session.js';
 import { buildPiModelsJson } from '../server/src/executor/adapters/pi-model.js';
+import { piWorkspaceTools } from '../server/src/executor/adapters/pi-workspace-extension.js';
 import { ExecutorRegistry } from '../server/src/executor/registry.js';
 import {
   detectBlockedOutcome,
@@ -424,7 +425,7 @@ process.stdin.on('data', (chunk) => {
     const { id, type } = JSON.parse(buf.slice(0, nl));
     buf = buf.slice(nl + 1);
     if (type === 'get_state') {
-      writeFileSync(join(agentDir, 'pegas-workspace-ready.json'), JSON.stringify(['edit_file', 'list_dir', 'read_file']));
+      writeFileSync(join(agentDir, 'pegas-workspace-ready.json'), JSON.stringify(${JSON.stringify([...piWorkspaceTools(false)].sort())}));
       emit({ type: 'response', id, command: type, success: true, data: { sessionId, sessionFile } });
     } else if (type === 'prompt') {
       emit({ type: 'response', id, command: type, success: true, data: { disposition: 'started' } });
