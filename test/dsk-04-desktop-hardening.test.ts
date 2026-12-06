@@ -152,12 +152,18 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
 
     const cli = path.join(resources, 'runtime', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
     mkdirSync(path.dirname(cli), { recursive: true });
-    writeFileSync(cli, "console.log('1.8.0');");
+    writeFileSync(cli, "console.log('1.6.9');");
     expect(() => requirePackagedPi(resources)).toThrow('应为 1.7.0');
     writeFileSync(cli, "throw new Error('broken runtime');");
     expect(() => requirePackagedPi(resources)).toThrow('无法启动');
     writeFileSync(cli, "console.log(process.argv[2] === '--version' && process.env.ELECTRON_RUN_AS_NODE === '1' ? '1.7.0' : 'wrong launch');");
     expect(requirePackagedPi(resources)).toBe(realpathSync(cli));
+    writeFileSync(cli, "console.log('1.8.0');");
+    expect(requirePackagedPi(resources)).toBe(realpathSync(cli));
+    writeFileSync(cli, "console.log('2.0.0');");
+    expect(() => requirePackagedPi(resources)).toThrow('应为 1.7.0');
+    const desktopPkg = JSON.parse(readFileSync(path.join(process.cwd(), 'desktop', 'package.json'), 'utf-8'));
+    expect(desktopPkg.scripts['build:resources']).toContain('stage-pi-runtime.mjs');
 
     const outside = path.join(createTempDir('pegas-pi-outside-'), 'cli.cjs');
     writeFileSync(outside, "console.log('1.7.0');");
@@ -178,7 +184,7 @@ describe('P0-6 & P0-20 Electron desktop security hardening & ratchets coverage',
 
     const cli = path.join(resourcesPath, 'runtime', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
     mkdirSync(path.dirname(cli), { recursive: true });
-    writeFileSync(cli, "console.log('1.8.0');");
+    writeFileSync(cli, "console.log('1.6.9');");
     expect(() => configureLocalPiEnvironment(env, options)).toThrow('应为 1.7.0');
     writeFileSync(cli, "console.log(process.argv[2] === '--version' && process.env.ELECTRON_RUN_AS_NODE === '1' ? '1.7.0' : 'wrong launch');");
 

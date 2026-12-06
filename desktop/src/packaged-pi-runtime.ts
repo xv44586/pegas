@@ -63,8 +63,10 @@ export function requirePackagedPi(resourcesPath: string, nodeVersion = process.v
   } catch {
     throw new Error('无法启动安装包内的 Pi 运行时。请重新安装 Pegas。');
   }
-  if (version !== PI_VERSION) {
-    throw new Error(`安装包内的 Pi 运行时应为 ${PI_VERSION}。请重新安装 Pegas。`);
+  const parsed = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  const compatible = parsed !== null && Number(parsed[1]) === 1 && Number(parsed[2]) >= 7;
+  if (!compatible) {
+    throw new Error(`安装包内的 Pi 运行时应为 ${PI_VERSION} 或兼容的 1.x 版本。请重新安装 Pegas。`);
   }
   return entry;
 }

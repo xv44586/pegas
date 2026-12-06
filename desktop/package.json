@@ -11,7 +11,7 @@
     "pack": "pnpm build:resources && electron-builder --dir",
     "dist:mac": "pnpm build:resources && electron-builder --mac dmg",
     "dist:win": "pnpm build:resources && electron-builder --win nsis",
-    "build:resources": "pnpm --filter @pegas/contracts build && pnpm --filter @pegas/web build && pnpm build && node scripts/stage-server.mjs"
+    "build:resources": "pnpm --filter @pegas/contracts build && pnpm --filter @pegas/web build && pnpm build && node scripts/stage-server.mjs && node scripts/stage-pi-runtime.mjs"
   },
   "devDependencies": {
     "@pegas/contracts": "workspace:*",
