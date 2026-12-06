@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import { validateCommandInput } from './command-policy.js';
+import { resolveToolPath } from './shell-path.js';
 
 export const commandToolInputSchema = z.object({
   callId: z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/),
@@ -62,6 +63,7 @@ function sanitizedEnv(): NodeJS.ProcessEnv {
     if (v === undefined || STRIPPED_ENV_KEYS.has(k) || k.startsWith('PEGAS_INTERNAL_')) continue;
     env[k] = v;
   }
+  env.PATH = resolveToolPath(env);
   return env;
 }
 
@@ -87,7 +89,9 @@ export async function runControlledCommand(params: {
   const timeoutSec = Math.max(1, Math.min(MAX_TIMEOUT_SEC, Math.floor(params.timeoutSeconds ?? DEFAULT_TIMEOUT_SEC)));
   const startedAt = Date.now();
   const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
+  // Use `-c` (non-login) so macOS `/etc/profile` (`path_helper`) does not reorder
+  // `/opt/homebrew/bin` ahead of user-selected nvm/fnm/mise Node paths in `PATH`.
+  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
 
   return new Promise<CommandRunResult>((resolve, reject) => {
     const child = spawn(shell, shellArgs, {

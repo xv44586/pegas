@@ -1,16 +1,44 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { resolveToolPath } from '../bridge/shell-path.js';
 import { controlledGitArgs, controlledGitEnv, readLocalGit } from './controlled-git.js';
 
 const execFileAsync = promisify(execFile);
+
+export async function prepareOfflinePnpmDeps(
+  worktreePath: string,
+  runner: (file: string, args: string[], opts: { cwd: string; timeout: number; env: NodeJS.ProcessEnv }) => Promise<unknown> = execFileAsync,
+): Promise<boolean> {
+  if (
+    !existsSync(join(worktreePath, 'package.json'))
+    || !existsSync(join(worktreePath, 'pnpm-lock.yaml'))
+    || existsSync(join(worktreePath, 'node_modules'))
+  ) {
+    return false;
+  }
+  const bin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  await runner(bin, ['install', '--frozen-lockfile', '--offline', '--ignore-scripts'], {
+    cwd: worktreePath,
+    timeout: 15_000,
+    env: { ...process.env, PATH: resolveToolPath() },
+  });
+  return true;
+}
+
+async function defaultPrepareOfflinePnpmDeps(worktreePath: string): Promise<void> {
+  await prepareOfflinePnpmDeps(worktreePath);
+}
 
 export class WorktreeManager {
   readonly #creating = new Set<string>();
   readonly #mergeLocks = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly worktreesDir: string) {
+  constructor(
+    private readonly worktreesDir: string,
+    private readonly prepareOfflineDeps: (worktreePath: string) => Promise<void> = defaultPrepareOfflinePnpmDeps,
+  ) {
     mkdirSync(worktreesDir, { recursive: true, mode: 0o700 });
   }
 
@@ -63,6 +91,11 @@ export class WorktreeManager {
           if (!removed) throw new Error(`Worktree setup failed. Workspace retained at ${worktreePath}.`, { cause: err });
         }
         throw err;
+      }
+      if (params.controlledCheckout) {
+        await this.prepareOfflineDeps(worktreePath).catch(() => {
+          // Best-effort offline dependency linking; never block worktree creation.
+        });
       }
       return { worktreePath, branchName };
     } finally {
