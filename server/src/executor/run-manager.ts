@@ -257,10 +257,12 @@ export class RunManager {
   #recordScheduledOutcome(runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
     if (!this.stores.ops) return;
     try {
-      if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
       type Origin = { scheduleId: string; occurrenceKey: string };
-      const origin = this.stores.ops.getKv<Origin>(`schedule.task_origin.${taskId}`) ?? this.stores.ops.getKv<Origin>(`schedule.run_origin.${runId}`);
+      const origin = this.stores.ops.getKv<Origin | null>(`schedule.task_origin.${taskId}`) ?? this.stores.ops.getKv<Origin | null>(`schedule.run_origin.${runId}`);
       if (!origin?.scheduleId) return;
+      this.stores.ops.setKv(`schedule.task_origin.${taskId}`, null);
+      this.stores.ops.setKv(`schedule.run_origin.${runId}`, null);
+      if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
       if (ok) { this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey); return; }
       const res = this.stores.ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
       if (res.tripped) this.control.sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
