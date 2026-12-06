@@ -204,6 +204,14 @@ describe('V6.1 backend 5 increments', () => {
     ]);
     const snap = liveLogStore.getSnapshot();
     expect(snap.map((e) => e.serverSeq)).toEqual([12, 11, 10]);
+
+    // Backend restart: new bootId + seq resets to 1, 2 — must NOT be dropped as duplicates
+    liveLogStore.hydrate([{ seq: 1, source: 'scheduler', summary: 'post-restart-1', at: '2026-12-06T02:00:00.000Z' }], 'boot-1');
+    liveLogStore.hydrate([{ seq: 1, source: 'scheduler', summary: 'post-restart-new-boot', at: '2026-12-06T02:05:00.000Z' }], 'boot-2');
+    liveLogStore.push('task', 'post-restart-live-2', 't2', 2);
+    const afterRestart = liveLogStore.getSnapshot();
+    expect(afterRestart[0]?.summary).toBe('post-restart-live-2');
+    expect(afterRestart[1]?.summary).toBe('post-restart-new-boot');
     liveLogStore.clear();
   });
 });

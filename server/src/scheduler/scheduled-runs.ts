@@ -85,6 +85,7 @@ export class ScheduledRunDispatcher {
       });
       if (this.workspacePolicy) bindRunWorkspacePolicy(this.ops, runId, this.workspacePolicy(), approval?.policy);
       this.ops.setKv(`schedule.run_origin.${runId}`, { scheduleId: payload.scheduleId, occurrenceKey: event.dedupeKey ?? event.id });
+      this.ops.setKv(`schedule.task_origin.${taskId}`, { scheduleId: payload.scheduleId, occurrenceKey: event.dedupeKey ?? event.id });
       if (approval) {
         this.ops.setKv(approvedFollowUpTaskKey(taskId), approval);
         bindTelegramTaskAccount(this.ops, taskId, approval.telegramAccount ?? 'desktop-only');

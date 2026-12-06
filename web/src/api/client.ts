@@ -380,7 +380,7 @@ export const pegasApi = {
       body: JSON.stringify(input),
     }),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
-  getOpsLogs: (limit = 40) => apiFetch<{ logs: Array<{ seq: number; level: string; source: string; summary: string; taskId: string | null; at: string }> }>(`/v1/ops/logs?limit=${limit}`),
+  getOpsLogs: (limit = 40) => apiFetch<{ bootId?: string; logs: Array<{ seq: number; level: string; source: string; summary: string; taskId: string | null; at: string }> }>(`/v1/ops/logs?limit=${limit}`),
   getManualMemory: () => apiFetch<{ content: string; path: string; updatedAt: string | null; version: string }>('/v1/memory/manual'),
   saveManualMemory: (content: string, expectedVersion?: string) =>
     apiFetch<{ ok: true; bytes: number; updatedAt: string; version: string }>('/v1/memory/manual', {

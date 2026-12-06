@@ -91,7 +91,7 @@ export async function tryHandleV23Routes(
     const rawLimit = Number.parseInt(url.searchParams.get('limit') ?? '40', 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, rawLimit)) : 40;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ logs: deps.sse.getRecentLogs(limit) }));
+    res.end(JSON.stringify({ bootId: deps.sse.bootId, logs: deps.sse.getRecentLogs(limit) }));
     return true;
   }
 

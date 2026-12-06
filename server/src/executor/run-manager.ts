@@ -255,8 +255,12 @@ export class RunManager {
     }
   }
   #recordScheduledOutcome(runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
-    const origin = this.stores.ops?.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.run_origin.${runId}`);
-    if (!origin?.scheduleId || !this.stores.ops) return;
+    if (!this.stores.ops) return;
+    if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
+    const origin =
+      this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.task_origin.${taskId}`)
+      ?? this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.run_origin.${runId}`);
+    if (!origin?.scheduleId) return;
     if (ok) {
       this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey);
     } else {

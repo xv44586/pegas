@@ -62,7 +62,7 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
           notifier.seedLiveness(snapshots);
           liveTaskStore.seedLiveness(snapshots);
           pegasApi.getOpsLogs(40).then((r) => {
-            if (active && r.logs?.length) liveLogStore.hydrate(r.logs);
+            if (active && (r.logs?.length || r.bootId)) liveLogStore.hydrate(r.logs ?? [], r.bootId);
           }).catch(() => undefined);
         })
         .catch(() => undefined);

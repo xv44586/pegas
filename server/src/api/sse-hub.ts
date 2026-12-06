@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { SseMessage } from '@pegas/contracts';
 
@@ -28,6 +29,7 @@ export class SseHub {
   readonly #maxClients: number;
   readonly #maxConsecutiveBackpressure: number;
   readonly #keepaliveIntervalMs: number;
+  readonly bootId = randomUUID().slice(0, 8);
   #seq = 0;
   #opsLogs: OpsLogRecord[] = [];
   #keepaliveTimer: ReturnType<typeof setInterval> | null = null;
