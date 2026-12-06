@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promis
 import { homedir, tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { CUA_DRIVER_APP, CUA_DRIVER_BUNDLE_ID, CUA_DRIVER_SIGNING_REQUIREMENT, CUA_DRIVER_VERSION, type CuaSetupStatus } from '@pegas/contracts';
+import { CUA_DRIVER_APP, CUA_DRIVER_BUNDLE_ID, CUA_DRIVER_SIGNING_REQUIREMENT, CUA_DRIVER_VERSION, parseCuaDriverCliVersion, type CuaSetupStatus } from '@pegas/contracts';
 
 const installedApp = join('/Applications', CUA_DRIVER_APP);
 const offlineEnv = { CUA_DRIVER_RS_TELEMETRY_ENABLED: '0', CUA_TELEMETRY_ENABLED: '0', CUA_DRIVER_RS_UPDATE_CHECK: '0' };
@@ -79,8 +79,8 @@ export function createSetupDoctor(appPath = installedApp, run = runCommand, bund
     } catch {
       return { status: { state: 'unreachable' } };
     }
-    const version = CUA_DRIVER_VERSION;
-    if (versionOutput.trim() !== `cua-driver ${version}`) return { status: { state: 'incompatible' } };
+    const version = parseCuaDriverCliVersion(versionOutput);
+    if (!version || (bundled && version !== CUA_DRIVER_VERSION)) return { status: { state: 'incompatible' } };
 
     try {
       const status = asRecord(bundled ? await bundledPermissions('status')

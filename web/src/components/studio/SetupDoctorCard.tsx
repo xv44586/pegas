@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CUA_DRIVER_VERSION, type CuaSetupStatus } from '@pegas/contracts';
+import type { CuaSetupStatus } from '@pegas/contracts';
 import type { PegasDesktopBridge } from '../../api/client.js';
 
 const statusText: Record<CuaSetupStatus['state'], string> = {
   missing: '找不到 CuaDriver。请检查 Pegas 的安装。',
   untrusted: '无法验证 CuaDriver 的签名。',
-  incompatible: `当前 Pegas 仅支持 CuaDriver ${CUA_DRIVER_VERSION}。`,
+  incompatible: 'CuaDriver 版本与当前 Pegas 不兼容。',
   unreachable: '暂时无法检查 CuaDriver。请重试。',
   unknown: '暂时无法确认 CuaDriver 的系统权限。',
   missing_permissions: '请在 macOS 系统设置中开启所缺的权限。',

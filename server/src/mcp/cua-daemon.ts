@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { CUA_DRIVER_APP, CUA_DRIVER_SIGNING_REQUIREMENT, CUA_DRIVER_VERSION } from '@pegas/contracts';
+import { CUA_DRIVER_APP, CUA_DRIVER_SIGNING_REQUIREMENT, CUA_DRIVER_VERSION, parseCuaDriverCliVersion } from '@pegas/contracts';
 import { z } from 'zod';
 import { startGatedCua } from './cua-launch.js';
 import { cuaOfflineEnv, ManagedMcpStdio } from './managed-stdio.js';
@@ -17,7 +17,7 @@ const exec = promisify(execFile);
 const installedApp = join('/Applications', CUA_DRIVER_APP);
 const env = { PATH: '/usr/bin:/bin', ...cuaOfflineEnv };
 
-const identity = z.object({ driver_version: z.literal(CUA_DRIVER_VERSION), pid: z.number().int().min(2), embedded: z.literal(false) });
+const identity = z.object({ driver_version: z.string(), pid: z.number().int().min(2), embedded: z.literal(false) });
 const configuration = z.object({ permission_mode: z.literal('bounded'), capability_manifest_valid: z.literal(true),
   capability_manifest_approved_at_startup: z.literal(true),
   capability_manifest: z.object({ sha256: z.string() }) });
@@ -119,14 +119,16 @@ export class CuaDaemon {
       throw new Error('CuaDriver application path does not match.');
     }
     await command('/usr/bin/codesign', ['--verify', '--strict', '--deep', CUA_DRIVER_SIGNING_REQUIREMENT, this.appPath], signal);
-    if ((await command(this.#executable, ['--version'], signal)).trim() !== `cua-driver ${CUA_DRIVER_VERSION}`) {
+    const version = parseCuaDriverCliVersion(await command(this.#executable, ['--version'], signal));
+    if (!version || (this.appPath !== installedApp && version !== CUA_DRIVER_VERSION)) {
       throw new Error('Unsupported CuaDriver version.');
     }
+    return version;
   }
 
   async start(bundleId: string, allowButtons: boolean, signal: AbortSignal, daemonStarted: (pgid: number, manifestHash: string) => void,
     proxyStarted: (pgid: number) => void) {
-    await this.#verifyExecutable(signal);
+    const version = await this.#verifyExecutable(signal);
     const path = join(dirname(this.socket), 'manifest.yaml');
     const manifest = JSON.stringify({ version: 3, expires_after: '2h', idle_timeout: '10m',
       allow: { tools: ['list_windows', 'get_window_state', 'check_permissions', ...(allowButtons ? ['click'] : [])] },
@@ -156,7 +158,7 @@ export class CuaDaemon {
     }
     const group = this.pgid;
     if (!fromFile || !group) throw new Error('CuaDriver did not publish its socket and PID.');
-    await this.#verifyPeer(group, fromFile, hash, signal);
+    await this.#verifyPeer(group, fromFile, version, hash, signal);
     this.#pid = fromFile;
     return new ManagedMcpStdio(this.#executable, ['mcp', '--embedded', '--socket', this.socket], { cua: true, beforeLaunch: proxyStarted });
   }
@@ -166,9 +168,11 @@ export class CuaDaemon {
     return /^[1-9]\d{0,9}$/.test(value) ? Number(value) : undefined;
   }
 
-  async #verifyPeer(group: number, pid: number, manifestHash: string, signal: AbortSignal) {
+  async #verifyPeer(group: number, pid: number, version: string, manifestHash: string, signal: AbortSignal) {
     const peer = identity.parse(await cuaControl(this.socket, 'metadata', signal));
-    if (peer.pid !== pid || !await this.#isDriver(pid, group, signal)) throw new Error('CuaDriver process identity could not be verified.');
+    if (peer.pid !== pid || peer.driver_version !== version || !await this.#isDriver(pid, group, signal)) {
+      throw new Error('CuaDriver process identity could not be verified.');
+    }
     const policy = configuration.parse(await cuaControl(this.socket, 'authorization_status', signal));
     if (policy.capability_manifest.sha256 !== manifestHash) {
       throw new Error('CuaDriver is not running the authorized manifest.');
@@ -204,8 +208,8 @@ export class CuaDaemon {
     // Match that live executable before accepting any control response from it.
     const standalone = new CuaDaemon(directory);
     const driver = this.appPath !== installedApp && await standalone.#isDriver(pid, group, signal) ? standalone : this;
-    await driver.#verifyExecutable(signal);
-    await driver.#verifyPeer(group, pid, manifestHash, signal);
+    const version = await driver.#verifyExecutable(signal);
+    await driver.#verifyPeer(group, pid, version, manifestHash, signal);
     await driver.#shutdown(group, pid, requireOwner);
     assertOldOwner();
     const currentDirectory = await lstat(directory);
