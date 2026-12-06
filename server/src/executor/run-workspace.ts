@@ -450,7 +450,9 @@ export async function prepareWorkspaceControls(params: {
     skipForBudget: (summary) => Boolean(budget.steps > 0 && budget.steps >= budget.warningAt && parseWorkerBudgetProgress(summary, true)),
   }) : undefined;
   if (!checkRunning()) throw new HttpError(409, 'run_changed', 'The current Run is stopping.');
-  const editOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canWrite, workspace.project)
+  const reminderOutcome = applyReminderTicket(ops, params.approvals.ledger.tasks, task, runId, canWrite, workspace.project);
+  if (reminderOutcome) params.approvals.ledger.sse.broadcast({ type: 'inbox_updated' });
+  const editOutcome = reminderOutcome
     ?? (ops.getKv(runCommandTicketKey(runId)) ? await applyRunCommandTicket(ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace && scope ? () => scope.authorize() : undefined) : undefined)
     ?? applyWorkspaceEditTicket(
     ops, params.approvals.ledger.tasks, task, runId, workspace.authorizeToolWorkspace ? scope : undefined, workspace.authorizeLegacyTicketRoot,

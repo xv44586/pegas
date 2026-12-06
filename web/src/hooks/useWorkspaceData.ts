@@ -103,6 +103,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const [settingsUnavailable, setSettingsUnavailable] = useState(false);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
   const [focusedTaskVersion, setFocusedTaskVersion] = useState(0);
+  const [schedulesVersion, setSchedulesVersion] = useState(0);
 
   const hasLoadedOlderRef = useRef(false);
   const newestKnownRef = useRef<{ at: string; id: string } | null>(null);
@@ -116,6 +117,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const loadingOlderRef = useRef(false);
 
   const refreshInbox = useCallback(() => {
+    setSchedulesVersion((v) => v + 1);
     const seq = ++inboxSeqRef.current;
     pegasApi.getInbox().then((r) => {
       if (seq !== inboxSeqRef.current) return;
@@ -255,6 +257,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     projects,
     tasks,
     focusedTaskVersion,
+    schedulesVersion,
     patchTask,
     timeline,
     hasMoreTimeline,

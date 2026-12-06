@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { StatementSync } from 'node:sqlite';
 import { ReminderApprovalPrefix, ReminderScheduleKind, type ApprovalActionKind, type AutomationDispatchMode, type DecisionContext, type ResolvedApproval } from '@pegas/contracts';
 import type { TransactionManager } from '../db.js';
+import { mapScheduleRow, triggerScheduleRowNow, updateScheduleRow, type ScheduleRecord, type ScheduleUpdatePatch } from './ops-schedule-helpers.js';
 
 // Match the expression indexed by Migration 012 without changing raw occurrence stamps.
 const SCHEDULE_DUE_INSTANT = "COALESCE(CASE WHEN lower(trim(next_run_at)) != 'now' THEN julianday(next_run_at) END, -1)";
@@ -269,7 +270,7 @@ export class OpsRepository {
     this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
-  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null; offset?: number } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode; until: string | null; consecutiveFailures: number }> {
+  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null; offset?: number } = {}): ScheduleRecord[] {
     const rows = this.tx.db
       .prepare(`SELECT * FROM schedules
         WHERE (? = 0 OR (enabled = 1 AND dispatch_mode = 'auto'))
@@ -277,27 +278,12 @@ export class OpsRepository {
         ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
       .all(Number(options.enabledOnly ?? false), Number(options.telegramAccount === undefined),
         ReminderScheduleKind, ReminderApprovalPrefix + '%', options.telegramAccount ?? null, limit, options.offset ?? 0) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      projectId: r.project_id ? String(r.project_id) : null,
-      kind: String(r.kind),
-      title: String(r.title),
-      cronOrRunAt: String(r.cron_or_run_at),
-      nextRunAt: String(r.next_run_at ?? ''),
-      enabled: Number(r.enabled) === 1,
-      dispatchMode: r.dispatch_mode === 'auto' ? 'auto' : 'off',
-      ...(() => {
-        try {
-          const p = JSON.parse(String(r.payload_json ?? '{}')) as { until?: unknown; consecutiveFailures?: unknown };
-          return {
-            until: typeof p?.until === 'string' && p.until.trim() ? p.until : null,
-            consecutiveFailures: typeof p?.consecutiveFailures === 'number' && Number.isFinite(p.consecutiveFailures) ? p.consecutiveFailures : 0,
-          };
-        } catch {
-          return { until: null, consecutiveFailures: 0 };
-        }
-      })(),
-    }));
+    return rows.map(mapScheduleRow);
+  }
+
+  getScheduleById(id: string): ScheduleRecord | null {
+    const row = this.tx.db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? mapScheduleRow(row) : null;
   }
 
   createSchedule(input: {
@@ -339,7 +325,23 @@ export class OpsRepository {
 
   updateScheduleDispatchMode(id: string, dispatchMode: AutomationDispatchMode): boolean {
     const info = this.tx.db.prepare('UPDATE schedules SET dispatch_mode = ? WHERE id = ?').run(dispatchMode, id);
+    if (Number(info.changes) > 0 && dispatchMode === 'auto') {
+      this.resetScheduleFailures(id);
+    }
     return Number(info.changes) > 0;
+  }
+
+  updateSchedule(id: string, patch: ScheduleUpdatePatch): ScheduleRecord | null {
+    return updateScheduleRow(this.tx, normalizeNextRunAt, id, patch);
+  }
+
+  deleteSchedule(id: string): boolean {
+    const info = this.tx.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
+    return Number(info.changes) > 0;
+  }
+
+  triggerScheduleNow(id: string, nowIso: string): boolean {
+    return triggerScheduleRowNow(this.tx, normalizeNextRunAt, id, nowIso);
   }
 
   cancelSchedule(id: string, kind?: string, telegramAccount?: string | null): boolean {

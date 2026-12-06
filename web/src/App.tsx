@@ -49,7 +49,7 @@ export const App: React.FC = () => {
 
   const theme = useTheme();
   const {
-    projects, tasks, focusedTaskVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
+    projects, tasks, focusedTaskVersion, schedulesVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
     approvals, outboxItems, yesterdaySpendUsd, hasApiKey, routingV3, settingsUnavailable, approvalPolicy,
     refresh, refreshInbox, patchTask, handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
@@ -184,6 +184,7 @@ export const App: React.FC = () => {
         tasks={tasks}
         livenessByTask={livenessByTask}
         focusedTaskId={focusedTaskId}
+        schedulesVersion={schedulesVersion}
         railCollapsed={railCollapsed}
         sseConnected={sseConnected}
         liveLogVisible={liveLogVisible}

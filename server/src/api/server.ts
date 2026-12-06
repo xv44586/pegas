@@ -50,6 +50,7 @@ export interface ServerDeps {
   runManager?: RunManager;
   sse: SseHub;
   onTelegramConfigChanged?: () => void;
+  onScheduleWake?: () => void;
   alwaysOn?: AlwaysOnRepository;
   profiles?: RoleProfileLoader;
   watchdog?: TaskWatchdog;
@@ -229,7 +230,7 @@ export function createApiServer(deps: ServerDeps): { server: Server; isDraining:
         return;
       }
 
-      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, ops: deps.ops, runManager: deps.runManager, tasks: deps.tasks, sse: deps.sse, watchdog: deps.watchdog, readJson })) return;
+      if (await tryHandleV23Routes(req, res, url, { alwaysOn: deps.alwaysOn, profiles: deps.profiles, ops: deps.ops, runManager: deps.runManager, tasks: deps.tasks, sse: deps.sse, watchdog: deps.watchdog, onScheduleWake: deps.onScheduleWake, readJson })) return;
       if (tryHandleTaskDelivery(req, res, url, deps)) return;
       if (await tryHandleDeliveryFile(req, res, url, deps)) return;
 

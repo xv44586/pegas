@@ -17,8 +17,10 @@ import type { MessageRoutingOptions, RoutedMessageReceipt, UploadedAttachment } 
 
 import type { TaskArtifactDiffPayload, TaskArtifactPayload, TaskDeliveryPayload, TaskDetailPayload } from './task-types.js';
 import { requestTelegramTest, type TelegramTestDraft } from './telegram-test.js';
+import { createScheduleApi, type ScheduleItem } from './schedules.js';
 
 export { ApiError } from './api-error.js';
+export type { ScheduleItem } from './schedules.js';
 export type { UploadedAttachment } from './message-types.js';
 export type { TaskArtifactDiffPayload, TaskArtifactPayload, TaskDetailPayload } from './task-types.js';
 
@@ -106,19 +108,6 @@ export interface PendingApprovalItem {
   taintSource?: { serverId: string; tool: string };
   operationTool?: 'edit_file' | 'propose_skill' | null;
   createdAt?: string;
-}
-
-export interface ScheduleItem {
-  id: string;
-  projectId?: string | null;
-  kind?: string;
-  title?: string;
-  cronOrRunAt?: string;
-  nextRunAt?: string | null;
-  enabled?: boolean;
-  dispatchMode?: 'off' | 'auto' | string;
-  until?: string | null;
-  consecutiveFailures?: number;
 }
 
 export interface DailyBriefingPayload {
@@ -370,17 +359,7 @@ export const pegasApi = {
     apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', { method: 'POST', body: JSON.stringify({ action, ids }) }),
   probeTask: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
-  listSchedules: () => apiFetch<{ schedules: ScheduleItem[] }>('/v1/schedules'),
-  updateScheduleMode: (id: string, dispatchMode: 'off' | 'auto') =>
-    apiFetch<{ ok: boolean; dispatchMode: string }>(`/v1/schedules/${encodeURIComponent(id)}/mode`, {
-      method: 'PUT',
-      body: JSON.stringify({ dispatchMode }),
-    }),
-  scheduleFollowUp: (input: { prompt: string; delaySeconds: number; taskId?: string | null; priority?: 'urgent' | 'normal' | 'digest' | 'silent' }) =>
-    apiFetch<{ followUp: ScheduleItem }>('/v1/followups', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
+  ...createScheduleApi(apiFetch),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
   getOpsLogs: (limit = 40) => apiFetch<{ bootId?: string; logs: Array<{ seq: number; level: string; source: string; summary: string; taskId: string | null; at: string }> }>(`/v1/ops/logs?limit=${limit}`),
   getManualMemory: () => apiFetch<{ content: string; path: string; updatedAt: string | null; version: string }>('/v1/memory/manual'),
@@ -388,10 +367,5 @@ export const pegasApi = {
     apiFetch<{ ok: true; bytes: number; updatedAt: string; version: string }>('/v1/memory/manual', {
       method: 'PUT',
       body: JSON.stringify({ content, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }),
-    }),
-  createSchedule: (input: { title: string; prompt?: string; cron?: string; runAt?: string; until?: string; projectId?: string | null; timezone?: string }) =>
-    apiFetch<{ schedule: ScheduleItem }>('/v1/schedules', {
-      method: 'POST',
-      body: JSON.stringify(input),
     }),
 };

@@ -1,27 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { Clock, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import { pegasApi, type ScheduleItem } from '../../api/client.js';
+import { ScheduleCard } from './ScheduleCard.js';
 
 export interface RailSchedulesTabProps {
   schedules: ScheduleItem[];
   onChange: (next: ScheduleItem[]) => void;
   onReload: () => void;
-}
-
-function formatScheduleTime(item: ScheduleItem): string {
-  if (item.nextRunAt) {
-    const ts = Date.parse(item.nextRunAt);
-    if (Number.isFinite(ts)) {
-      return new Date(ts).toLocaleString('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-    }
-  }
-  return item.cronOrRunAt ?? '';
 }
 
 export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
@@ -37,16 +22,78 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
   const [untilDate, setUntilDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [completedOpen, setCompletedOpen] = useState<boolean | null>(null);
+
+  const activeItems = schedules.filter((s) => s.enabled !== false);
+  const completedItems = schedules.filter((s) => s.enabled === false);
+  const showCompleted = completedOpen ?? activeItems.length === 0;
 
   const handleToggle = async (item: ScheduleItem) => {
     if (item.enabled === false) return;
     const nextMode = item.dispatchMode === 'off' ? 'auto' : 'off';
+    setBusyId(item.id);
+    setNotice(null);
     try {
       await pegasApi.updateScheduleMode(item.id, nextMode);
-      onChange(schedules.map((s) => (s.id === item.id ? { ...s, dispatchMode: nextMode } : s)));
+      onChange(
+        schedules.map((s) =>
+          s.id === item.id
+            ? { ...s, dispatchMode: nextMode, ...(nextMode === 'auto' ? { consecutiveFailures: 0 } : {}) }
+            : s,
+        ),
+      );
     } catch {
       setNotice('切换定时状态失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunNow = async (item: ScheduleItem) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      await pegasApi.runScheduleNow(item.id);
+      setNotice(`已触发「${item.title || item.id}」立即执行`);
+      onReload();
+    } catch {
+      setNotice('立即执行失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveEdit = async (
+    item: ScheduleItem,
+    patch: { title: string; prompt: string; cron?: string; runAt?: string; until?: string | null; enabled?: boolean },
+  ) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const res = await pegasApi.updateSchedule(item.id, {
+        ...patch,
+        timezone: item.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      });
+      onChange(schedules.map((s) => (s.id === item.id ? res.schedule : s)));
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '更新定时任务失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (item: ScheduleItem) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      await pegasApi.deleteSchedule(item.id);
+      onChange(schedules.filter((s) => s.id !== item.id));
+    } catch {
+      setNotice('删除定时任务失败');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -135,7 +182,7 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
                 value={cronExpr}
                 onChange={(e) => setCronExpr(e.target.value)}
                 placeholder="Cron 表达式（如 0 9 * * *）"
-                className="w-full px-2 py-1 rounded-lg studio-well t-xs t-mono focus:outline-none"
+                className="w-full px-2 py-1.5 rounded-lg studio-well t-xs t-mono focus:outline-none"
                 style={{ color: 'var(--ink)' }}
                 required
               />
@@ -171,42 +218,47 @@ export const RailSchedulesTab: React.FC<RailSchedulesTabProps> = ({
           暂无定时任务，可在主对话自然语言创建或点击上方新建
         </div>
       ) : (
-        <div className="space-y-1">
-          {schedules.map((s) => {
-            const finished = s.enabled === false;
-            const tripped = (s.consecutiveFailures ?? 0) >= 3 && s.dispatchMode === 'off';
-            const active = !finished && s.dispatchMode !== 'off';
-            const timeLabel = formatScheduleTime(s);
-            return (
-              <div key={s.id} className="px-2.5 py-2 rounded-[10px] studio-well space-y-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="flex items-center gap-1.5 min-w-0 t-xs font-medium truncate" style={{ color: 'var(--ink)' }}>
-                    <Clock size={12} style={{ color: active ? 'var(--brand)' : 'var(--ink-3)' }} className="shrink-0" />
-                    <span className="truncate">{s.title || s.id}</span>
-                  </span>
-                  {finished ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
-                      已完成
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void handleToggle(s)}
-                      className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0 tr-fast"
-                      style={active ? { background: 'var(--ok-soft)', color: 'var(--ok)' } : { background: 'var(--bg-soft)', color: 'var(--ink-3)' }}
-                    >
-                      {tripped ? '熔断暂停' : active ? '已启用' : '已暂停'}
-                    </button>
-                  )}
-                </div>
-                {(timeLabel || s.until) && (
-                  <div className="text-[11px] t-mono truncate" style={{ color: 'var(--ink-3)' }}>
-                    {timeLabel}{s.until ? ` · 截止 ${s.until.slice(0, 10)}` : ''}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div className="space-y-2">
+          {activeItems.length > 0 && (
+            <div className="space-y-1">
+              {activeItems.map((s) => (
+                <ScheduleCard
+                  key={s.id}
+                  item={s}
+                  busy={busyId === s.id}
+                  onToggle={handleToggle}
+                  onRunNow={handleRunNow}
+                  onSaveEdit={handleSaveEdit}
+                  onDelete={handleDelete}
+                />
+              ))}
+            </div>
+          )}
+
+          {completedItems.length > 0 && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => setCompletedOpen(!showCompleted)}
+                className="w-full flex items-center gap-1 px-1 py-0.5 text-[11px] font-medium hover-soft rounded-md"
+                style={{ color: 'var(--ink-3)' }}
+              >
+                {showCompleted ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                <span>已完成 ({completedItems.length})</span>
+              </button>
+              {showCompleted && completedItems.map((s) => (
+                <ScheduleCard
+                  key={s.id}
+                  item={s}
+                  busy={busyId === s.id}
+                  onToggle={handleToggle}
+                  onRunNow={handleRunNow}
+                  onSaveEdit={handleSaveEdit}
+                  onDelete={handleDelete}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

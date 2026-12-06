@@ -31,6 +31,7 @@ export interface StudioLeftRailProps {
   tasks: Task[];
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   focusedTaskId: string | null;
+  schedulesVersion?: number;
   railCollapsed: boolean;
   sseConnected: boolean;
   liveLogVisible: boolean;
@@ -105,6 +106,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   tasks,
   livenessByTask,
   focusedTaskId,
+  schedulesVersion = 0,
   railCollapsed,
   sseConnected,
   liveLogVisible,
@@ -134,8 +136,8 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   }, []);
 
   useEffect(() => {
-    if (tab === 'schedules' || !schedulesLoaded) loadSchedules();
-  }, [tab, schedulesLoaded, loadSchedules]);
+    if (tab === 'schedules' || !schedulesLoaded || schedulesVersion > 0) loadSchedules();
+  }, [tab, schedulesLoaded, schedulesVersion, loadSchedules]);
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));

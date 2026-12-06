@@ -101,13 +101,13 @@ function getItemTaskId(item: FeedItem): string | null {
 function placeChatRepliesAfterOrigin(items: FeedItem[]): FeedItem[] {
   const origins = new Map<string, number>();
   items.forEach((item, index) => {
-    if (item.kind === 'event' && item.ev.kind === 'user_message' && !item.ev.taskId && !item.ev.runId) {
+    if (item.kind === 'event' && item.ev.kind === 'user_message' && !item.ev.runId) {
       origins.set(item.ev.id, index);
     }
   });
   const deferred = new Map<string, FeedItem[]>();
   return items.flatMap((item, index) => {
-    if (item.kind !== 'event' || item.ev.taskId || item.ev.runId) return item;
+    if (item.kind !== 'event' || item.ev.runId) return item;
     const event = item.ev;
     if (event.kind === 'user_message') {
       const replies = deferred.get(event.id);

@@ -418,7 +418,9 @@ async function startService(
   };
   const { server, isDraining } = createApiServer({
     config, tx, projects, tasks, memories, telegramIngressToken, memoryService, ops, settings, briefing, searchAndUsage,
-    executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot, alwaysOn, profiles,
+    executors, runManager, sse, onTelegramConfigChanged: reloadTelegramBot,
+    onScheduleWake: () => { void scheduler.tick().catch((err: unknown) => console.error('[pegas-scheduler] manual tick failed:', err)); },
+    alwaysOn, profiles,
     watchdog, emergencyStop, ...release,
     onDrainChange: (draining) => draining ? stopBackground()
       : void startBackground().catch(() => console.error('[pegas] Could not restart background services.')),
