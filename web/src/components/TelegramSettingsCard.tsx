@@ -24,7 +24,7 @@ export const TelegramSettingsCard: React.FC = () => {
       setNotifyBriefing(r.telegram.notifyBriefing);
       setNotifyApproval(r.telegram.notifyApproval);
       setNotifyDelivery(r.telegram.notifyDelivery);
-    }).catch(() => undefined);
+    }).catch(() => setStatusMsg({ ok: false, text: 'Telegram 配置加载失败，请检查服务连接并重新打开设置。' }));
   };
 
   useEffect(() => {
@@ -140,10 +140,10 @@ export const TelegramSettingsCard: React.FC = () => {
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void handleSave()} className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-500 text-white text-xs font-medium hover:opacity-90">
+          <button type="button" disabled={!cfg || testing} onClick={() => void handleSave()} className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-500 text-white text-xs font-medium hover:opacity-90 disabled:opacity-50">
             保存 Telegram 配置
           </button>
-          <button type="button" disabled={testing} onClick={() => void handleTest()} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50">
+          <button type="button" disabled={!cfg || testing} onClick={() => void handleTest()} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50">
             {testing ? '发送中…' : '发送测试消息'}
           </button>
         </div>

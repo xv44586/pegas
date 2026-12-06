@@ -16,6 +16,7 @@ import { ApiError } from './api-error.js';
 import type { MessageRoutingOptions, RoutedMessageReceipt, UploadedAttachment } from './message-types.js';
 
 import type { TaskArtifactDiffPayload, TaskArtifactPayload, TaskDeliveryPayload, TaskDetailPayload } from './task-types.js';
+import { requestTelegramTest, type TelegramTestDraft } from './telegram-test.js';
 
 export { ApiError } from './api-error.js';
 export type { UploadedAttachment } from './message-types.js';
@@ -210,8 +211,7 @@ export const pegasApi = {
   getTelegramSettings: () => apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram'),
   updateTelegramSettings: (patch: Record<string, unknown>) =>
     apiFetch<{ telegram: PublicTelegramSettings }>('/v1/settings/telegram', { method: 'PUT', body: JSON.stringify(patch) }),
-  testTelegramSettings: (draft?: { botToken?: string; allowedUserId?: string; proxyUrl?: string; apiBaseUrl?: string }) =>
-    apiFetch<{ ok: boolean; detail: string }>('/v1/settings/telegram/test', { method: 'POST', body: JSON.stringify(draft ?? {}) }),
+  testTelegramSettings: (draft?: TelegramTestDraft) => requestTelegramTest(apiFetch, draft),
   uploadAttachment: async (file: File): Promise<{ attachment: UploadedAttachment }> => {
     const base64 = await readFileAsBase64(file);
     return apiFetch<{ attachment: UploadedAttachment }>('/v1/uploads', {
