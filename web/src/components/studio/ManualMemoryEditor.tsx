@@ -1,45 +1,55 @@
-import React, { useEffect, useState } from 'react';
-import { FileText, Save } from 'lucide-react';
-import { pegasApi } from '../../api/client.js';
+import React, { useCallback, useEffect, useState } from 'react';
+import { FileText, RefreshCw, Save } from 'lucide-react';
+import { ApiError, pegasApi } from '../../api/client.js';
 
 export const ManualMemoryEditor: React.FC = () => {
   const [content, setContent] = useState('');
   const [savedContent, setSavedContent] = useState('');
+  const [version, setVersion] = useState('');
   const [filePath, setFilePath] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadManual = useCallback(() => {
+    setLoading(true);
+    setConflict(false);
     pegasApi.getManualMemory()
       .then((res) => {
-        if (!active) return;
         setContent(res.content);
         setSavedContent(res.content);
+        setVersion(res.version ?? '');
         setFilePath(res.path);
+        setNotice(null);
       })
-      .catch(() => {
-        if (active) setNotice({ kind: 'err', text: '读取 manual.md 失败' });
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
+      .catch(() => setNotice({ kind: 'err', text: '读取 manual.md 失败' }))
+      .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    loadManual();
+  }, [loadManual]);
 
   const dirty = content !== savedContent;
 
   const handleSave = async () => {
     if (saving || !dirty) return;
     setSaving(true);
+    setConflict(false);
     setNotice(null);
     try {
-      const res = await pegasApi.saveManualMemory(content);
+      const res = await pegasApi.saveManualMemory(content, version);
       setSavedContent(content);
+      setVersion(res.version);
       setNotice({ kind: 'ok', text: `已保存 (${res.bytes} bytes)` });
     } catch (err) {
-      setNotice({ kind: 'err', text: err instanceof Error ? err.message : '保存失败' });
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict(true);
+        setNotice({ kind: 'err', text: '检测到其他位置已更新 manual.md，请重新加载最新内容后再保存。' });
+      } else {
+        setNotice({ kind: 'err', text: err instanceof Error ? err.message : '保存失败' });
+      }
     } finally {
       setSaving(false);
     }
@@ -53,15 +63,27 @@ export const ManualMemoryEditor: React.FC = () => {
           <span className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>个人手册（manual.md）</span>
           {filePath && <span className="t-xs t-mono truncate" style={{ color: 'var(--ink-3)' }}>{filePath}</span>}
         </div>
-        <button
-          type="button"
-          disabled={loading || saving || !dirty}
-          onClick={() => void handleSave()}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg btn-ink t-xs font-medium disabled:opacity-40"
-        >
-          <Save size={12} />
-          <span>{saving ? '保存中…' : '保存 manual.md'}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {conflict && (
+            <button
+              type="button"
+              onClick={loadManual}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg btn-sec t-xs font-medium"
+            >
+              <RefreshCw size={12} />
+              <span>重新加载最新内容</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading || saving || !dirty}
+            onClick={() => void handleSave()}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg btn-ink t-xs font-medium disabled:opacity-40"
+          >
+            <Save size={12} />
+            <span>{saving ? '保存中…' : '保存 manual.md'}</span>
+          </button>
+        </div>
       </div>
 
       <textarea

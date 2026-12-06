@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { nextCronRun, normalizeScheduleInstant } from '../scheduler/schedule-time.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   AutomationDispatchModeSchema,
@@ -104,6 +106,73 @@ export async function tryHandleV23Routes(
     res.end(JSON.stringify({ schedules: deps.ops.listSchedules(50) }));
     return true;
   }
+  if (req.method === 'POST' && url.pathname === '/v1/schedules' && deps.ops) {
+    const body = (await deps.readJson(req)) as {
+      title?: unknown;
+      prompt?: unknown;
+      cron?: unknown;
+      runAt?: unknown;
+      until?: unknown;
+      projectId?: unknown;
+      timezone?: unknown;
+    };
+    const prompt = typeof body?.prompt === 'string' && body.prompt.trim()
+      ? body.prompt.trim()
+      : typeof body?.title === 'string' ? body.title.trim() : '';
+    const title = typeof body?.title === 'string' && body.title.trim() ? body.title.trim() : prompt.slice(0, 60);
+    const cron = typeof body?.cron === 'string' && body.cron.trim() ? body.cron.trim() : null;
+    const runAtRaw = typeof body?.runAt === 'string' && body.runAt.trim() ? body.runAt.trim() : null;
+    const untilRaw = typeof body?.until === 'string' && body.until.trim() ? body.until.trim() : null;
+    const timezone = typeof body?.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : 'UTC';
+    if (!prompt || (!cron && !runAtRaw)) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'prompt and either cron or runAt are required.' }));
+      return true;
+    }
+    let until: string | null = null;
+    if (untilRaw) {
+      const parsedUntil = normalizeScheduleInstant(untilRaw);
+      if (!parsedUntil) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'until must be a valid ISO timestamp.' }));
+        return true;
+      }
+      until = parsedUntil;
+    }
+    let cronOrRunAt: string;
+    let nextRunAt: string;
+    try {
+      if (cron) {
+        cronOrRunAt = cron;
+        nextRunAt = nextCronRun(cron, new Date().toISOString(), timezone);
+      } else {
+        const parsedRunAt = normalizeScheduleInstant(runAtRaw!);
+        if (!parsedRunAt) throw new Error('runAt must be a valid ISO timestamp.');
+        cronOrRunAt = parsedRunAt;
+        nextRunAt = parsedRunAt;
+      }
+    } catch (err) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Invalid schedule expression.' }));
+      return true;
+    }
+    const id = `sched-${randomUUID().slice(0, 8)}`;
+    deps.ops.createCustomSchedule({
+      id,
+      projectId: typeof body?.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null,
+      title,
+      prompt,
+      cronOrRunAt,
+      nextRunAt,
+      until,
+      timezone,
+    });
+    deps.sse?.recordLog('info', 'scheduler', `新建定时任务: ${title} (${cronOrRunAt})`, null);
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ schedule: { id, title, cronOrRunAt, nextRunAt, until, enabled: true, dispatchMode: 'auto', consecutiveFailures: 0 } }));
+    return true;
+  }
+
   const schedModeMatch = /^\/v1\/schedules\/([^/]+)\/mode$/.exec(url.pathname);
   if (req.method === 'PUT' && schedModeMatch?.[1] && deps.ops) {
     const body = (await deps.readJson(req)) as { dispatchMode?: unknown };
@@ -114,6 +183,7 @@ export async function tryHandleV23Routes(
       return true;
     }
     const ok = deps.ops.updateScheduleDispatchMode(schedModeMatch[1], parsed.data);
+    if (ok) deps.sse?.recordLog('info', 'scheduler', `定时任务 ${schedModeMatch[1]} → ${parsed.data}`, null);
     res.writeHead(ok ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(ok ? { ok: true, dispatchMode: parsed.data } : { error: 'Schedule not found' }));
     return true;

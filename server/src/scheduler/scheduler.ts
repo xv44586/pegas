@@ -52,7 +52,7 @@ export class SingleProcessScheduler {
       for (const item of this.ops.listDueSchedules(now)) {
         try {
           const ran = this.ops.inTransaction(() => this.#dispatch(item, now));
-          if (ran > 0) this.ops.resetScheduleFailures(item.id);
+          if (ran > 0 && item.kind === 'daily_briefing') this.ops.resetScheduleFailures(item.id);
           count += ran;
         } catch (err) {
           const res = this.ops.recordScheduleFailure(item.id, err instanceof Error ? err.message : String(err));

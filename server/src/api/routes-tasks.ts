@@ -1,3 +1,4 @@
+import { ManualVersionConflictError } from '../domain/memory-service.js';
 import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -305,8 +306,9 @@ export async function handleExtendedRoutes(
 
   if (method === 'GET' && path === '/v1/memory/manual' && deps.memoryService) {
     try {
+      const payload = deps.memoryService.readManual();
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(deps.memoryService.readManual()));
+      res.end(JSON.stringify(payload));
     } catch (err) {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to read manual.md' }));
@@ -314,18 +316,23 @@ export async function handleExtendedRoutes(
     return true;
   }
   if (method === 'PUT' && path === '/v1/memory/manual' && deps.memoryService) {
-    const body = (await readJson(req)) as { content?: unknown };
+    const body = (await readJson(req)) as { content?: unknown; expectedVersion?: unknown };
     if (typeof body?.content !== 'string') {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'content must be a string.' }));
       return true;
     }
+    const expectedVersion = typeof body.expectedVersion === 'string' ? body.expectedVersion : undefined;
     try {
+      const result = deps.memoryService.writeManual(body.content, expectedVersion);
+      deps.sse?.recordLog('info', 'memory', `manual.md 已更新 (${result.bytes} bytes)`, null);
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(deps.memoryService.writeManual(body.content)));
+      res.end(JSON.stringify(result));
     } catch (err) {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to save manual.md' }));
+      const status = err instanceof ManualVersionConflictError ? 409 : 400;
+      const code = err instanceof ManualVersionConflictError ? 'manual_conflict' : 'manual_write_failed';
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: code, message: err instanceof Error ? err.message : 'Failed to save manual.md' }));
     }
     return true;
   }

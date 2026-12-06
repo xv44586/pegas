@@ -123,7 +123,7 @@ export class ContextAssembler {
     const toolsAndMcp = estimateTokens(toolsAndMcpText);
     const projectInstructionsText = this.masker.mask(projectInstructionsBody);
     const projectInstructions = estimateTokens(projectInstructionsText);
-    const taskAndHistory = estimateTokens(taskAndHistoryText);
+    const taskAndHistory = Math.max(0, estimateTokens(taskAndHistoryText) - projectInstructions);
     const toolResults = 0;
     const windowSize = params.windowSize ?? 128_000;
 
@@ -138,7 +138,7 @@ export class ContextAssembler {
       projectSummary: projSumTok,
       taskBrief: taskBriefTok,
       upstreamDeliveries: upstreamTok,
-      total: systemPrompt + manualAndPinned + toolsAndMcp + taskAndHistory + toolResults,
+      total: systemPrompt + manualAndPinned + toolsAndMcp + projectInstructions + taskAndHistory + toolResults,
       windowSize,
       compactAtTokens: Math.round(windowSize * 0.85),
       cacheHitRatio: 0,

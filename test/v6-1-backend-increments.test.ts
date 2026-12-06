@@ -13,6 +13,7 @@ import { TransactionManager } from '../server/src/storage/db.js';
 import { MemoryRepository } from '../server/src/storage/repositories/memory-repo.js';
 import { OpsRepository } from '../server/src/storage/repositories/ops-repo.js';
 import type { Task } from '../packages/contracts/src/index.js';
+import { liveLogStore } from '../web/src/api/live-log-store.js';
 
 const dirs: string[] = [];
 function makeTmpDir(prefix: string): string {
@@ -94,6 +95,8 @@ describe('V6.1 backend 5 increments', () => {
 
     expect(context.tokenBreakdown.projectInstructions).toBeGreaterThan(0);
     expect(context.sections?.projectInstructions).toContain('Always run pnpm check');
+    const tb = context.tokenBreakdown;
+    expect(tb.systemPrompt + tb.manualAndPinned + tb.toolsAndMcp + tb.projectInstructions + tb.taskAndHistory + tb.toolResults).toBe(tb.total);
   });
 
   it('③ MemoryService readManual & writeManual perform atomic 64 KiB capped writes', () => {
@@ -107,6 +110,9 @@ describe('V6.1 backend 5 increments', () => {
     expect(svc.readManual().content).toBe('# My Rules\n- Be concise\n');
 
     expect(() => svc.writeManual('x'.repeat(70_000))).toThrow(/64 KiB/);
+    const v1 = svc.readManual().version;
+    svc.writeManual('# Newer Edit\n', v1);
+    expect(() => svc.writeManual('# Stale Edit\n', v1)).toThrow(/更新/);
   });
 
   it('④ Scheduler enforces until expiry and 3-consecutive-failure auto-pause circuit breaker', async () => {
@@ -142,5 +148,62 @@ describe('V6.1 backend 5 increments', () => {
     expect(expired?.enabled).toBe(false);
     expect(failing?.consecutiveFailures).toBe(3);
     expect(failing?.dispatchMode).toBe('off');
+  });
+
+  it('⑤ POST /v1/schedules creates cron + until and occurrenceKey deduplicates retries before tripping at 3', async () => {
+    const dir = makeTmpDir('pegas-v61-cron-');
+    const tx = new TransactionManager(join(dir, 'pegas.sqlite'));
+    const ops = new OpsRepository(tx);
+    const sse = new SseHub();
+
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const handled = await tryHandleV23Routes(req, res, url, {
+        ops,
+        sse,
+        readJson: async (r) => {
+          const chunks: Buffer[] = [];
+          for await (const c of r) chunks.push(Buffer.from(c));
+          return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        },
+      });
+      if (!handled) { res.writeHead(404); res.end(); }
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/v1/schedules`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'Daily Check', prompt: 'Check CI', cron: '0 9 * * *', until: '2026-12-31T23:59:59.000Z' }),
+      });
+      expect(resp.status).toBe(201);
+      const { schedule } = (await resp.json()) as { schedule: { id: string; until: string } };
+      expect(schedule.until).toBe('2026-12-31T23:59:59.000Z');
+      expect(sse.getRecentLogs(10).some((l) => l.summary.includes('Daily Check'))).toBe(true);
+
+      // Same occurrenceKey retried twice counts only once; 3 distinct occurrences trip circuit breaker
+      expect(ops.recordScheduleFailure(schedule.id, 'err1', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
+      expect(ops.recordScheduleFailure(schedule.id, 'err1-retry', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
+      expect(ops.recordScheduleFailure(schedule.id, 'err2', 3, 'occ-2')).toEqual({ consecutiveFailures: 2, tripped: false });
+      expect(ops.recordScheduleFailure(schedule.id, 'err3', 3, 'occ-3')).toEqual({ consecutiveFailures: 3, tripped: true });
+      const row = ops.listSchedules(10).find((s) => s.id === schedule.id);
+      expect(row?.dispatchMode).toBe('off');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('⑥ liveLogStore.hydrate merges by serverSeq without dropping newer live SSE events', () => {
+    liveLogStore.clear();
+    liveLogStore.push('task', 'newer-live-12', 't1', 12);
+    liveLogStore.hydrate([
+      { seq: 10, source: 'scheduler', summary: 'older-10', at: '2026-12-06T01:00:00.000Z' },
+      { seq: 11, source: 'memory', summary: 'older-11', at: '2026-12-06T01:01:00.000Z' },
+    ]);
+    const snap = liveLogStore.getSnapshot();
+    expect(snap.map((e) => e.serverSeq)).toEqual([12, 11, 10]);
+    liveLogStore.clear();
   });
 });

@@ -177,19 +177,19 @@ export function usePegasSse(handlers: SseRefreshHandlers): void {
       }
       notifier.handleMessage(msg);
       if (msg.type === 'ops_log') {
-        liveLogStore.push(msg.source, msg.summary, msg.taskId ?? undefined);
+        liveLogStore.push(msg.source, msg.summary, msg.taskId ?? undefined, msg.seq);
         return;
       }
       if (msg.type === 'task_updated') {
-        liveLogStore.push('task', `${msg.taskId.slice(0, 8)} → ${msg.status}`, msg.taskId);
+        liveLogStore.push('task', `${msg.taskId.slice(0, 8)} → ${msg.status}`, msg.taskId, msg.seq);
       } else if (msg.type === 'approval_requested') {
-        liveLogStore.push('approval', msg.summary || '待审批', msg.taskId);
+        liveLogStore.push('approval', msg.summary || '待审批', msg.taskId, msg.seq);
       } else if (msg.type === 'timeline_updated') {
         liveLogStore.push('timeline', msg.taskId ? `对话更新 (${msg.taskId.slice(0, 8)})` : '主对话更新', msg.taskId ?? undefined);
       } else if (msg.type === 'run_progress_note' && msg.taskId) {
         liveLogStore.push('note', msg.text.slice(0, 80), msg.taskId);
       } else if (msg.type === 'run_tool' && msg.taskId) {
-        liveLogStore.push('tool', `${msg.toolName} (${msg.phase})`, msg.taskId);
+        liveLogStore.push('tool', `${msg.toolName} (${msg.phase})`, msg.taskId, msg.seq);
       } else if (msg.type === 'run_liveness') {
         liveLogStore.push('liveness', `${msg.snapshot.taskId.slice(0, 8)} · ${msg.snapshot.health}`, msg.snapshot.taskId);
       }
