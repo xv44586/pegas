@@ -26,6 +26,14 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
   const resolvedTask = result?.task ?? tasks.find((task) => task.id === state.taskId);
   const resolved = state.status === 'consumed' || Boolean(result);
   const readOnly = Boolean(state.readbackScope);
+  const activeTasks = tasks.filter((task) => !task.mergedAt && task.status !== 'cancelled');
+  const recentDoneTasks = tasks.filter((task) => Boolean(task.mergedAt) || task.status === 'cancelled').slice(0, 5);
+  const renderOption = (task: Task) => {
+    const project = projectName(task.projectId);
+    const sameLabel = tasks.some((other) => other.id !== task.id && other.title === task.title && projectName(other.projectId) === project);
+    const label = [task.title, project, !project || sameLabel ? task.id : null].filter(Boolean).join(' · ');
+    return <option key={task.id} value={task.id}>{label}</option>;
+  };
 
   const submit = async (form: React.FormEvent<HTMLFormElement>) => {
     form.preventDefault();
@@ -71,12 +79,8 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
               }} className="btn-sec t-sm max-w-full px-3 py-2">
               <option value="" disabled>请选择</option>
               {!readOnly && <option value="new">新建事项</option>}
-              {tasks.length > 0 && <optgroup label="已有事项">{tasks.map((task) => {
-                const project = projectName(task.projectId);
-                const sameLabel = tasks.some((other) => other.id !== task.id && other.title === task.title && projectName(other.projectId) === project);
-                const label = [task.title, project, !project || sameLabel ? task.id : null].filter(Boolean).join(' · ');
-                return <option key={task.id} value={task.id}>{label}</option>;
-              })}</optgroup>}
+              {activeTasks.length > 0 && <optgroup label="活跃 / 待处理事项">{activeTasks.map(renderOption)}</optgroup>}
+              {recentDoneTasks.length > 0 && <optgroup label="最近已完结">{recentDoneTasks.map(renderOption)}</optgroup>}
             </select>
             <button type="submit" disabled={sending} className="btn-ink t-sm px-3.5 py-2">{sending ? '提交中…' : readOnly ? '查询事项' : '确认归属'}</button>
           </div>

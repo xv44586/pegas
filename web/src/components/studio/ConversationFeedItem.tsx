@@ -217,6 +217,33 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       const taskId = ev.taskId;
       const { title, summary, partial } = deliveryReceiptText(ev, linked);
       const currentLocation = typeof window === 'undefined' ? undefined : window.location;
+      const href = taskHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash);
+      const handleOpen = (event: React.MouseEvent<HTMLAnchorElement>) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        onOpenDelivery(taskId, ev.id);
+      };
+      if (isSuperseded) {
+        return (
+          <article data-feed-key={itemKey} aria-label="交付回执" className={`pl-7 ${wrapClass}`}>
+            <a
+              href={href}
+              onClick={handleOpen}
+              className="group flex items-center justify-between gap-2 px-2.5 py-1 rounded-[10px] t-xs hover-soft tr-fast"
+              style={{ color: 'var(--ink-3)' }}
+            >
+              <span className="min-w-0 truncate">
+                <span className="font-medium" style={{ color: 'var(--ink-2)' }}>{title}</span>
+                {partial && <span className="ml-1.5" style={{ color: 'var(--warn)' }}>部分结果</span>}
+                <span className="ml-1.5 opacity-80">· {summary}</span>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-0.5 group-hover:underline" style={{ color: 'var(--ink-3)' }}>
+                查看结果 <ArrowRight size={11} strokeWidth={1.6} aria-hidden />
+              </span>
+            </a>
+          </article>
+        );
+      }
       return (
         <article data-feed-key={itemKey} aria-label="交付回执" className={`space-y-1.5 ${wrapClass}`}>
           <div className="flex items-center gap-2">
@@ -229,14 +256,10 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
             )}
           </div>
           <a
-            href={taskHref(taskId, ev.id, currentLocation?.search, currentLocation?.hash)}
+            href={href}
             className="group block ml-7 rounded-[14px] border px-3.5 py-2.5 space-y-1 tr-fast hover-soft"
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            onClick={(event) => {
-              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              onOpenDelivery(taskId, ev.id);
-            }}
+            onClick={handleOpen}
           >
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
