@@ -256,18 +256,22 @@ export class RunManager {
   }
   #recordScheduledOutcome(runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
     if (!this.stores.ops) return;
-    if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
-    const origin =
-      this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.task_origin.${taskId}`)
-      ?? this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.run_origin.${runId}`);
-    if (!origin?.scheduleId) return;
-    if (ok) {
-      this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey);
-    } else {
-      const res = this.stores.ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
-      if (res.tripped) {
-        this.control.sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
+    try {
+      if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
+      const origin =
+        this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.task_origin.${taskId}`)
+        ?? this.stores.ops.getKv<{ scheduleId: string; occurrenceKey: string }>(`schedule.run_origin.${runId}`);
+      if (!origin?.scheduleId) return;
+      if (ok) {
+        this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey);
+      } else {
+        const res = this.stores.ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
+        if (res.tripped) {
+          this.control.sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
+        }
       }
+    } catch {
+      // Best-effort schedule outcome tracking must never abort failure recording or cleanup.
     }
   }
 
