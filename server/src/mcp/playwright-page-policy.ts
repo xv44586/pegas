@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { get, request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { RegisteredBrowserForm } from './playwright-form-config.js';
 import { waitForToolOperation } from './tool-operation.js';
 
@@ -55,9 +56,18 @@ async function download(url: URL, signal: AbortSignal, cookie?: string, assertCu
     const req = get(url, {
       agent: false, family: target.family, signal,
       lookup: (_hostname, _options, callback) => callback(null, target.address, target.family),
-      headers: { accept: 'text/html, text/plain;q=0.8', ...(cookie ? { cookie } : {}) },
+      headers: { accept: 'text/html, text/plain;q=0.8', 'accept-encoding': 'gzip, deflate, br', ...(cookie ? { cookie } : {}) },
     }, (response) => {
-      response.on('error', reject);
+      let stream: typeof response | ReturnType<typeof createGunzip> | ReturnType<typeof createInflate> | ReturnType<typeof createBrotliDecompress> = response;
+      const fail = (err: unknown) => {
+        if (stream !== response) {
+          response.destroy();
+          stream.destroy();
+        }
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        reject(code === 'ERR_BUFFER_TOO_LARGE' ? new Error('Page exceeded the size limit.') : err);
+      };
+      response.on('error', fail);
       const status = response.statusCode ?? 0;
       if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
         response.destroy();
@@ -65,19 +75,29 @@ async function download(url: URL, signal: AbortSignal, cookie?: string, assertCu
         return;
       }
       const contentType = response.headers['content-type'] ?? '';
-      if (status !== 200 || !/^text\/(html|plain)(\s*;|$)/i.test(contentType) || response.headers['content-encoding']) {
+      const enc = (response.headers['content-encoding'] ?? '').trim().toLowerCase();
+      if (status !== 200 || !/^text\/(html|plain)(\s*;|$)/i.test(contentType)
+          || (enc && enc !== 'identity' && enc !== 'gzip' && enc !== 'deflate' && enc !== 'br')) {
         response.destroy();
         reject(new Error('Page did not return supported HTML or text.'));
         return;
       }
+      const zlibOptions = { maxOutputLength: maxResponseBytes + 1 };
+      stream = enc === 'gzip' ? response.pipe(createGunzip(zlibOptions))
+        : enc === 'deflate' ? response.pipe(createInflate(zlibOptions))
+        : enc === 'br' ? response.pipe(createBrotliDecompress(zlibOptions))
+        : response;
+      if (stream !== response) stream.on('error', fail);
       const content: Buffer[] = [];
       let size = 0;
-      response.on('data', (chunk: Buffer) => {
+      stream.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > maxResponseBytes) response.destroy(new Error('Page exceeded the size limit.'));
-        else content.push(chunk);
+        if (size > maxResponseBytes) {
+          if (stream !== response) response.destroy();
+          stream.destroy(new Error('Page exceeded the size limit.'));
+        } else content.push(chunk);
       });
-      response.once('end', () => resolve({ contentType, body: Buffer.concat(content, size) }));
+      stream.once('end', () => resolve({ contentType, body: Buffer.concat(content, size) }));
     });
     req.once('error', reject);
   });

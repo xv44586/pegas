@@ -3,7 +3,9 @@ import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalMcpClient, ExternalMcpManager } from '../server/src/mcp/external-mcp-manager.js';
 import { parseExternalMcpRegistry } from '../server/src/mcp/external-mcp-registry.js';
@@ -354,5 +356,89 @@ describe('GW-06 managed browser capability', () => {
     expect(browser.kill).toHaveBeenCalledTimes(homeFailure ? 0 : 2);
     expect(transport.processGroups()).toEqual([]);
     expect(() => transport.start()).toThrow('cannot start twice');
+  });
+
+  it.each([
+    ['gzip', (buf: Buffer) => gzipSync(buf)],
+    ['deflate', (buf: Buffer) => deflateSync(buf)],
+    ['br', (buf: Buffer) => brotliCompressSync(buf)],
+    ['identity', (buf: Buffer) => buf],
+  ] as const)('decompresses %s-encoded pages and advertises accept-encoding', async (encoding, encode) => {
+    const page = origin + `/encoded-${encoding}`;
+    const payload = Buffer.from(`<h1>Compressed with ${encoding}</h1>`);
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      const response = Object.assign(new PassThrough(), {
+        statusCode: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'content-encoding': encoding },
+      });
+      receive(response);
+      response.end(encode(payload));
+      return new EventEmitter();
+    });
+
+    const result = await fetchPlaywrightPage(page, new Set([page]), signal);
+    expect(result.body.toString('utf8')).toBe(`<h1>Compressed with ${encoding}</h1>`);
+    expect(network.get.mock.calls[0]?.[1].headers['accept-encoding']).toBe('gzip, deflate, br');
+  });
+
+  it.each(['zstd', 'gzip, br'])('rejects unsupported content-encoding %s', async (encoding) => {
+    const page = origin + '/unsupported-encoding';
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      const response = Object.assign(new PassThrough(), {
+        statusCode: 200,
+        headers: { 'content-type': 'text/html', 'content-encoding': encoding },
+      });
+      receive(response);
+      return new EventEmitter();
+    });
+
+    await expect(fetchPlaywrightPage(page, new Set([page]), signal))
+      .rejects.toThrow('Page did not return supported HTML or text.');
+  });
+
+  it.each([
+    ['gzip', (buf: Buffer) => gzipSync(buf)],
+    ['deflate', (buf: Buffer) => deflateSync(buf)],
+    ['br', (buf: Buffer) => brotliCompressSync(buf)],
+  ] as const)('rejects %s zip-bomb payloads that expand beyond the 1 MiB response limit', async (encoding, encode) => {
+    const page = origin + `/zip-bomb-${encoding}`;
+    // 4 MiB of repeated ASCII compresses to a few KB but would amplify past maxResponseBytes in one chunk without maxOutputLength.
+    const bomb = encode(Buffer.alloc(4 * 1024 * 1024, 0x61));
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    let upstream: PassThrough | undefined;
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      const response = Object.assign(new PassThrough(), {
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain', 'content-encoding': encoding },
+      });
+      upstream = response;
+      receive(response);
+      response.end(bomb);
+      return new EventEmitter();
+    });
+
+    await expect(fetchPlaywrightPage(page, new Set([page]), signal))
+      .rejects.toThrow('Page exceeded the size limit.');
+    expect(upstream?.destroyed).toBe(true);
+  });
+
+  it('rejects uncompressed responses exceeding the 1 MiB response limit', async () => {
+    const page = origin + '/oversized-plain';
+    network.lookup.mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
+    network.get.mockImplementation((_url, _options, receive) => {
+      const response = Object.assign(new PassThrough(), {
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain' },
+      });
+      receive(response);
+      response.end(Buffer.alloc(1024 * 1024 + 1, 0x61));
+      return new EventEmitter();
+    });
+
+    await expect(fetchPlaywrightPage(page, new Set([page]), signal))
+      .rejects.toThrow('Page exceeded the size limit.');
   });
 });
