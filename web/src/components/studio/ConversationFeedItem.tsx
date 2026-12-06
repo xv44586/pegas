@@ -23,6 +23,8 @@ import { WorkerClarificationCard, workerClarificationState } from './WorkerClari
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
 import { InlineConversationApproval } from './ConversationApprovals.js';
 
+const AGENT_SLOT_CLASS = 'w-full max-w-[88%]';
+
 export function PendingConversationMessage({ text, preview, status, error, retryLabel, onRetry }: {
   text: string; preview?: string; status: 'sending' | 'saved' | 'error'; error?: string; retryLabel: string; onRetry: () => void;
 }) {
@@ -35,7 +37,7 @@ export function PendingConversationMessage({ text, preview, status, error, retry
         {text}
       </div>
       {preview && (
-        <div className="self-stretch whitespace-pre-wrap break-words t-body text-[var(--ink)]" aria-busy={status === 'sending'}>
+        <div className={`${AGENT_SLOT_CLASS} self-start whitespace-pre-wrap break-words t-body text-[var(--ink)]`} aria-busy={status === 'sending'}>
           {preview}
         </div>
       )}
@@ -105,7 +107,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   const wrapClass = highlighted ? 'rounded-[16px] ring-2 ring-[var(--brand)] p-1 -m-1 tr-fast' : '';
 
   const renderLive = (task: Task, started: boolean) => (
-    <div data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
+    <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
       <LiveRunCard
         task={task}
         started={started}
@@ -127,19 +129,19 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   if (item.kind === 'task') return renderLive(item.task, false);
   if (item.kind === 'approval') {
     const task = tasks.find((candidate) => candidate.id === item.approval.taskId);
-    return <div data-feed-key={itemKey} className={wrapClass}>
+    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
       <InlineConversationApproval approval={item.approval} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />
     </div>;
   }
 
   const ev = item.ev;
   if (workerClarificationState(ev)) {
-    return <div data-feed-key={itemKey} className={wrapClass}>
+    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
       <WorkerClarificationCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
     </div>;
   }
   if (approvalRedirectState(ev)) {
-    return <div data-feed-key={itemKey} className={wrapClass}>
+    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
       <ApprovalRedirectCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
     </div>;
   }
@@ -148,7 +150,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   const clarification = ev.metadata?.routingClarification as RoutingClarificationState | undefined;
   if (ev.kind === 'assistant_reply' && clarification && (clarification.status === 'pending' || clarification.status === 'consumed')) {
     return (
-      <div data-feed-key={itemKey} className={wrapClass}>
+      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
         <RoutingClarificationCard event={ev} state={clarification} tasks={tasks} projectName={projectName} onOpenTask={onOpenTask} onRefresh={onRefresh} />
       </div>
     );
@@ -157,7 +159,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   if (ev.kind === 'budget_progress') {
     const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
     return (
-      <div data-feed-key={itemKey} className={wrapClass}>
+      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
         <StandaloneProgressCard
           event={ev}
           task={linked}
@@ -177,7 +179,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       return renderLive(task, true);
     }
     return (
-      <div data-feed-key={itemKey} className={wrapClass}>
+      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
         <RunHistoryCard event={ev} task={task} routingV3={routingV3} replyTo={replyTo} onJumpToKey={onJumpToKey} onOpenTask={onOpenTask} onRefresh={onRefresh} />
       </div>
     );
@@ -189,7 +191,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
     const notice = describeWatchdogNotice(ev, linked, snap);
     if (!notice.isStalledNotice) return null;
     return (
-      <div data-feed-key={itemKey} className={wrapClass}>
+      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
         <WatchdogNoticeCard event={ev} task={linked} liveness={snap} onOpenTask={onOpenTask} />
       </div>
     );
@@ -225,11 +227,11 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       };
       if (isSuperseded) {
         return (
-          <article data-feed-key={itemKey} aria-label="交付回执" className={`pl-7 ${wrapClass}`}>
+          <article data-feed-key={itemKey} aria-label="交付回执" className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
             <a
               href={href}
               onClick={handleOpen}
-              className="group flex items-center justify-between gap-2 px-2.5 py-1 rounded-[10px] t-xs hover-soft tr-fast"
+              className="group flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-[10px] t-xs hover-soft tr-fast"
               style={{ color: 'var(--ink-3)' }}
             >
               <span className="min-w-0 truncate">
@@ -245,7 +247,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         );
       }
       return (
-        <article data-feed-key={itemKey} aria-label="交付回执" className={`space-y-1.5 ${wrapClass}`}>
+        <article data-feed-key={itemKey} aria-label="交付回执" className={`${AGENT_SLOT_CLASS} space-y-1.5 ${wrapClass}`}>
           <div className="flex items-center gap-2">
             <PegasAvatar size={20} />
             <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
@@ -257,7 +259,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
           </div>
           <a
             href={href}
-            className="group block ml-7 rounded-[14px] border px-3.5 py-2.5 space-y-1 tr-fast hover-soft"
+            className="group block rounded-[14px] border px-3.5 py-2.5 space-y-1 tr-fast hover-soft"
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             onClick={handleOpen}
           >
@@ -281,7 +283,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
     }
     const group = ev.taskId ? (deliveriesByTask.get(ev.taskId) ?? [ev]) : [ev];
     return (
-      <div data-feed-key={itemKey} className={wrapClass}>
+      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
         <DeliveryVersionCard
           deliveries={group}
           pinnedEvent={ev}
@@ -304,7 +306,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   const sourceTask = handback && tasks.find((task) => task.id === handback.taskId);
   const location = typeof window === 'undefined' ? undefined : window.location;
   return (
-    <div data-feed-key={itemKey} className={`space-y-2 ${wrapClass}`}>
+    <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
       {handback && <p className="t-sm break-words">
         <a
           href={taskHref(handback.taskId, undefined, location?.search, location?.hash)}
@@ -333,7 +335,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
           </span>
         )}
       </div>
-      <div className="t-body pl-7" style={{ color: 'var(--ink)' }}>
+      <div className="t-body" style={{ color: 'var(--ink)' }}>
         <MarkdownView text={ev.content} />
       </div>
       {!handback && !ev.taskId && meta.sourceUserText && (

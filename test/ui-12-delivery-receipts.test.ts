@@ -451,4 +451,40 @@ describe('V3 conversation delivery receipts', () => {
     expect(markup).toContain('附理由拒绝');
     expect(markup).not.toContain('<input');
   });
+
+  it('aligns agent feed slots to a unified left edge (max-w-[88%]) and keeps user task chip flush-right before hover trace', () => {
+    const first = delivery('run-first', '第一轮摘要', '2026-12-04T12:00:00Z');
+    const latest = delivery('run-latest', '最新摘要', '2026-12-04T12:02:00Z');
+    const model = buildConversationFeed([first, latest], [], true);
+    const renderItem = (idx: number) => renderToStaticMarkup(createElement(ConversationFeedItem, {
+      ...model, item: model.feed[idx]!, idx, itemKey: getFeedItemKey(model.feed[idx]!), tasks: [], livenessByTask: {},
+      highlighted: false, routingV3: true, projectName: () => undefined,
+      onJumpToKey: () => undefined, onOpenTask: () => undefined, onOpenDelivery: () => undefined,
+      onSteerTask: () => undefined, onConvertToTask: () => undefined, onRefresh: () => undefined,
+    }));
+
+    const supersededMarkup = renderItem(0);
+    const latestMarkup = renderItem(1);
+    expect(supersededMarkup).toContain('w-full max-w-[88%]');
+    expect(supersededMarkup).not.toContain('pl-7');
+    expect(latestMarkup).toContain('w-full max-w-[88%]');
+    expect(latestMarkup).not.toContain('ml-7');
+
+    const userEvent: TimelineEvent = {
+      id: 'ev-user-1', kind: 'user_message', taskId: 'task-1', runId: null,
+      content: '那你去修一下，提个pr', sourceChannel: 'web', externalMessageId: null, steerConsumedByRunId: null,
+      createdAt: '2026-12-04T12:01:00Z',
+      metadata: {
+        routedTo: 'continue_task',
+        routerTrace: { stage: 1, systemPrompt: 's', userPrompt: 'u', rawResponse: 'r', decision: { action: 'continue_task' } },
+      },
+    };
+    const task = { id: 'task-1', title: '修复 telegram 发送', status: 'running' } as Task;
+    const userMarkup = renderToStaticMarkup(createElement(UserMessageBubble, {
+      versions: [userEvent], linkedTask: task, onOpenTask: () => undefined, onRefresh: () => undefined,
+    }));
+    expect(userMarkup).toContain('group flex flex-col items-end');
+    expect(userMarkup.indexOf('Router 透视')).toBeGreaterThan(-1);
+    expect(userMarkup.indexOf('→ 修复 telegram 发送')).toBeGreaterThan(userMarkup.indexOf('Router 透视'));
+  });
 });

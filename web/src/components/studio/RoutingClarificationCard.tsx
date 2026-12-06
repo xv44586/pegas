@@ -56,7 +56,7 @@ export function RoutingClarificationCard({ event, state, tasks, projectName, onO
   };
 
   return (
-    <div className="studio-card space-y-2.5 p-3.5 max-w-xl">
+    <div className="studio-card space-y-2.5 p-3.5">
       <p id={labelId} className="t-body">{event.content}</p>
       {resolved ? (
         <div className="flex flex-wrap items-center gap-2 t-sm">

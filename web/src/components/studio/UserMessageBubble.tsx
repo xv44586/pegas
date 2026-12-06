@@ -53,7 +53,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
   };
 
   return (
-    <div className="flex flex-col items-end gap-1.5 w-full min-w-0">
+    <div className="group flex flex-col items-end gap-1.5 w-full min-w-0">
       <div
         className="max-w-[82%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 t-body whitespace-pre-wrap"
         style={{ background: 'var(--bg-user)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' }}
@@ -69,6 +69,30 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
       </div>
 
       <div className="w-full flex flex-wrap items-center justify-end gap-1.5 min-h-[22px] empty:hidden">
+        {meta.routerTrace && (
+          <RouterTraceTrigger
+            trace={meta.routerTrace}
+            routedTo={meta.routedTo}
+            open={traceOpen}
+            onToggle={() => setTraceOpen((v) => !v)}
+            compact
+          />
+        )}
+        {versions.length > 1 && (
+          <div
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-xs t-num whitespace-nowrap"
+            style={{ color: 'var(--ink-3)' }}
+            title="消息历史版本"
+          >
+            <button type="button" onClick={() => setIdxOffset(Math.max(0, activeIdx - 1))} disabled={activeIdx === 0} aria-label="上一版本">
+              <ChevronLeft size={12} strokeWidth={1.6} />
+            </button>
+            <span>版本 {activeIdx + 1}/{versions.length}</span>
+            <button type="button" onClick={() => setIdxOffset(Math.min(versions.length - 1, activeIdx + 1))} disabled={activeIdx === versions.length - 1} aria-label="下一版本">
+              <ChevronRight size={12} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
         {ev.sourceChannel === 'telegram' && (
           <span
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-xs"
@@ -89,30 +113,6 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
           >
             <span className="truncate">→ {cleanTaskTitle(linkedTask.title)}</span>
           </button>
-        )}
-        {versions.length > 1 && (
-          <div
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full studio-well t-xs t-num whitespace-nowrap"
-            style={{ color: 'var(--ink-3)' }}
-            title="消息历史版本"
-          >
-            <button type="button" onClick={() => setIdxOffset(Math.max(0, activeIdx - 1))} disabled={activeIdx === 0} aria-label="上一版本">
-              <ChevronLeft size={12} strokeWidth={1.6} />
-            </button>
-            <span>版本 {activeIdx + 1}/{versions.length}</span>
-            <button type="button" onClick={() => setIdxOffset(Math.min(versions.length - 1, activeIdx + 1))} disabled={activeIdx === versions.length - 1} aria-label="下一版本">
-              <ChevronRight size={12} strokeWidth={1.6} />
-            </button>
-          </div>
-        )}
-        {meta.routerTrace && (
-          <RouterTraceTrigger
-            trace={meta.routerTrace}
-            routedTo={meta.routedTo}
-            open={traceOpen}
-            onToggle={() => setTraceOpen((v) => !v)}
-            compact
-          />
         )}
       </div>
 
