@@ -58,9 +58,10 @@ export function createSetupDoctor(appPath = installedApp, run = runCommand) {
     } catch {
       return { status: { state: 'unreachable' } };
     }
-    // Keep this pin aligned with the server's approved CuaDriver protocol.
-    const version = '0.67.0';
-    if (versionOutput.trim() !== `cua-driver ${version}`) return { status: { state: 'incompatible' } };
+    // Require CuaDriver >= 0.67.0 within the validated 0.x protocol line.
+    const match = /^cua-driver (0\.(\d+)\.(\d+))$/.exec(versionOutput.trim());
+    if (!match || Number(match[2]) < 67) return { status: { state: 'incompatible' } };
+    const version = match[1]!;
 
     try {
       const status = asRecord(JSON.parse(await command(executable, ['permissions', 'status', '--json'])));

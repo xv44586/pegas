@@ -13,12 +13,29 @@ import { cuaOfflineEnv, ManagedMcpStdio } from './managed-stdio.js';
 import { processGroupExists } from '../executor/process-group.js';
 
 const exec = promisify(execFile);
-const requiredVersion = '0.67.0';
+const minMinorVersion = 67;
 const installedApp = '/Applications/CuaDriver.app';
 const signingRequirement = '-R=identifier "com.trycua.driver" and anchor apple generic and certificate leaf[subject.OU] = "YCK386LBJ7"';
 const env = { PATH: '/usr/bin:/bin', ...cuaOfflineEnv };
 
-const identity = z.object({ driver_version: z.literal(requiredVersion), pid: z.number().int().min(2), embedded: z.literal(false) });
+/** Validate CuaDriver >= 0.67.0 within the approved 0.x protocol line. */
+export function isSupportedCuaDriverVersion(version: string): boolean {
+  const match = /^0\.(\d+)\.(\d+)$/.exec(version.trim());
+  return match !== null && Number(match[1]) >= minMinorVersion;
+}
+
+/** Parse `cua-driver --version` output and return the version if compatible with >= 0.67.0 (0.x). */
+export function parseCuaDriverCliVersion(output: string): string | undefined {
+  const match = /^cua-driver (0\.(\d+)\.(\d+))$/.exec(output.trim());
+  if (!match || Number(match[2]) < minMinorVersion) return undefined;
+  return match[1];
+}
+
+const identity = z.object({
+  driver_version: z.string().refine(isSupportedCuaDriverVersion, 'Unsupported CuaDriver version.'),
+  pid: z.number().int().min(2),
+  embedded: z.literal(false),
+});
 const configuration = z.object({ permission_mode: z.literal('bounded'), capability_manifest_valid: z.literal(true),
   capability_manifest_approved_at_startup: z.literal(true),
   capability_manifest: z.object({ sha256: z.string() }) });
@@ -120,7 +137,7 @@ export class CuaDaemon {
       throw new Error('CuaDriver application path does not match.');
     }
     await command('/usr/bin/codesign', ['--verify', '--strict', '--deep', signingRequirement, this.appPath], signal);
-    if ((await command(this.#executable, ['--version'], signal)).trim() !== `cua-driver ${requiredVersion}`) {
+    if (!parseCuaDriverCliVersion(await command(this.#executable, ['--version'], signal))) {
       throw new Error('Unsupported CuaDriver version.');
     }
   }

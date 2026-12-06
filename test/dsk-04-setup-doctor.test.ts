@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSetupDoctor } from '../desktop/src/setup-doctor.js';
+import { isSupportedCuaDriverVersion, parseCuaDriverCliVersion } from '../server/src/mcp/cua-daemon.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -90,9 +91,27 @@ describe('DSK-04 Setup Doctor', () => {
     expect(run.mock.calls.map(call => [call[0], call[1]])).toEqual([
       ['/usr/bin/codesign', expect.any(Array)], [binary, ['--version']],
     ]);
-    run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 0.67.1');
+    run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 1.0.0');
     expect(await createSetupDoctor(app, run).status()).toEqual({ state: 'incompatible' });
     expect(run).toHaveBeenCalledTimes(2);
+    run.mockReset().mockResolvedValueOnce('').mockResolvedValueOnce('cua-driver 0.67.1').mockRejectedValueOnce(new Error('offline'));
+    expect(await createSetupDoctor(app, run).status()).toEqual({ state: 'unknown', version: '0.67.1' });
+  });
+
+  it('keeps server CuaDaemon version compatibility aligned with Setup Doctor (>= 0.67.0 in 0.x)', () => {
+    expect(isSupportedCuaDriverVersion('0.67.0')).toBe(true);
+    expect(isSupportedCuaDriverVersion('0.67.1')).toBe(true);
+    expect(isSupportedCuaDriverVersion('0.68.0')).toBe(true);
+    expect(isSupportedCuaDriverVersion('0.66.9')).toBe(false);
+    expect(isSupportedCuaDriverVersion('1.0.0')).toBe(false);
+    expect(isSupportedCuaDriverVersion('0.67.0-beta.1')).toBe(false);
+
+    expect(parseCuaDriverCliVersion('cua-driver 0.67.0\n')).toBe('0.67.0');
+    expect(parseCuaDriverCliVersion('cua-driver 0.67.1')).toBe('0.67.1');
+    expect(parseCuaDriverCliVersion('cua-driver 0.68.2')).toBe('0.68.2');
+    expect(parseCuaDriverCliVersion('cua-driver 0.66.9')).toBeUndefined();
+    expect(parseCuaDriverCliVersion('cua-driver 1.0.0')).toBeUndefined();
+    expect(parseCuaDriverCliVersion('other 0.67.0')).toBeUndefined();
   });
 
   it('reads two permissions only from the pinned app identity, including a status-only helper', async () => {
