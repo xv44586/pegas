@@ -121,7 +121,9 @@ export class ContextAssembler {
     const systemPrompt = estimateTokens(systemPromptText);
     const manualAndPinned = userPrefTok + projSumTok;
     const toolsAndMcp = estimateTokens(toolsAndMcpText);
-    const taskAndHistory = estimateTokens(taskAndHistoryText);
+    const projectInstructionsText = this.masker.mask(projectInstructionsBody);
+    const projectInstructions = estimateTokens(projectInstructionsText);
+    const taskAndHistory = Math.max(0, estimateTokens(taskAndHistoryText) - projectInstructions);
     const toolResults = 0;
     const windowSize = params.windowSize ?? 128_000;
 
@@ -129,13 +131,14 @@ export class ContextAssembler {
       systemPrompt,
       manualAndPinned,
       toolsAndMcp,
+      projectInstructions,
       taskAndHistory,
       toolResults,
       userPreferences: userPrefTok,
       projectSummary: projSumTok,
       taskBrief: taskBriefTok,
       upstreamDeliveries: upstreamTok,
-      total: systemPrompt + manualAndPinned + toolsAndMcp + taskAndHistory + toolResults,
+      total: systemPrompt + manualAndPinned + toolsAndMcp + projectInstructions + taskAndHistory + toolResults,
       windowSize,
       compactAtTokens: Math.round(windowSize * 0.85),
       cacheHitRatio: 0,
@@ -156,6 +159,7 @@ export class ContextAssembler {
         systemPrompt: systemPromptText,
         manualAndPinned: manualAndPinnedText || '(暂无用户或项目记忆)',
         toolsAndMcp: toolsAndMcpText,
+        ...(projectInstructionsText ? { projectInstructions: projectInstructionsText } : {}),
         taskAndHistory: taskAndHistoryText,
       },
     };

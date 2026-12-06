@@ -254,7 +254,23 @@ export class RunManager {
       }
     }
   }
+  #recordScheduledOutcome(runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
+    if (!this.stores.ops) return;
+    try {
+      type Origin = { scheduleId: string; occurrenceKey: string };
+      const origin = this.stores.ops.getKv<Origin | null>(`schedule.task_origin.${taskId}`) ?? this.stores.ops.getKv<Origin | null>(`schedule.run_origin.${runId}`);
+      if (!origin?.scheduleId) return;
+      this.stores.ops.setKv(`schedule.task_origin.${taskId}`, null);
+      this.stores.ops.setKv(`schedule.run_origin.${runId}`, null);
+      if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
+      if (ok) { this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey); return; }
+      const res = this.stores.ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
+      if (res.tripped) this.control.sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
+    } catch { /* best-effort */ }
+  }
+
   #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
+    this.#recordScheduledOutcome(runId, task.id, false, error);
     if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.stores.tasks, this.stores.ops, this.control.sse, task, runId, executorId,
       cuaNeedsReview(this.stores.ops, task.id, runId) ? cuaReviewMessage : error);
   }
@@ -436,6 +452,7 @@ export class RunManager {
           );
           if (!nowIso) continue;
           completedNormally = true;
+          this.#recordScheduledOutcome(runId, task.id, true);
           writeProgressCheckpoint(this.runtime.config.artifactsDir, {
             taskId: task.id, runId, executorId: task.executorId, status: 'completed',
             completedSteps, remainingSteps: [], keyDecisions: [],

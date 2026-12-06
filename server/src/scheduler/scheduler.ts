@@ -51,9 +51,12 @@ export class SingleProcessScheduler {
       let count = 0;
       for (const item of this.ops.listDueSchedules(now)) {
         try {
-          count += this.ops.inTransaction(() => this.#dispatch(item, now));
+          const ran = this.ops.inTransaction(() => this.#dispatch(item, now));
+          if (ran > 0 && item.kind === 'daily_briefing') this.ops.resetScheduleFailures(item.id);
+          count += ran;
         } catch (err) {
-          console.error(`[pegas-scheduler] schedule ${item.id} failed:`, err);
+          const res = this.ops.recordScheduleFailure(item.id, err instanceof Error ? err.message : String(err));
+          console.error(`[pegas-scheduler] schedule ${item.id} failed (${res.consecutiveFailures}/3${res.tripped ? ', auto-paused' : ''}):`, err);
         }
       }
       return count;
@@ -63,12 +66,19 @@ export class SingleProcessScheduler {
   }
 
   #dispatch(item: DueSchedule, now: string): number {
-    type SchedulePayload = { prompt?: unknown; timezone?: unknown; runId?: unknown; reminderTelegramAccount?: unknown };
+    type SchedulePayload = { prompt?: unknown; timezone?: unknown; runId?: unknown; reminderTelegramAccount?: unknown; until?: unknown };
     let raw: SchedulePayload | null = null;
     try {
       raw = JSON.parse(item.payloadJson) as SchedulePayload | null;
     } catch {
       console.error(`[pegas-scheduler] invalid JSON payload for ${item.id}; using its title.`);
+    }
+    if (typeof raw?.until === 'string' && raw.until.trim()) {
+      const untilMs = Date.parse(raw.until);
+      if (Number.isFinite(untilMs) && Date.parse(now) > untilMs) {
+        this.ops.disableSchedule(item.id, item.lastRunAt);
+        return 0;
+      }
     }
     const prompt = typeof raw?.prompt === 'string' && raw.prompt.trim() ? raw.prompt : item.title;
     const timezone = typeof raw?.timezone === 'string' ? raw.timezone : 'UTC';

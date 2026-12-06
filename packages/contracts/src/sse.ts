@@ -102,6 +102,15 @@ export const SseMessageSchema = z.discriminatedUnion('type', [
     seq: SseSeqSchema,
   }),
   z.object({
+    type: z.literal('ops_log'),
+    level: z.enum(['info', 'warn', 'error']).default('info'),
+    source: z.string(),
+    summary: z.string(),
+    taskId: z.string().nullable().optional(),
+    at: z.string(),
+    seq: SseSeqSchema,
+  }),
+  z.object({
     type: z.literal('run_liveness'),
     snapshot: TaskLivenessSnapshotSchema,
     seq: SseSeqSchema,

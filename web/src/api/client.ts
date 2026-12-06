@@ -116,6 +116,8 @@ export interface ScheduleItem {
   nextRunAt?: string | null;
   enabled?: boolean;
   dispatchMode?: 'off' | 'auto' | string;
+  until?: string | null;
+  consecutiveFailures?: number;
 }
 
 export interface DailyBriefingPayload {
@@ -378,4 +380,16 @@ export const pegasApi = {
       body: JSON.stringify(input),
     }),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
+  getOpsLogs: (limit = 40) => apiFetch<{ bootId?: string; logs: Array<{ seq: number; level: string; source: string; summary: string; taskId: string | null; at: string }> }>(`/v1/ops/logs?limit=${limit}`),
+  getManualMemory: () => apiFetch<{ content: string; path: string; updatedAt: string | null; version: string }>('/v1/memory/manual'),
+  saveManualMemory: (content: string, expectedVersion?: string) =>
+    apiFetch<{ ok: true; bytes: number; updatedAt: string; version: string }>('/v1/memory/manual', {
+      method: 'PUT',
+      body: JSON.stringify({ content, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }),
+    }),
+  createSchedule: (input: { title: string; prompt?: string; cron?: string; runAt?: string; until?: string; projectId?: string | null; timezone?: string }) =>
+    apiFetch<{ schedule: ScheduleItem }>('/v1/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 };

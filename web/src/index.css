@@ -318,7 +318,7 @@ dialog.studio-dialog::backdrop {
 .clean-scroll::-webkit-scrollbar-track { background: transparent; }
 .clean-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 
-/* Collapsible Minimalist Left Rail (204px -> 0px Zen Mode) */
+/* Collapsible Left Rail (244px -> 0px Zen Mode) */
 .studio-rail { width: 244px; flex-shrink: 0; overflow: hidden; }
 .studio-rail.collapsed { width: 0; border-right-width: 0; overflow: hidden; }
 @media (max-width: 767px) {

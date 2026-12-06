@@ -4,6 +4,7 @@ export const ContextBreakdownSchema = z.object({
   systemPrompt: z.number().int().nonnegative().default(0),
   manualAndPinned: z.number().int().nonnegative().default(0),
   toolsAndMcp: z.number().int().nonnegative().default(0),
+  projectInstructions: z.number().int().nonnegative().default(0),
   taskAndHistory: z.number().int().nonnegative().default(0),
   toolResults: z.number().int().nonnegative().default(0),
   // Backward-compatible legacy breakdown slots

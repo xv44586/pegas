@@ -18,3 +18,5 @@
 - [V4 交互设计](ui-ux-design.md)及其[静态原型](assets/ui-ux-v4-prototype.html)保留早期 Task-First 设计与视觉交互参考。现行页面分工以 V5 文档为准。
 
 专题和原型保留设计过程。查当前行为时，优先使用总体架构、Feature Map、仓库代码和测试。
+
+- [浏览器有头 / CDP 热接管评估](browser-cdp-handoff-eval.md)记录 V6.1 浏览器交互模型评估结论。

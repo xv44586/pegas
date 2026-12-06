@@ -1,5 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { SseMessage } from '@pegas/contracts';
+
+export interface OpsLogRecord {
+  seq: number;
+  level: 'info' | 'warn' | 'error';
+  source: string;
+  summary: string;
+  taskId: string | null;
+  at: string;
+}
 
 export interface SseHubOptions {
   maxClients?: number;
@@ -19,7 +29,9 @@ export class SseHub {
   readonly #maxClients: number;
   readonly #maxConsecutiveBackpressure: number;
   readonly #keepaliveIntervalMs: number;
+  readonly bootId = randomUUID().slice(0, 8);
   #seq = 0;
+  #opsLogs: OpsLogRecord[] = [];
   #keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options?: SseHubOptions) {
@@ -34,6 +46,16 @@ export class SseHub {
 
   get currentSeq(): number {
     return this.#seq;
+  }
+
+  getRecentLogs(limit = 40): OpsLogRecord[] {
+    const cap = Math.max(1, Math.min(40, limit));
+    return this.#opsLogs.slice(0, cap);
+  }
+
+  recordLog(level: 'info' | 'warn' | 'error', source: string, summary: string, taskId: string | null = null): number {
+    const at = new Date().toISOString();
+    return this.broadcast({ type: 'ops_log', level, source, summary, taskId, at });
   }
 
   add(res: ServerResponse): boolean {
@@ -80,6 +102,7 @@ export class SseHub {
   broadcast(message: SseMessage): number {
     const seq = ++this.#seq;
     const payload: SseMessage = { ...message, seq };
+    this.#captureLog(payload, seq);
     const frame = `id: ${seq}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const [client, state] of Array.from(this.#clients.entries())) {
       if (client.writableEnded || client.destroyed) {
@@ -174,6 +197,23 @@ export class SseHub {
     if (this.#keepaliveTimer) {
       clearInterval(this.#keepaliveTimer);
       this.#keepaliveTimer = null;
+    }
+  }
+
+  #captureLog(msg: SseMessage, seq: number): void {
+    let rec: OpsLogRecord | null = null;
+    if (msg.type === 'ops_log') {
+      rec = { seq, level: msg.level ?? 'info', source: msg.source, summary: msg.summary, taskId: msg.taskId ?? null, at: msg.at };
+    } else if (msg.type === 'task_updated') {
+      rec = { seq, level: msg.status === 'failed' ? 'warn' : 'info', source: 'task', summary: `${msg.taskId.slice(0, 8)} → ${msg.status}`, taskId: msg.taskId, at: new Date().toISOString() };
+    } else if (msg.type === 'approval_requested') {
+      rec = { seq, level: 'warn', source: 'approval', summary: msg.summary || '待审批', taskId: msg.taskId, at: new Date().toISOString() };
+    } else if (msg.type === 'run_tool' && msg.taskId) {
+      rec = { seq, level: 'info', source: 'tool', summary: `${msg.toolName} (${msg.phase})`, taskId: msg.taskId, at: new Date().toISOString() };
+    }
+    if (rec) {
+      this.#opsLogs.unshift(rec);
+      if (this.#opsLogs.length > 40) this.#opsLogs.length = 40;
     }
   }
 }

@@ -1,3 +1,5 @@
+export class ManualVersionConflictError extends Error {}
+import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -276,6 +278,49 @@ export class MemoryService {
       if (!entry.isDirectory()) throw new Error('Cannot reconcile a non-directory Pegas project memory.');
       this.renderPinnedFile('project', entry.name);
     }
+  }
+
+  readManual(): { content: string; path: string; updatedAt: string | null; version: string } {
+    const manualPath = join(this.memoryDir, 'manual.md');
+    if (!existsSync(manualPath)) {
+      return { content: '', path: manualPath, updatedAt: null, version: '' };
+    }
+    const lst = lstatSync(manualPath);
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      throw new Error('manual.md must be a regular file.');
+    }
+    const content = readFileSync(manualPath, 'utf-8');
+    const version = createHash('sha256').update(content).digest('hex');
+    return { content, path: manualPath, updatedAt: lst.mtime.toISOString(), version };
+  }
+
+  writeManual(content: string, expectedVersion?: string): { ok: true; bytes: number; updatedAt: string; version: string } {
+    const bytes = Buffer.byteLength(content, 'utf-8');
+    if (bytes > 65_536) {
+      throw new Error('manual.md exceeds 64 KiB limit.');
+    }
+    mkdirSync(this.memoryDir, { recursive: true, mode: 0o700 });
+    const dirStat = lstatSync(this.memoryDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      throw new Error('Pegas memory directory must be a real directory.');
+    }
+    const manualPath = join(this.memoryDir, 'manual.md');
+    let currentVersion = '';
+    if (existsSync(manualPath)) {
+      const lst = lstatSync(manualPath);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        throw new Error('manual.md must be a regular file.');
+      }
+      currentVersion = createHash('sha256').update(readFileSync(manualPath, 'utf-8')).digest('hex');
+    }
+    if (expectedVersion !== undefined && expectedVersion !== currentVersion) {
+      throw new ManualVersionConflictError('manual.md 已被其他地方更新，请重新加载后再保存。');
+    }
+    const tmpPath = join(this.memoryDir, `.manual.md.tmp.${process.pid}.${Date.now()}`);
+    writeFileSync(tmpPath, content, { encoding: 'utf-8', mode: 0o600 });
+    renameSync(tmpPath, manualPath);
+    const version = createHash('sha256').update(content).digest('hex');
+    return { ok: true, bytes, updatedAt: new Date().toISOString(), version };
   }
 
   #readManualLines(scope: MemoryScope, projectId: string | null): string[] {

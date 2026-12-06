@@ -229,6 +229,7 @@ export function buildFallbackAssembledContext(
       tokenBreakdown: {
         systemPrompt: 0,
         manualAndPinned: 0,
+        projectInstructions: 0,
         toolsAndMcp: 0,
         taskAndHistory: 120,
         toolResults: 0,

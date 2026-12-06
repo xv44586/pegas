@@ -269,7 +269,7 @@ export class OpsRepository {
     this.tx.db.prepare('UPDATE schedules SET next_run_at = ? WHERE id = ?').run(normalizeNextRunAt(nextRunAt), id);
   }
 
-  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null; offset?: number } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode }> {
+  listSchedules(limit = 50, options: { enabledOnly?: boolean; telegramAccount?: string | null; offset?: number } = {}): Array<{ id: string; projectId: string | null; kind: string; title: string; cronOrRunAt: string; nextRunAt: string; enabled: boolean; dispatchMode: AutomationDispatchMode; until: string | null; consecutiveFailures: number }> {
     const rows = this.tx.db
       .prepare(`SELECT * FROM schedules
         WHERE (? = 0 OR (enabled = 1 AND dispatch_mode = 'auto'))
@@ -286,6 +286,17 @@ export class OpsRepository {
       nextRunAt: String(r.next_run_at ?? ''),
       enabled: Number(r.enabled) === 1,
       dispatchMode: r.dispatch_mode === 'auto' ? 'auto' : 'off',
+      ...(() => {
+        try {
+          const p = JSON.parse(String(r.payload_json ?? '{}')) as { until?: unknown; consecutiveFailures?: unknown };
+          return {
+            until: typeof p?.until === 'string' && p.until.trim() ? p.until : null,
+            consecutiveFailures: typeof p?.consecutiveFailures === 'number' && Number.isFinite(p.consecutiveFailures) ? p.consecutiveFailures : 0,
+          };
+        } catch {
+          return { until: null, consecutiveFailures: 0 };
+        }
+      })(),
     }));
   }
 
@@ -348,5 +359,92 @@ export class OpsRepository {
     this.tx.db
       .prepare('UPDATE schedules SET enabled = 0, last_run_at = ? WHERE id = ?')
       .run(lastRunAt, id);
+  }
+
+  createCustomSchedule(input: {
+    id: string;
+    projectId?: string | null;
+    title: string;
+    prompt: string;
+    cronOrRunAt: string;
+    nextRunAt: string;
+    until?: string | null;
+    timezone?: string;
+  }): void {
+    const payload: Record<string, unknown> = {
+      prompt: input.prompt,
+      timezone: input.timezone || 'UTC',
+      ...(input.until ? { until: input.until } : {}),
+    };
+    this.tx.db.prepare(`
+      INSERT INTO schedules (id, project_id, kind, title, cron_or_run_at, next_run_at, enabled, dispatch_mode, payload_json, created_at)
+      VALUES (?, ?, 'custom_cron', ?, ?, ?, 1, 'auto', ?, ?)
+    `).run(
+      input.id,
+      input.projectId ?? null,
+      input.title,
+      input.cronOrRunAt,
+      normalizeNextRunAt(input.nextRunAt),
+      JSON.stringify(payload),
+      new Date().toISOString(),
+    );
+  }
+
+  recordScheduleFailure(id: string, reason: string, maxFailures = 3, occurrenceKey?: string): { consecutiveFailures: number; tripped: boolean } {
+    const row = this.tx.db.prepare('SELECT payload_json FROM schedules WHERE id = ?').get(id) as { payload_json?: string } | undefined;
+    if (!row) return { consecutiveFailures: 0, tripped: false };
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(String(row.payload_json ?? '{}'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+    const prev = typeof payload.consecutiveFailures === 'number' && Number.isFinite(payload.consecutiveFailures) ? payload.consecutiveFailures : 0;
+    const recorded = Array.isArray(payload.recordedOccurrences)
+      ? payload.recordedOccurrences.filter((x): x is string => typeof x === 'string')
+      : [];
+    if (occurrenceKey && (payload.lastRecordedOccurrence === occurrenceKey || recorded.includes(occurrenceKey))) {
+      return { consecutiveFailures: prev, tripped: prev >= maxFailures };
+    }
+    const next = prev + 1;
+    const tripped = next >= maxFailures;
+    payload.consecutiveFailures = next;
+    payload.lastFailureReason = reason.slice(0, 300);
+    if (occurrenceKey) {
+      payload.lastRecordedOccurrence = occurrenceKey;
+      payload.recordedOccurrences = [...recorded, occurrenceKey].slice(-20);
+    }
+    if (tripped) {
+      this.tx.db.prepare("UPDATE schedules SET payload_json = ?, dispatch_mode = 'off' WHERE id = ?").run(JSON.stringify(payload), id);
+    } else {
+      this.tx.db.prepare('UPDATE schedules SET payload_json = ? WHERE id = ?').run(JSON.stringify(payload), id);
+    }
+    return { consecutiveFailures: next, tripped };
+  }
+
+  resetScheduleFailures(id: string, occurrenceKey?: string): void {
+    const row = this.tx.db.prepare('SELECT payload_json FROM schedules WHERE id = ?').get(id) as { payload_json?: string } | undefined;
+    if (!row) return;
+    try {
+      const parsed = JSON.parse(String(row.payload_json ?? '{}')) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const recorded = Array.isArray(parsed.recordedOccurrences)
+        ? parsed.recordedOccurrences.filter((x): x is string => typeof x === 'string')
+        : [];
+      if (occurrenceKey && (parsed.lastRecordedOccurrence === occurrenceKey || recorded.includes(occurrenceKey))) {
+        return;
+      }
+      if (!parsed.consecutiveFailures && !occurrenceKey) return;
+      parsed.consecutiveFailures = 0;
+      delete parsed.lastFailureReason;
+      if (occurrenceKey) {
+        parsed.lastRecordedOccurrence = occurrenceKey;
+        parsed.recordedOccurrences = [...recorded, occurrenceKey].slice(-20);
+      }
+      this.tx.db.prepare('UPDATE schedules SET payload_json = ? WHERE id = ?').run(JSON.stringify(parsed), id);
+    } catch {
+      // ignore malformed payload
+    }
   }
 }
