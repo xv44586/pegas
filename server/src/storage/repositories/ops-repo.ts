@@ -429,10 +429,19 @@ export class OpsRepository {
     try {
       const parsed = JSON.parse(String(row.payload_json ?? '{}')) as Record<string, unknown>;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const recorded = Array.isArray(parsed.recordedOccurrences)
+        ? parsed.recordedOccurrences.filter((x): x is string => typeof x === 'string')
+        : [];
+      if (occurrenceKey && (parsed.lastRecordedOccurrence === occurrenceKey || recorded.includes(occurrenceKey))) {
+        return;
+      }
       if (!parsed.consecutiveFailures && !occurrenceKey) return;
       parsed.consecutiveFailures = 0;
       delete parsed.lastFailureReason;
-      if (occurrenceKey) parsed.lastRecordedOccurrence = occurrenceKey;
+      if (occurrenceKey) {
+        parsed.lastRecordedOccurrence = occurrenceKey;
+        parsed.recordedOccurrences = [...recorded, occurrenceKey].slice(-20);
+      }
       this.tx.db.prepare('UPDATE schedules SET payload_json = ? WHERE id = ?').run(JSON.stringify(parsed), id);
     } catch {
       // ignore malformed payload

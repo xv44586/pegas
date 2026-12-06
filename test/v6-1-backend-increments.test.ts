@@ -183,11 +183,15 @@ describe('V6.1 backend 5 increments', () => {
       expect(schedule.until).toBe('2026-12-31T23:59:59.000Z');
       expect(sse.getRecentLogs(10).some((l) => l.summary.includes('Daily Check'))).toBe(true);
 
+      // First occurrence settles as success; subsequent manual re-run of occ-0 must NOT clear later failures
+      ops.resetScheduleFailures(schedule.id, 'occ-0');
       // Same occurrenceKey retried twice counts only once; 3 distinct occurrences trip circuit breaker
       expect(ops.recordScheduleFailure(schedule.id, 'err1', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'err1-retry', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'err2', 3, 'occ-2')).toEqual({ consecutiveFailures: 2, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'occ-1-rerun', 3, 'occ-1')).toEqual({ consecutiveFailures: 2, tripped: false });
+      ops.resetScheduleFailures(schedule.id, 'occ-0');
+      expect(ops.listSchedules(10).find((s) => s.id === schedule.id)?.consecutiveFailures).toBe(2);
       expect(ops.recordScheduleFailure(schedule.id, 'err3', 3, 'occ-3')).toEqual({ consecutiveFailures: 3, tripped: true });
       const row = ops.listSchedules(10).find((s) => s.id === schedule.id);
       expect(row?.dispatchMode).toBe('off');
