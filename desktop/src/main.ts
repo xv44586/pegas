@@ -129,6 +129,8 @@ interface ElectronMenuInstance {
 
 interface ElectronNativeImage {
   readonly __brand?: 'ElectronNativeImage';
+  isEmpty?: () => boolean;
+  setTemplateImage?: (option: boolean) => void;
 }
 
 interface ElectronTray {
@@ -167,6 +169,7 @@ interface ElectronModule {
   };
   nativeImage: {
     createEmpty: () => ElectronNativeImage;
+    createFromPath?: (imagePath: string) => ElectronNativeImage;
   };
   Notification: {
     new (options: { title: string; body: string }): NativeApprovalNotification;
@@ -265,6 +268,11 @@ function bootstrap(): void {
   const builtWebDir = app.isPackaged && resourcesPath
     ? join(resourcesPath, 'web', 'dist')
     : join(__dirname, '..', '..', 'web', 'dist');
+  const assetsDir = app.isPackaged && resourcesPath
+    ? join(resourcesPath, 'assets')
+    : join(__dirname, '..', 'assets');
+  const appIconPath = join(assetsDir, 'app-icon-512.png');
+  const trayIconPath = join(assetsDir, process.platform === 'darwin' ? 'trayIconTemplate.png' : 'app-icon-256.png');
 
   let rendererUrl: string | undefined;
   let rendererServer: Server | undefined;
@@ -387,6 +395,7 @@ function bootstrap(): void {
       minWidth: 900,
       minHeight: 620,
       title: 'Pegas',
+      ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
       show: !taskId,
       webPreferences: {
         preload: join(__dirname, 'preload.cjs'),
@@ -488,7 +497,11 @@ function bootstrap(): void {
         ...(emergencyItems.length ? [{ label: '执行', submenu: emergencyItems }] : []),
       ]));
     }
-    const icon = nativeImage.createEmpty();
+    const loadedTrayIcon = existsSync(trayIconPath) && nativeImage.createFromPath
+      ? nativeImage.createFromPath(trayIconPath)
+      : null;
+    const icon = loadedTrayIcon && !loadedTrayIcon.isEmpty?.() ? loadedTrayIcon : nativeImage.createEmpty();
+    if (process.platform === 'darwin' && loadedTrayIcon && !loadedTrayIcon.isEmpty?.()) icon.setTemplateImage?.(true);
     const desktopTray = new Tray(icon);
     tray = desktopTray;
     desktopTray.setToolTip('Pegas — Personal AI Agent');

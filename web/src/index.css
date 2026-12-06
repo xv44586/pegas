@@ -351,3 +351,9 @@ dialog.studio-dialog::backdrop {
   background: var(--code-bg);
   color: var(--code-fg);
 }
+
+/* Yakul mascot avatar theme switching */
+.pegas-avatar-light { display: block; }
+.pegas-avatar-dark { display: none; }
+[data-theme="dark"] .pegas-avatar-light { display: none; }
+[data-theme="dark"] .pegas-avatar-dark { display: block; }

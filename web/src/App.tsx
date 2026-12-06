@@ -1,20 +1,21 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { PanelLeft, Search } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { getDesktopBridge } from './api/client.js';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
+import { PegasAvatar } from './components/PegasAvatar.js';
+import { CapabilitiesModal } from './components/studio/CapabilitiesModal.js';
+import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
+import { LiveLogTicker } from './components/studio/LiveLogTicker.js';
+import type { PrefSection } from './components/studio/PreferencesModal.js';
+import { StudioLeftRail } from './components/studio/StudioLeftRail.js';
+import { cleanTaskTitle } from './components/studio/conversation-feed.js';
 import { useArchivedTasks } from './hooks/useArchivedTasks.js';
 import { readTaskLocation, useTaskLocation } from './hooks/useTaskLocation.js';
+import { useTheme } from './hooks/useTheme.js';
 import { useUnlistedTask } from './hooks/useUnlistedTask.js';
 import { useWorkspaceData } from './hooks/useWorkspaceData.js';
-import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
-import { buildInboxModel } from './components/studio/inbox-model.js';
-import type { PrefSection } from './components/studio/PreferencesModal.js';
-import { StudioLeftRail, type CoreView } from './components/studio/StudioLeftRail.js';
-import { countTasksByTab } from './components/studio/task-filter.js';
-import { useTheme } from './hooks/useTheme.js';
 import { ConversationPage } from './pages/ConversationPage.js';
-import { cleanTaskTitle } from './components/studio/conversation-feed.js';
 
 const CommandPaletteModal = lazy(() =>
   import('./components/studio/CommandPaletteModal.js').then((m) => ({ default: m.CommandPaletteModal })),
@@ -28,16 +29,6 @@ const TaskArchiveModal = lazy(() =>
 const TaskFocusView = lazy(() =>
   import('./components/studio/TaskFocusView.js').then((m) => ({ default: m.TaskFocusView })),
 );
-const InboxPage = lazy(() => import('./pages/InboxPage.js').then((m) => ({ default: m.InboxPage })));
-const KnowledgePage = lazy(() => import('./pages/KnowledgePage.js').then((m) => ({ default: m.KnowledgePage })));
-const TasksPage = lazy(() => import('./pages/TasksPage.js').then((m) => ({ default: m.TasksPage })));
-
-const VIEW_LABELS: Record<CoreView, string> = {
-  chat: '对话',
-  inbox: '收件箱',
-  tasks: '任务',
-  knowledge: '记忆与项目',
-};
 
 export const App: React.FC = () => {
   const { location, navigate, openDelivery, closeDelivery, close: closeTaskFocus } = useTaskLocation();
@@ -47,10 +38,13 @@ export const App: React.FC = () => {
   const [railCollapsed, setRailCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
+  const [liveLogVisible, setLiveLogVisible] = useState(false);
+  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
   const [archiveModalTask, setArchiveModalTask] = useState<Task | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [prefsSection, setPrefsSection] = useState<PrefSection>('appearance');
+  const [prefsSection, setPrefsSection] = useState<PrefSection>('models');
 
   const theme = useTheme();
   const {
@@ -62,47 +56,42 @@ export const App: React.FC = () => {
     loadingOlderTimeline,
     loadOlderTimeline,
     approvals,
-    outboxItems,
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,
     settingsUnavailable,
     approvalPolicy,
     refresh,
-    refreshInbox,
     patchTask,
     handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
-  const view = location.view;
+
   const {
     task: focusedTask, listedTask, detail: focusedDetail, error: focusError, patchArchive, retry: retryFocus,
   } = useUnlistedTask(focusedTaskId, tasks, focusedTaskVersion);
-  const tasksForArchive = useMemo(
-    () => focusedTask && !listedTask ? [...tasks, focusedTask] : tasks,
-    [tasks, focusedTask, listedTask],
-  );
+
+  const tasksForArchive = focusedTask && !listedTask ? [...tasks, focusedTask] : tasks;
   const patchArchiveState = useCallback((task: Task) => {
     if (task.id === focusedTaskId && !listedTask) patchArchive(task);
     else patchTask(task);
   }, [focusedTaskId, listedTask, patchArchive, patchTask]);
+
   const { archivedTaskIds, toggleArchiveTask, unarchiveTask } = useArchivedTasks(tasksForArchive, refresh, patchArchiveState);
   const sseConnected = useSseConnected();
   const livenessByTask = useAllLiveness();
-  const backLabel = location.previous === 'delivery' ? '返回上一次查看'
-    : location.previous === 'task' ? '返回上一事项' : `返回${VIEW_LABELS[view]}`;
 
   useEffect(() => {
     if (previousFocus.current === focusedTaskId) return;
     previousFocus.current = focusedTaskId;
-    setArchiveModalTask((task) => task?.id === focusedTaskId ? task : null);
-    mainRef.current?.focus({ preventScroll: true });
+    setArchiveModalTask((task) => (task?.id === focusedTaskId ? task : null));
+    if (!focusedTaskId) setDrawerExpanded(false);
   }, [focusedTaskId]);
 
   useEffect(() => {
     if (!focusedTask) return;
-    const notebookTitle = document.title;
+    const prevTitle = document.title;
     document.title = `${cleanTaskTitle(focusedTask.title)} · Pegas`;
-    return () => { document.title = notebookTitle; };
+    return () => { document.title = prevTitle; };
   }, [focusedTask?.title]);
 
   useEffect(() => {
@@ -116,6 +105,17 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+        if (cmdOpen || prefsOpen || capabilitiesOpen || archiveModalTask) return;
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+        if (focusedTaskId && !focusedTask) {
+          e.preventDefault();
+          closeTaskFocus();
+        }
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       if (e.key === '\\') {
@@ -126,13 +126,13 @@ export const App: React.FC = () => {
         setCmdOpen((v) => !v);
       } else if (e.key === ',') {
         e.preventDefault();
-        setPrefsSection('appearance');
+        setPrefsSection('models');
         setPrefsOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [cmdOpen, prefsOpen, capabilitiesOpen, archiveModalTask, focusedTaskId, focusedTask, closeTaskFocus]);
 
   const openPreferences = useCallback((sec: PrefSection = 'models') => {
     setPrefsSection(sec);
@@ -140,37 +140,33 @@ export const App: React.FC = () => {
   }, []);
   const openCuaSetup = useCallback(() => openPreferences('channels'), [openPreferences]);
 
-  const openTaskFocus = useCallback((task: Task) => navigate(task.id), [navigate]);
-  const openOtherTaskFocus = useCallback((id: string, snapshot?: Task) => {
-    if (readTaskLocation(window).taskId !== focusedTaskId) return;
-    if (snapshot?.id === id) patchTask(snapshot);
-    navigate(id);
-  }, [focusedTaskId, navigate, patchTask]);
-
-  const taskCounts = useMemo(
-    () => countTasksByTab(tasks, livenessByTask, archivedTaskIds),
-    [tasks, livenessByTask, archivedTaskIds],
-  );
-  const pendingTaskCount = taskCounts.decide + taskCounts.running;
-
-  const inboxSummary = useMemo(
-    () => buildInboxModel({ approvals, tasks, livenessByTask, outboxItems }),
-    [approvals, tasks, livenessByTask, outboxItems],
-  );
-
-  const selectView = useCallback((next: CoreView) => {
-    navigate(null, next);
+  const openTaskFocus = useCallback((task: Task) => {
+    navigate(task.id, 'chat');
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setRailCollapsed(true);
     }
   }, [navigate]);
 
-  if (routingV3 === undefined) return (
-    <main className="h-dvh flex flex-col items-center justify-center gap-3 bg-[var(--bg)] text-[var(--ink)]">
-      <p role="status">{settingsUnavailable ? '暂时无法读取 Pegas 设置。' : '正在连接 Pegas…'}</p>
-      {settingsUnavailable && <button type="button" className="btn-sec px-3 py-1.5" onClick={refresh}>重试连接</button>}
-    </main>
-  );
+  const openOtherTaskFocus = useCallback((id: string, snapshot?: Task) => {
+    if (readTaskLocation(window).taskId !== focusedTaskId) return;
+    if (snapshot?.id === id) patchTask(snapshot);
+    navigate(id, 'chat');
+  }, [focusedTaskId, navigate, patchTask]);
+
+  const goHome = useCallback(() => {
+    setDrawerExpanded(false);
+    navigate(null, 'chat');
+  }, [navigate]);
+
+  if (routingV3 === undefined) {
+    return (
+      <main className="h-dvh flex flex-col items-center justify-center gap-3 bg-[var(--bg)] text-[var(--ink)]">
+        <PegasAvatar size={52} />
+        <p role="status" className="t-sm">{settingsUnavailable ? '暂时无法读取 Pegas 设置。' : '正在连接 Pegas…'}</p>
+        {settingsUnavailable && <button type="button" className="btn-sec px-3 py-1.5" onClick={refresh}>重试连接</button>}
+      </main>
+    );
+  }
 
   return (
     <div className="h-dvh w-full flex overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--ink)' }}>
@@ -182,22 +178,26 @@ export const App: React.FC = () => {
       )}
 
       <StudioLeftRail
-        view={view}
-        focused={Boolean(focusedTaskId)}
+        tasks={tasks}
+        livenessByTask={livenessByTask}
+        focusedTaskId={focusedTaskId}
         railCollapsed={railCollapsed}
-        inboxBadgeCount={inboxSummary.badgeCount}
-        inboxHasAction={inboxSummary.actionCount > 0}
-        pendingTaskCount={pendingTaskCount}
-        tasksHasWarn={taskCounts.decide > 0 || approvals.length > 0}
+        sseConnected={sseConnected}
+        liveLogVisible={liveLogVisible}
+        approvalPolicy={approvalPolicy}
         resolvedTheme={theme.resolvedTheme}
         onCollapseRail={() => setRailCollapsed(true)}
-        onSelectView={selectView}
+        onSelectHome={goHome}
+        onOpenTask={openTaskFocus}
+        onOpenCapabilities={() => setCapabilitiesOpen(true)}
         onOpenPreferences={openPreferences}
+        onQuickSetting={handleQuickSetting}
+        onToggleLiveLog={() => setLiveLogVisible((v) => !v)}
         onToggleTheme={theme.toggleQuick}
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        <header className="h-14 px-4 sm:px-6 flex items-center justify-between gap-2 shrink-0 relative z-20" style={{ background: 'var(--bg)' }}>
+        <header className="h-14 px-4 sm:px-6 flex items-center justify-between gap-2 shrink-0 relative z-20 border-b" style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}>
           <div className="flex items-center gap-2 min-w-0">
             {railCollapsed && (
               <button
@@ -212,7 +212,7 @@ export const App: React.FC = () => {
               </button>
             )}
             <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
-              {focusedTaskId ? '事项聚焦' : VIEW_LABELS[view]}
+              主对话
             </span>
           </div>
 
@@ -220,16 +220,14 @@ export const App: React.FC = () => {
             tasks={tasks}
             approvals={approvals}
             livenessByTask={livenessByTask}
-            unreadInboxCount={inboxSummary.unreadCount}
             yesterdaySpendUsd={yesterdaySpendUsd}
             connected={sseConnected}
             onOpenTask={openTaskFocus}
             onOpenBudget={(approvalId) => {
               const target = approvals.find((a) => a.id === approvalId);
-              if (target) navigate(target.taskId);
-              else selectView('chat');
+              if (target) navigate(target.taskId, 'chat');
+              else goHome();
             }}
-            onOpenInbox={() => selectView('inbox')}
             onRefresh={refresh}
           />
 
@@ -244,8 +242,9 @@ export const App: React.FC = () => {
           </button>
         </header>
 
-        <main ref={mainRef} tabIndex={-1} className="flex-1 min-h-0 overflow-hidden relative outline-none">
-          <div className={!focusedTaskId && view === 'chat' ? 'h-full' : 'hidden h-full'}>
+        {/* Center Main Chat + Unified Single-Component Right Drawer */}
+        <main ref={mainRef} tabIndex={-1} className="flex-1 min-h-0 flex overflow-hidden relative outline-none">
+          <div className={focusedTaskId && drawerExpanded ? 'hidden' : 'flex-1 min-w-0 h-full'}>
             <ConversationPage
               timeline={timeline}
               hasMoreTimeline={hasMoreTimeline}
@@ -265,71 +264,79 @@ export const App: React.FC = () => {
               onRefresh={refresh}
             />
           </div>
-          {focusedTaskId && !focusedTask && (
-            <div className="flex flex-col items-center justify-center h-full gap-3">
-              <p role="status" className="t-sm">
-                {focusError === 'missing' ? '找不到这个事项。' : focusError ? '暂时无法加载事项。' : '正在加载事项…'}
-              </p>
-              <div className="flex gap-2">
-                {focusError === 'unavailable' && (
-                  <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={retryFocus}>重试</button>
-                )}
-                <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={closeTaskFocus}>{backLabel}</button>
-              </div>
-            </div>
+
+          {focusedTaskId && (
+            <section
+              aria-label="任务实时现场抽屉"
+              className={
+                drawerExpanded
+                  ? 'flex-1 min-w-0 h-full flex flex-col overflow-hidden'
+                  : 'fixed inset-0 z-30 md:static md:z-auto md:w-[min(560px,50vw)] max-w-full shrink-0 h-full flex flex-col overflow-hidden md:border-l'
+              }
+              style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}
+            >
+              {!focusedTask ? (
+                <div className="flex flex-col items-center justify-center h-full gap-3 px-4">
+                  <p role="status" className="t-sm">
+                    {focusError === 'missing' ? '找不到这个事项。' : focusError ? '暂时无法加载事项。' : '正在加载事项…'}
+                  </p>
+                  <div className="flex gap-2">
+                    {focusError === 'unavailable' && (
+                      <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={retryFocus}>重试</button>
+                    )}
+                    <button type="button" className="btn-sec rounded-lg px-3 py-1.5 t-sm" onClick={closeTaskFocus}>关闭抽屉</button>
+                  </div>
+                </div>
+              ) : (
+                <Suspense fallback={null}>
+                  <TaskFocusView
+                    key={focusedTask.id}
+                    task={focusedTask}
+                    initialDetail={focusedDetail}
+                    selectedApprovalId={location.approvalId}
+                    selectedDelivery={location.deliveryId ? {
+                      id: location.deliveryId,
+                      onClose: () => {
+                        closeDelivery();
+                        mainRef.current?.focus({ preventScroll: true });
+                      },
+                    } : undefined}
+                    projects={projects}
+                    approvals={approvals}
+                    archived={archivedTaskIds.has(focusedTask.id)}
+                    routingV3={routingV3}
+                    backLabel="收起"
+                    expanded={drawerExpanded}
+                    onToggleExpand={() => setDrawerExpanded((v) => !v)}
+                    onBack={closeTaskFocus}
+                    onOpenOtherTask={openOtherTaskFocus}
+                    onOpenDelivery={openDelivery}
+                    onOpenArchive={setArchiveModalTask}
+                    onOpenCuaSetup={getDesktopBridge()?.setupDoctor ? openCuaSetup : undefined}
+                    onToggleArchive={toggleArchiveTask}
+                    onUnarchive={unarchiveTask}
+                    onRefresh={refresh}
+                  />
+                </Suspense>
+              )}
+            </section>
           )}
-          <Suspense fallback={null}>
-            {focusedTask && (
-              <TaskFocusView
-                key={focusedTask.id}
-                task={focusedTask}
-                initialDetail={focusedDetail}
-                selectedApprovalId={location.approvalId}
-                selectedDelivery={location.deliveryId ? { id: location.deliveryId, onClose: () => {
-                  closeDelivery();
-                  mainRef.current?.focus({ preventScroll: true });
-                } } : undefined}
-                projects={projects}
-                approvals={approvals}
-                archived={archivedTaskIds.has(focusedTask.id)}
-                routingV3={routingV3}
-                backLabel={backLabel}
-                onBack={closeTaskFocus}
-                onOpenOtherTask={openOtherTaskFocus}
-                onOpenDelivery={openDelivery}
-                onOpenArchive={setArchiveModalTask}
-                onOpenCuaSetup={getDesktopBridge()?.setupDoctor ? openCuaSetup : undefined}
-                onToggleArchive={toggleArchiveTask}
-                onUnarchive={unarchiveTask}
-                onRefresh={refresh}
-              />
-            )}
-            {!focusedTaskId && view === 'inbox' && (
-              <InboxPage
-                approvals={approvals}
-                tasks={tasks}
-                livenessByTask={livenessByTask}
-                outboxItems={outboxItems}
-                onOpenTask={(id, deliveryId) => routingV3 && deliveryId ? openDelivery(id, deliveryId) : navigate(id)}
-                onRefresh={refresh}
-                onRefreshInbox={refreshInbox}
-              />
-            )}
-            {!focusedTaskId && view === 'tasks' && (
-              <TasksPage
-                tasks={tasks}
-                projects={projects}
-                livenessByTask={livenessByTask}
-                archivedTaskIds={archivedTaskIds}
-                onToggleArchive={toggleArchiveTask}
-                onOpenTask={openTaskFocus}
-                onRefresh={refresh}
-              />
-            )}
-            {!focusedTaskId && view === 'knowledge' && <KnowledgePage projects={projects} onRefresh={refresh} onOpenTask={navigate} />}
-          </Suspense>
         </main>
+
+        <LiveLogTicker
+          visible={liveLogVisible}
+          connected={sseConnected}
+          onClose={() => setLiveLogVisible(false)}
+        />
       </div>
+
+      <CapabilitiesModal
+        open={capabilitiesOpen}
+        projects={projects}
+        onClose={() => setCapabilitiesOpen(false)}
+        onRefresh={refresh}
+        onOpenTask={(taskId) => navigate(taskId, 'chat')}
+      />
 
       <Suspense fallback={null}>
         {archiveModalTask && archiveModalTask.id === focusedTaskId && (
@@ -347,7 +354,7 @@ export const App: React.FC = () => {
             tasks={tasks}
             onClose={() => setCmdOpen(false)}
             onOpenTask={openTaskFocus}
-            onNavigate={(next) => selectView(next)}
+            onOpenCapabilities={() => setCapabilitiesOpen(true)}
           />
         )}
         {prefsOpen && (

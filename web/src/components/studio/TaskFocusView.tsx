@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowLeft, BellRing, FileDiff, FolderOpen, Loader2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, BellRing, FileDiff, FolderOpen, Loader2, Maximize2, Minimize2 } from 'lucide-react';
 import type { Project, Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
@@ -80,6 +80,8 @@ export interface TaskFocusViewProps {
   routingV3?: boolean;
   onBack: () => void;
   backLabel: string;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onOpenOtherTask: (taskId: string, snapshot?: Task) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenArchive?: (task: Task) => void;
@@ -90,7 +92,7 @@ export interface TaskFocusViewProps {
 }
 
 export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
-  task, initialDetail, selectedApprovalId, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, onOpenOtherTask, onOpenDelivery, onOpenArchive, onOpenCuaSetup, onToggleArchive, onUnarchive, onRefresh,
+  task, initialDetail, selectedApprovalId, selectedDelivery, projects, approvals, archived, routingV3 = false, onBack, backLabel, expanded = false, onToggleExpand, onOpenOtherTask, onOpenDelivery, onOpenArchive, onOpenCuaSetup, onToggleArchive, onUnarchive, onRefresh,
 }) => {
   const [detail, setDetail] = useState<TaskDetailPayload | null>(initialDetail ?? null);
   const [loading, setLoading] = useState(!initialDetail);
@@ -138,15 +140,16 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.isContentEditable)) return;
       e.preventDefault();
       if (drawerOpen) { setDrawerOpen(false); return; }
+      if (expanded && onToggleExpand) { onToggleExpand(); return; }
       onBack();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onBack, drawerOpen]);
+  }, [onBack, drawerOpen, expanded, onToggleExpand]);
 
   const handleLoadOlderEvents = async () => {
     if (loadingOlder || !activeDetail?.hasMoreEvents || !activeDetail.oldestEventAt || !activeDetail.oldestEventId) return;
@@ -220,6 +223,17 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
             >
               <BellRing size={12} strokeWidth={2} />
               <span>另有 {otherApprovals.length} 项待拍板</span>
+            </button>
+          )}
+                    {onToggleExpand && (
+            <button
+              type="button"
+              onClick={onToggleExpand}
+              title={expanded ? '回到分栏 (Esc)' : '展开聚焦占满主区'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs"
+            >
+              {expanded ? <Minimize2 size={13} strokeWidth={1.7} /> : <Maximize2 size={13} strokeWidth={1.7} />}
+              <span>{expanded ? '回到分栏' : '展开聚焦'}</span>
             </button>
           )}
           <button type="button" onClick={() => setDrawerOpen((v) => !v)} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] btn-sec t-xs" aria-expanded={drawerOpen}>

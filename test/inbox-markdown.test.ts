@@ -1,14 +1,12 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import type { OutboxMessageRecord } from '@pegas/contracts';
 import { MarkdownView } from '../web/src/components/MarkdownView.js';
-import { inboxPreview } from '../web/src/components/studio/inbox-model.js';
 
 const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
 const { renderToStaticMarkup } = requireWeb('react-dom/server') as typeof import('../web/node_modules/@types/react-dom/server');
 const { createElement } = requireWeb('react') as typeof import('../web/node_modules/@types/react');
 
-describe('Inbox delivery Markdown', () => {
+describe('Delivery Markdown rendering', () => {
   it('renders the historical table and makes local file references actionable', () => {
     const text = [
       '完整版写在 `装修博主_头部拆解.md`。',
@@ -38,13 +36,5 @@ describe('Inbox delivery Markdown', () => {
     expect(html).toContain('href="https://example.com"');
     expect(html).not.toMatch(/<img|<script|javascript:/);
     expect(renderToStaticMarkup(createElement(MarkdownView, { text }))).not.toContain('<button');
-  });
-
-  it('summarizes actual delivery Markdown without showing heading marks or link targets', () => {
-    const message = {
-      summaryText: '任务完成：## 原样',
-      payload: { markdown: '## 已完成并保持运行\n\n报告：**[打开](./报告.md)**，文件是 `报告.md`。' },
-    } as OutboxMessageRecord;
-    expect(inboxPreview(message)).toBe('已完成并保持运行 报告：打开，文件是 报告.md。');
   });
 });

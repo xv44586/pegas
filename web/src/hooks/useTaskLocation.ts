@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { CoreView } from '../components/studio/StudioLeftRail.js';
+
+export type LocationView = 'chat' | 'inbox' | 'tasks' | 'knowledge';
 
 type TaskLocation = {
   taskId: string | null;
   deliveryId?: string;
   approvalId?: string;
-  view: CoreView;
+  view: LocationView;
   previous?: 'task' | 'view' | 'delivery';
 };
 
@@ -14,7 +15,7 @@ type LocationHistory = {
   history: Pick<History, 'state' | 'pushState' | 'replaceState'>;
 };
 
-function readView(view: unknown): CoreView {
+function readView(view: unknown): LocationView {
   switch (view) {
     case 'inbox':
     case 'tasks':
@@ -59,7 +60,7 @@ export function taskHref(taskId: string, deliveryId?: string, search = '', hash 
 export function writeTaskLocation(
   browser: LocationHistory,
   taskId: string | null,
-  view?: CoreView,
+  view?: LocationView,
   { replace = false, deliveryId }: { replace?: boolean; deliveryId?: string } = {},
 ) {
   const current = readTaskLocation(browser);
@@ -93,7 +94,7 @@ export function useTaskLocation() {
     return () => window.removeEventListener('popstate', sync);
   }, []);
 
-  const navigate = useCallback((taskId: string | null, view?: CoreView) => {
+  const navigate = useCallback((taskId: string | null, view?: LocationView) => {
     setLocation(writeTaskLocation(window, taskId, view));
   }, []);
 

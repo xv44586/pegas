@@ -107,6 +107,17 @@ export interface PendingApprovalItem {
   createdAt?: string;
 }
 
+export interface ScheduleItem {
+  id: string;
+  projectId?: string | null;
+  kind?: string;
+  title?: string;
+  cronOrRunAt?: string;
+  nextRunAt?: string | null;
+  enabled?: boolean;
+  dispatchMode?: 'off' | 'auto' | string;
+}
+
 export interface DailyBriefingPayload {
   generatedAt: string;
   yesterdaySpendUsd: number;
@@ -355,5 +366,16 @@ export const pegasApi = {
     apiFetch<{ ok: boolean; updated: number; unreadCount: number }>('/v1/inbox/state', { method: 'POST', body: JSON.stringify({ action, ids }) }),
   probeTask: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: TaskLivenessSnapshot | null; status?: string }>(`/v1/tasks/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
+  listSchedules: () => apiFetch<{ schedules: ScheduleItem[] }>('/v1/schedules'),
+  updateScheduleMode: (id: string, dispatchMode: 'off' | 'auto') =>
+    apiFetch<{ ok: boolean; dispatchMode: string }>(`/v1/schedules/${encodeURIComponent(id)}/mode`, {
+      method: 'PUT',
+      body: JSON.stringify({ dispatchMode }),
+    }),
+  scheduleFollowUp: (input: { prompt: string; delaySeconds: number; taskId?: string | null; priority?: 'urgent' | 'normal' | 'digest' | 'silent' }) =>
+    apiFetch<{ followUp: ScheduleItem }>('/v1/followups', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   getOpsLiveness: () => apiFetch<{ snapshots: TaskLivenessSnapshot[]; checkedAt: string }>('/v1/ops/liveness'),
 };

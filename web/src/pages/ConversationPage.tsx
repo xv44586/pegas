@@ -6,6 +6,8 @@ import {
   type PendingApprovalItem,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
+import { PegasAvatar } from '../components/PegasAvatar.js';
+import { DailyBriefingCard } from '../components/studio/DailyBriefingCard.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
@@ -130,6 +132,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
+            <DailyBriefingCard onOpenTask={onOpenTask} />
+
             {!hasApiKey && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -145,7 +149,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
 
             {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
-              <div className="py-16 text-center">
+              <div className="py-16 flex flex-col items-center gap-3 text-center">
+                <PegasAvatar size={52} />
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
               </div>
             )}
