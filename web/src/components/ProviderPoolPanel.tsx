@@ -21,10 +21,10 @@ export const ProviderPoolPanel: React.FC<{
   settings: PublicRuntimeSettings | null;
   onUpdated: (s: PublicRuntimeSettings) => void;
 }> = ({ settings, onUpdated }) => {
-  const [providers, setProviders] = useState<PublicProviderProfile[]>([]);
-  const [selectedId, setSelectedId] = useState('default');
-  const [activeChatId, setActiveChatId] = useState('default');
-  const [fallbackId, setFallbackId] = useState<string>('');
+  const [providers, setProviders] = useState<PublicProviderProfile[]>(() => settings?.providers ?? []);
+  const [selectedId, setSelectedId] = useState(() => settings?.activeChatProviderId ?? settings?.providers[0]?.id ?? 'default');
+  const [activeChatId, setActiveChatId] = useState(() => settings?.activeChatProviderId ?? 'default');
+  const [fallbackId, setFallbackId] = useState<string>(() => settings?.fallbackProviderId ?? '');
   const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
   const [saveMsg, setSaveMsg] = useState('');
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -229,13 +229,13 @@ export const ProviderPoolPanel: React.FC<{
 
         <label className="space-y-1">
           <span className="text-[11px] text-slate-500">
-            API Key {current.hasApiKey ? <span className="text-emerald-600 font-mono">（已存 {current.apiKeyMasked}）</span> : <span className="text-amber-600">（未配置）</span>}
+            API Key {current.hasApiKey ? <span className="text-emerald-600 font-mono">（已存 {current.apiKeyMasked}）</span> : current.authMode === 'none' ? <span className="text-slate-500">（无鉴权，可留空）</span> : <span className="text-amber-600">（未配置）</span>}
           </span>
           <input
             type="password"
             value={apiKeyDrafts[current.id] ?? ''}
             onChange={(e) => setApiKeyDrafts((prev) => ({ ...prev, [current.id]: e.target.value }))}
-            placeholder={current.hasApiKey ? '留空保持当前 Key' : 'sk-...'}
+            placeholder={current.hasApiKey ? '留空保持当前 Key' : current.authMode === 'none' ? '无鉴权模式可留空' : 'sk-...'}
             className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 font-mono"
           />
         </label>

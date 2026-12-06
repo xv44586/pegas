@@ -98,7 +98,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxMessageRecord[]>([]);
   const [yesterdaySpendUsd, setYesterdaySpendUsd] = useState<number | null>(null);
-  const [hasApiKey, setHasApiKey] = useState(false);
+  const [llmConfigured, setLlmConfigured] = useState(true);
   const [routingV3, setRoutingV3] = useState<boolean>();
   const [settingsUnavailable, setSettingsUnavailable] = useState(false);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('ask');
@@ -214,7 +214,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     pegasApi.getSettings().then((r) => {
       if (settingsSeq !== settingsSeqRef.current || updatingSettingsRef.current) return;
       setSettingsUnavailable(false);
-      setHasApiKey(r.settings.hasApiKey);
+      setLlmConfigured(r.settings.llmConfigured ?? r.settings.hasApiKey);
       setRoutingV3(r.routingV3 === true);
       setApprovalPolicy(r.settings.approvalPolicy ?? 'ask');
     }).catch(() => {
@@ -246,6 +246,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     try {
       const res = await pegasApi.updateSettings(patch);
       setApprovalPolicy(res.settings.approvalPolicy ?? 'ask');
+      setLlmConfigured(res.settings.llmConfigured ?? res.settings.hasApiKey);
       if (res.settings.approvalPolicy !== patch.approvalPolicy) throw new Error('权限档位未确认。');
     } finally {
       settingsSeqRef.current++;
@@ -266,7 +267,7 @@ export function useWorkspaceData(focusedTaskId?: string | null) {
     approvals,
     outboxItems,
     yesterdaySpendUsd,
-    hasApiKey,
+    llmConfigured,
     routingV3,
     settingsUnavailable,
     approvalPolicy,

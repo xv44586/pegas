@@ -272,4 +272,129 @@ describe('Full MVP Backend API (Settings, Messages, Task Lifecycle, Approvals, M
       tx.close();
     }
   });
+
+  it('reports llmConfigured accurately for fresh install, API key, local gateway, authMode none, and custom headers', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pegas-llm-cfg-'));
+    dirs.push(home);
+    const config = loadConfig({ PEGAS_HOME: home, PEGAS_API_TOKEN: 'secret-tok', PEGAS_PORT: '0' });
+    const tx = new TransactionManager(config.dbPath);
+    const ops = new OpsRepository(tx);
+    const settings = new SettingsService(ops, {});
+    const projects = new ProjectRepository(tx);
+    const tasks = new TaskRepository(tx, new PrivacyMasker());
+    const memories = new MemoryRepository(tx);
+    const executors = new ExecutorRegistry();
+    executors.register(new MockExecutorAdapter());
+    const sse = new SseHub();
+    const runManager = new RunManager({
+      stores: { projects, tasks, ops },
+      runtime: { config, executors },
+      control: { sse },
+    });
+
+    const { server } = createApiServer({ config, tx, projects, tasks, memories, ops, settings, executors, runManager, sse });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const addr = server.address();
+    const base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+    const headers = { authorization: 'Bearer secret-tok', 'content-type': 'application/json' };
+
+    const getSettings = async (): Promise<PublicRuntimeSettings> => {
+      const res = await fetch(`${base}/v1/settings`, { headers });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { settings: PublicRuntimeSettings }).settings;
+    };
+    const putSettings = async (body: Record<string, unknown>): Promise<PublicRuntimeSettings> => {
+      const res = await fetch(`${base}/v1/settings`, { method: 'PUT', headers, body: JSON.stringify(body) });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { settings: PublicRuntimeSettings }).settings;
+    };
+
+    try {
+      // 1. Fresh install: public default OpenAI URL with empty key -> not configured
+      const initial = await getSettings();
+      expect(initial.hasApiKey).toBe(false);
+      expect(initial.llmConfigured).toBe(false);
+
+      // 2. Magpie local gateway preset (127.0.0.1, bearer, empty key) -> configured without key
+      const magpie = await putSettings({
+        providers: [{
+          id: 'magpie',
+          name: 'Magpie 本地网关',
+          protocol: 'openai-chat',
+          authMode: 'bearer',
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          defaultModel: 'deepseek/deepseek-chat',
+          models: [],
+          enabled: true,
+        }],
+        activeChatProviderId: 'magpie',
+        activeRouterProviderId: 'magpie',
+      });
+      expect(magpie.hasApiKey).toBe(false);
+      expect(magpie.llmConfigured).toBe(true);
+
+      // 3. authMode 'none' on any endpoint -> configured without key
+      const keyless = await putSettings({
+        providers: [{
+          id: 'ollama',
+          name: 'Ollama',
+          protocol: 'openai-chat',
+          authMode: 'none',
+          baseUrl: 'https://llm.example.com/v1',
+          defaultModel: 'qwen2.5:14b',
+          models: [],
+          enabled: true,
+        }],
+        activeChatProviderId: 'ollama',
+        activeRouterProviderId: 'ollama',
+      });
+      expect(keyless.hasApiKey).toBe(false);
+      expect(keyless.llmConfigured).toBe(true);
+
+      // 4. Custom headers auth without apiKey -> configured
+      const customHeader = await putSettings({
+        providers: [{
+          id: 'custom-hdr',
+          name: 'Custom Header Gateway',
+          protocol: 'openai-chat',
+          authMode: 'bearer',
+          baseUrl: 'https://gateway.example.com/v1',
+          customHeaders: { 'X-Gateway-Token': 'gw-token-1' },
+          defaultModel: 'gpt-4o-mini',
+          models: [],
+          enabled: true,
+        }],
+        activeChatProviderId: 'custom-hdr',
+        activeRouterProviderId: 'custom-hdr',
+      });
+      expect(customHeader.hasApiKey).toBe(false);
+      expect(customHeader.llmConfigured).toBe(true);
+
+      // 5. Public cloud endpoint with bearer auth and empty key -> not configured
+      const unconfiguredCloud = await putSettings({
+        providers: [{
+          id: 'cloud-no-key',
+          name: 'DeepSeek',
+          protocol: 'openai-chat',
+          authMode: 'bearer',
+          baseUrl: 'https://api.deepseek.com/v1',
+          defaultModel: 'deepseek-chat',
+          models: [],
+          enabled: true,
+        }],
+        activeChatProviderId: 'cloud-no-key',
+        activeRouterProviderId: 'cloud-no-key',
+      });
+      expect(unconfiguredCloud.hasApiKey).toBe(false);
+      expect(unconfiguredCloud.llmConfigured).toBe(false);
+
+      // 6. Public cloud endpoint with API key -> configured
+      const configuredCloud = await putSettings({ apiKey: 'sk-deepseek-123456' });
+      expect(configuredCloud.hasApiKey).toBe(true);
+      expect(configuredCloud.llmConfigured).toBe(true);
+    } finally {
+      server.close();
+      tx.close();
+    }
+  });
 });

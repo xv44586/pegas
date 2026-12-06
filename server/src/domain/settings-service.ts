@@ -66,6 +66,7 @@ export interface PublicRuntimeSettings {
   protocol: LlmProtocol;
   baseUrl: string;
   hasApiKey: boolean;
+  llmConfigured: boolean;
   apiKeyMasked: string;
   model: string;
   routerModel: string;
@@ -96,6 +97,34 @@ function maskSecret(key: string): string {
   if (!trimmed) return '';
   if (trimmed.length <= 8) return '••••';
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+function isLocalGatewayUrl(rawUrl: string): boolean {
+  try {
+    const { hostname } = new URL(rawUrl.trim());
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host === '::1' || host.endsWith('.local')) return true;
+    const parts = host.split('.').map(Number);
+    if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const [a, b] = parts;
+      if (a === 127 || a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isProviderConfigured(profile: StoredProviderProfile, model = profile.defaultModel): boolean {
+  const baseUrl = profile.baseUrl.trim();
+  const effectiveModel = model.trim() || profile.defaultModel.trim();
+  if (!baseUrl || !effectiveModel) return false;
+  if (profile.apiKey.trim().length > 0) return true;
+  if (profile.authMode === 'none') return true;
+  if (Object.values(profile.customHeaders ?? {}).some((value) => value.trim().length > 0)) return true;
+  return isLocalGatewayUrl(baseUrl);
 }
 
 function toPublicProvider(p: StoredProviderProfile): PublicProviderProfile {
@@ -158,6 +187,7 @@ export class SettingsService {
       protocol: profile.protocol,
       baseUrl: profile.baseUrl,
       hasApiKey: profile.apiKey.trim().length > 0,
+      llmConfigured: isProviderConfigured(profile, model),
       apiKeyMasked: maskSecret(profile.apiKey),
       model,
       routerModel: s.routerModel,

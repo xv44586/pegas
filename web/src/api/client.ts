@@ -68,6 +68,7 @@ export interface PublicRuntimeSettings {
   protocol: LlmProtocol;
   baseUrl: string;
   hasApiKey: boolean;
+  llmConfigured?: boolean;
   apiKeyMasked: string;
   model: string;
   routerModel: string;

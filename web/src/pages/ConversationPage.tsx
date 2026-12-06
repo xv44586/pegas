@@ -26,7 +26,7 @@ export interface ConversationPageProps {
   outboxItems?: OutboxMessageRecord[];
   onRefreshInbox?: () => void;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
-  hasApiKey: boolean;
+  llmConfigured: boolean;
   routingV3?: boolean;
   approvalPolicy: ApprovalPolicy;
   onOpenTask: (task: Task) => void;
@@ -60,7 +60,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   outboxItems = [],
   onRefreshInbox,
   livenessByTask,
-  hasApiKey,
+  llmConfigured,
   routingV3 = false,
   approvalPolicy,
   onOpenTask,
@@ -140,7 +140,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             <DailyBriefingCard onOpenTask={onOpenTask} />
             <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />
 
-            {!hasApiKey && (
+            {!llmConfigured && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Sparkles size={16} strokeWidth={1.6} style={{ color: 'var(--warn)' }} className="shrink-0" />

@@ -50,7 +50,7 @@ export const App: React.FC = () => {
   const theme = useTheme();
   const {
     projects, tasks, focusedTaskVersion, schedulesVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
-    approvals, outboxItems, yesterdaySpendUsd, hasApiKey, routingV3, settingsUnavailable, approvalPolicy,
+    approvals, outboxItems, yesterdaySpendUsd, llmConfigured, routingV3, settingsUnavailable, approvalPolicy,
     refresh, refreshInbox, patchTask, handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
 
@@ -275,7 +275,7 @@ export const App: React.FC = () => {
               outboxItems={outboxItems}
               onRefreshInbox={refreshInbox}
               livenessByTask={livenessByTask}
-              hasApiKey={hasApiKey}
+              llmConfigured={llmConfigured}
               routingV3={routingV3}
               approvalPolicy={approvalPolicy}
               onOpenTask={openTaskFocus}
