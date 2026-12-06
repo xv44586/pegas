@@ -52,7 +52,7 @@
 | `MEM-01` | L1 `manual.md`（人写只读）+ L2 `pinned.md`（原子重渲染） | `Hardened` | `server/src/domain/memory-service.ts` 使用 `fs.rename` 原子替换 | `test/memory-and-fts.test.ts` | 设置页支持直接预览/编辑 `manual.md` |
 | `MEM-02` | Pi 按需回忆与候选记忆确认 | `Usable` | 当前 Run 经 Local Bridge 检索已生效的个人及本项目记忆、同项目交付摘要。候选来源由服务端登记并校验。用户在「记忆与项目」确认后启用。外部观察按需召回，交给模型前持久化事项污点。 | [任务单](tasks/mem-02-v3-worker-memory.md)、`test/mem-02-v3-worker-memory.test.ts`、`test/mem-02-memory-ingress.test.ts` | 用日常项目和模型验证召回质量。 |
 | `MEM-03` | Tombstone 墓碑防复活 + FTS5 短词降级检索 | `Hardened` | 删除写 Tombstone、`< 3` 字中文自动降级 `LIKE` | `test/memory-and-fts.test.ts`、`test/m3-briefing-usage-search.test.ts` | — |
-| `MEM-04` | 5 段可展开 Context Inspector | `Usable` | `server/src/domain/context-assembler.ts` + 前端 5 段堆叠条与原文明细 | `test/context-assembler.test.ts` | 同步展示外部 CLI 实际下发的系统/任务上下文 |
+| `MEM-04` | 5 段可展开 Context Inspector 与项目 `AGENTS.md` 级联加载 | `Usable` | `server/src/domain/context-assembler.ts` + `server/src/domain/project-instructions.ts` 支持主工作区至当前子目录的 `AGENTS.override.md` / `AGENTS.md` / `CLAUDE.md` 有界只读级联注入（32 KiB 上限、脱敏、防软链接与 UTF-8 码点安全截断），并在 `workspace-tools.ts` 实施 L1 写保护；前端提供 5 段堆叠条与原文明细 | `test/context-assembler.test.ts`、`test/project-instructions.test.ts`、[任务单](tasks/mem-04-v3-project-agents-md.md) | 同步展示外部 CLI 实际下发的系统/任务上下文 |
 | `MEM-05` | 时效记忆（`until` / `expires_at`）与过期自动归档 | `Usable` | V3 `001_v3_initial.sql`、`parseMemoryUntil`、`MemoryRepository.archiveExpired` + 双重时间门禁、`MemoryService.sweepExpiredAndRefresh`、`SingleProcessScheduler` / 启动清扫、`/v1/memories` 写入、确认与读取已接线 | `test/memory-and-fts.test.ts`、`test/storage-and-migrations.test.ts` | Web 设置页补充时效记忆日期选择器与 `archived` 历史视图切换 |
 
 ---
