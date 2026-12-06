@@ -56,12 +56,14 @@ export const App: React.FC = () => {
     loadingOlderTimeline,
     loadOlderTimeline,
     approvals,
+    outboxItems,
     yesterdaySpendUsd,
     hasApiKey,
     routingV3,
     settingsUnavailable,
     approvalPolicy,
     refresh,
+    refreshInbox,
     patchTask,
     handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
@@ -253,6 +255,8 @@ export const App: React.FC = () => {
               tasks={tasks}
               projects={projects}
               approvals={approvals}
+              outboxItems={outboxItems}
+              onRefreshInbox={refreshInbox}
               livenessByTask={livenessByTask}
               hasApiKey={hasApiKey}
               routingV3={routingV3}
