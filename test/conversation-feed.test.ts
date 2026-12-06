@@ -131,14 +131,14 @@ describe('buildConversationFeed card consolidation', () => {
       targetKind: 'user',
       label: '回复你',
       preview: '再开个 subagent 做一下 code review',
-      taskTitle: '排查图片输入 · 续',
+      taskTitle: '排查图片输入',
     });
     expect(model.latestKeyByTask.get('task-a')).toBe('ev:d-a');
     expect(model.latestKeyByTask.get('task-b')).toBe('ev:rs-b');
   });
 
   it('chains multi-step updates on the same task and deduplicates repeated continuation suffixes', () => {
-    expect(cleanTaskTitle('排查 pegas 图片输入 · 续 · 续 · 续 · 续')).toBe('排查 pegas 图片输入 · 续');
+    expect(cleanTaskTitle('排查 pegas 图片输入 · 续 · 续 · 续 · 续')).toBe('排查 pegas 图片输入');
     expect(cleanTaskTitle('Mac 防休眠小工具')).toBe('Mac 防休眠小工具');
 
     const task = makeTask({ id: 'task-1', title: '排查图片输入', status: 'completed', activeRunId: 'run-1' });

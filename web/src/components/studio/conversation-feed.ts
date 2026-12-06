@@ -30,9 +30,8 @@ const ACTIVE_OR_PAUSED = new Set<Task['status']>(['running', 'queued', 'waiting_
 
 export function cleanTaskTitle(title: string): string {
   const trimmed = title.trim();
-  const stripped = trimmed.replace(/(?:\s*·\s*续)+$/g, '').trim();
-  if (!stripped) return trimmed;
-  return stripped !== trimmed ? `${stripped} · 续` : stripped;
+  const stripped = trimmed.replace(/\s*·\s*续/g, '').trim();
+  return stripped || trimmed;
 }
 
 export function getFeedItemKey(item: FeedItem): string {

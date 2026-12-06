@@ -115,7 +115,7 @@ function queueNewRun(
 ): Receipt {
   const derived = target?.mergedAt
     ? makeNewTask(deps, message, {
-      kind: 'create', projectId: target.projectId, title: `${target.title.replace(/(?:\s*·\s*续)+$/g, '').slice(0, 42)} · 续`,
+      kind: 'create', projectId: target.projectId, title: target.title.replace(/\s*·\s*续/g, '').trim().slice(0, 48) || target.title,
       goal: `${target.clarifiedGoal ?? target.intent}\n\n[后续跟进] ${message.text}`, upstreamTaskIds: [target.id], workerProfile: target.workerProfile,
     }, newRunId) : null;
   const newTask = choice.kind === 'create' ? makeNewTask(deps, message, choice, newRunId) : derived;
