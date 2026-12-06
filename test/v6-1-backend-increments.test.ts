@@ -187,6 +187,7 @@ describe('V6.1 backend 5 increments', () => {
       expect(ops.recordScheduleFailure(schedule.id, 'err1', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'err1-retry', 3, 'occ-1')).toEqual({ consecutiveFailures: 1, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'err2', 3, 'occ-2')).toEqual({ consecutiveFailures: 2, tripped: false });
+      expect(ops.recordScheduleFailure(schedule.id, 'occ-1-rerun', 3, 'occ-1')).toEqual({ consecutiveFailures: 2, tripped: false });
       expect(ops.recordScheduleFailure(schedule.id, 'err3', 3, 'occ-3')).toEqual({ consecutiveFailures: 3, tripped: true });
       const row = ops.listSchedules(10).find((s) => s.id === schedule.id);
       expect(row?.dispatchMode).toBe('off');

@@ -401,14 +401,20 @@ export class OpsRepository {
       payload = {};
     }
     const prev = typeof payload.consecutiveFailures === 'number' && Number.isFinite(payload.consecutiveFailures) ? payload.consecutiveFailures : 0;
-    if (occurrenceKey && payload.lastRecordedOccurrence === occurrenceKey) {
+    const recorded = Array.isArray(payload.recordedOccurrences)
+      ? payload.recordedOccurrences.filter((x): x is string => typeof x === 'string')
+      : [];
+    if (occurrenceKey && (payload.lastRecordedOccurrence === occurrenceKey || recorded.includes(occurrenceKey))) {
       return { consecutiveFailures: prev, tripped: prev >= maxFailures };
     }
     const next = prev + 1;
     const tripped = next >= maxFailures;
     payload.consecutiveFailures = next;
     payload.lastFailureReason = reason.slice(0, 300);
-    if (occurrenceKey) payload.lastRecordedOccurrence = occurrenceKey;
+    if (occurrenceKey) {
+      payload.lastRecordedOccurrence = occurrenceKey;
+      payload.recordedOccurrences = [...recorded, occurrenceKey].slice(-20);
+    }
     if (tripped) {
       this.tx.db.prepare("UPDATE schedules SET payload_json = ?, dispatch_mode = 'off' WHERE id = ?").run(JSON.stringify(payload), id);
     } else {
