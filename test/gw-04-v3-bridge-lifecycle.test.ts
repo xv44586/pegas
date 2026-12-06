@@ -170,9 +170,10 @@ it.skipIf(!pi || process.platform === 'win32')('keeps the production Pi catalog 
       const tools = definitions.map(tool => tool.function.name);
       const find = definitions.find(tool => tool.function.name === 'find_tools')?.function.description;
       expect(find).toMatch(/dedicated.*Playwright.*CUA.*native/i);
-      expect(tools).toEqual(expect.arrayContaining(['find_tools', 'call_tool', 'read_file', 'edit_file', 'list_dir']));
-      expect(tools.length).toBeLessThanOrEqual(8);
-      expect(tools.every((name: string) => !name.includes('__'))).toBe(true);
+      expect(tools.toSorted()).toEqual([
+        'call_tool', 'create_file', 'delete_file', 'edit_file', 'find_tools', 'list_dir',
+        'pegas_ask_clarification', 'pegas_memory', 'pegas_schedule_followup', 'read_file', 'search_text',
+      ]);
       const last = JSON.stringify(body.messages.at(-1));
       switch (++step) {
         case 1: await assertIdle(); return reply(res, body, { name: 'read_file', arguments: { path: 'fixture.txt' } });
