@@ -1,14 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import type { OutboxMessageRecord, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   type ApprovalPolicy,
   type PendingApprovalItem,
 } from '../api/client.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { PegasAvatar } from '../components/PegasAvatar.js';
-import { DailyBriefingCard } from '../components/studio/DailyBriefingCard.js';
-import { OutboxRemindersCard } from '../components/studio/OutboxRemindersCard.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
 import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
@@ -23,8 +21,6 @@ export interface ConversationPageProps {
   tasks: Task[];
   projects: Project[];
   approvals: PendingApprovalItem[];
-  outboxItems?: OutboxMessageRecord[];
-  onRefreshInbox?: () => void;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   llmConfigured: boolean;
   routingV3?: boolean;
@@ -57,8 +53,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   tasks,
   projects,
   approvals,
-  outboxItems = [],
-  onRefreshInbox,
   livenessByTask,
   llmConfigured,
   routingV3 = false,
@@ -136,9 +130,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 </button>
               </div>
             )}
-
-            <DailyBriefingCard onOpenTask={onOpenTask} />
-            <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />
 
             {!llmConfigured && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">

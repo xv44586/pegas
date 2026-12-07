@@ -7,6 +7,7 @@ import { PegasAvatar } from './components/PegasAvatar.js';
 import { CapabilitiesModal } from './components/studio/CapabilitiesModal.js';
 import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
 import { LiveLogTicker } from './components/studio/LiveLogTicker.js';
+import { NotificationsBell } from './components/studio/NotificationsModal.js';
 import type { PrefSection } from './components/studio/PreferencesModal.js';
 import { StudioLeftRail } from './components/studio/StudioLeftRail.js';
 import { cleanTaskTitle } from './components/studio/conversation-feed.js';
@@ -236,6 +237,7 @@ export const App: React.FC = () => {
               <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
               <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
             </button>
+            <NotificationsBell items={outboxItems} tasks={tasks} onOpenTask={openTaskFocus} onRefreshInbox={refreshInbox} />
             <button
               type="button"
               onClick={toggleRightDrawer}
@@ -272,8 +274,6 @@ export const App: React.FC = () => {
               tasks={tasks}
               projects={projects}
               approvals={approvals}
-              outboxItems={outboxItems}
-              onRefreshInbox={refreshInbox}
               livenessByTask={livenessByTask}
               llmConfigured={llmConfigured}
               routingV3={routingV3}
