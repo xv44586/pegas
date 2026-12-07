@@ -8,9 +8,7 @@ import {
 import { ComposerBar } from '../components/ComposerBar.js';
 import { PegasAvatar } from '../components/PegasAvatar.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
-import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
-import { describeWatchdogNotice } from '../components/studio/watchdog-notice.js';
 import { useConversationSend } from '../components/studio/use-conversation-send.js';
 
 export interface ConversationPageProps {
@@ -63,7 +61,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   onQuickSetting,
   onRefresh,
 }) => {
-  const [composerFocused, setComposerFocused] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -73,15 +70,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     visibleOptimistic, sendingAny, submitDraft, retryMessage, convertToTask, updateMode, clearTarget,
   } = useConversationSend(tasks, timeline, routingV3, onRefresh, () => { followsReply.current = true; });
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
-  const filteredTimeline = useMemo(() => {
-    const taskById = new Map(tasks.map((t) => [t.id, t]));
-    return timeline.filter((ev) => {
-      if (ev.kind !== 'task_card') return true;
-      const linked = ev.taskId ? taskById.get(ev.taskId) : undefined;
-      const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
-      return describeWatchdogNotice(ev, linked, snap).isStalledNotice;
-    });
-  }, [timeline, tasks, livenessByTask]);
+  const filteredTimeline = useMemo(
+    () => timeline.filter((ev) => ev.kind !== 'task_card' && ev.kind !== 'clarification_question'),
+    [timeline],
+  );
 
   const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3, approvals),
     [filteredTimeline, tasks, routingV3, approvals]);
@@ -145,7 +137,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
+            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && (
               <div className="py-16 flex flex-col items-center gap-3 text-center">
                 <PegasAvatar size={52} />
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
@@ -204,16 +196,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
-        {!routingV3 && <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
-          <LiveActionTray
-            approvals={approvals}
-            tasks={tasks}
-            composerFocused={composerFocused}
-            onFocusTask={onOpenTask}
-            onRefresh={onRefresh}
-          />
-        </div>}
-
         <ComposerBar
           routingV3={routingV3}
           draft={draft}
@@ -224,7 +206,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           steerMode={steerMode}
           onSteerModeChange={updateMode}
           onClearTarget={clearTarget}
-          onFocusChange={setComposerFocused}
           approvalPolicy={approvalPolicy}
           sending={sendingAny}
           deliveryNotice={composerNotice}

@@ -257,15 +257,6 @@ export function buildConversationFeed(
     }
   }
 
-  if (routingV3) {
-    for (const approval of approvals) {
-      const task = taskById.get(approval.taskId);
-      const expectedStatus = approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval';
-      if (task && (task.status !== expectedStatus || task.activeRunId !== approval.runId)) continue;
-      items.push({ kind: 'approval', at: approval.createdAt ?? task?.updatedAt ?? '', approval });
-    }
-  }
-
   for (const task of tasks) {
     if ((task.status === 'running' || task.status === 'queued') && !startedRuns.has(task.activeRunId ?? '')) {
       items.push({ kind: 'task', at: task.updatedAt || task.createdAt, task });

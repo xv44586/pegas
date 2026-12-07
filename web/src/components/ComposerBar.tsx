@@ -4,7 +4,6 @@ import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.j
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
 import { ComposerProjectPill } from './studio/ComposerProjectPill.js';
 import { ComposerDirectoryPill } from './studio/ComposerDirectoryPill.js';
-import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
 import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
 import type { Project, Task } from '@pegas/contracts';
@@ -369,7 +368,6 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
               </button>
               {!targetTask && <ComposerProjectPill projects={projects} lockedProjectId={lockedProjectId} onChange={(id) => { setLockedProjectId(id); if (id) setWorkspaceDir(null); }} />}
               {!targetTask && <ComposerDirectoryPill workspaceDir={workspaceDir} onChange={(dir) => { setWorkspaceDir(dir); if (dir) setLockedProjectId(null); }} />}
-              {routingV3 && <ComposerEmergencyStatus />}
               {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>
 

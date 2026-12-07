@@ -89,14 +89,13 @@ describe('V3 conversation delivery receipts', () => {
     expect(getFeedItemKey(final[0]!)).toBe(getFeedItemKey(before));
   });
 
-  it('places current approvals in the transcript by request time', () => {
+  it('keeps pending approvals out of the main chat feed even when attached to a run', () => {
     const approval = { id: 'workspace-edit:example', taskId: 'task-outside-recent', runId: 'run-approve', actionKind: 'system_change',
       summary: '修改文件需要批准', payloadPreview: '', createdAt: '2026-12-04T12:01:00Z' };
     const before = delivery('run-before', '旧交付', '2026-12-04T12:00:00Z');
     const after = delivery('run-after', '新交付', '2026-12-04T12:02:00Z');
     const { feed } = buildConversationFeed([before, after], [], true, [approval]);
-    expect(feed.map(item => item.kind)).toEqual(['event', 'approval', 'event']);
-    expect(feed[1]).toMatchObject({ approval });
+    expect(feed.map(item => item.kind)).toEqual(['event', 'event']);
   });
 
   it('keeps the persisted receipt for each delivery without stacking the legacy rerun report', () => {

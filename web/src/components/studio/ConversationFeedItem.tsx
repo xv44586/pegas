@@ -4,7 +4,7 @@ import { WorkerHandbackReceiptSchema, type Task, type TaskLivenessSnapshot, type
 import { MarkdownView } from '../MarkdownView.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { taskHref } from '../../hooks/useTaskLocation.js';
-import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
+import { LiveRunCard, RunHistoryCard } from './ConversationRunCards.js';
 import {
   DeliveryVersionCard,
   PriorDeliveryCollapse,
@@ -17,11 +17,8 @@ import {
   type FeedItem,
   type FeedReplyRef,
 } from './conversation-feed.js';
-import { describeWatchdogNotice } from './watchdog-notice.js';
 import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
-import { WorkerClarificationCard, workerClarificationState } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
-import { InlineConversationApproval } from './ConversationApprovals.js';
 
 const AGENT_SLOT_CLASS = 'w-full max-w-[88%]';
 
@@ -127,19 +124,10 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   );
 
   if (item.kind === 'task') return renderLive(item.task, false);
-  if (item.kind === 'approval') {
-    const task = tasks.find((candidate) => candidate.id === item.approval.taskId);
-    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-      <InlineConversationApproval approval={item.approval} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />
-    </div>;
-  }
+  if (item.kind === 'approval') return null;
 
   const ev = item.ev;
-  if (workerClarificationState(ev)) {
-    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-      <WorkerClarificationCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
-    </div>;
-  }
+  if (ev.kind === 'clarification_question') return null;
   if (approvalRedirectState(ev)) {
     return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
       <ApprovalRedirectCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
@@ -186,15 +174,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   }
 
   if (ev.kind === 'task_card') {
-    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-    const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
-    const notice = describeWatchdogNotice(ev, linked, snap);
-    if (!notice.isStalledNotice) return null;
-    return (
-      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-        <WatchdogNoticeCard event={ev} task={linked} liveness={snap} onOpenTask={onOpenTask} />
-      </div>
-    );
+    return null;
   }
 
   if (ev.kind === 'user_message') {
@@ -306,7 +286,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   const sourceTask = handback && tasks.find((task) => task.id === handback.taskId);
   const location = typeof window === 'undefined' ? undefined : window.location;
   return (
-    <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
+    <div data-feed-key={itemKey} className={`group ${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
       {handback && <p className="t-sm break-words">
         <a
           href={taskHref(handback.taskId, undefined, location?.search, location?.hash)}
@@ -342,7 +322,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         <button
           type="button"
           onClick={() => onConvertToTask(meta.sourceUserText!)}
-          className="inline-flex items-center gap-1 t-sm hover:underline"
+          className="inline-flex items-center gap-1 t-sm hover:underline opacity-0 group-hover:opacity-100 focus-visible:opacity-100 tr-fast"
           style={{ color: 'var(--ink-3)' }}
         >
           <span>误判？转为后台任务执行</span>

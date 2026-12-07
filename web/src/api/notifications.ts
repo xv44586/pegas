@@ -9,6 +9,7 @@ export interface BrowserNotificationCtor {
 export interface NotificationEnv {
   desktopBridge?: PegasDesktopBridge;
   browserNotification?: BrowserNotificationCtor;
+  isPageHidden?: boolean;
 }
 
 export type NotificationDispatchResult = 'desktop' | 'browser' | 'skipped';
@@ -24,6 +25,11 @@ export function dispatchClientNotification(
   body: string,
   env?: NotificationEnv,
 ): NotificationDispatchResult {
+  const isPageHidden = env && 'isPageHidden' in env
+    ? env.isPageHidden === true
+    : (typeof document === 'undefined' ? true : document.hidden);
+  if (!isPageHidden) return 'skipped';
+
   const bridge = env && 'desktopBridge' in env ? env.desktopBridge : getDesktopBridge();
   if (bridge?.notify) {
     try {

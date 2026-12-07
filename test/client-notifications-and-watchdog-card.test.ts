@@ -79,6 +79,25 @@ describe('Client notifications (Desktop bridge & Browser fallback) + Watchdog ta
       }),
     ).toBe('skipped');
     expect(browserCalls).toHaveLength(1);
+
+    const foregroundCalls: Array<{ title: string; body: string }> = [];
+    expect(
+      dispatchClientNotification('待拍板', '前台静默', {
+        desktopBridge: { notify: (title, body) => foregroundCalls.push({ title, body }) },
+        browserNotification: GrantedNotification as unknown as BrowserNotificationCtor,
+        isPageHidden: false,
+      }),
+    ).toBe('skipped');
+    expect(foregroundCalls).toHaveLength(0);
+    expect(browserCalls).toHaveLength(1);
+
+    expect(
+      dispatchClientNotification('待拍板', '后台推送', {
+        desktopBridge: { notify: (title, body) => foregroundCalls.push({ title, body }) },
+        isPageHidden: true,
+      }),
+    ).toBe('desktop');
+    expect(foregroundCalls).toEqual([{ title: '待拍板', body: '后台推送' }]);
   });
 
   it('deduplicates stalled transitions, respects seeded state, and re-notifies after recovery', () => {
@@ -218,10 +237,11 @@ describe('Client notifications (Desktop bridge & Browser fallback) + Watchdog ta
     expect(ambientVm.heading).toBe('Watchdog 巡检进展');
     expect(ambientVm.statusTag).toBe('长耗时巡检');
 
-    // Verify production wiring in ConversationPage and useSse.
-    const convPage = readFileSync(resolve(process.cwd(), 'web/src/pages/ConversationPage.tsx'), 'utf8') + readFileSync(resolve(process.cwd(), 'web/src/components/studio/ConversationFeedItem.tsx'), 'utf8');
-    expect(convPage).toContain("ev.kind === 'task_card'");
-    expect(convPage).toContain('<WatchdogNoticeCard');
+    // Verify production wiring in ConversationPage and useSse (main chat filters task_card to avoid interrupting flow).
+    const convPage = readFileSync(resolve(process.cwd(), 'web/src/pages/ConversationPage.tsx'), 'utf8');
+    const feedItem = readFileSync(resolve(process.cwd(), 'web/src/components/studio/ConversationFeedItem.tsx'), 'utf8');
+    expect(convPage).toContain("ev.kind !== 'task_card'");
+    expect(feedItem).not.toContain('<WatchdogNoticeCard');
 
     const useSse = readFileSync(resolve(process.cwd(), 'web/src/api/useSse.ts'), 'utf8');
     expect(useSse).toContain('createSseNotificationTracker');

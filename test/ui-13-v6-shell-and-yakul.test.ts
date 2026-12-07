@@ -30,6 +30,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(existsSync('web/src/components/studio/InboxDetailPane.tsx')).toBe(false);
     expect(existsSync('web/src/components/studio/inbox-model.ts')).toBe(false);
     expect(existsSync('web/src/components/studio/DynamicCapsule.tsx')).toBe(false);
+    expect(existsSync('web/src/components/studio/ComposerEmergencyStatus.tsx')).toBe(false);
   });
 
   it('ships all Yakul mascot icons for web and desktop', () => {
@@ -164,12 +165,44 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(html).toContain('MCP 与工具');
   });
 
-  it('keeps DailyBriefingCard and OutboxRemindersCard out of ConversationPage and renders them in NotificationsModal', () => {
+  it('keeps briefing, reminders, approvals, clarifications, and watchdog cards out of ConversationPage and surfaces pending actions in NotificationsModal', () => {
+    const clarifyingTask = { id: 't-clarify', status: 'clarifying', title: '需要澄清的任务', intent: '澄清', activeRunId: 'run-c' } as Task;
+    const approvalTask = { id: 't-approve', status: 'waiting_approval', title: '等待审批的任务', intent: '审批', activeRunId: 'run-a' } as Task;
+    const approvalItem = {
+      id: 'apr-1',
+      taskId: approvalTask.id,
+      runId: 'run-a',
+      actionKind: 'run_command',
+      summary: '执行 git push',
+      payloadPreview: 'git push origin main',
+      createdAt: '2026-12-07T02:10:00.000Z',
+    };
+    const clarificationEv = {
+      id: 'ev-clarify',
+      taskId: clarifyingTask.id,
+      runId: 'run-c',
+      kind: 'clarification_question',
+      content: '请确认目标分支',
+      metadata: { workerClarification: { questionId: 'q-1', reason: '需要确认分支' } },
+      sourceChannel: 'web',
+      createdAt: '2026-12-07T02:05:00.000Z',
+    } as unknown as TimelineEvent;
+    const stalledEv = {
+      id: 'ev-stalled',
+      taskId: approvalTask.id,
+      runId: 'run-a',
+      kind: 'task_card',
+      content: '卡死告警',
+      metadata: { reportMode: 'escalate_stalled' },
+      sourceChannel: 'web',
+      createdAt: '2026-12-07T02:06:00.000Z',
+    } as unknown as TimelineEvent;
+
     const chatHtml = renderToStaticMarkup(createElement(ConversationPage, {
-      timeline: [],
-      tasks: [],
+      timeline: [clarificationEv, stalledEv],
+      tasks: [clarifyingTask, approvalTask],
       projects: [],
-      approvals: [],
+      approvals: [approvalItem],
       livenessByTask: {},
       llmConfigured: true,
       routingV3: true,
@@ -182,6 +215,9 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     }));
     expect(chatHtml).not.toContain('daily-briefing-card');
     expect(chatHtml).not.toContain('outbox-reminders-card');
+    expect(chatHtml).not.toContain('执行 git push');
+    expect(chatHtml).not.toContain('请确认目标分支');
+    expect(chatHtml).not.toContain('卡死告警');
 
     const emptyModalHtml = renderToStaticMarkup(createElement(NotificationsModal, {
       open: true,
@@ -192,7 +228,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
       onRefreshInbox: () => {},
     }));
     expect(emptyModalHtml).toContain('通知与每日早报');
-    expect(emptyModalHtml).toContain('暂无未读到期提醒或通知');
+    expect(emptyModalHtml).toContain('暂无待处理审批或未读通知');
 
     const unreadItem = {
       id: 'out-1',
@@ -209,11 +245,15 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     const populatedModalHtml = renderToStaticMarkup(createElement(NotificationsModal, {
       open: true,
       items: [unreadItem],
-      tasks: [],
+      approvals: [approvalItem],
+      tasks: [clarifyingTask, approvalTask],
       onClose: () => {},
       onOpenTask: () => {},
       onRefreshInbox: () => {},
     }));
+    expect(populatedModalHtml).toContain('pending-actions-section');
+    expect(populatedModalHtml).toContain('等待审批的任务');
+    expect(populatedModalHtml).toContain('需要澄清的任务');
     expect(populatedModalHtml).toContain('outbox-reminders-card');
     expect(populatedModalHtml).toContain('十点开会提醒');
   });

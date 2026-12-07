@@ -233,7 +233,7 @@ export const App: React.FC = () => {
               <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
               <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
             </button>
-            <NotificationsBell items={outboxItems} tasks={tasks} onOpenTask={openTaskFocus} onRefreshInbox={refreshInbox} />
+            <NotificationsBell items={outboxItems} approvals={approvals} tasks={tasks} onOpenTask={openTaskFocus} onRefreshInbox={refreshInbox} />
             <button
               type="button"
               onClick={toggleRightDrawer}
