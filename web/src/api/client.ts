@@ -264,6 +264,10 @@ export const pegasApi = {
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
+  readDeliveryFileBlob: async (eventId: string, path: string, signal?: AbortSignal) => {
+    const response = await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal });
+    return { blob: await response.blob(), contentType: response.headers.get('content-type') ?? '' };
+  },
   getTaskDelivery: (taskId: string, eventId: string, signal?: AbortSignal) =>
     apiFetch<TaskDeliveryPayload>(
       `/v1/tasks/${encodeURIComponent(taskId)}/deliveries/${encodeURIComponent(eventId)}`, { signal }),

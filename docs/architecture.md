@@ -81,7 +81,7 @@ Pegas v2 是一个极简、克制的单用户常驻 Personal Agent（MVP 稳定�
 
 * **项目引用（`project`）**：Pi Worker 在交付正文末附上 `pegas-project-artifacts` JSON 数组。RunManager 只核验本轮工作目录或显式授权目录内的真实 Git 根目录，并在成功交付事务中登记。任务完成后，认证用户可经 `POST /v1/tasks/:id/artifacts/project` 补登记本机 Git 根目录。卡片显示目录和登记时核验的分支、提交及来源。历史登记的提交按补登记时点记录。项目引用只读取 Git 元数据，与自动 Diff、工作区绑定和写权限独立。SQLite 用可空 `project_json` 保存元数据，原有记录仍可读。
 
-* **收件箱交付文件预览（UI-11）**：通过认证 API 读取成功 Run 的交付正文明确引用的文本文件。可预览的路径限于 Run 工作目录，经真实路径再次校验；Pegas 数据根仅允许传统的顶层报告和当前 Run 的受管 worktree 内文件。接口限 1 MiB，以纯文本响应，禁止读取隐藏文件、越界链接及非普通文件。前端 Markdown 使用 GFM，表格可横向滚动，关闭原始 HTML 和远程图片自动加载。
+* **交付文件与本地图片预览（UI-11）**：通过认证 API 读取成功 Run 的交付正文明确引用的受管本地文本与图片文件（`.png` / `.jpg` / `.jpeg` / `.webp` / `.gif` 与 `.svg`）。可预览的路径限于 Run 工作目录，经真实路径再次校验；Pegas 数据根仅允许传统的顶层文件（不含 `.json`）和当前 Run 的受管 worktree 内文件。文本限 1 MiB（`text/plain; charset=utf-8`）、位图限 10 MiB（魔数校验）、SVG 限 2 MiB（内容校验拦截 `<!DOCTYPE>`/`<!ENTITY>`、脚本/事件/危险 URI 与外链 URL，并附带 `Content-Security-Policy: sandbox; default-src 'none'` 与 `Content-Disposition: attachment`），禁止读取隐藏文件、越界链接及非普通文件。前端 Markdown 使用 GFM，表格可横向滚动，关闭原始 HTML，继续禁止远程外链与 `data:`/`javascript:` 图片，仅对当前交付绑定的本地图片通过认证请求渲染（位图使用即时释放的 `blob:` URL，SVG 强制转为 `data:image/svg+xml;base64,...` 放进隔离 `<img>`，并支持 Lightbox 放大查看）。
 
 # **3\. 跨进程 ExecutorAdapter 与 Local Bridge 协议**
 

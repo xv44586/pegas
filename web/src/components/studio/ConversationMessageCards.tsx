@@ -3,6 +3,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, ChevronDown, ChevronU
 import type { Task, TimelineEvent } from '@pegas/contracts';
 import { pegasApi } from '../../api/client.js';
 import { MarkdownView } from '../MarkdownView.js';
+import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { cleanTaskTitle, type FeedReplyRef } from './conversation-feed.js';
 import { ReplyQuoteBar } from './ReplyQuoteBar.js';
@@ -182,7 +183,10 @@ export const DeliveryVersionCard: React.FC<DeliveryVersionCardProps> = ({
 
       {/* Concise delivery preview in main channel */}
       <div className={!expanded && long ? 'max-h-36 overflow-hidden relative' : ''}>
-        <MarkdownView text={ev.content} />
+        <InboxDeliveryContent
+          text={ev.content}
+          eventId={ev.kind === 'delivery_card' && (!task?.activeRunId || task.activeRunId === ev.runId) ? ev.id : undefined}
+        />
       </div>
       {long && (
         <div className="flex items-center gap-3 t-xs" onClick={(e) => e.stopPropagation()}>
