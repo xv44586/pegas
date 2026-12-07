@@ -8,6 +8,7 @@ import { PegasAvatar } from '../web/src/components/PegasAvatar.js';
 import { ComposerProjectPill } from '../web/src/components/studio/ComposerProjectPill.js';
 import { deliveryReceiptText, stripInlineMarkdown } from '../web/src/components/studio/conversation-feed.js';
 import { CapabilitiesModal } from '../web/src/components/studio/CapabilitiesModal.js';
+import { EmergencyStopButton } from '../web/src/components/studio/EmergencyStopButton.js';
 import { NotificationsModal } from '../web/src/components/studio/NotificationsModal.js';
 import { RightDrawerContextTab } from '../web/src/components/studio/RightDrawerContextTab.js';
 import { TaskFocusHeader } from '../web/src/components/studio/TaskFocusHeader.js';
@@ -28,6 +29,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(existsSync('web/src/pages/BriefingPage.tsx')).toBe(false);
     expect(existsSync('web/src/components/studio/InboxDetailPane.tsx')).toBe(false);
     expect(existsSync('web/src/components/studio/inbox-model.ts')).toBe(false);
+    expect(existsSync('web/src/components/studio/DynamicCapsule.tsx')).toBe(false);
   });
 
   it('ships all Yakul mascot icons for web and desktop', () => {
@@ -214,5 +216,21 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     }));
     expect(populatedModalHtml).toContain('outbox-reminders-card');
     expect(populatedModalHtml).toContain('十点开会提醒');
+  });
+
+  it('hides EmergencyStopButton when idle and renders compact stop button when tasks are running', () => {
+    const idleHtml = renderToStaticMarkup(createElement(EmergencyStopButton, {
+      tasks: [],
+      onRefresh: () => {},
+    }));
+    expect(idleHtml).toBe('');
+
+    const runningTask = { id: 't1', status: 'running', title: 'Run', intent: 'Run' } as Task;
+    const activeHtml = renderToStaticMarkup(createElement(EmergencyStopButton, {
+      tasks: [runningTask],
+      onRefresh: () => {},
+    }));
+    expect(activeHtml).toContain('emergency-stop-button');
+    expect(activeHtml).toContain('停止 (1)');
   });
 });

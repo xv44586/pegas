@@ -5,7 +5,7 @@ import { getDesktopBridge } from './api/client.js';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
 import { PegasAvatar } from './components/PegasAvatar.js';
 import { CapabilitiesModal } from './components/studio/CapabilitiesModal.js';
-import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
+import { EmergencyStopButton } from './components/studio/EmergencyStopButton.js';
 import { LiveLogTicker } from './components/studio/LiveLogTicker.js';
 import { NotificationsBell } from './components/studio/NotificationsModal.js';
 import type { PrefSection } from './components/studio/PreferencesModal.js';
@@ -51,7 +51,7 @@ export const App: React.FC = () => {
   const theme = useTheme();
   const {
     projects, tasks, focusedTaskVersion, schedulesVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
-    approvals, outboxItems, yesterdaySpendUsd, llmConfigured, routingV3, settingsUnavailable, approvalPolicy,
+    approvals, outboxItems, llmConfigured, routingV3, settingsUnavailable, approvalPolicy,
     refresh, refreshInbox, patchTask, handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
 
@@ -215,24 +215,20 @@ export const App: React.FC = () => {
             <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
               主对话
             </span>
+            {!sseConnected && (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full t-xs shrink-0"
+                style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+              >
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--warn)' }} />
+                连接恢复中
+              </span>
+            )}
           </div>
 
-          <DynamicCapsule
-            tasks={tasks}
-            approvals={approvals}
-            livenessByTask={livenessByTask}
-            yesterdaySpendUsd={yesterdaySpendUsd}
-            connected={sseConnected}
-            onOpenTask={openTaskFocus}
-            onOpenBudget={(approvalId) => {
-              const target = approvals.find((a) => a.id === approvalId);
-              if (target) navigate(target.taskId, 'chat');
-              else goHome();
-            }}
-            onRefresh={refresh}
-          />
-
           <div className="flex items-center gap-1.5 shrink-0">
+            <EmergencyStopButton tasks={tasks} onRefresh={refresh} />
             <button type="button" onClick={() => setCmdOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full btn-sec t-sm shrink-0" aria-label="全局检索 (⌘K)">
               <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
               <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
