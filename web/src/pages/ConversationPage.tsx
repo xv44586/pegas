@@ -5,6 +5,9 @@ import {
   type ApprovalPolicy,
   type PendingApprovalItem,
 } from '../api/client.js';
+import { indexConversationAnchors } from '../components/studio/conversation-anchors.js';
+import { PendingTaskBar } from '../components/studio/PendingTaskBar.js';
+import { LiveConversationAnchor } from '../components/studio/LiveConversationAnchor.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { PegasAvatar } from '../components/PegasAvatar.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
@@ -24,6 +27,7 @@ export interface ConversationPageProps {
   routingV3?: boolean;
   approvalPolicy: ApprovalPolicy;
   onOpenTask: (task: Task) => void;
+  onOpenSession?: (taskId: string) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenPreferences: () => void;
   onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
@@ -56,7 +60,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   routingV3 = false,
   approvalPolicy,
   onOpenTask,
-  onOpenDelivery,
+  onOpenDelivery, onOpenSession,
   onOpenPreferences,
   onQuickSetting,
   onRefresh,
@@ -77,6 +81,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3, approvals),
     [filteredTimeline, tasks, routingV3, approvals]);
+  const anchorIndex = useMemo(() => routingV3 ? indexConversationAnchors(feedModel.feed, tasks) : null, [routingV3, feedModel, tasks]);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const focusPending = (id: string) => {
+    setPendingId(id);
+    document.getElementById('pending-task-bar')?.focus();
+  };
   const previewLength = visibleOptimistic.reduce((length, message) => length + (message.preview?.length ?? 0), 0);
 
   useEffect(() => {
@@ -146,6 +156,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
             {feedModel.feed.map((item, idx) => {
               const itemKey = getFeedItemKey(item);
+              if (anchorIndex?.hidden.has(itemKey)) return null;
+              const anchor = anchorIndex?.anchors.get(itemKey);
+              const live = anchor?.task;
               const day = formatDayLabel(item.at);
               const showDayDivider = Boolean(day && day !== prevDay);
               if (day) prevDay = day;
@@ -167,6 +180,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     deliveriesByTask={feedModel.deliveriesByTask}
                     progressByTask={feedModel.progressByTask}
                     userVersionsByGroup={feedModel.userVersionsByGroup}
+                    source={anchorIndex?.sources.get(itemKey)}
                     replyTo={feedModel.replyToByKey.get(itemKey)}
                     latestKeyByTask={feedModel.latestKeyByTask}
                     roundInfoByEventId={feedModel.roundInfoByEventId}
@@ -176,11 +190,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     projectName={projectName}
                     onJumpToKey={jumpToKey}
                     onOpenTask={onOpenTask}
+                    onFocusPending={focusPending}
+                    onOpenSession={onOpenSession}
                     onOpenDelivery={onOpenDelivery}
                     onSteerTask={selectTargetTask}
                     onConvertToTask={convertToTask}
                     onRefresh={onRefresh}
                   />
+                  {live && <LiveConversationAnchor task={live} liveness={livenessByTask[live.id]}
+                    onOpenTask={onOpenTask} onSteerTask={selectTargetTask} onFocusPending={focusPending} />}
+                  {anchor?.result && <button type="button" className="flex items-center gap-2 t-xs" onClick={() => jumpToKey('ev:' + anchor.result!.id)}>
+                    <PegasAvatar size={20} />{anchor.result.metadata.runOutcome === 'stopped' ? '已中止' : '已完成'} · 看结果 ↓
+                  </button>}
                 </React.Fragment>
               );
             })}
@@ -196,6 +217,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
+        {routingV3 && <PendingTaskBar tasks={tasks} livenessByTask={livenessByTask} approvals={approvals}
+          selectedId={pendingId} onSelect={setPendingId} onOpenTask={onOpenTask} onRefresh={onRefresh} />}
         <ComposerBar
           routingV3={routingV3}
           draft={draft}

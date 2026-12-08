@@ -42,9 +42,9 @@ export function resolveBudgetContinuation(deps: ServerDeps, id: string, input: u
       const origin = tasks.findTaskOriginMessage(task.id);
       const markdown = `**已接受部分结果**\n\n${formatBudgetProgress(pause.data.progress)}`;
       tasks.insertTimelineEvent({
-        id: eventId, taskId: task.id, runId: previous.id, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
+        id: eventId, taskId: task.id, runId: previous.id, turnId: previous.turnId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
         kind: 'delivery_card', content: markdown,
-        steerConsumedByRunId: null, metadata: { title: task.title, partial: true, originEventId: origin?.id ?? null }, createdAt: now,
+        steerConsumedByRunId: null, metadata: { title: task.title, replySource: tasks.getRunReplySource(task.id, previous.id), partial: true, originEventId: origin?.id ?? null }, createdAt: now,
       });
       deps.alwaysOn?.enqueueOutbox({
         targetChannel: 'all', priority: 'normal', kind: 'delivery_card', taskId: task.id, runId: previous.id,

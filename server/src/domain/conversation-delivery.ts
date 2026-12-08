@@ -42,10 +42,10 @@ export function publishWorkerDelivery(
     const origin = tasks.findTaskOriginMessage(taskId);
     const metrics = tasks.getRunDeliveryMetrics(runId, createdAt);
     const appended = tasks.insertTimelineEvent({
-      id: eventId, taskId, runId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
+      id: eventId, taskId, runId, turnId: task.activeTurnId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
       kind: 'delivery_card', content: markdown, steerConsumedByRunId: null,
       metadata: {
-        title: task.title,
+        title: task.title, replySource: tasks.getRunReplySource(taskId, runId),
         originEventId: origin?.id ?? null,
         durationMs: metrics.durationMs,
         toolCount: metrics.toolCount,

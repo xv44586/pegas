@@ -144,6 +144,10 @@ it('rolls back an interrupted publication and rejects an older still-running run
       });
     }
 
+    tasks.insertTimelineEvent({
+      id: 'ev-new-direction', taskId, runId: newRun, sourceChannel: 'web', externalMessageId: null,
+      kind: 'user_message', content: '核对第二轮', steerConsumedByRunId: null, metadata: {}, createdAt,
+    });
     const publish = (runId: string, markdown: string) => publishWorkerDelivery(deps, { taskId, runId, markdown });
     expect(publish(oldRun, '旧轮结果')).toBeNull();
     tx.db.exec(`
@@ -154,7 +158,7 @@ it('rolls back an interrupted publication and rejects an older still-running run
     expect(broadcast).not.toHaveBeenCalled();
     expect(tasks.getTask(taskId)).toMatchObject({ status: 'running', activeRunId: newRun });
     expect(tasks.listRunsByTask(taskId).find((run) => run.id === newRun)).toMatchObject({ status: 'running', summary: null });
-    expect(tasks.listTimelineEvents()).toHaveLength(1);
+    expect(tasks.listTimelineEvents()).toHaveLength(2);
     expect(alwaysOn.listPendingOutbox()).toHaveLength(0);
 
     tx.db.exec('DROP TRIGGER reject_outbox');
@@ -164,7 +168,7 @@ it('rolls back an interrupted publication and rejects an older still-running run
     expect(tasks.getTask(taskId)).toMatchObject({ status: 'completed', activeRunId: newRun });
     expect(tasks.listTimelineEvents().filter((event) => event.kind === 'delivery_card')).toMatchObject([{
       id: `delivery:${newRun}`, runId: newRun, sourceChannel: 'telegram', content: '这轮的完整结果',
-      metadata: { originEventId: 'ev-telegram-origin' },
+      metadata: { originEventId: 'ev-telegram-origin', replySource: { id: 'ev-new-direction', at: createdAt, text: '核对第二轮' } },
     }]);
     expect(alwaysOn.listPendingOutbox()).toMatchObject([{ runId: newRun, payload: { markdown: '这轮的完整结果' } }]);
     expect(broadcast).toHaveBeenCalledTimes(2);

@@ -115,7 +115,7 @@ describe('RT-07 candidate delivery acceptance', () => {
       expect(tasks.getTask(taskId)?.mergedAt).toBeNull();
       const writtenAcceptance = await newInstruction(initialRun, '这次交付我验收通过。');
       expect(writtenAcceptance).toMatchObject({
-        status: 200, payload: { continued: false, reply: expect.stringContaining('点击「验收」'), task: { id: taskId, mergedAt: null } },
+        status: 200, payload: { continued: false, reply: expect.stringContaining('已完成。'), task: { id: taskId, mergedAt: null } },
       });
       expect(tasks.listRunsByTask(taskId)).toHaveLength(1);
 

@@ -178,6 +178,17 @@ dialog.studio-dialog {
   max-height: calc(100dvh - 24px);
   overflow: visible;
 }
+dialog.preview-panel {
+  margin: 0 0 0 auto;
+  max-width: 100vw;
+  max-height: 100dvh;
+}
+dialog.preview-panel > div {
+  width: min(100vw, 960px);
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
 dialog.studio-dialog:modal {
   overscroll-behavior: contain;
 }

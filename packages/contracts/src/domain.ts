@@ -74,6 +74,8 @@ export const TaskSchema = z.object({
   reopenedCount: z.number().int().nonnegative(),
   upstreamTaskIds: z.array(z.string()),
   activeRunId: z.string().nullable(),
+  activeTurnId: z.string().optional(),
+  interruptedRunId: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

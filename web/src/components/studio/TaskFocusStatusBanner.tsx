@@ -60,6 +60,7 @@ export function readFocusRunSummary(
 
 export interface TaskFocusStatusBannerProps {
   task: Task;
+  projection?: import('./TaskUiIndicator.js').TaskProjection;
   acceptanceRunId?: string | null;
   turnCount: number;
   currentTurnIndex?: number;
@@ -76,7 +77,7 @@ export interface TaskFocusStatusBannerProps {
 
 export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   task,
-  acceptanceRunId,
+  acceptanceRunId, projection,
   turnCount,
   currentTurnIndex,
   headline,
@@ -98,11 +99,11 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   const [acceptanceFeedback, setAcceptanceFeedback] = useState<string | null>(null);
   const { retryRunId, cuaReview, cuaSetup, externalWriteReview } = recovery ?? {};
   const statusMeta = (STATUS_META[task.status] ?? { label: task.status, color: 'var(--ink-3)', bg: 'var(--bg-soft)', owner: 'Pegas' });
-  const canAccept = !isRunning && !task.mergedAt && task.status === 'completed'
+  const canAccept = !projection && !isRunning && !task.mergedAt && task.status === 'completed'
     && Boolean(acceptanceRunId && acceptanceRunId === task.activeRunId);
-  const statusLabel = task.mergedAt ? '已验收' : canAccept ? '待验收' : statusMeta.label;
-  const ownerLabel = task.mergedAt ? '新要求会创建后续事项'
-    : task.status === 'completed' && acceptanceRunId === null ? '可继续追问' : statusMeta.owner;
+  const statusLabel = projection?.label ?? (task.mergedAt ? '已验收' : canAccept ? '待验收' : statusMeta.label);
+  const ownerLabel = projection?.description ?? (task.mergedAt ? '新要求会创建后续事项'
+    : task.status === 'completed' && acceptanceRunId === null ? '可继续追问' : statusMeta.owner);
 
   useEffect(() => {
     setApprovalFeedback(null);
@@ -123,7 +124,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
     && headline === taskApproval.summary && !approvalRedirect && !pendingReview && !reviewedCua
     ? headline : undefined;
   const canReview = pendingReview && !isRunning && task.status !== 'queued';
-  const showRecovery = task.status === 'failed' && !pendingReview && Boolean(onRevise);
+  const showRecovery = projection?.reason !== 'interrupted' && task.status === 'failed' && !pendingReview && Boolean(onRevise);
   const canRetry = showRecovery && Boolean(retryRunId) && task.activeRunId === retryRunId;
 
   const handleCancel = async () => {
@@ -270,7 +271,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <span
               className="inline-flex items-center px-2 py-0.5 rounded-full t-xs font-semibold"
-              style={{ background: statusMeta.bg, color: statusMeta.color }}
+              style={projection ? { color: projection.state === 'blocked' ? 'var(--warn)' : projection.state === 'running' ? 'var(--brand)' : 'var(--ink-2)' } : { background: statusMeta.bg, color: statusMeta.color }}
             >
               {pendingReview && !isRunning ? '操作待核对' : statusLabel}
             </span>

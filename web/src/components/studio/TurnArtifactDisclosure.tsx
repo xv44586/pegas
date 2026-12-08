@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, FileDiff } from 'lucide-react';
+import { StudioDialog } from './StudioDialog.js';
 import { ApiError, pegasApi, type TaskArtifactDiffPayload, type TaskArtifactPayload } from '../../api/client.js';
 
 export interface TurnArtifactDisclosureProps {
@@ -90,6 +91,7 @@ function DeferredArtifactFiles({ taskId, artifact, ...props }: ArtifactFilesProp
 }
 
 function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: ArtifactFilesProps) {
+  const [wideKey, setWideKey] = useState<string | null>(null);
   const diffFiles = art.kind === 'diff' ? art.diff?.files : undefined;
   const ownedSnapshot = art.diff?.ownedSnapshot;
   const fileEntries = diffFiles?.length
@@ -120,6 +122,7 @@ function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: Artifa
         const lines = isOpen && diffFiles?.length ? extractFileDiffLines(allLines, entry.label) : allLines;
         const visibleLines = lines?.slice(0, MAX_VISIBLE_DIFF_LINES) ?? null;
         const truncatedCount = Math.max(0, (lines?.length ?? 0) - MAX_VISIBLE_DIFF_LINES);
+        const wideLines = wideKey === entry.key && diffFiles?.length ? extractFileDiffLines(allLines, entry.label) : allLines;
         return (
           <div key={entry.key}>
             <button
@@ -143,11 +146,21 @@ function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: Artifa
                 {isOpen ? <ChevronDown size={12} strokeWidth={1.7} /> : <ChevronRight size={12} strokeWidth={1.7} />}
               </span>
             </button>
+            {wideKey === entry.key && <StudioDialog open sidePanel onClose={() => setWideKey(null)} ariaLabel={'Diff 预览 · ' + entry.label}>
+              <header className="flex justify-between gap-3 p-4"><h2 className="break-all">{entry.label}</h2>
+                <form method="dialog"><button type="submit" autoFocus>关闭预览</button></form>
+              </header>
+              <div className="overflow-auto px-4 pb-4">
+                {art.diff?.truncated && <p>补丁预览已截断</p>}
+                <pre className="t-xs t-mono">{wideLines?.length ? wideLines.join('\n') : '该文件暂无可显示的补丁。'}</pre>
+              </div>
+            </StudioDialog>}
             {isOpen && (
               <div
                 className="py-2 px-3 t-xs t-mono overflow-x-auto max-h-64 overflow-y-auto clean-scroll border-t space-y-0.5"
                 style={{ background: 'var(--code-bg)', color: 'var(--code-fg)', borderColor: 'var(--border)' }}
               >
+                {art.kind === 'diff' && <button type="button" className="underline" onClick={() => setWideKey(entry.key)}>宽幅预览</button>}
                 {visibleLines === null ? (
                   <div style={{ color: 'var(--warn)' }}>
                     该文件的补丁预览不可用{art.diff?.truncated ? '（超出前 400 行预览截断范围）' : ''}，请前往完整档案或本地分支查看净改动。

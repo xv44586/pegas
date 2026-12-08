@@ -39,7 +39,7 @@ export function InboxDeliveryContent({ text, eventId }: { text: string; eventId?
     <>
       <MarkdownView text={text} onOpenFile={openFile} renderImage={renderImage} />
       <div onClick={(e) => e.stopPropagation()}>
-        <StudioDialog open={Boolean(selected)} onClose={close} ariaLabel={`文件预览：${filename}`}>
+        <StudioDialog sidePanel open={Boolean(selected)} onClose={close} ariaLabel={`文件预览：${filename}`}>
           <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-3">
             <h2 className="min-w-0 break-words font-semibold">{filename}</h2>
             <form method="dialog">

@@ -1,5 +1,5 @@
 import { acceptCurrentDelivery, assertTaskUnaccepted, successfulDeliveryRunId } from './task-delivery-acceptance.js';
-import { mapRun, mapTask, mapTimelineEventRow, queryOtherTaskWithTitle, queryTaskReference, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents, queryWorkerExitCandidates } from './task-timeline-queries.js';
+import { mapRun, mapTask, mapTimelineEventRow, queryOtherTaskWithTitle, queryRunReplySource, queryTaskReference, queryConversationTimeline, queryConversationTimelinePage, queryTaskEventsPage, queryTimelineEvents, queryWorkerExitCandidates } from './task-timeline-queries.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ArtifactKind, ProjectArtifactMetadata, Run, Task, TimelineEvent } from '@pegas/contracts';
@@ -32,6 +32,11 @@ export interface AuditEntryRow {
   createdAt: string;
 }
 
+const taskReadColumns = `tasks.*, (SELECT r.turn_id FROM runs r
+  WHERE r.id = tasks.active_run_id AND r.task_id = tasks.id) AS active_turn_id, (SELECT a.run_id FROM run_audit_entries a
+  WHERE tasks.status = 'failed' AND a.run_id = tasks.active_run_id AND a.task_id = tasks.id
+  AND a.entry_type = 'emergency_interrupted' LIMIT 1) AS interrupted_run_id`;
+
 export class TaskRepository {
   constructor(
     private readonly tx: TransactionManager,
@@ -39,7 +44,7 @@ export class TaskRepository {
   ) {}
 
   listTasks(limit = 50): Task[] {
-    const rows = this.tx.db.prepare('SELECT * FROM tasks ORDER BY updated_at DESC LIMIT ?').all(Math.min(limit, 200)) as Array<Record<string, unknown>>;
+    const rows = this.tx.db.prepare(`SELECT ${taskReadColumns} FROM tasks ORDER BY updated_at DESC LIMIT ?`).all(Math.min(limit, 200)) as Array<Record<string, unknown>>;
     return rows.map(mapTask);
   }
 
@@ -88,7 +93,7 @@ export class TaskRepository {
   }
 
   getTask(id: string): Task | null {
-    const row = this.tx.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = this.tx.db.prepare(`SELECT ${taskReadColumns} FROM tasks WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? mapTask(row) : null;
   }
 
@@ -378,6 +383,10 @@ export class TaskRepository {
 
   listTaskEventsPage(taskId: string, limit = 100, before?: string, beforeId?: string) {
     return queryTaskEventsPage(this.tx, taskId, limit, before, beforeId);
+  }
+
+  getRunReplySource(taskId: string, runId: string) {
+    return queryRunReplySource(this.tx, this.masker, taskId, runId);
   }
 
   findTaskOriginMessage(taskId: string): Pick<TimelineEvent, 'id' | 'sourceChannel'> | null {

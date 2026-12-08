@@ -87,7 +87,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
       detail: null,
     }));
     expect(ctxHtml).toContain('项目：pegas');
-    expect(ctxHtml).toContain('状态：running');
+    expect(ctxHtml).not.toContain('状态：running');
   });
 
   it('defines .t-xs and every unfallback CSS custom property referenced in web/src', () => {
@@ -135,7 +135,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
       routingV3: true,
       expanded: false,
       drawerOpen: false,
-      cumulativeFileCount: 0,
+      cumulativeFileCount: 0, hasChanges: false,
       otherApprovals: [],
       backLabel: '收起',
       onBack: () => {},
@@ -146,13 +146,13 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
       onToggleArchive: () => {},
     }));
     expect(html).toContain('aria-label="收起"');
-    expect(html).toContain('md:hidden');
+    expect(html).not.toMatch(/class="md:hidden[^"]*"[^>]*aria-label="收起"/);
     expect(html).toContain('aria-label="完整档案"');
-    expect(html).toContain('aria-label="累计改动"');
+    expect(html).not.toContain('aria-label="累计改动"');
     expect(html).not.toContain('<span>收起</span>');
   });
 
-  it('renders CapabilitiesModal with 3 V6 tabs: 记忆与项目, Skills, and MCP 与工具', () => {
+  it('renders CapabilitiesModal with management tabs: 记忆与项目, Skills, and MCP 与工具', () => {
     const html = renderToStaticMarkup(createElement(CapabilitiesModal, {
       open: true,
       projects: [],
@@ -163,6 +163,7 @@ describe('V6.0 shell convergence & Yakul mascot replacement', () => {
     expect(html).toContain('记忆与项目');
     expect(html).toContain('Skills');
     expect(html).toContain('MCP 与工具');
+    expect(html).toContain('定时任务');
   });
 
   it('keeps briefing, reminders, approvals, clarifications, and watchdog cards out of ConversationPage and surfaces pending actions in NotificationsModal', () => {

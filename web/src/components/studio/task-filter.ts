@@ -1,4 +1,4 @@
-import type { Task, TaskLivenessSnapshot } from '@pegas/contracts';
+import { deriveTaskUiState, type TaskUiContext, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
 
 export type TaskFilter = 'all' | 'decide' | 'running' | 'review' | 'done' | 'archived';
 
@@ -60,17 +60,11 @@ function startOfLocalDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-/**
- * V6.0 left-rail task grouping covering all 8 Task.status values + mergedAt:
- * - decide: waiting_approval, clarifying, waiting_continue, completed && !mergedAt, stalled
- * - running: running, queued
- * - today / yesterday / last7Days: completed && mergedAt, cancelled, failed (reverse-chronological)
- * Older history (>7d) stays searchable via Cmd+K without cluttering the rail.
- */
 export function groupTasksForRail(
   tasks: Task[],
   livenessByTask: Record<string, TaskLivenessSnapshot>,
   now = new Date(),
+  emergency?: TaskUiContext['emergency'],
 ): RailTaskGroups {
   const groups: RailTaskGroups = {
     decide: [],
@@ -80,15 +74,16 @@ export function groupTasksForRail(
     last7Days: [],
   };
   const todayStart = startOfLocalDay(now);
-  const yesterdayStart = todayStart - 86_400_000;
-  const sevenDaysStart = todayStart - 7 * 86_400_000;
+  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const sevenDaysStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
 
   const sorted = [...tasks].sort((a, b) => taskTimestamp(b) - taskTimestamp(a));
   for (const t of sorted) {
     const snap = livenessByTask[t.id];
-    if (isTaskAwaitingUser(t, snap)) {
+    const { state } = deriveTaskUiState(t, { liveness: snap, emergency });
+    if (state === 'blocked') {
       groups.decide.push(t);
-    } else if (isTaskRunning(t, snap)) {
+    } else if (state === 'running') {
       groups.running.push(t);
     } else {
       const ts = taskTimestamp(t);

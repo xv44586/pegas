@@ -41,8 +41,8 @@ export function TaskInstructionComposer({
   }, [hidden]);
 
   useEffect(() => {
-    if (!running && sendFeedback === '已排队。') setSendFeedback(null);
-  }, [running, task.activeRunId, task.status, sendFeedback]);
+    if (!running) setSendFeedback(previous => previous === '已排队。' ? null : previous);
+  }, [running, task.activeRunId, task.status]);
 
   const handleSend = async () => {
     const text = draft.trim();

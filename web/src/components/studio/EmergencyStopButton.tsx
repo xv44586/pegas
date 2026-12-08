@@ -1,33 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Square } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
 import { pegasApi, type EmergencyStatus } from '../../api/client.js';
 
 export interface EmergencyStopButtonProps {
   tasks: Task[];
+  emergency?: EmergencyStatus | null;
+  onStatus?: (status: EmergencyStatus) => void;
   onRefresh: () => void;
 }
 
-export const EmergencyStopButton: React.FC<EmergencyStopButtonProps> = ({ tasks, onRefresh }) => {
-  const [emergency, setEmergency] = useState<EmergencyStatus | null>(null);
+export const EmergencyStopButton: React.FC<EmergencyStopButtonProps> = ({ tasks, onRefresh, emergency, onStatus }) => {
   const [stopping, setStopping] = useState(false);
   const [stopUnconfirmed, setStopUnconfirmed] = useState(false);
 
   const runningCount = tasks.filter((t) => t.status === 'running' || t.status === 'queued').length;
   const cuaActive = Boolean(emergency?.cuaOccupied) || emergency?.phase === 'stop_failed';
   const paused = Boolean(emergency && emergency.phase !== 'running');
-
-  useEffect(() => {
-    if (runningCount === 0 && !cuaActive && !paused) return;
-    const ctrl = new AbortController();
-    pegasApi.getEmergencyStatus(ctrl.signal).then((next) => {
-      setEmergency(next);
-      if (next.phase !== 'running') setStopUnconfirmed(false);
-    }).catch((err) => {
-      console.warn('[pegas] getEmergencyStatus failed:', err);
-    });
-    return () => ctrl.abort();
-  }, [runningCount, cuaActive, paused]);
 
   if (runningCount === 0 && !cuaActive && !paused && !stopUnconfirmed) return null;
 
@@ -49,7 +38,7 @@ export const EmergencyStopButton: React.FC<EmergencyStopButtonProps> = ({ tasks,
     setStopUnconfirmed(false);
     try {
       const next = await pegasApi.emergencyStop();
-      setEmergency(next);
+      onStatus?.(next);
       onRefresh();
     } catch (err) {
       setStopUnconfirmed(true);

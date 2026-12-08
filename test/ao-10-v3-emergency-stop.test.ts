@@ -294,6 +294,9 @@ describe('AO-10 emergency stop', () => {
       confirm();
       await stop.whenIdle();
       expect(stop.status().phase).toBe('stopped');
+      expect(deps.tasks.getTask(a.id)?.interruptedRunId).toBe(a.activeRunId);
+      expect(deps.tasks.listTasks().find(task => task.id === a.id)?.interruptedRunId).toBe(a.activeRunId);
+      expect(deps.tasks.listConversationTimeline().filter(ev => ev.runId === a.activeRunId && (ev.kind === 'assistant_reply' && ev.metadata.runOutcome === 'stopped'))).toHaveLength(1);
       expect(deps.tasks.getRun(a.activeRunId!)).toMatchObject({ status: 'failed', errorMessage: expect.stringContaining('全局急停') });
       expect(deps.runs.releaseEmergencyRuns).toHaveBeenCalledOnce();
 

@@ -1,37 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Ban,
-  BookOpen,
-  CalendarClock,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ClipboardCheck,
-  Clock,
-  HelpCircle,
-  ListChecks,
-  Loader2,
-  PanelLeft,
-  PauseCircle,
-  Settings,
-  ShieldAlert,
-  XCircle,
-} from 'lucide-react';
-import { PEGAS_VERSION, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
-import { pegasApi, type ScheduleItem } from '../../api/client.js';
+import React, { useMemo, useState } from 'react';
+import { BookOpen, CalendarClock, ChevronDown, ChevronRight, PanelLeft, Settings } from 'lucide-react';
+import { deriveTaskUiState, PEGAS_VERSION, type TaskUiContext, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
+import { TaskUiIndicator } from './TaskUiIndicator.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 import type { PrefSection } from './PreferencesModal.js';
-import { RailSchedulesTab } from './RailSchedulesTab.js';
 import { groupTasksForRail } from './task-filter.js';
 
-export type RailTab = 'tasks' | 'schedules';
 
 export interface StudioLeftRailProps {
   tasks: Task[];
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   focusedTaskId: string | null;
-  schedulesVersion?: number;
+  emergency?: TaskUiContext['emergency'];
+  onOpenSchedules: () => void;
   railCollapsed: boolean;
   sseConnected: boolean;
   liveLogVisible: boolean;
@@ -62,51 +44,11 @@ function formatRelativeTime(iso?: string | null): string {
   return `${diffDays} 天前`;
 }
 
-function renderTaskStatusIcon(t: Task): React.ReactNode {
-  if (t.status === 'waiting_approval') {
-    return <span title="待批准" className="shrink-0 inline-flex"><ShieldAlert size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
-  }
-  if (t.status === 'clarifying') {
-    return <span title="待回答" className="shrink-0 inline-flex"><HelpCircle size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
-  }
-  if (t.status === 'waiting_continue') {
-    return <span title="预算暂停" className="shrink-0 inline-flex"><PauseCircle size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
-  }
-  if (t.status === 'running') {
-    return <span title="进行中" className="shrink-0 inline-flex"><Loader2 size={14} strokeWidth={1.8} className="animate-spin" style={{ color: 'var(--ok)' }} /></span>;
-  }
-  if (t.status === 'queued') {
-    return <span title="排队中" className="shrink-0 inline-flex"><Clock size={14} strokeWidth={1.8} style={{ color: 'var(--brand)' }} /></span>;
-  }
-  if (t.status === 'failed') {
-    return <span title="执行失败" className="shrink-0 inline-flex"><XCircle size={14} strokeWidth={1.8} style={{ color: 'var(--danger)' }} /></span>;
-  }
-  if (t.status === 'cancelled') {
-    return <span title="已中止" className="shrink-0 inline-flex"><Ban size={14} strokeWidth={1.8} style={{ color: 'var(--ink-3)' }} /></span>;
-  }
-  if (t.status === 'completed' && !t.mergedAt) {
-    return <span title="待验收" className="shrink-0 inline-flex"><ClipboardCheck size={14} strokeWidth={1.8} style={{ color: 'var(--warn)' }} /></span>;
-  }
-  return <span title="已验收" className="shrink-0 inline-flex"><CheckCircle2 size={14} strokeWidth={1.8} style={{ color: 'var(--ok)', opacity: 0.78 }} /></span>;
-}
-
-function taskRowSubtitle(t: Task): string {
-  if (t.status === 'waiting_approval') return '需要你批准操作';
-  if (t.status === 'clarifying') return '需要你补充确认';
-  if (t.status === 'waiting_continue') return '已达预算上限，待继续';
-  if (t.status === 'running') return '正在执行…';
-  if (t.status === 'queued') return '排队等待执行…';
-  if (t.status === 'failed') return '执行失败，点击复盘/重试';
-  if (t.status === 'cancelled') return '已中止';
-  if (t.status === 'completed' && !t.mergedAt) return '待验收';
-  return '已验收';
-}
-
 export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   tasks,
   livenessByTask,
   focusedTaskId,
-  schedulesVersion = 0,
+  emergency, onOpenSchedules,
   railCollapsed,
   sseConnected,
   liveLogVisible,
@@ -117,27 +59,8 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   onOpenPreferences,
   onToggleLiveLog,
 }) => {
-  const [tab, setTab] = useState<RailTab>('tasks');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
-  const [schedulesLoaded, setSchedulesLoaded] = useState(false);
-
-  const groups = useMemo(() => groupTasksForRail(tasks, livenessByTask), [tasks, livenessByTask]);
-  const decideCount = groups.decide.length;
-  const activeScheduleCount = schedules.filter((s) => s.enabled !== false && s.dispatchMode !== 'off').length;
-
-  const loadSchedules = useCallback(() => {
-    pegasApi.listSchedules()
-      .then((res) => {
-        setSchedules(res.schedules ?? []);
-        setSchedulesLoaded(true);
-      })
-      .catch(() => setSchedulesLoaded(true));
-  }, []);
-
-  useEffect(() => {
-    if (tab === 'schedules' || !schedulesLoaded || schedulesVersion > 0) loadSchedules();
-  }, [tab, schedulesLoaded, schedulesVersion, loadSchedules]);
+  const groups = useMemo(() => groupTasksForRail(tasks, livenessByTask, new Date(), emergency), [tasks, livenessByTask, emergency]);
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -146,25 +69,23 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
   const renderTaskRow = (t: Task) => {
     const active = focusedTaskId === t.id;
     const title = cleanTaskTitle(t.title);
+    const projection = deriveTaskUiState(t, { liveness: livenessByTask[t.id], emergency });
     const timeText = formatRelativeTime(t.updatedAt ?? t.createdAt);
     return (
       <button
         key={t.id}
         type="button"
-        title={title}
+        title={title + ' · ' + projection.description}
         onClick={() => onOpenTask(t)}
         className="w-full text-left px-2.5 py-2 rounded-[10px] tr-fast hover-soft"
         style={active ? { background: 'var(--bg-surface)', boxShadow: 'var(--shadow-btn-secondary)' } : undefined}
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
+          <TaskUiIndicator projection={projection} />
           <span className="flex-1 min-w-0 truncate t-xs font-medium" style={{ color: 'var(--ink)' }}>
             {title}
           </span>
-          {renderTaskStatusIcon(t)}
-        </div>
-        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--ink-3)' }}>
-          <span className="truncate">{taskRowSubtitle(t)}</span>
-          {timeText && <span className="shrink-0 t-num">{timeText}</span>}
+          <time className="shrink-0 text-[10px] t-num" style={{ color: 'var(--ink-3)' }}>{timeText}</time>
         </div>
       </button>
     );
@@ -177,6 +98,7 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
       <div key={key} className="space-y-0.5">
         <button
           type="button"
+          aria-expanded={!isCollapsed}
           onClick={() => toggleGroup(key)}
           className="w-full flex items-center justify-between px-2 py-1 rounded-md hover-soft text-[11px] font-medium"
           style={{ color: 'var(--ink-3)' }}
@@ -228,45 +150,8 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
           </button>
         </div>
 
-        <div className="px-2.5 pb-2 shrink-0">
-          <div className="grid grid-cols-2 p-0.5 rounded-[10px] studio-well" role="tablist" aria-label="侧栏视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'tasks'}
-              onClick={() => setTab('tasks')}
-              className="flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] t-xs font-medium tr-fast"
-              style={tab === 'tasks' ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' } : { color: 'var(--ink-3)' }}
-            >
-              <ListChecks size={13} strokeWidth={1.7} />
-              <span>任务</span>
-              {decideCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold t-num" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
-                  {decideCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'schedules'}
-              onClick={() => setTab('schedules')}
-              className="flex items-center justify-center gap-1.5 py-1.5 rounded-[8px] t-xs font-medium tr-fast"
-              style={tab === 'schedules' ? { background: 'var(--bg-surface)', color: 'var(--ink)', boxShadow: 'var(--shadow-btn-secondary)' } : { color: 'var(--ink-3)' }}
-            >
-              <CalendarClock size={13} strokeWidth={1.7} />
-              <span>定时</span>
-              {activeScheduleCount > 0 && (
-                <span className="text-[10px] t-num" style={{ color: 'var(--ink-3)' }}>{activeScheduleCount}</span>
-              )}
-            </button>
-          </div>
-        </div>
-
-        <nav className="flex-1 overflow-y-auto clean-scroll px-2 pb-2 space-y-2.5" aria-label={tab === 'tasks' ? '任务列表' : '定时任务列表'}>
-          {tab === 'tasks' ? (
-            <>
-              {renderGroup('decide', '待我拍板', groups.decide)}
+        <nav className="flex-1 overflow-y-auto clean-scroll px-2 pb-2 space-y-2.5" aria-label="任务列表">
+              {renderGroup('decide', '卡住了', groups.decide)}
               {renderGroup('running', '进行中', groups.running)}
               {(groups.decide.length > 0 || groups.running.length > 0) && hasHistory && (
                 <div className="border-t mx-2 my-1" style={{ borderColor: 'var(--border)' }} />
@@ -278,18 +163,13 @@ export const StudioLeftRail: React.FC<StudioLeftRailProps> = ({
                 <div className="px-3 py-8 text-center t-xs" style={{ color: 'var(--ink-3)' }}>
                   暂无活跃或近 7 天任务
                 </div>
-              ) : (
-                <div className="px-2 pt-1 text-[11px] opacity-70" style={{ color: 'var(--ink-3)' }}>
-                  更早记录已自动归档 · 按 ⌘K 搜索
-                </div>
-              )}
-            </>
-          ) : (
-            <RailSchedulesTab schedules={schedules} onChange={setSchedules} onReload={loadSchedules} />
-          )}
+              ) : null}
         </nav>
 
         <div className="px-2.5 py-2.5 border-t space-y-2 shrink-0" style={{ borderColor: 'var(--border)' }}>
+          <button type="button" className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md hover-soft t-xs" onClick={onOpenSchedules}>
+            <CalendarClock size={14} />定时任务
+          </button>
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"

@@ -67,7 +67,7 @@ function makePreview(raw: string, maxLen = 44): string {
 }
 
 export function deliveryReceiptText(event: TimelineEvent, task?: Task) {
-  const title = task?.title ?? (typeof event.metadata?.title === 'string' ? event.metadata.title : '');
+  const title = typeof event.metadata?.title === 'string' ? event.metadata.title : task?.title ?? '';
   const prose = event.content.slice(0, 1600)
     .replace(/^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')

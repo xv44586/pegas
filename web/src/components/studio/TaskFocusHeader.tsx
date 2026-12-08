@@ -2,10 +2,14 @@ import React from 'react';
 import { Archive, ArchiveRestore, BellRing, FileDiff, FolderOpen, Maximize2, Minimize2, PanelRight } from 'lucide-react';
 import type { Project, Task } from '@pegas/contracts';
 import type { PendingApprovalItem } from '../../api/client.js';
+import { TaskUiIndicator, type TaskProjection } from './TaskUiIndicator.js';
 import { cleanTaskTitle } from './conversation-feed.js';
 
 export interface TaskFocusHeaderProps {
   task: Task;
+  projection?: TaskProjection;
+  hasChanges?: boolean;
+  onJumpToPending?: () => void;
   project?: Project;
   archived: boolean;
   routingV3: boolean;
@@ -23,7 +27,7 @@ export interface TaskFocusHeaderProps {
 }
 
 export const TaskFocusHeader: React.FC<TaskFocusHeaderProps> = ({
-  task, project, archived, routingV3, expanded, drawerOpen, cumulativeFileCount,
+  task, projection, hasChanges = true, onJumpToPending, project, archived, routingV3, expanded, drawerOpen, cumulativeFileCount,
   otherApprovals, backLabel, onBack, onToggleExpand, onToggleDrawer,
   onOpenOtherTask, onOpenArchive, onToggleArchive,
 }) => (
@@ -35,13 +39,16 @@ export const TaskFocusHeader: React.FC<TaskFocusHeaderProps> = ({
       <button
         type="button"
         onClick={onBack}
-        className="md:hidden p-1.5 rounded-[8px] hover-soft tr-fast shrink-0"
+        className="p-1.5 rounded-[8px] hover-soft tr-fast shrink-0"
         style={{ color: 'var(--ink-2)' }}
         title={`${backLabel} (Esc)`}
         aria-label={backLabel}
       >
         <PanelRight size={15} strokeWidth={1.7} />
       </button>
+      {projection && (onJumpToPending ? <button type="button" onClick={onJumpToPending} aria-label="查看当前卡点">
+        <TaskUiIndicator projection={projection} />
+      </button> : <TaskUiIndicator projection={projection} />)}
       <h1 className="t-sm font-semibold truncate" style={{ color: 'var(--ink)' }}>{cleanTaskTitle(task.title)}</h1>
       {project && (
         <span className="hidden xl:inline-flex px-2 py-0.5 rounded-full t-xs shrink-0" style={{ background: 'var(--bg-soft)', color: 'var(--ink-2)' }}>
@@ -75,7 +82,7 @@ export const TaskFocusHeader: React.FC<TaskFocusHeaderProps> = ({
           {expanded ? <Minimize2 size={14} strokeWidth={1.7} /> : <Maximize2 size={14} strokeWidth={1.7} />}
         </button>
       )}
-      <button
+      {hasChanges && <button
         type="button"
         onClick={onToggleDrawer}
         title={routingV3 ? '累计改动' : `累计改动 (${cumulativeFileCount})`}
@@ -86,7 +93,7 @@ export const TaskFocusHeader: React.FC<TaskFocusHeaderProps> = ({
       >
         <FileDiff size={14} strokeWidth={1.7} />
         {!routingV3 && cumulativeFileCount > 0 && <span className="t-xs t-num">{cumulativeFileCount}</span>}
-      </button>
+      </button>}
       {onOpenArchive && (
         <button
           type="button"
