@@ -268,6 +268,13 @@ SOFTWARE. */
       <button value="cancel" autofocus>取消</button><button value="save">保存并批准本次</button>
     </form>
   </dialog>
+  <dialog id="pr-confirm" aria-labelledby="pr-title" class="m-auto rounded-xl border p-5">
+    <h1 id="pr-title">创建草稿 PR</h1>
+    <p id="pr-scope" class="my-3"></p>
+    <form method="dialog" class="flex gap-4">
+      <button value="cancel" autofocus>取消</button><button value="create">确认创建 PR</button>
+    </form>
+  </dialog>
   <!-- Low-Frequency Management Modal -->
   <div id="mgmt-modal" class="hidden fixed inset-0 z-50 items-center justify-center p-4 bg-[var(--background)]/80">
     <div class="w-full max-w-2xl rounded-2xl border border-[var(--border)] bg-[var(--card)] overflow-hidden flex flex-col max-h-[82vh]">
@@ -1308,6 +1315,9 @@ SOFTWARE. */
           diffActionsEl.classList.add('flex');
           const run = task.sessionTurns.find(turn => turn.id === state.previewRunId);
           revertBtn.disabled = !run?.delivery || run.reverted || task.status !== 'completed';
+          const prButton = diffActionsEl.querySelector('[data-diff-action="pr"]');
+          prButton.disabled = revertBtn.disabled || state.paused || task.tainted || Boolean(run?.draftPr);
+          prButton.textContent = run?.draftPr ? '已创建草稿 PR' : '创建 PR';
           revertBtn.textContent = run?.reverted ? '已撤销' : run && state.revertRunId === run.id ? '确认撤销？' : '撤销本轮改动';
           diffActionsEl.querySelector('[data-diff-action="drift"]').disabled = revertBtn.disabled;
         } else {
@@ -1454,6 +1464,26 @@ SOFTWARE. */
           state.allowlistRules.push({ id: crypto.randomUUID(), scope, project: task.project, worktree: task.worktree, command: task.operation.command, checks: task.operation.checks });
         }
         resolveBlockedBroadcast(task.id, null, 'approve');
+      });
+
+      document.querySelector('#pr-confirm form').addEventListener('submit', event => {
+        if (event.submitter?.value !== 'create') return;
+        const dialog = event.currentTarget.closest('dialog');
+        const task = state.tasks[state.sessionTaskId];
+        const run = task?.sessionTurns.find(turn => turn.id === state.previewRunId);
+        if (state.paused || !task || task.tainted || task.id !== dialog.dataset.task || task.status !== 'completed'
+            || !run?.delivery || run.id !== dialog.dataset.run || run.reverted || run.draftPr
+            || JSON.stringify(run.delivery) !== dialog.dataset.scope) return;
+        const changed = run.delivery.find(entry => task.files.find(item => item.id === entry.fileId)?.revision !== entry.after);
+        if (changed) {
+          state.diffActionNotice = '版本冲突：' + changed.path + '。已取消创建。';
+        } else {
+          run.draftPr = true;
+          state.diffActionNotice = '已在原型中创建草稿 PR #43。';
+          run.steps.push({ id: crypto.randomUUID(), label: '创建草稿 PR #43', output: run.delivery.map(entry => entry.path).join('、') });
+          renderRightSession();
+        }
+        renderPreviewPanel();
       });
 
       function redirectControls(task) {
@@ -1774,9 +1804,15 @@ SOFTWARE. */
             }
           } else if (act === 'pr') {
             state.revertRunId = null;
-            state.diffActionNotice = '✓ 确定性 Git 动作已完成：PR #43 已创建并推送（未消耗额外模型轮次）。';
-            appendAuditToLastTurn(task, '✓ 确定性创建 PR #43', '直接通过 Git/GH 工具创建，零模型幻觉风险。');
-            renderRightSession();
+            const run = task.sessionTurns.find(turn => turn.id === state.previewRunId);
+            if (state.paused || task.tainted || task.status !== 'completed' || !run?.delivery || run.reverted || run.draftPr) return;
+            const dialog = document.getElementById('pr-confirm');
+            dialog.dataset.task = task.id;
+            dialog.dataset.run = run.id;
+            dialog.dataset.scope = JSON.stringify(run.delivery);
+            document.getElementById('pr-scope').textContent = 'example/' + task.project + ' → main · Run ' + run.id
+              + ' · ' + run.delivery.map(entry => entry.path).join('、');
+            dialog.showModal();
           }
           renderPreviewPanel();
           return;

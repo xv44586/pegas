@@ -25,6 +25,18 @@ export function writeProgressCheckpoint(artifactsDir: string, cp: ProgressCheckp
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = join(dir, 'progress.md');
   const tmp = `${target}.${process.pid}.tmp`;
+  writeFileSync(tmp, formatProgressCheckpoint(cp), { mode: 0o600 });
+  renameSync(tmp, target);
+  return target;
+}
+
+export function readProgressCheckpoint(artifactsDir: string, taskId: string): string {
+  const target = getProgressFilePath(artifactsDir, taskId);
+  if (!existsSync(target)) return '';
+  return readFileSync(target, 'utf-8').trim();
+}
+
+export function formatProgressCheckpoint(cp: ProgressCheckpoint) {
   const lines = [
     `# Task Progress Checkpoint (${cp.taskId})`,
     '',
@@ -47,13 +59,5 @@ export function writeProgressCheckpoint(artifactsDir: string, cp: ProgressCheckp
     '',
   ].filter((l) => l !== '');
 
-  writeFileSync(tmp, lines.join('\n') + '\n', { mode: 0o600 });
-  renameSync(tmp, target);
-  return target;
-}
-
-export function readProgressCheckpoint(artifactsDir: string, taskId: string): string {
-  const target = getProgressFilePath(artifactsDir, taskId);
-  if (!existsSync(target)) return '';
-  return readFileSync(target, 'utf-8').trim();
+  return lines.join('\n') + '\n';
 }

@@ -1,3 +1,4 @@
+import { rename, writeFile } from 'node:fs/promises';
 import { steerFrame } from '../../domain/steering-evidence.js';
 
 export function buildPiSteeringExtension(readyFile: string): string {
@@ -74,6 +75,21 @@ function projectMessages(messages) {
 
 export default function (pi) {
   let current;
+  pi.on('context', ({ messages }) => {
+    let marker;
+    try { marker = JSON.parse(readFileSync(${JSON.stringify(readyFile + '.compact')}, 'utf8')); }
+    catch { return; }
+    if (!messages.length || !Number.isFinite(marker.at) || typeof marker.checkpoint !== 'string') return;
+    // Preserve the original task instructions and the assistant/tool exchange in flight at the cut.
+    const firstNew = messages.findIndex(m => m.timestamp >= marker.at);
+    const cut = firstNew < 0 ? messages.length : firstNew;
+    const prefix = messages.slice(0, cut);
+    const lastAssistant = prefix.findLastIndex(m => m.role === 'assistant');
+    const boundary = lastAssistant < 0 ? cut : lastAssistant;
+    const kept = prefix.slice(0, boundary).filter((m, i) => i === 0 || taggedText(m));
+    const summary = { role: 'user', timestamp: marker.at, content: [{ type: 'text', text: 'progress.md\\n' + marker.checkpoint }] };
+    return { messages: [...kept, summary, ...messages.slice(boundary)] };
+  });
   pi.on('session_start', () => writeFileSync(${JSON.stringify(readyFile)}, '1', { mode: 0o600, flag: 'wx' }));
   pi.on('cache_warming_decision', () => ({ action: 'stop' }));
   pi.on('session_before_compact', async ({ preparation }) => {
@@ -130,4 +146,11 @@ export default function (pi) {
   });
 }
 `;
+}
+
+export async function schedulePiContextWindow(ready: string, checkpoint: string, active: boolean) {
+  if (!active) throw new Error('当前执行器暂不支持切换上下文。');
+  const path = ready + '.compact';
+  await writeFile(path + '.tmp', JSON.stringify({ at: Date.now(), checkpoint }), { mode: 0o600 });
+  await rename(path + '.tmp', path);
 }

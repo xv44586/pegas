@@ -15,7 +15,7 @@ import { buildPiModelsJson, resolvePiBaseUrl } from './pi-model.js';
 import { confirmProcessGroupStopped, processGroupExists } from '../process-group.js';
 import { readRpcLines } from './pi-rpc-lines.js';
 import { findPiResumeFile, piTaskDirectory, recordPiSessionBinding } from './pi-rpc-session.js';
-import { buildPiSteeringExtension } from './pi-steering-extension.js';
+import { buildPiSteeringExtension, schedulePiContextWindow } from './pi-steering-extension.js';
 import { buildPiWorkspaceExtension, describePiRunTools, piRunTools } from './pi-workspace-extension.js';
 
 const execFileAsync = promisify(execFile);
@@ -260,6 +260,7 @@ async function startPiRpcRun(binary: string, bundledEntry: string | undefined, i
     pgid: pid,
     requiresStopConfirmation: true,
     cancel,
+    compact: checkpoint => schedulePiContextWindow(steeringReady, checkpoint, active && Boolean(request.steeringEvidence)),
     async steer(instruction, eventId) {
       if (!active || !child.stdin.writable || (eventId && !request.steeringEvidence)) {
         throw new SteerUnavailableError('Pi is no longer accepting live instructions.');

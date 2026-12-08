@@ -83,6 +83,15 @@ scenario('按交付 Run 撤销，拒绝漂移并支持重复确认', async p => 
   await p.click('#sim-ota-done');
   await p.locator(ota).first().click();
   await p.click('#session-diff-btn');
+  const publish = p.locator('[data-diff-action="pr"]');
+  await publish.click();
+  assert.match(await p.innerText('#pr-scope'), /example\/toy-srv → main · Run /);
+  await p.click('#pr-confirm [value="cancel"]');
+  assert.equal(await publish.isEnabled(), true);
+  await publish.click();
+  await p.click('#pr-confirm [value="create"]');
+  assert.match(await p.innerText('#preview-action-banner'), /原型中创建草稿 PR/);
+  assert.equal(await publish.isDisabled(), true);
   await p.click('#diff-revert-btn');
   await p.click('[data-diff-action="drift"]');
   await p.click('#diff-revert-btn');

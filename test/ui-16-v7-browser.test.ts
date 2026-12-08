@@ -44,7 +44,7 @@ it.skipIf(!executablePath)('drives V7 per-run receipts, pending decisions, queue
         if (path === '/v1/tasks') return send({ tasks: [t, queue] });
         if (path === '/v1/timeline') return send({ events });
         if (path === '/v1/approvals') return send({ approvals: resolved ? [] : [{ id: 'run-command:a', taskId: t.id, runId: t.activeRunId,
-          actionKind: 'system_change', summary: '运行命令', payloadPreview: JSON.stringify({ tool: 'run_command', command: 'git status', cwd: '/example' }), payloadDigest: 'checked' }] });
+          actionKind: 'system_change', summary: '运行命令', operationTool: 'run_command', payloadPreview: JSON.stringify({ tool: 'run_command', command: 'git status', cwd: '/example' }), payloadDigest: 'checked' }] });
         if (path.startsWith('/v1/tasks/')) return send({ task: path.endsWith(queue.id) ? queue : t, events: [], runs: [], artifacts: [], audit: [] });
         return send({ schedules: [], projects: [], snapshots: [], items: [], events: [], approvals: [], briefing: {} });
       });

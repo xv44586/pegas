@@ -32,6 +32,7 @@ const approval = { id: 'run-command:a', taskId: 't', runId: 'r', actionKind: 'sy
   summary: '运行命令', payloadPreview: JSON.stringify({ tool: 'run_command', cwd: '/fixture/work', command: 'git status' }), payloadDigest: 'locked' };
 it('limits inline decisions to a locked and inspectable operation', () => {
   expect(quickDecisionText(approval)).toBe('/fixture/work · git status');
+  expect(quickDecisionText({ ...approval, operationTool: 'run_command' })).toBe('/fixture/work · git status');
   for (const patch of [{ id: 'workspace-edit:a' }, { id: 'project-command:a' }, { id: 'mcp-write:a' },
     { actionKind: 'budget_override' }, { approvalLockMissing: true }, { payloadDigest: undefined },
     { payloadPreview: '{}' }, { payloadPreview: JSON.stringify({ tool: 'run_command', command: 'x'.repeat(500), cwd: '/fixture' }) }, { operationTool: 'edit_file' as const }, { taintSource: { serverId: 's', tool: 'read' } }]) {

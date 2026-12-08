@@ -9,7 +9,8 @@ import { PendingRecovery } from './PendingRecovery.js';
 import { TaskUiIndicator } from './TaskUiIndicator.js';
 
 export function quickDecisionText(approval?: PendingApprovalItem) {
-  if (!approval?.payloadDigest || approval.approvalLockMissing || approval.taintSource || approval.operationTool) return null;
+  if (!approval?.payloadDigest || approval.approvalLockMissing || approval.taintSource) return null;
+  if (approval.operationTool !== undefined && !(approval.operationTool === 'run_command' && approval.id.startsWith('run-command:'))) return null;
   if (approval.id.startsWith('mcp-write:') || approval.id.startsWith('workspace-edit:') || approval.id.startsWith('project-command:') || approval.actionKind === 'budget_override') return null;
   if (approval.id.startsWith('run-command:') && approval.actionKind === 'system_change') {
     try {

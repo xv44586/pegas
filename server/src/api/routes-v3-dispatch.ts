@@ -1,3 +1,4 @@
+import { planKey } from '../domain/session-harness.js';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { DeliveryIntent, Task, TimelineEvent } from '@pegas/contracts';
@@ -48,6 +49,7 @@ export interface V3DispatchMessage {
   attachments: UploadedAttachment[];
   intent: DeliveryIntent;
   trace: RouterTrace;
+  planMode?: boolean;
   workspacePolicy?: ApprovalPolicy;
   request?: RequestKey;
 }
@@ -126,6 +128,7 @@ function queueNewRun(
   deps.tasks.writeAheadQueuedRun(task, newRunId, newTask ? undefined : {
     parentRunId: target!.activeRunId, triggerKind: 'rework_child', triggerInstruction: message.text,
   });
+  if (deps.ops && (message.planMode || (derived && target && deps.ops.getKv(planKey(target.id))))) deps.ops.setKv(planKey(task.id), true);
   if (deps.ops) bindRunWorkspacePolicy(deps.ops, newRunId, deps.settings?.getStored().approvalPolicy ?? 'ask', message.workspacePolicy);
   const originEventId = recordOrigin(deps, message, task.id, newRunId, {
     taskOrigin: Boolean(newTask), routedTo: choice.kind === 'create' ? 'task' : 'continue_task',

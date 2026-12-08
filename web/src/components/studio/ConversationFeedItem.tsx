@@ -1,3 +1,4 @@
+import { PlanReceipt } from './PlanReceipt.js';
 import React from 'react';
 import { LiveConversationAnchor } from './LiveConversationAnchor.js';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
@@ -261,6 +262,8 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
             </div>
             <p className="t-xs line-clamp-2 break-words text-[var(--ink-2)] m-0">{summary}</p>
           </a>
+          {ev.runId && typeof ev.metadata.planDigest === 'string' && <PlanReceipt task={taskId} run={ev.runId} digest={ev.metadata.planDigest}
+            markdown={ev.content} current={linked?.activeRunId === ev.runId && linked.status === 'completed' && !linked.mergedAt} onRefresh={onRefresh} />}
         </article>
       );
     }

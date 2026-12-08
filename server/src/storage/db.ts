@@ -54,6 +54,20 @@ export function inspectPegasDatabase(db: DatabaseSync): { lineage: 'empty' | 'v2
 }
 
 export class TransactionManager {
+  // A separate advisory database lets the main database durably commit the filesystem journal
+  // while a single workspace operation holds its lock, including during asynchronous publishing.
+  static async withWorkspaceLock<T>(path: string, operation: () => T | Promise<T>, busy: () => Error) {
+    const lock = new DatabaseSync(path);
+    try {
+      try { lock.exec('BEGIN IMMEDIATE'); }
+      catch (error) {
+        if ((error as { errcode?: number }).errcode === 5) throw busy();
+        throw error;
+      }
+      return await operation();
+    } finally { lock.close(); }
+  }
+
   readonly db: DatabaseSync;
   #depth = 0;
 

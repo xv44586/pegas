@@ -109,10 +109,10 @@ function readWorktreeEntry(path: string, readGit = runGit): GitWorktreeEntry {
   return { path, head, branch: branch === 'HEAD' ? null : branch };
 }
 
-function readOwnedScope(path: string, readGit: GitReader): string | null {
-  const gitDirectories = readGit(path, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])?.trimEnd().split('\n');
-  if (gitDirectories?.length !== 2) return null;
+export function readOwnedScope(path: string, readGit: GitReader = readLocalGit): string | null {
   try {
+    const gitDirectories = readGit(path, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'])?.trimEnd().split('\n');
+    if (gitDirectories?.length !== 2) return null;
     return JSON.stringify([path, ...gitDirectories].map((directory) => {
       const real = realpathSync(directory);
       const { dev, ino } = statSync(real, { bigint: true });

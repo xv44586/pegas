@@ -14,6 +14,8 @@ export interface PendingMessage {
   targetTaskId: string | null;
   expectedRunId?: string | null;
   steerMode: DeliveryIntent;
+  planMode?: true;
+  workspaceDir?: string | null;
   overrideMode: 'auto' | 'task';
   status: 'sending' | 'saved' | 'error';
   error?: string;

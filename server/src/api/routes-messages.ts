@@ -1,3 +1,4 @@
+import { planTrace, validatePlanRequest } from './routes-session-harness.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Task, TimelineEvent } from '@pegas/contracts';
@@ -38,7 +39,7 @@ export async function handlePostMessage(
   getRouterService: () => PureRouterService | null,
 ): Promise<void> {
   const body = (await readJson(req)) as {
-    text?: string; mode?: 'auto' | 'chat' | 'task'; taskId?: string | null; replyToTaskId?: string | null;
+    text?: string; planMode?: boolean; mode?: 'auto' | 'chat' | 'task'; taskId?: string | null; replyToTaskId?: string | null;
     sourceChannel?: 'web' | 'telegram'; telegramChatId?: string; externalMessageId?: string | null;
     dedupeKey?: string | null; clientMessageId?: string; deliveryIntent?: unknown;
     expectedRunId?: string | null; workspaceDir?: string | null; attachments?: UploadedAttachment[];
@@ -58,7 +59,7 @@ export async function handlePostMessage(
   const clarificationRequest = stopCommand && sourceChannel === 'telegram' ? telegramStopRequest(account, identity)
     : candidate ? routingClarificationKey(account, identity, {
       text: body.text ?? '', mode: body.mode ?? 'auto', taskId: body.taskId ?? null, replyToTaskId: body.replyToTaskId ?? null,
-      expectedRunId: body.expectedRunId, deliveryIntent: intent.data, ...(requestedWorkspaceDir ? { workspaceDir: requestedWorkspaceDir } : {}), attachments: requestedAttachments.map((attachment) => attachment?.id),
+      expectedRunId: body.expectedRunId, deliveryIntent: intent.data, ...(body.planMode ? { planMode: true } : {}), ...(requestedWorkspaceDir ? { workspaceDir: requestedWorkspaceDir } : {}), attachments: requestedAttachments.map((attachment) => attachment?.id),
     }) : undefined;
   const readPriorReply = () => readRoutingReceipt(deps, clarificationRequest) ?? readChatFlight(deps, clarificationRequest);
   const recorded = readPriorReply();
@@ -130,11 +131,13 @@ export async function handlePostMessage(
     }, reply, routerTrace, clarificationRequest, { intent: intent.data, account, readbackScope });
     sendRoutingReceipt(res, receipt);
   };
+  validatePlanRequest(body, candidate, sourceChannel, Boolean(deps.ops), Boolean(command));
   let stage0: Stage0Result;
   try {
     stage0 = body.mode === 'chat' || command ? { handled: false } : routeDirect(activeProjects, candidateTasks);
   } catch (error) {
     if (!candidate || !isTaskTargetConflict(error)) throw error;
+    if (body.planMode) throw new HttpError(409, 'ambiguous_plan', '请为方案选择一个明确的项目。');
     return clarify('消息指向多个事项。请选择这条消息的归属。', {
       stage: 0, systemPrompt: '', userPrompt: '', rawResponse: '', decision: null,
       finalAction: 'needs_confirmation', overriddenBy: error.code,
@@ -144,9 +147,12 @@ export async function handlePostMessage(
   const dispatch = async (selection: V3TaskSelection, trace: RouterTrace, readbackScope?: TaskReadbackScope) => {
     sendRoutingReceipt(res, await dispatchV3Message(deps, {
       source: sourceChannel, account, externalMessageId: body.externalMessageId, text, rawText, attachments, intent: intent.data, trace,
-      request: clarificationRequest, clientMessageId, readbackScope, workspacePolicy,
+      request: clarificationRequest, clientMessageId, readbackScope, workspacePolicy, planMode: body.planMode,
     }, () => ({ selection, telegramPhotoAccount: requireCurrentPhoto() })));
   };
+  if (body.planMode) {
+    return dispatch({ kind: 'create', projectId: stage0.matchedProjectId ?? null, title: text.slice(0, 60), goal: text, upstreamTaskIds: [], workspaceDir: requestedWorkspaceDir }, planTrace(text));
+  }
   const executeContinue = (target: Task, subAction: string, instruction: string, trace: RouterTrace, readbackScope?: TaskReadbackScope) => candidate
     ? dispatch({ kind: 'continue', taskId: target.id, expectedRunId: body.expectedRunId !== undefined ? body.expectedRunId : target.activeRunId }, trace, readbackScope)
     : executeMessageContinuation({ deps, res, sourceChannel, externalMessageId: body.externalMessageId, now,

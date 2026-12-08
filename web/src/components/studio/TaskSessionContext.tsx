@@ -1,3 +1,4 @@
+import { SessionContextActions } from './SessionContextActions.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { Project, Task } from '@pegas/contracts';
 import { pegasApi, type TaskDetailPayload } from '../../api/client.js';
@@ -47,6 +48,7 @@ export function TaskSessionContext({ task, project, open, onToggle }: {
       + (tokens.windowSize ? ' / ' + tokens.windowSize.toLocaleString() : '') + ' tok')}{typeof cache === 'number' && cache >= 0 && cache <= 1 && (' · 缓存 ' + Math.round(cache * 100) + '%')} ↑</summary>
     {open && <div className="absolute z-10 bottom-full inset-x-0 max-h-[55dvh] overflow-y-auto studio-card p-3">
       <button type="button" className="float-right btn-sec px-2 t-xs" aria-label="关闭 Context" onClick={close}>关闭</button>
+      {detail?.task.activeRunId === task.activeRunId && task.activeRunId && <SessionContextActions key={task.activeRunId} task={task.id} run={task.activeRunId} high={Boolean(tokens?.compactAtTokens && tokens.total >= tokens.compactAtTokens)} />}
       {error ? <button onClick={() => setAttempt(n => n + 1)}>加载 Context 失败，重试</button>
         : detail ? <RightDrawerContextTab task={task} project={project} detail={detail} /> : <span role="status">读取本轮 Context…</span>}
     </div>}

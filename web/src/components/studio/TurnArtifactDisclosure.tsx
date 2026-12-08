@@ -1,3 +1,4 @@
+import { DeliveryActions } from './DeliveryActions.js';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, FileDiff } from 'lucide-react';
 import { StudioDialog } from './StudioDialog.js';
@@ -42,6 +43,7 @@ export function extractFileDiffLines(lines: string[], filePath: string): string[
 }
 
 interface ArtifactFilesProps {
+  taskId?: string;
   artifact: TaskArtifactPayload;
   openFirst: boolean;
   openKeys: Record<string, boolean>;
@@ -76,7 +78,7 @@ function DeferredArtifactFiles({ taskId, artifact, ...props }: ArtifactFilesProp
     : currentFailure ? '暂时无法加载 Diff。' : preview ? '正在更新 Diff…' : '正在加载 Diff…';
   return (
     <>
-      {preview && <ArtifactFiles {...props} artifact={{ ...artifact, diff: preview.diff }} />}
+      {preview && <ArtifactFiles {...props} taskId={taskId} artifact={{ ...artifact, diff: preview.diff }} />}
       {preview?.revision !== createdAt && (
         <div className="space-y-1 px-3 py-2 t-xs">
           <p role="status">{status}{preview && currentFailure ? '当前显示上一份快照。' : ''}</p>
@@ -90,7 +92,7 @@ function DeferredArtifactFiles({ taskId, artifact, ...props }: ArtifactFilesProp
   );
 }
 
-function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: ArtifactFilesProps) {
+function ArtifactFiles({ taskId, artifact: art, openFirst, openKeys, toggleKey }: ArtifactFilesProps) {
   const [wideKey, setWideKey] = useState<string | null>(null);
   const diffFiles = art.kind === 'diff' ? art.diff?.files : undefined;
   const ownedSnapshot = art.diff?.ownedSnapshot;
@@ -150,6 +152,7 @@ function ArtifactFiles({ artifact: art, openFirst, openKeys, toggleKey }: Artifa
               <header className="flex justify-between gap-3 p-4"><h2 className="break-all">{entry.label}</h2>
                 <form method="dialog"><button type="submit" autoFocus>关闭预览</button></form>
               </header>
+              {taskId && art.runId && <DeliveryActions key={art.runId} taskId={taskId} runId={art.runId} />}
               <div className="overflow-auto px-4 pb-4">
                 {art.diff?.truncated && <p>补丁预览已截断</p>}
                 <pre className="t-xs t-mono">{wideLines?.length ? wideLines.join('\n') : '该文件暂无可显示的补丁。'}</pre>
@@ -261,7 +264,7 @@ export const TurnArtifactDisclosure: React.FC<TurnArtifactDisclosureProps> = ({ 
             const key = JSON.stringify([taskId, artifact.id]);
             return artifact.diffDeferred && !artifact.diff && taskId
               ? <DeferredArtifactFiles key={key} taskId={taskId} {...props} />
-              : <ArtifactFiles key={key} {...props} />;
+              : <ArtifactFiles key={key} taskId={taskId} {...props} />;
           })}
         </div>
       )}

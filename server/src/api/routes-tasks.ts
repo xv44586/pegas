@@ -1,3 +1,5 @@
+import { handleSessionHarness } from './routes-session-harness.js';
+import { deliveryAction } from './routes-delivery-actions.js';
 import { ManualVersionConflictError } from '../domain/memory-service.js';
 import { decodeRouteParam } from './http-utils.js';
 import { randomUUID } from 'node:crypto';
@@ -47,6 +49,15 @@ export async function handleExtendedRoutes(
     return true;
   }
 
+  if (await handleSessionHarness(req, res, path, deps, readJson)) return true;
+  const delivery = /^\/v1\/tasks\/([^/]+)\/deliveries\/([^/]+)\/(preview|undo|pr|editor)$/.exec(path);
+  if (delivery && method === (delivery[3] === 'preview' ? 'GET' : 'POST')) {
+    const result = await deliveryAction(deps, decodeRouteParam(delivery[1]!, 'taskId'), decodeRouteParam(delivery[2]!, 'runId'),
+      delivery[3]!, method === 'GET' ? {} : (await readJson(req) ?? {}) as Record<string, unknown>);
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(result));
+    return true;
+  }
   if (handleTaskReadRoutes(method, url, res, deps)) return true;
 
   const taskEventsRoute = /^\/v1\/tasks\/([^/]+)\/events$/.exec(path);
