@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DecisionContext, Task } from '@pegas/contracts';
+import type { DecisionContext, Project, Task } from '@pegas/contracts';
 import { hasApprovalBidiControls, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
 import { PrivacyMasker } from '../domain/privacy-masker.js';
 import type { ApprovalRecord, OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import type { ExecutorHandle } from './adapter.js';
+import { projectCheckRuleScope } from './project-check-rules.js';
 import { recordWorkerApproval } from './run-approval.js';
 
 const prefix = 'project-command:';
@@ -68,6 +69,13 @@ function loadRequest(ops: OpsRepository, approval: ApprovalRecord, task: Task): 
   const preview = payload(request);
   if (hasApprovalBidiControls(preview) || !verifyApprovalLock(ops, approval, { candidate: { payloadPreview: preview } }).ok) throw changed();
   return request;
+}
+
+export function pendingCheckRuleScope(ops: OpsRepository, approval: ApprovalRecord, task: Task, policy: string,
+  parked?: { project: Project | null; worktreesDir: string; homeDir: string }) {
+  if (!isProjectCommandApproval(approval.id) || task.status !== 'waiting_approval' || task.activeRunId !== approval.runId) return;
+  const { plan } = loadRequest(ops, approval, task);
+  return projectCheckRuleScope(ops, task, approval.runId, plan.root, plan.checks, policy, parked);
 }
 
 export function bindProjectCommandTicket(ops: OpsRepository, approval: ApprovalRecord, task: Task, runId: string) {

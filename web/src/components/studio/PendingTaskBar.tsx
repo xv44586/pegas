@@ -1,3 +1,4 @@
+import { RememberProjectCheck } from './ProjectCheckRules.js';
 import React, { useContext, useState } from 'react';
 import { deriveTaskUiState, ReminderApprovalPrefix, ReminderDraftSchema, type Task, type TaskLivenessSnapshot } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem } from '../../api/client.js';
@@ -73,6 +74,7 @@ export function PendingTaskBar({ tasks, livenessByTask, approvals, selectedId, o
       }}>继续等待</button>
       {probe?.run === task.activeRunId && <span role="status">{probe.message}</span>}
     </>}
+    {approval?.ruleScope && <RememberProjectCheck key={approval.id + approval.ruleScope.digest + approval.payloadDigest} approval={approval} onRefresh={onRefresh} />}
     {approval && <PendingDecision key={approval.id + approval.payloadDigest} approval={approval} onRefresh={onRefresh} />}
     {(projection.reason === 'clarification' || projection.reason === 'failure') && <PendingRecovery
       key={JSON.stringify([task.id, task.activeRunId, task.updatedAt])} task={task} onRefresh={onRefresh} />}

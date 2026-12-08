@@ -75,7 +75,7 @@ SOFTWARE. */
         <button type="button" id="sim-ota-fail" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">⚠ 模拟长程任务卡住 (OTA 失败)</button>
         <select id="sim-case" aria-label="演示场景" class="rounded border px-2 text-xs">
           <option value="">选择演示场景</option>
-          <option value="stop">模拟全局急停</option><option value="local-command">本地命令审批</option><option value="tainted-command">同一命令带外部污点</option>
+          <option value="stop">模拟全局急停</option><option value="local-command">隔离项目检查审批</option><option value="tainted-command">同一命令带外部污点</option>
           <option value="quiet">本轮静默</option><option value="missing">等待首个快照</option>
           <option value="stale">收到旧轮快照</option><option value="stalled">本轮无响应</option>
         </select>
@@ -1425,7 +1425,7 @@ SOFTWARE. */
               (state.allowlistRules.length
                 ? state.allowlistRules.map((r) => (
                     '<div class="p-2.5 rounded-xl border border-[var(--card-border)] bg-[var(--background)] flex items-center justify-between gap-2 text-xs">' +
-                      '<span class="font-mono text-[var(--foreground)]">' + escapeHtml(r.project) + ' · ' + escapeHtml(r.command) + ' · ' + escapeHtml(r.worktree) + ' · run_command' + '</span>' +
+                      '<span class="font-mono text-[var(--foreground)]">' + escapeHtml(r.project) + ' · ' + escapeHtml(r.command) + ' · ' + escapeHtml(r.worktree) + ' · project_check · ' + escapeHtml(JSON.stringify(r.checks)) + '</span>' +
                       '<button type="button" data-revoke-rule="' + r.id + '" class="text-[var(--error)] hover:underline cursor-pointer">撤销</button>' +
                     '</div>'
                   )).join('')
@@ -1435,12 +1435,12 @@ SOFTWARE. */
       }
 
       function mayRemember(task) {
-        return task.status === 'waiting_approval' && task.operation?.kind === 'workspace_local'
+        return task.status === 'waiting_approval' && task.operation?.kind === 'project_check'
           && task.operation.command === 'pnpm test' && !task.tainted && !task.readOnly && !task.temporary;
       }
 
       function exactScope(task) {
-        return JSON.stringify([task.project, task.worktree, 'run_command', task.operation.command]);
+        return JSON.stringify([task.project, task.worktree, task.operation.kind, task.operation.checks]);
       }
 
       document.querySelector('#rule-confirm form').addEventListener('submit', event => {
@@ -1451,7 +1451,7 @@ SOFTWARE. */
             || currentRun(task).id !== dialog.dataset.run || exactScope(task) !== dialog.dataset.scope) return;
         const scope = exactScope(task);
         if (!state.allowlistRules.some(rule => rule.scope === scope)) {
-          state.allowlistRules.push({ id: crypto.randomUUID(), scope, project: task.project, worktree: task.worktree, command: task.operation.command });
+          state.allowlistRules.push({ id: crypto.randomUUID(), scope, project: task.project, worktree: task.worktree, command: task.operation.command, checks: task.operation.checks });
         }
         resolveBlockedBroadcast(task.id, null, 'approve');
       });
@@ -1636,7 +1636,7 @@ SOFTWARE. */
               dialog.dataset.task = task.id;
               dialog.dataset.run = currentRun(task).id;
               dialog.dataset.scope = exactScope(task);
-              document.getElementById('rule-scope').textContent = task.project + ' · ' + task.worktree + ' · run_command · ' + task.operation.command;
+              document.getElementById('rule-scope').textContent = task.project + ' · ' + task.worktree + ' · project_check · ' + task.operation.command + ' · 断网容器 · ' + JSON.stringify(task.operation.checks);
               dialog.showModal();
             }
           }
@@ -1897,7 +1897,10 @@ SOFTWARE. */
           if (state.paused) return;
           const id = crypto.randomUUID();
           const local = { id, title: '本地回归测试', project: 'toy-srv', worktree: 'worktrees/pay-refactor',
-            operation: { command: 'pnpm test', kind: 'workspace_local' }, tainted: scenario === 'tainted-command',
+            operation: { command: 'pnpm test', kind: 'project_check', checks: [
+              { name: '基线检查', image: 'sha256:' + 'a'.repeat(64), command: ['/bin/true'], timeoutSeconds: 30 },
+              { name: '项目测试', image: 'sha256:' + 'a'.repeat(64), command: ['/usr/local/bin/pnpm', 'test'], timeoutSeconds: 120 },
+            ] }, tainted: scenario === 'tainted-command',
             status: 'waiting_approval', blockerReason: 'approval', bucket: 'today', files: [],
             originId: 'msg-' + id, originTime: nowTime(), originPreview: '运行本地回归测试',
             anchorRunning: '正在测试', anchorDone: '测试结束', doneHeadline: '本地回归测试已完成。', doneBullets: [],

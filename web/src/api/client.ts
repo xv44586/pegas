@@ -1,6 +1,6 @@
 import { readEventFrames, type ChatReplyStreamEvent, type CuaSetupStatus } from '@pegas/contracts';
 import type {
-  BudgetDecision,
+  BudgetDecision, ProjectCheckRuleScope, ProjectCheckRule,
   DecisionContext,
   InboxStateAction,
   MemoryItem,
@@ -97,6 +97,7 @@ export interface ExecutorHealthItem {
 }
 
 export interface PendingApprovalItem {
+  ruleScope?: ProjectCheckRuleScope;
   id: string;
   taskId: string;
   runId?: string | null;
@@ -324,13 +325,15 @@ export const pegasApi = {
         ? body.message : '验收失败，请刷新后重试。';
       throw new Error(message, { cause: error });
     }),
+  listProjectCheckRules: (signal?: AbortSignal) => apiFetch<{ rules: ProjectCheckRule[] }>('/v1/project-check-rules', { signal }),
+  revokeProjectCheckRule: (id: string) => apiFetch<{ ok: true }>(`/v1/project-check-rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveBudget: (id: string, decision: BudgetDecision) =>
     apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${encodeURIComponent(id)}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
-  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string) =>
+  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string, rememberCheckScope?: string) =>
     apiFetch<{ ok?: boolean }>(`/v1/approvals/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
-      body: JSON.stringify({ decision, note, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
+      body: JSON.stringify({ decision, note, rememberCheckScope, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
     }),
   listMemories: (opts?: string | { projectId?: string; status?: string }) => {
     const params = new URLSearchParams();

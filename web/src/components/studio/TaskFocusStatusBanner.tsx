@@ -1,3 +1,4 @@
+import { RememberProjectCheck } from './ProjectCheckRules.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, ShieldAlert, Square, X } from 'lucide-react';
 import type { Task } from '@pegas/contracts';
@@ -194,6 +195,7 @@ export const TaskFocusStatusBanner: React.FC<TaskFocusStatusBannerProps> = ({
   };
 
   const approvalCard = <>
+      {taskApproval?.ruleScope && <RememberProjectCheck key={taskApproval.id + taskApproval.ruleScope.digest + taskApproval.payloadDigest} approval={taskApproval} onRefresh={onRefresh} />}
       {taskApproval && isBudgetApproval && (
         <BudgetDecisionCard
           approval={taskApproval}

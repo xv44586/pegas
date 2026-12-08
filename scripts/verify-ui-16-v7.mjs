@@ -58,7 +58,10 @@ scenario('推送仅本次批准，安全本地命令可确认精确范围并撤�
   assert.doesNotMatch(await p.innerText(dock), /始终允许/);
   await simulate(p, 'local-command');
   await p.locator('[data-dock-action="approve-always"]').click();
-  assert.match(await p.innerText('dialog[open]'), /toy-srv.*pnpm test/u);
+  const preview = await p.innerText('dialog[open]');
+  assert.match(preview, /toy-srv.*project_check.*pnpm test/u);
+  assert.ok(preview.includes('["/usr/local/bin/pnpm","test"]'));
+  assert.match(preview, /sha256:[a-f0-9]{64}/u);
   await p.keyboard.press('Escape');
   assert.match(await p.innerText(dock), /始终允许/);
   await p.locator('[data-dock-action="approve-always"]').click();

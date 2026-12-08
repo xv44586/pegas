@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { listCurrentApprovalRequests, verifyApprovalLock } from '../domain/approval-lock.js';
 import { HttpError } from '../domain/errors.js';
-import { bindProjectCommandTicket, isProjectCommandApproval, skipAdditionalProjectChecks } from '../executor/project-command-approval.js';
+import { bindProjectCommandTicket, isProjectCommandApproval, pendingCheckRuleScope, skipAdditionalProjectChecks } from '../executor/project-command-approval.js';
 import { parseApprovalGrantPayload } from '../executor/run-manager-helpers.js';
 import { bindWorkspaceEditTicket, isWorkspaceEditApproval, workspaceApprovalTool } from '../executor/workspace-approval.js';
 import { bindRunCommandTicket, isRunCommandApproval } from '../executor/command-approval.js';
@@ -14,6 +14,8 @@ import { telegramAccount } from '../channels/telegram/account.js';
 import { taskExternalTaintKey, type ExternalMcpTaint } from '../mcp/external-mcp-run.js';
 import { bindExternalWriteTicket, isExternalWriteApproval, skipExternalWrite } from '../mcp/external-write-approval.js';
 import { bindReminderTicket, canReviewReminder, isReminderApproval } from '../executor/reminder-approval.js';
+import { configuredChecks } from '../executor/project-checks.js';
+import { listProjectCheckRules, revokeProjectCheckRule, saveProjectCheckRule } from '../executor/project-check-rules.js';
 import { runWorkspacePolicy } from '../domain/workspace-policy.js';
 
 function decodeApprovalId(raw: string): string {
@@ -33,6 +35,19 @@ export async function handleApprovalRoutes(
 ): Promise<boolean> {
   const method = req.method ?? 'GET';
 
+  if (method === 'GET' && path === '/v1/project-check-rules' && deps.ops) {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ rules: listProjectCheckRules(deps.ops) }));
+    return true;
+  }
+  const ruleId = /^\/v1\/project-check-rules\/([a-f0-9-]{36})$/.exec(path)?.[1];
+  if (method === 'DELETE' && ruleId && deps.ops) {
+    revokeProjectCheckRule(deps.ops, ruleId);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return true;
+  }
+
   if (method === 'GET' && path === '/v1/approvals' && deps.ops) {
     const { ops } = deps;
     const current = listCurrentApprovalRequests(deps.tasks, ops);
@@ -40,7 +55,15 @@ export async function handleApprovalRoutes(
       const taintSource = ops.getKv<ExternalMcpTaint>(taskExternalTaintKey(approval.taskId));
       const task = isWorkspaceEditApproval(approval.id) ? deps.tasks.getTask(approval.taskId) : null;
       const operationTool = isRunCommandApproval(approval.id) ? 'run_command' : (task ? workspaceApprovalTool(ops, approval, task) ?? null : undefined);
-      return { ...approval, taintSource: taintSource ?? undefined, operationTool };
+      let ruleScope;
+      if (isProjectCommandApproval(approval.id) && !taintSource && !approval.approvalLockMissing && !deps.emergencyStop?.paused) {
+        const owner = deps.tasks.getTask(approval.taskId);
+        if (owner?.projectId && deps.projects.getById(owner.projectId)?.archivedAt === null) {
+          try { ruleScope = pendingCheckRuleScope(ops, approval, owner, deps.settings?.getStored().approvalPolicy ?? 'ask'); }
+          catch { /* Keep the original approval visible when its operation cannot be verified. */ }
+        }
+      }
+      return { ...approval, taintSource: taintSource ?? undefined, operationTool, ruleScope };
     }) : current;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ approvals }));
@@ -67,6 +90,7 @@ export async function handleApprovalRoutes(
       expectedPayloadDigest?: string;
       sourceChannel?: unknown;
       telegramApprovalAccount?: unknown;
+      rememberCheckScope?: unknown;
     };
     const decision = body.decision;
     const source = config.piRpcBinary ? routingSource(req, deps, body.sourceChannel) : 'web';
@@ -84,6 +108,17 @@ export async function handleApprovalRoutes(
     const shouldResume = decision === 'approved' || (parkedOperation && Boolean(note));
     if (parkedOperation && shouldResume && (!deps.config.piRpcBinary || !deps.runManager)) {
       throw new HttpError(503, 'worker_unavailable', 'V3 审批续跑服务暂不可用。');
+    }
+
+    const remember = body.rememberCheckScope !== undefined;
+    let registeredChecks: Awaited<ReturnType<typeof configuredChecks>>;
+    if (remember) {
+      if (!projectCommand || source !== 'web' || decision !== 'approved' || typeof body.rememberCheckScope !== 'string') {
+        throw new HttpError(400, 'rule_not_supported', '此审批不能保存项目规则。');
+      }
+      const pending = ops.getApproval(approvalId);
+      const projectId = pending && tasks.getTask(pending.taskId)?.projectId;
+      if (projectId) registeredChecks = await configuredChecks(config.homeDir, projectId);
     }
 
     const runTx = deps.tx ? deps.tx.run.bind(deps.tx) : <T,>(fn: () => T) => fn();
@@ -135,6 +170,16 @@ export async function handleApprovalRoutes(
           throw new HttpError(409, 'approval_payload_drift', lockCheck.reason ?? 'Approval payload SHA-256 mismatch.');
         }
         verifiedDigest = lockCheck.actualDigest;
+      }
+
+      if (remember) {
+        const scope = pendingCheckRuleScope(ops, pendingBefore, task, deps.settings?.getStored().approvalPolicy ?? 'ask',
+          { project: deps.projects.getById(task.projectId ?? ''), homeDir: config.homeDir, worktreesDir: config.worktreesDir });
+        if (!scope || scope.digest !== body.rememberCheckScope || deps.emergencyStop?.paused
+          || JSON.stringify(registeredChecks) !== JSON.stringify(scope.checks)) {
+          throw new HttpError(409, 'check_rule_changed', '可保存的检查范围或当前权限已变化，请刷新后核对。');
+        }
+        saveProjectCheckRule(ops, scope);
       }
 
       let resumed: ReturnType<typeof queueParkedResume> | null = null;
