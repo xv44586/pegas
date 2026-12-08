@@ -3,9 +3,43 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pegas 完整定稿原型（V11 · 三态左栏 + 纯净主对话 + Codex Session + Harness 闭环）</title>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <title>Pegas 完整定稿原型（V7 · 三态左栏 + 纯净主对话 + Codex Session + Harness 闭环）</title>
+  <!-- Offline utility stylesheet generated with Tailwind CSS 3.4.17. -->
   <style>
+/* MIT License
+
+Copyright (c) Tailwind Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE. */
+*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.inset-y-0{top:0;bottom:0}.bottom-full{bottom:100%}.left-0{left:0}.left-3\.5{left:.875rem}.right-3\.5{right:.875rem}.z-20{z-index:20}.z-30{z-index:30}.z-40{z-index:40}.z-50{z-index:50}.m-0{margin:0}.m-auto{margin:auto}.mx-auto{margin-left:auto;margin-right:auto}.my-3{margin-top:.75rem;margin-bottom:.75rem}.mb-2{margin-bottom:.5rem}.mr-4{margin-right:1rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.inline-grid{display:inline-grid}.hidden{display:none}.h-12{height:3rem}.h-2{height:.5rem}.h-5{height:1.25rem}.h-\[3\.5px\]{height:3.5px}.h-auto{height:auto}.h-dvh{height:100dvh}.h-full{height:100%}.max-h-\[62vh\]{max-height:62vh}.max-h-\[82vh\]{max-height:82vh}.min-h-0{min-height:0}.w-2{width:.5rem}.w-5{width:1.25rem}.w-60{width:15rem}.w-\[3\.5px\]{width:3.5px}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\[180px\]{min-width:180px}.max-w-2xl{max-width:42rem}.max-w-\[340px\]{max-width:340px}.max-w-\[740px\]{max-width:740px}.max-w-\[82\%\]{max-width:82%}.max-w-\[88\%\]{max-width:88%}.max-w-\[90\%\]{max-width:90%}.max-w-full{max-width:100%}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.resize-none{resize:none}.list-disc{list-style-type:disc}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:.25rem}.gap-1\.5{gap:.375rem}.gap-2{gap:.5rem}.gap-2\.5{gap:.625rem}.gap-4{gap:1rem}.gap-\[2\.5px\]{gap:2.5px}.space-y-0\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125rem*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25rem*var(--tw-space-y-reverse))}.space-y-1\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.375rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.375rem*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5rem*var(--tw-space-y-reverse))}.space-y-2\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.625rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.625rem*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75rem*var(--tw-space-y-reverse))}.space-y-4>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem*var(--tw-space-y-reverse))}.space-y-5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem*var(--tw-space-y-reverse))}.divide-y>:not([hidden])~:not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px*(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px*var(--tw-divide-y-reverse))}.divide-\[var\(--card-border\)\]>:not([hidden])~:not([hidden]){border-color:var(--card-border)}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.whitespace-pre{white-space:pre}.whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:break-word}.break-all{word-break:break-all}.rounded{border-radius:.25rem}.rounded-2xl{border-radius:1rem}.rounded-\[16px\]{border-radius:16px}.rounded-\[18px\]{border-radius:18px}.rounded-\[6px\]{border-radius:6px}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5rem}.rounded-md{border-radius:.375rem}.rounded-xl{border-radius:.75rem}.rounded-br-\[4px\]{border-bottom-right-radius:4px}.rounded-br-\[6px\]{border-bottom-right-radius:6px}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-l{border-left-width:1px}.border-r{border-right-width:1px}.border-t{border-top-width:1px}.border-\[var\(--border\)\]{border-color:var(--border)}.border-\[var\(--card-border\)\]{border-color:var(--card-border)}.border-\[var\(--primary\)\]{border-color:var(--primary)}.border-transparent{border-color:transparent}.bg-\[var\(--accent\)\]{background-color:var(--accent)}.bg-\[var\(--background\)\]{background-color:var(--background)}.bg-\[var\(--card\)\]{background-color:var(--card)}.bg-\[var\(--error\)\]{background-color:var(--error)}.bg-\[var\(--foreground\)\]{background-color:var(--foreground)}.bg-\[var\(--primary\)\]{background-color:var(--primary)}.bg-\[var\(--secondary\)\]{background-color:var(--secondary)}.bg-\[var\(--sidebar\)\]{background-color:var(--sidebar)}.bg-transparent{background-color:transparent}.p-0{padding:0}.p-0\.5{padding:.125rem}.p-1\.5{padding:.375rem}.p-2{padding:.5rem}.p-2\.5{padding:.625rem}.p-3{padding:.75rem}.p-3\.5{padding:.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.px-1{padding-left:.25rem;padding-right:.25rem}.px-1\.5{padding-left:.375rem;padding-right:.375rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-3\.5{padding-left:.875rem;padding-right:.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-2\.5{padding-top:.625rem;padding-bottom:.625rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.py-4{padding-top:1rem;padding-bottom:1rem}.py-5{padding-top:1.25rem;padding-bottom:1.25rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.pb-3{padding-bottom:.75rem}.pb-4{padding-bottom:1rem}.pl-4{padding-left:1rem}.pl-5{padding-left:1.25rem}.pt-1{padding-top:.25rem}.pt-1\.5{padding-top:.375rem}.pt-2{padding-top:.5rem}.text-left{text-align:left}.text-center{text-align:center}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xs{font-size:.75rem;line-height:1rem}.font-medium{font-weight:500}.font-normal{font-weight:400}.font-semibold{font-weight:600}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.leading-5{line-height:1.25rem}.leading-6{line-height:1.5rem}.leading-relaxed{line-height:1.625}.text-\[var\(--error\)\]{color:var(--error)}.text-\[var\(--foreground\)\]{color:var(--foreground)}.text-\[var\(--link\)\]{color:var(--link)}.text-\[var\(--muted-foreground\)\]{color:var(--muted-foreground)}.text-\[var\(--primary\)\]{color:var(--primary)}.text-\[var\(--primary-foreground\)\]{color:var(--primary-foreground)}.text-\[var\(--success\)\]{color:var(--success)}.underline{text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-75{opacity:.75}.shadow-xl{--tw-shadow:0 20px 25px -5px rgba(0,0,0,.1),0 8px 10px -6px rgba(0,0,0,.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color),0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-colors{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.ease-in-out{transition-timing-function:cubic-bezier(.4,0,.2,1)}.placeholder\:text-\[var\(--placeholder\)\]::-moz-placeholder{color:var(--placeholder)}.placeholder\:text-\[var\(--placeholder\)\]::placeholder{color:var(--placeholder)}.hover\:bg-\[var\(--card\)\]:hover{background-color:var(--card)}.hover\:bg-\[var\(--secondary\)\]:hover{background-color:var(--secondary)}.hover\:text-\[var\(--foreground\)\]:hover{color:var(--foreground)}.hover\:text-\[var\(--link\)\]:hover{color:var(--link)}.hover\:underline:hover{text-decoration-line:underline}.hover\:opacity-85:hover{opacity:.85}.hover\:opacity-90:hover{opacity:.9}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.group:hover .group-hover\:underline{text-decoration-line:underline}@media (min-width:640px){.sm\:inline{display:inline}.sm\:p-6{padding:1.5rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}}@media (min-width:1024px){.lg\:static{position:static}.lg\:z-auto{z-index:auto}.lg\:flex{display:flex}.lg\:hidden{display:none}.lg\:w-\[410px\]{width:410px}.lg\:flex-1{flex:1 1 0%}}@media (min-width:1280px){.xl\:w-64{width:16rem}.xl\:w-\[450px\]{width:450px}}
+  </style>
+  <style>
+    :root {
+      --background: #fafaf9; --card: #fff; --sidebar: #f5f5f4; --secondary: #efefee;
+      --foreground: #202321; --muted-foreground: #595f5b; --placeholder: #666d68;
+      --border: #c9cfca; --card-border: #dce0dc; --accent: #e0ece6;
+      --primary: #245640; --primary-foreground: #fff; --link: #235a90;
+      --success: #287246; --warning: #a05c06; --error: #ac382e;
+    }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop { background: #17231c55; overflow: hidden; overscroll-behavior: contain; }
+    #plan-mode-toggle[aria-pressed="true"] { border-color: var(--primary); background: var(--accent); color: var(--primary); }
     @keyframes matrixPulse {
       0%, 100% { opacity: 0.28; transform: scale(0.85); }
       50% { opacity: 1; transform: scale(1.05); }
@@ -32,13 +66,20 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[var(--primary)] shrink-0" aria-hidden="true">
             <path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z"/>
           </svg>
-          <span>Pegas 完整定稿原型（V11 · 极简三态 + 纯净主对话 + Codex Session + Harness 闭环）</span>
+          <span>Pegas 完整定稿原型（V7 · 极简三态 + 纯净主对话 + Codex Session + Harness 闭环）</span>
         </span>
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
         <button type="button" id="sim-ota-done" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">🎉 模拟长程任务完成 (OTA 单测)</button>
         <button type="button" id="sim-ota-fail" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">⚠ 模拟长程任务卡住 (OTA 失败)</button>
+        <select id="sim-case" aria-label="演示场景" class="rounded border px-2 text-xs">
+          <option value="">选择演示场景</option>
+          <option value="stop">模拟全局急停</option><option value="local-command">本地命令审批</option><option value="tainted-command">同一命令带外部污点</option>
+          <option value="quiet">本轮静默</option><option value="missing">等待首个快照</option>
+          <option value="stale">收到旧轮快照</option><option value="stalled">本轮无响应</option>
+        </select>
+        <button type="button" id="resume-queue" hidden>模拟桌面恢复队列</button>
         <button type="button" id="sim-reset" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--card-border)] hover:text-[var(--foreground)] cursor-pointer">↺ 重置演示</button>
       </div>
     </div>
@@ -136,7 +177,7 @@
             <textarea
               id="composer-input"
               rows="1"
-              placeholder="发一条新指令（例如：帮我给登录接口加一个限流保护）…"
+              placeholder="输入新指令，或用 #任务名 追问已有任务…"
               class="flex-1 min-w-0 bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none resize-none leading-6"
             ></textarea>
             <button type="submit" class="shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">
@@ -202,6 +243,7 @@
           <div id="preview-diff-actions" class="hidden items-center gap-1.5">
             <button type="button" data-diff-action="ide" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">编辑器打开</button>
             <button type="button" data-diff-action="revert" id="diff-revert-btn" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--error)] hover:opacity-85 cursor-pointer">撤销改动</button>
+            <button type="button" data-diff-action="drift" class="text-xs">模拟交付后编辑</button>
             <button type="button" data-diff-action="pr" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">创建 PR</button>
           </div>
           <button type="button" id="close-preview" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">✕ 关闭</button>
@@ -219,6 +261,13 @@
     </section>
   </div>
 
+  <dialog id="rule-confirm" aria-labelledby="rule-title" class="m-auto rounded-xl border p-5">
+    <h1 id="rule-title">保存项目审批规则</h1>
+    <p id="rule-scope" class="my-3"></p>
+    <form method="dialog" class="flex gap-4">
+      <button value="cancel" autofocus>取消</button><button value="save">保存并批准本次</button>
+    </form>
+  </dialog>
   <!-- Low-Frequency Management Modal -->
   <div id="mgmt-modal" class="hidden fixed inset-0 z-50 items-center justify-center p-4 bg-[var(--background)]/80">
     <div class="w-full max-w-2xl rounded-2xl border border-[var(--border)] bg-[var(--card)] overflow-hidden flex flex-col max-h-[82vh]">
@@ -279,12 +328,9 @@
         dockFlash: false,
         planMode: false,
         diffActionNotice: '',
-        revertConfirmArmed: false,
+        revertRunId: null,
         contextNotice: '',
-        allowlistRules: [
-          { id: 'rule-1', project: 'pegas', pattern: 'pnpm test*' },
-        ],
-        rejectOpenForBroadcast: null,
+        allowlistRules: [],
         flashTargetId: null,
         tasks: {},
         timeline: [],
@@ -320,14 +366,16 @@
         state.rejectOpenInDock = false;
         state.dockFlash = false;
         state.planMode = false;
+        document.getElementById('plan-mode-toggle').setAttribute('aria-pressed', 'false');
         state.diffActionNotice = '';
-        state.revertConfirmArmed = false;
+        state.revertRunId = null;
         state.contextNotice = '';
-        state.allowlistRules = [{ id: 'rule-1', project: 'pegas', pattern: 'pnpm test*' }];
+        state.allowlistRules = [];
+        state.paused = false;
+        document.getElementById('resume-queue').hidden = true;
         state.contextOpen = false;
         state.onlyActiveRail = false;
         state.modalTab = null;
-        state.rejectOpenForBroadcast = null;
         state.rejectOpenInDock = false;
         state.flashTargetId = null;
 
@@ -339,7 +387,8 @@
             worktree: 'worktrees/pay-refactor',
             cacheHit: '87%',
             tokens: '18.4k tok · $0.06',
-            uiState: 'blocked',
+            status: 'waiting_approval',
+            operation: { command: 'git push origin feat/pay-refactor', kind: 'external' },
             blockerReason: 'approval',
             originId: 'u-pay',
             originTime: '10:00',
@@ -348,7 +397,7 @@
             anchorBlocked: '需要批准执行 git push',
             anchorDone: '18 项测试全绿，已创建 PR #43',
             promptText: '需要批准执行命令：git push origin feat/pay-refactor',
-            drawerDetail: 'git push origin feat/pay-refactor --set-upstream',
+            drawerDetail: 'git push origin feat/pay-refactor',
             doneHeadline: '支付模块重构已完成，所有检查通过。',
             doneBullets: ['支付状态机与幂等锁重构完成', '18/18 项端到端测试全绿', '已创建 PR #43 等待合并'],
             bucket: 'today',
@@ -439,7 +488,7 @@
             worktree: 'chat-workspace',
             cacheHit: '91%',
             tokens: '9.2k tok · $0.02',
-            uiState: 'blocked',
+            status: 'clarifying',
             blockerReason: 'clarify',
             originId: 'u-art',
             originTime: '10:08',
@@ -503,7 +552,7 @@
             worktree: 'worktrees/ota-tests',
             cacheHit: '82%',
             tokens: '11.8k tok · $0.04',
-            uiState: 'running',
+            status: 'running',
             blockerReason: 'failed',
             originId: 'u-ota',
             originTime: '10:11',
@@ -559,13 +608,14 @@
             ],
           },
 
-          'task-bubble': { id: 'task-bubble', title: '配置气泡未消失问题', project: 'pegas', worktree: 'worktrees/bubble-fix', cacheHit: '90%', tokens: '6.1k tok', uiState: 'done', bucket: 'today', age: '1h', doneHeadline: '已修复 SSE 匹配逻辑，配置后气泡正常收起。', doneBullets: ['修正 savedRequestIds 比对'], diffBadge: '± 1 file (+14 -5)', files: [], sessionTurns: [{ id: 'tb1', time: '11:02', userText: '修一下配置气泡发送完不消失的问题', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 38s', steps: [{ id: 'sb1', label: 'Bash pnpm test · 420ms ✓', output: 'All tests passed.' }], replyText: '已定位为 SSE 回补窗口里 `savedRequestIds` 未覆盖 `clientMessageId`，现已修复并回归验证通过。', fileIds: [] }] },
-          'task-sec': { id: 'task-sec', title: '每日依赖安全巡检', project: 'pegas', worktree: 'chat-workspace', cacheHit: '94%', tokens: '4.8k tok', uiState: 'done', bucket: 'today', age: '3h', doneHeadline: '未发现高危漏洞，3 个次版本更新建议已整理。', doneBullets: ['高危 CVE：0'], diffBadge: null, files: [], sessionTurns: [{ id: 'ts1', time: '09:00', userText: '每日定时安全巡检', expanded: false, openSteps: {}, processSummary: '已执行 2 步 · 15s', steps: [{ id: 'ss1', label: 'Bash pnpm audit · 2.1s ✓', output: '0 critical/high vulnerabilities found.' }], replyText: '今天依赖巡检未发现高危或严重漏洞，3 个次版本安全补丁建议已记录。', fileIds: [] }] },
-          'task-v6-mob': { id: 'task-v6-mob', title: 'UI V6 真机显示崩坏', project: 'pegas', worktree: 'worktrees/v6-mobile', cacheHit: '85%', tokens: '10.2k tok', uiState: 'done', bucket: 'yesterday', age: '13h', doneHeadline: '修复窄屏下右侧抽屉遮罩层冲突。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tvm', time: '昨天', userText: '排查 iPhone 真机窄屏下右侧面板被遮罩的问题', expanded: false, openSteps: {}, processSummary: '已执行 5 步 · 1m 08s', steps: [], replyText: '已修复移动端 z-index 层级冲突，窄屏下抽屉全屏覆盖和返回正常。', fileIds: [] }] },
-          'task-style': { id: 'task-style', title: '对话界面样式优化', project: 'pegas', worktree: 'worktrees/style-tune', cacheHit: '88%', tokens: '5.5k tok', uiState: 'done', bucket: 'yesterday', age: '16h', doneHeadline: '收敛顶部胶囊与表格滚动样式。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tst', time: '昨天', userText: '优化对话页 Markdown 表格横向溢出和顶部高度', expanded: false, openSteps: {}, processSummary: '已执行 3 步 · 44s', steps: [], replyText: '已为表格包裹横向滚动容器并收紧顶部间距。', fileIds: [] }] },
-          'task-memo': { id: 'task-memo', title: '记忆过期自动归档验证', project: 'pegas', worktree: 'worktrees/mem-05', cacheHit: '92%', tokens: '7.1k tok', uiState: 'done', bucket: 'week', age: '3d', doneHeadline: 'MEM-05 自动归档验证通过。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tmm', time: '3 天前', userText: '验证 MEM-05 记忆过期自动归档', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 52s', steps: [], replyText: '过期时间到达后自动转入 archived 并清理 FTS5 索引，已通过全部单测。', fileIds: [] }] },
+          'task-bubble': { id: 'task-bubble', title: '配置气泡未消失问题', project: 'pegas', worktree: 'worktrees/bubble-fix', cacheHit: '90%', tokens: '6.1k tok', status: 'completed', bucket: 'today', age: '1h', doneHeadline: '已修复 SSE 匹配逻辑，配置后气泡正常收起。', doneBullets: ['修正 savedRequestIds 比对'], diffBadge: '± 1 file (+14 -5)', files: [], sessionTurns: [{ id: 'tb1', time: '11:02', userText: '修一下配置气泡发送完不消失的问题', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 38s', steps: [{ id: 'sb1', label: 'Bash pnpm test · 420ms ✓', output: 'All tests passed.' }], replyText: '已定位为 SSE 回补窗口里 `savedRequestIds` 未覆盖 `clientMessageId`，现已修复并回归验证通过。', fileIds: [] }] },
+          'task-sec': { id: 'task-sec', title: '每日依赖安全巡检', project: 'pegas', worktree: 'chat-workspace', cacheHit: '94%', tokens: '4.8k tok', status: 'completed', bucket: 'today', age: '3h', doneHeadline: '未发现高危漏洞，3 个次版本更新建议已整理。', doneBullets: ['高危 CVE：0'], diffBadge: null, files: [], sessionTurns: [{ id: 'ts1', time: '09:00', userText: '每日定时安全巡检', expanded: false, openSteps: {}, processSummary: '已执行 2 步 · 15s', steps: [{ id: 'ss1', label: 'Bash pnpm audit · 2.1s ✓', output: '0 critical/high vulnerabilities found.' }], replyText: '今天依赖巡检未发现高危或严重漏洞，3 个次版本安全补丁建议已记录。', fileIds: [] }] },
+          'task-v6-mob': { id: 'task-v6-mob', title: 'UI V6 真机显示崩坏', project: 'pegas', worktree: 'worktrees/v6-mobile', cacheHit: '85%', tokens: '10.2k tok', status: 'completed', bucket: 'yesterday', age: '13h', doneHeadline: '修复窄屏下右侧抽屉遮罩层冲突。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tvm', time: '昨天', userText: '排查 iPhone 真机窄屏下右侧面板被遮罩的问题', expanded: false, openSteps: {}, processSummary: '已执行 5 步 · 1m 08s', steps: [], replyText: '已修复移动端 z-index 层级冲突，窄屏下抽屉全屏覆盖和返回正常。', fileIds: [] }] },
+          'task-style': { id: 'task-style', title: '对话界面样式优化', project: 'pegas', worktree: 'worktrees/style-tune', cacheHit: '88%', tokens: '5.5k tok', status: 'completed', bucket: 'yesterday', age: '16h', doneHeadline: '收敛顶部胶囊与表格滚动样式。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tst', time: '昨天', userText: '优化对话页 Markdown 表格横向溢出和顶部高度', expanded: false, openSteps: {}, processSummary: '已执行 3 步 · 44s', steps: [], replyText: '已为表格包裹横向滚动容器并收紧顶部间距。', fileIds: [] }] },
+          'task-memo': { id: 'task-memo', title: '记忆过期自动归档验证', project: 'pegas', worktree: 'worktrees/mem-05', cacheHit: '92%', tokens: '7.1k tok', status: 'completed', bucket: 'week', age: '3d', doneHeadline: 'MEM-05 自动归档验证通过。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tmm', time: '3 天前', userText: '验证 MEM-05 记忆过期自动归档', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 52s', steps: [], replyText: '过期时间到达后自动转入 archived 并清理 FTS5 索引，已通过全部单测。', fileIds: [] }] },
         };
 
+        state.tasks['task-bubble'].mergedAt = '2026-12-07';
         state.timeline = [
           { kind: 'day', label: '今天' },
           { kind: 'user', id: 'u-pay', time: '10:00', channel: 'web', text: '帮我重构支付模块并跑完端到端测试', taskId: 'task-pay', anchorMode: true },
@@ -576,12 +626,61 @@
         ];
       }
 
-      function findLatestBroadcastId(taskId) {
-        for (let i = state.timeline.length - 1; i >= 0; i--) {
-          const item = state.timeline[i];
-          if (item.kind === 'broadcast' && item.taskId === taskId) return item.id;
+      function currentRun(task) {
+        return task.sessionTurns.at(-1);
+      }
+
+      function projectState(task) {
+        if (task.status === 'cancelled' || (task.status === 'failed' && task.interruptedRunId === currentRun(task).id)) return 'done';
+        if (task.status === 'completed') return 'done';
+        if (task.status === 'queued') return state.paused ? 'blocked' : 'running';
+        if (task.status === 'running') {
+          const snapshot = task.liveness;
+          return snapshot?.taskId === task.id && snapshot.runId === currentRun(task).id && snapshot.health === 'stalled' ? 'blocked' : 'running';
         }
-        return null;
+        return 'blocked';
+      }
+
+      function stateMeta(task) {
+        if (task.uiState === 'done' && task.stopped) {
+          return { label: '已中止', color: 'var(--muted-foreground)', border: 'var(--border)' };
+        }
+        return UI_STATE_META[task.uiState];
+      }
+
+      function publishResult(task) {
+        const run = currentRun(task);
+        if (run.result) return;
+        const id = 'result-' + run.id;
+        run.result = {
+          id: task.id, title: task.title, uiState: 'done', stopped: task.stopped,
+          originId: task.originId, originTime: task.originTime, originPreview: task.originPreview,
+          anchorDone: task.anchorDone, doneHeadline: task.doneHeadline, doneBullets: [...(task.doneBullets || [])],
+          resultEventId: task.adjacentShort ? null : id, planReady: false,
+        };
+        const origin = state.timeline.find(ev => ev.id === task.originId);
+        if (origin) origin.result = run.result;
+        if (!task.adjacentShort) state.timeline.push({ kind: 'broadcast', id, time: nowTime(), result: run.result });
+        if (task.status === 'completed' && task.files?.some(file => file.kind === 'diff')) {
+          run.delivery = task.files.filter(file => file.kind === 'diff').map(file => {
+            const before = file.revision ?? 'baseline';
+            file.revision = run.id;
+            return { fileId: file.id, path: file.name, before, after: run.id };
+          });
+        }
+      }
+
+      function bindOrigin(task, event) {
+        const oldOrigin = state.timeline.find(item => item.id === task.originId);
+        if (oldOrigin && !oldOrigin.result) {
+          oldOrigin.result = { id: task.id, title: task.title, uiState: 'done', stopped: true,
+            originTime: task.originTime, anchorDone: '上一轮已结束', doneHeadline: '上一轮已结束' };
+        }
+        task.originId = event.id;
+        task.originPreview = event.text;
+        task.originTime = event.time;
+        event.anchorMode = true;
+        task.adjacentShort = false;
       }
 
       function jumpAndHighlight(domId) {
@@ -590,7 +689,14 @@
           renderLayoutVisibility();
         }
         const el = document.getElementById(domId);
-        if (!el) return;
+        if (!el) {
+          const result = state.timeline.find(item => item.result && 'msg-' + item.result.originId === domId);
+          if (result) {
+            state.sessionTaskId = result.result.id;
+            renderAll();
+          }
+          return;
+        }
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         state.flashTargetId = domId;
         renderChatFeed();
@@ -609,12 +715,13 @@
       }
 
       function scheduleComplete(taskId, customDoneHeadline, customBullets) {
+        const runId = currentRun(state.tasks[taskId]).id;
         if (taskTimers.has(taskId)) clearTimeout(taskTimers.get(taskId));
         taskTimers.set(taskId, setTimeout(() => {
           taskTimers.delete(taskId);
           const task = state.tasks[taskId];
-          if (!task || task.uiState !== 'running') return;
-          task.uiState = 'done';
+          if (!task || task.status !== 'running' || state.paused || currentRun(task).id !== runId) return;
+          task.status = 'completed';
           task.bucket = 'today';
           task.age = '刚刚';
           if (customDoneHeadline) task.doneHeadline = customDoneHeadline;
@@ -629,16 +736,7 @@
             }
           }
 
-          if (!task.adjacentShort) {
-            state.timeline.push({
-              kind: 'broadcast',
-              id: 'bc-done-' + Date.now() + '-' + taskId,
-              time: nowTime(),
-              taskId: task.id,
-              broadcastType: 'done',
-              settledNote: null,
-            });
-          }
+          publishResult(task);
           renderAll();
           scrollChatToBottom();
         }, 1400));
@@ -646,26 +744,23 @@
 
       function resolveBlockedBroadcast(taskId, broadcastId, action, typedText) {
         const task = state.tasks[taskId];
-        if (!task) return;
-        const bc = broadcastId
-          ? state.timeline.find((x) => x.id === broadcastId)
-          : [...state.timeline].reverse().find((x) => x.kind === 'broadcast' && x.taskId === taskId && !x.settledNote);
-
-        state.rejectOpenForBroadcast = null;
+        if (!task || task.uiState !== 'blocked' || state.paused) return;
+        if (broadcastId && broadcastId !== currentRun(task).id) return;
+        const requiredStatus = { approve: 'waiting_approval', reject: 'waiting_approval', clarify: 'clarifying', retry: 'failed' };
+        if (task.status !== requiredStatus[action] || task.stopped || task.reviewNeeded) return;
+        task.redirect = null;
         state.rejectOpenInDock = false;
 
         if (action === 'approve') {
-          if (bc) bc.settledNote = '✓ 已批准执行 git push，正在后台继续…';
-          task.uiState = 'running';
-          appendAuditToLastTurn(task, '✓ 已批准 · git push origin feat/pay-refactor', '用户已确认放行，继续执行 PR 创建。');
+          task.status = 'running';
+          appendAuditToLastTurn(task, '✓ 已批准 · ' + task.operation.command, '本轮已放行。');
           renderAll();
           scheduleComplete(taskId);
           return;
         }
 
         if (action === 'retry') {
-          if (bc) bc.settledNote = '✓ 已触发重试，正在后台重新运行…';
-          task.uiState = 'running';
+          task.status = 'running';
           appendAuditToLastTurn(task, '↻ 已触发重试本轮执行', '重新执行测试套件…');
           renderAll();
           scheduleComplete(taskId);
@@ -674,8 +769,7 @@
 
         if (action === 'clarify') {
           const text = (typedText || '').trim() || '3 篇附录一起翻译，合并写进同一份笔记';
-          if (bc) bc.settledNote = '✓ 已回复澄清并继续执行…';
-          task.uiState = 'running';
+          task.status = 'running';
           task.anchorDone = '已按澄清「' + text.slice(0, 14) + '…」完成';
           task.sessionTurns.push({
             id: 'turn-' + Date.now(),
@@ -689,6 +783,7 @@
             fileIds: ['f-art-md', 'f-art-svg'],
           });
           state.timeline.push({ kind: 'user', id: 'u-clar-' + Date.now(), time: nowTime(), channel: 'web', text, taskId, isFollowUp: true });
+          bindOrigin(task, state.timeline.at(-1));
           renderAll();
           scrollChatToBottom();
           scheduleComplete(taskId);
@@ -698,11 +793,10 @@
         if (action === 'reject') {
           const reason = (typedText || '').trim();
           if (reason) {
-            if (bc) bc.settledNote = '✕ 已拒绝原操作并附带新指示继续';
-            task.uiState = 'running';
+            task.status = 'running';
             task.anchorRunning = '正按新指示调整执行 (1 步)';
             task.doneHeadline = '已按拒绝后的新要求完成调整。';
-            task.doneBullets = ['已跳过原 push 操作，按指示「' + reason + '」完成修改并重新验证'];
+            task.doneBullets = ['已跳过 ' + task.operation.command + '，按指示「' + reason + '」完成修改并重新验证'];
             task.anchorDone = '已按拒绝备注完成调整';
             task.sessionTurns.push({
               id: 'turn-rej-' + Date.now(),
@@ -711,34 +805,28 @@
               expanded: false,
               openSteps: {},
               processSummary: '正在按新指示继续…',
-              steps: [{ id: 'sr-' + Date.now(), label: '✕ 已拒绝 git push · 按新指示调整', output: reason }],
+              steps: [{ id: 'sr-' + Date.now(), label: '✕ 已拒绝 ' + task.operation.command + ' · 按新指示调整', output: reason }],
               replyText: null,
               fileIds: task.files ? task.files.map((f) => f.id) : [],
             });
             state.timeline.push({ kind: 'user', id: 'u-rej-' + Date.now(), time: nowTime(), channel: 'web', text: reason, taskId, isFollowUp: true });
+            bindOrigin(task, state.timeline.at(-1));
             renderAll();
             scrollChatToBottom();
             scheduleComplete(taskId);
           } else {
             if (taskTimers.has(taskId)) { clearTimeout(taskTimers.get(taskId)); taskTimers.delete(taskId); }
-            if (bc) bc.settledNote = '✕ 已拒绝并中止本轮';
-            task.uiState = 'done';
+            task.status = 'cancelled';
+            task.stopped = true;
             task.bucket = 'today';
             task.age = '刚刚';
             task.doneHeadline = '已按你的要求拒绝操作并中止本轮，工作区改动已保留。';
-            task.doneBullets = ['未执行远端推送，当前本地分支改动完整保留'];
+            task.doneBullets = ['未执行：' + task.operation.command];
             task.anchorDone = '已拒绝并中止（工作区改动保留）';
             appendAuditToLastTurn(task, '✕ 已直接拒绝并中止', '用户中止了当前操作。');
             const lastTurn = task.sessionTurns[task.sessionTurns.length - 1];
             if (lastTurn) lastTurn.replyText = task.doneHeadline;
-            state.timeline.push({
-              kind: 'broadcast',
-              id: 'bc-rej-done-' + Date.now(),
-              time: nowTime(),
-              taskId,
-              broadcastType: 'done',
-              settledNote: null,
-            });
+            publishResult(task);
             renderAll();
             scrollChatToBottom();
           }
@@ -845,7 +933,7 @@
       }
 
       function renderThreadAnchor(task) {
-        const latestBcId = findLatestBroadcastId(task.id);
+        const latestBcId = task.resultEventId;
         let dotHtml = DOT_MATRIX;
         let stateLabel = '进行中';
         let detail = task.anchorRunning;
@@ -859,8 +947,8 @@
           actionHtml = '<span class="shrink-0 text-[var(--link)]">下方处理 ↓</span>';
           clickAttrs = 'data-focus-dock="' + task.id + '"';
         } else if (task.uiState === 'done') {
-          dotHtml = '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--success);"></span>';
-          stateLabel = '已完成';
+          dotHtml = '<span class="w-2 h-2 rounded-full shrink-0" style="background: ' + stateMeta(task).color + ';"></span>';
+          stateLabel = stateMeta(task).label;
           detail = task.anchorDone;
           if (latestBcId) {
             actionHtml = '<span class="shrink-0 text-[var(--link)]">看结果 ↓</span>';
@@ -882,7 +970,7 @@
       }
 
       function renderAdjacentShortCard(task) {
-        const meta = UI_STATE_META[task.uiState];
+        const meta = stateMeta(task);
         const indicator = task.uiState === 'running'
           ? DOT_MATRIX
           : '<span class="w-2 h-2 rounded-full shrink-0" style="background:' + meta.color + ';"></span>';
@@ -902,40 +990,26 @@
                 '</div>' +
                 '<span class="shrink-0 text-xs font-medium text-[var(--link)] group-hover:underline">详情 →</span>' +
               '</div>' +
-              '<p class="text-xs text-[var(--muted-foreground)] m-0">' + escapeHtml(task.uiState === 'done' ? task.doneHeadline : task.anchorRunning) + '</p>' +
+              '<p class="text-xs text-[var(--muted-foreground)] m-0">' + escapeHtml(task.uiState === 'done' ? task.doneHeadline : task.uiState === 'blocked' ? task.promptText : task.anchorRunning) + '</p>' +
+              '</button>' +
               (task.planReady
-                ? '<div class="pt-1.5"><span role="button" tabindex="0" data-exec-plan="' + task.id + '" class="inline-block px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">按此方案执行</span></div>'
+                ? '<div class="pt-1.5"><button type="button" data-exec-plan="' + task.id + '" class="inline-block px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">按此方案执行</button></div>'
                 : '') +
-            '</button>' +
           '</article>'
         );
       }
 
       function renderBroadcastCard(ev) {
-        const task = state.tasks[ev.taskId];
-        if (!task) return '';
+        const task = ev.result;
+        const meta = stateMeta(task);
         const domId = 'bc-' + ev.id;
         const flashCls = state.flashTargetId === domId ? ' jump-flash' : '';
-
-        if (ev.settledNote) {
-          return (
-            '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1 rounded-xl' + flashCls + '">' +
-              '<div class="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--secondary)] border border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">' +
-                '<span class="font-medium text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
-                '<span>· ' + escapeHtml(ev.settledNote) + '</span>' +
-                '<button type="button" data-open-task="' + task.id + '" class="ml-auto text-[var(--link)] hover:underline cursor-pointer">打开 Session →</button>' +
-              '</div>' +
-            '</article>'
-          );
-        }
-
         const breadcrumb =
           '<button type="button" data-jump-to="msg-' + task.originId + '" class="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--link)] hover:underline truncate max-w-[340px] cursor-pointer">' +
             '<span>↳ 回复 ' + escapeHtml(task.originTime) + '「' + escapeHtml(task.originPreview) + '」</span>' +
           '</button>';
 
-        if (ev.broadcastType === 'done') {
-          return (
+        return (
             '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1.5 rounded-2xl' + flashCls + '">' +
               '<div class="flex flex-wrap items-center gap-2 min-w-0">' +
                 PEGAS_AVATAR +
@@ -946,9 +1020,9 @@
               '<div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] px-4 py-3 space-y-2">' +
                 '<div class="flex items-center justify-between gap-2 min-w-0">' +
                   '<div class="flex items-center gap-2 min-w-0">' +
-                    '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--success);"></span>' +
+                    '<span class="w-2 h-2 rounded-full shrink-0" style="background: ' + meta.color + ';"></span>' +
                     '<span class="text-sm font-semibold truncate text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
-                    '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color: var(--success);">已完成</span>' +
+                    '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color: ' + meta.color + ';">' + meta.label + '</span>' +
                   '</div>' +
                   '<button type="button" data-open-task="' + task.id + '" class="shrink-0 text-xs font-medium text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
                 '</div>' +
@@ -961,61 +1035,6 @@
               '</div>' +
             '</article>'
           );
-        }
-
-        const reason = ev.blockerReason || 'approval';
-        const rejectExpanded = state.rejectOpenForBroadcast === ev.id;
-        let quickActionHtml = '';
-        if (reason === 'approval') {
-          quickActionHtml =
-            '<div class="pt-1 space-y-2">' +
-              '<div class="flex flex-wrap items-center gap-2">' +
-                '<button type="button" data-bc-action="approve" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">批准</button>' +
-                '<button type="button" data-bc-action="toggle-reject" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">拒绝并说明…</button>' +
-              '</div>' +
-              (rejectExpanded
-                ? '<div class="flex flex-wrap items-center gap-2 pt-1">' +
-                    '<input id="bc-reject-input-' + ev.id + '" type="text" placeholder="输入拒绝原因或改跑指令（留空确认即直接中止）" class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] border border-[var(--card-border)]" />' +
-                    '<button type="button" data-bc-action="reject-confirm" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--error)] text-[var(--primary-foreground)] cursor-pointer">确认拒绝</button>' +
-                    '<button type="button" data-bc-action="toggle-reject" data-bc-id="' + ev.id + '" class="px-2 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:underline cursor-pointer">取消</button>' +
-                  '</div>'
-                : '') +
-            '</div>';
-        } else if (reason === 'clarify') {
-          quickActionHtml =
-            '<div class="pt-1 flex flex-wrap items-center gap-2">' +
-              '<input id="bc-clarify-input-' + ev.id + '" type="text" value="3 篇附录一起翻译，合并写进同一份笔记" class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--card-border)]" />' +
-              '<button type="button" data-bc-action="clarify" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">回复并继续</button>' +
-            '</div>';
-        } else {
-          quickActionHtml =
-            '<div class="pt-1 flex flex-wrap items-center gap-2">' +
-              '<button type="button" data-bc-action="retry" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">重试</button>' +
-            '</div>';
-        }
-
-        return (
-          '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1.5 rounded-2xl' + flashCls + '">' +
-            '<div class="flex flex-wrap items-center gap-2 min-w-0">' +
-              PEGAS_AVATAR +
-              '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
-              '<span class="text-xs tabular-nums text-[var(--muted-foreground)]">' + escapeHtml(ev.time) + '</span>' +
-              breadcrumb +
-            '</div>' +
-            '<div class="rounded-2xl border bg-[var(--card)] px-4 py-3 space-y-1.5" style="border-color: var(--warning);">' +
-              '<div class="flex items-center justify-between gap-2 min-w-0">' +
-                '<div class="flex items-center gap-2 min-w-0">' +
-                  '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warning);"></span>' +
-                  '<span class="text-sm font-semibold truncate text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
-                  '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color: var(--warning);">卡住了</span>' +
-                '</div>' +
-                '<button type="button" data-open-task="' + task.id + '" class="shrink-0 text-xs font-medium text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
-              '</div>' +
-              '<p class="text-xs text-[var(--foreground)] m-0">' + escapeHtml(ev.promptText) + '</p>' +
-              quickActionHtml +
-            '</div>' +
-          '</article>'
-        );
       }
 
       function renderChatFeed() {
@@ -1027,7 +1046,7 @@
           }
 
           if (ev.kind === 'user') {
-            const linkedTask = ev.taskId ? state.tasks[ev.taskId] : null;
+            const linkedTask = ev.result || state.tasks[ev.taskId];
             const msgDomId = 'msg-' + ev.id;
             const flashCls = state.flashTargetId === msgDomId ? ' jump-flash' : '';
             html +=
@@ -1076,6 +1095,7 @@
 
           if (ev.kind === 'broadcast') html += renderBroadcastCard(ev);
         });
+        for (const task of Object.values(state.tasks)) html += redirectControls(task);
         document.getElementById('chat-feed').innerHTML = html;
       }
 
@@ -1084,9 +1104,11 @@
         if (!state.sessionTaskId || !state.tasks[state.sessionTaskId]) return;
 
         const task = state.tasks[state.sessionTaskId];
-        const meta = UI_STATE_META[task.uiState];
+        const meta = stateMeta(task);
 
         document.getElementById('session-title').textContent = task.title;
+        document.getElementById('session-dot').title = meta.label;
+        document.getElementById('session-dot').setAttribute('aria-label', meta.label);
         document.getElementById('session-dot').innerHTML = task.uiState === 'running'
           ? DOT_MATRIX
           : '<span class="w-2 h-2 rounded-full inline-block" style="background:' + meta.color + ';"></span>';
@@ -1195,7 +1217,7 @@
                                 (stepOpen ? '▾ ' : '▸ ') + escapeHtml(st.label) +
                               '</button>' +
                               (st.fileId
-                                ? '<button type="button" data-open-preview="' + st.fileId + '" class="shrink-0 text-[var(--link)] hover:underline cursor-pointer">预览 →</button>'
+                                ? '<button type="button" data-preview-run="' + turn.id + '" data-open-preview="' + st.fileId + '" class="shrink-0 text-[var(--link)] hover:underline cursor-pointer">预览 →</button>'
                                 : '') +
                             '</div>' +
                             (stepOpen && st.output
@@ -1224,7 +1246,7 @@
                   ? '<div class="flex flex-wrap gap-1.5 pt-1">' +
                       chips.map((f) => {
                         const active = state.previewFileId === f.id;
-                        return '<button type="button" data-open-preview="' + f.id + '" class="px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer ' +
+                        return '<button type="button" data-preview-run="' + turn.id + '" data-open-preview="' + f.id + '" class="px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer ' +
                           (active
                             ? 'border-[var(--primary)] bg-[var(--accent)] text-[var(--primary)]'
                             : 'border-[var(--card-border)] bg-[var(--secondary)] text-[var(--foreground)] hover:opacity-85') +
@@ -1238,9 +1260,8 @@
 
         // 4. Current Blocker at Chronological Bottom (synced 1:1 with Main Chat!)
         if (task.uiState === 'blocked') {
-          const bc = [...state.timeline].reverse().find((x) => x.kind === 'broadcast' && x.taskId === task.id && !x.settledNote);
-          const bcId = bc ? bc.id : '';
-          const reason = task.blockerReason || 'approval';
+          const bcId = currentRun(task).id;
+          const reason = task.blockerReason;
           html +=
             '<div class="rounded-xl border p-3 space-y-2 bg-[var(--secondary)]" style="border-color: var(--warning);">' +
               '<div class="text-xs font-semibold" style="color: var(--warning);">卡住了 · 等待处理</div>' +
@@ -1249,11 +1270,13 @@
                 ? '<div class="flex flex-wrap gap-2"><button type="button" data-bc-action="approve" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">批准</button><button type="button" data-bc-action="reject-confirm" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs bg-[var(--card)] border border-[var(--card-border)] text-[var(--foreground)] cursor-pointer">直接拒绝中止</button></div>'
                 : reason === 'clarify'
                   ? '<button type="button" data-bc-action="clarify" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">按默认答复并继续</button>'
+                  : reason !== 'failed' ? escapeHtml(task.promptText)
                   : '<button type="button" data-bc-action="retry" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">重试</button>') +
             '</div>';
         }
 
-        stream.innerHTML = html;
+        if (task.reviewNeeded) html += '<button type="button" data-review-stop>核对外部动作并标记已复核</button>';
+        stream.innerHTML = html + redirectControls(task);
       }
 
       function renderPreviewPanel() {
@@ -1283,7 +1306,10 @@
         if (file.kind === 'diff') {
           diffActionsEl.classList.remove('hidden');
           diffActionsEl.classList.add('flex');
-          revertBtn.textContent = state.revertConfirmArmed ? '确认撤销？' : '撤销改动';
+          const run = task.sessionTurns.find(turn => turn.id === state.previewRunId);
+          revertBtn.disabled = !run?.delivery || run.reverted || task.status !== 'completed';
+          revertBtn.textContent = run?.reverted ? '已撤销' : run && state.revertRunId === run.id ? '确认撤销？' : '撤销本轮改动';
+          diffActionsEl.querySelector('[data-diff-action="drift"]').disabled = revertBtn.disabled;
         } else {
           diffActionsEl.classList.add('hidden');
           diffActionsEl.classList.remove('flex');
@@ -1399,13 +1425,43 @@
               (state.allowlistRules.length
                 ? state.allowlistRules.map((r) => (
                     '<div class="p-2.5 rounded-xl border border-[var(--card-border)] bg-[var(--background)] flex items-center justify-between gap-2 text-xs">' +
-                      '<span class="font-mono text-[var(--foreground)]">' + escapeHtml(r.project) + ' · ' + escapeHtml(r.pattern) + '</span>' +
+                      '<span class="font-mono text-[var(--foreground)]">' + escapeHtml(r.project) + ' · ' + escapeHtml(r.command) + ' · ' + escapeHtml(r.worktree) + ' · run_command' + '</span>' +
                       '<button type="button" data-revoke-rule="' + r.id + '" class="text-[var(--error)] hover:underline cursor-pointer">撤销</button>' +
                     '</div>'
                   )).join('')
                 : '<div class="text-xs text-[var(--muted-foreground)]">暂无白名单规则</div>') +
             '</div>';
         }
+      }
+
+      function mayRemember(task) {
+        return task.status === 'waiting_approval' && task.operation?.kind === 'workspace_local'
+          && task.operation.command === 'pnpm test' && !task.tainted && !task.readOnly && !task.temporary;
+      }
+
+      function exactScope(task) {
+        return JSON.stringify([task.project, task.worktree, 'run_command', task.operation.command]);
+      }
+
+      document.querySelector('#rule-confirm form').addEventListener('submit', event => {
+        const dialog = event.currentTarget.closest('dialog');
+        const choice = event.submitter?.value;
+        const task = state.tasks[dialog.dataset.task];
+        if (choice !== 'save' || !task || !mayRemember(task) || state.paused
+            || currentRun(task).id !== dialog.dataset.run || exactScope(task) !== dialog.dataset.scope) return;
+        const scope = exactScope(task);
+        if (!state.allowlistRules.some(rule => rule.scope === scope)) {
+          state.allowlistRules.push({ id: crypto.randomUUID(), scope, project: task.project, worktree: task.worktree, command: task.operation.command });
+        }
+        resolveBlockedBroadcast(task.id, null, 'approve');
+      });
+
+      function redirectControls(task) {
+        if (!task.redirect) return '';
+        const id = task.redirect.event.id;
+        return '<section class="p-3 rounded-xl border"><p>放弃原审批，改按「' + escapeHtml(task.redirect.event.text)
+          + '」继续？</p><button type="button" class="mr-4" data-redirect="keep" data-proposal="' + id
+          + '">保留原审批</button><button type="button" data-redirect="confirm" data-proposal="' + id + '">按新指令继续</button></section>';
       }
 
       function renderPendingDock() {
@@ -1424,7 +1480,7 @@
           state.focusedPendingTaskId = blocked[0].id;
         }
         const task = blocked[idx];
-        const reason = task.blockerReason || 'approval';
+        const reason = task.blockerReason;
         const flashCls = state.dockFlash ? ' jump-flash' : '';
 
         const pagerHtml = blocked.length > 1
@@ -1442,7 +1498,7 @@
           controlsHtml =
             '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' +
               '<button type="button" data-dock-action="approve" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">批准</button>' +
-              '<button type="button" data-dock-action="approve-always" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer" title="将此命令模式加入本项目白名单，后续自动放行">本项目始终允许</button>' +
+              (mayRemember(task) ? '<button type="button" data-dock-action="approve-always" data-task-id="' + task.id + '" class="px-2 text-xs">本项目始终允许…</button>' : '') +
               '<button type="button" data-dock-action="toggle-reject" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">拒绝…</button>' +
               '<button type="button" data-open-task="' + task.id + '" class="px-2 py-1 rounded-lg text-xs text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
             '</div>';
@@ -1462,6 +1518,8 @@
               '<input id="dock-clarify-input" type="text" value="3 篇附录一起翻译，合并写进同一份笔记" class="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--card-border)]" />' +
               '<button type="button" data-dock-action="clarify" data-task-id="' + task.id + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">回复并继续</button>' +
             '</div>';
+        } else if (reason === 'paused' || reason === 'stalled') {
+          controlsHtml = '<button type="button" data-open-task="' + task.id + '">详情 →</button>';
         } else {
           controlsHtml =
             '<div class="flex items-center gap-1.5 shrink-0">' +
@@ -1486,6 +1544,7 @@
       }
 
       function renderAll() {
+        for (const task of Object.values(state.tasks)) task.uiState = projectState(task);
         renderLeftRail();
         renderChatFeed();
         renderPendingDock();
@@ -1500,6 +1559,27 @@
       }
 
       document.addEventListener('click', (e) => {
+        const redirect = e.target.closest('[data-redirect]');
+        if (redirect) {
+          const task = Object.values(state.tasks).find(item => item.redirect?.event.id === redirect.dataset.proposal);
+          if (!task) return;
+          const proposal = task.redirect;
+          task.redirect = null;
+          if (redirect.dataset.redirect === 'confirm' && task.status === 'waiting_approval'
+              && !state.paused && currentRun(task).id === proposal.runId) {
+            appendAuditToLastTurn(task, '已作废原审批', '按确认的新指令续跑。');
+            continueWithMessage(task, proposal.event);
+          }
+          renderAll();
+          return;
+        }
+        if (e.target.closest('[data-review-stop]')) {
+          const task = state.tasks[state.sessionTaskId];
+          task.reviewNeeded = false;
+          appendAuditToLastTurn(task, '已复核急停前的外部动作', '用户已在模拟现场核对。');
+          renderAll();
+          return;
+        }
         if (e.target.closest('#toggle-session-context-btn')) {
           state.contextOpen = !state.contextOpen;
           renderRightSession();
@@ -1550,12 +1630,15 @@
           }
           if (act === 'approve') resolveBlockedBroadcast(taskId, null, 'approve');
           else if (act === 'approve-always') {
-            const t = state.tasks[taskId];
-            if (t) {
-              state.allowlistRules.push({ id: 'rule-' + Date.now(), project: t.project, pattern: 'git push origin feat/*' });
-              appendAuditToLastTurn(t, '✓ 已加入项目白名单：' + t.project + ' · git push origin feat/*', '可在左下角「设置」中随时撤销此规则。');
+            const task = state.tasks[taskId];
+            if (mayRemember(task)) {
+              const dialog = document.getElementById('rule-confirm');
+              dialog.dataset.task = task.id;
+              dialog.dataset.run = currentRun(task).id;
+              dialog.dataset.scope = exactScope(task);
+              document.getElementById('rule-scope').textContent = task.project + ' · ' + task.worktree + ' · run_command · ' + task.operation.command;
+              dialog.showModal();
             }
-            resolveBlockedBroadcast(taskId, null, 'approve');
           }
           else if (act === 'retry') resolveBlockedBroadcast(taskId, null, 'retry');
           else if (act === 'clarify') {
@@ -1591,6 +1674,9 @@
 
         const previewBtn = e.target.closest('[data-open-preview]');
         if (previewBtn) {
+          if (previewBtn.dataset.previewRun) state.previewRunId = previewBtn.dataset.previewRun;
+          state.revertRunId = null;
+          state.diffActionNotice = '';
           state.previewFileId = previewBtn.getAttribute('data-open-preview');
           renderAll();
           return;
@@ -1625,11 +1711,6 @@
           const act = bcBtn.getAttribute('data-bc-action');
           const taskId = bcBtn.getAttribute('data-task-id');
           const bcId = bcBtn.getAttribute('data-bc-id');
-          if (act === 'toggle-reject') {
-            state.rejectOpenForBroadcast = state.rejectOpenForBroadcast === bcId ? null : bcId;
-            renderChatFeed();
-            return;
-          }
           if (act === 'approve') resolveBlockedBroadcast(taskId, bcId, 'approve');
           else if (act === 'retry') resolveBlockedBroadcast(taskId, bcId, 'retry');
           else if (act === 'clarify') {
@@ -1664,20 +1745,35 @@
           const act = diffActBtn.getAttribute('data-diff-action');
           const task = state.tasks[state.sessionTaskId];
           if (act === 'ide') {
-            state.revertConfirmArmed = false;
+            state.revertRunId = null;
             state.diffActionNotice = '✓ 已在本地编辑器打开工作区：' + (task.worktree || 'chat-workspace');
-          } else if (act === 'revert') {
-            if (!state.revertConfirmArmed) {
-              state.revertConfirmArmed = true;
-              state.diffActionNotice = '再次点击「确认撤销？」将把本轮工作区改动回滚到快照基线（不可恢复）。';
+          } else if (act === 'revert' || act === 'drift') {
+            const run = task.sessionTurns.find(turn => turn.id === state.previewRunId);
+            if (!run?.delivery || run.reverted || task.status !== 'completed') return;
+            const file = task.files.find(item => item.id === state.previewFileId);
+            if (act === 'drift') {
+              file.revision = crypto.randomUUID();
+              state.diffActionNotice = '模拟编辑已保存至 ' + file.name;
+            } else if (state.revertRunId !== run.id) {
+              state.revertRunId = run.id;
+              state.diffActionNotice = '撤销 Run ' + run.id + '：' + run.delivery.map(entry => entry.path).join('、');
             } else {
-              state.revertConfirmArmed = false;
-              state.diffActionNotice = '✓ 已撤销本轮改动并恢复基线快照，记录已写入 Session 审计。';
-              appendAuditToLastTurn(task, '↺ 已一键撤销本轮工作区改动', '已从基线快照恢复。');
-              renderRightSession();
+              state.revertRunId = null;
+              // In-memory revision tokens stand in for persisted pre/post-image digests.
+              const changed = run.delivery.find(entry => task.files.find(item => item.id === entry.fileId)?.revision !== entry.after);
+              if (changed) {
+                state.diffActionNotice = '版本冲突：' + changed.path + '。已保留全部文件。';
+              } else {
+                const revisions = new Map(run.delivery.map(entry => [entry.fileId, entry.before]));
+                task.files = task.files.map(item => revisions.has(item.id) ? { ...item, revision: revisions.get(item.id) } : item);
+                run.reverted = true;
+                state.diffActionNotice = '已撤销本轮改动，历史补丁可继续查看。';
+                run.steps.push({ id: crypto.randomUUID(), label: '已撤销本轮改动', output: run.delivery.map(entry => entry.path).join('、') });
+                renderRightSession();
+              }
             }
           } else if (act === 'pr') {
-            state.revertConfirmArmed = false;
+            state.revertRunId = null;
             state.diffActionNotice = '✓ 确定性 Git 动作已完成：PR #43 已创建并推送（未消耗额外模型轮次）。';
             appendAuditToLastTurn(task, '✓ 确定性创建 PR #43', '直接通过 Git/GH 工具创建，零模型幻觉风险。');
             renderRightSession();
@@ -1698,11 +1794,13 @@
         if (execPlanBtn) {
           const tid = execPlanBtn.getAttribute('data-exec-plan');
           const task = state.tasks[tid];
-          if (task) {
+          if (task?.planReady && !state.paused) {
             task.planReady = false;
-            task.uiState = 'running';
+            task.status = 'running';
             task.anchorRunning = '已确认方案，正在按 3 步计划实施代码改动…';
             task.doneHeadline = '已按确认方案完成实施并跑通全部检查。';
+            task.sessionTurns.push({ id: crypto.randomUUID(), time: nowTime(), userText: '按此方案执行', steps: [],
+              processSummary: '正在实施', replyText: null, fileIds: [] });
             renderAll();
             scheduleComplete(tid);
           }
@@ -1721,6 +1819,9 @@
         const task = state.tasks[state.sessionTaskId];
         const firstDiff = (task.files || []).find((f) => f.kind === 'diff');
         if (firstDiff) {
+          state.previewRunId = currentRun(task).id;
+          state.revertRunId = null;
+          state.diffActionNotice = '';
           state.previewFileId = firstDiff.id;
           renderAll();
         }
@@ -1736,15 +1837,13 @@
       document.getElementById('plan-mode-toggle').addEventListener('click', () => {
         state.planMode = !state.planMode;
         const btn = document.getElementById('plan-mode-toggle');
-        btn.style.background = state.planMode ? 'var(--accent)' : 'var(--secondary)';
-        btn.style.color = state.planMode ? 'var(--primary)' : 'var(--muted-foreground)';
-        btn.style.borderColor = state.planMode ? 'var(--primary)' : 'var(--card-border)';
+        btn.setAttribute('aria-pressed', String(state.planMode));
       });
 
       document.getElementById('close-preview').addEventListener('click', () => {
         state.previewFileId = null;
         state.diffActionNotice = '';
-        state.revertConfirmArmed = false;
+        state.revertRunId = null;
         renderAll();
       });
       document.getElementById('session-back-chat').addEventListener('click', () => {
@@ -1761,7 +1860,8 @@
       document.getElementById('sim-ota-done').addEventListener('click', () => {
         const t = state.tasks['task-ota'];
         if (taskTimers.has('task-ota')) { clearTimeout(taskTimers.get('task-ota')); taskTimers.delete('task-ota'); }
-        t.uiState = 'done';
+        if (t.status !== 'running' || state.paused) return;
+        t.status = 'completed';
         t.bucket = 'today';
         t.age = '刚刚';
         const lastTurn = t.sessionTurns[t.sessionTurns.length - 1];
@@ -1769,7 +1869,7 @@
           lastTurn.processSummary = '已执行 8 步 · 1m 24s';
           lastTurn.replyText = '18/18 项 OTA 签名校验单测全部通过，覆盖篡改 payload 与时钟偏移过期场景。';
         }
-        state.timeline.push({ kind: 'broadcast', id: 'bc-ota-done-' + Date.now(), time: nowTime(), taskId: 'task-ota', broadcastType: 'done', settledNote: null });
+        publishResult(t);
         renderAll();
         scrollChatToBottom();
       });
@@ -1777,8 +1877,10 @@
       document.getElementById('sim-ota-fail').addEventListener('click', () => {
         const t = state.tasks['task-ota'];
         if (taskTimers.has('task-ota')) { clearTimeout(taskTimers.get('task-ota')); taskTimers.delete('task-ota'); }
-        t.uiState = 'blocked';
+        if (t.status !== 'running' || state.paused) return;
+        t.status = 'failed';
         t.blockerReason = 'failed';
+        t.anchorBlocked = t.promptText = t.drawerDetail = 'OTA 验签测试失败，可重试';
         state.focusedPendingTaskId = 'task-ota';
         state.rejectOpenInDock = false;
         state.dockFlash = true;
@@ -1787,6 +1889,73 @@
         setTimeout(() => { state.dockFlash = false; renderPendingDock(); }, 1200);
       });
 
+      document.getElementById('sim-case').addEventListener('change', event => {
+        const scenario = event.target.value;
+        event.target.value = '';
+        const task = state.tasks['task-ota'];
+        if (scenario === 'local-command' || scenario === 'tainted-command') {
+          if (state.paused) return;
+          const id = crypto.randomUUID();
+          const local = { id, title: '本地回归测试', project: 'toy-srv', worktree: 'worktrees/pay-refactor',
+            operation: { command: 'pnpm test', kind: 'workspace_local' }, tainted: scenario === 'tainted-command',
+            status: 'waiting_approval', blockerReason: 'approval', bucket: 'today', files: [],
+            originId: 'msg-' + id, originTime: nowTime(), originPreview: '运行本地回归测试',
+            anchorRunning: '正在测试', anchorDone: '测试结束', doneHeadline: '本地回归测试已完成。', doneBullets: [],
+            sessionTurns: [{ id: 'run-' + id, time: nowTime(), userText: '运行本地回归测试', steps: [], fileIds: [] }] };
+          local.anchorBlocked = local.promptText = local.drawerDetail = (local.tainted ? '外部污点 · ' : '') + '需要批准执行 pnpm test';
+          state.tasks[id] = local;
+          state.timeline.push({ kind: 'user', id: local.originId, time: local.originTime, text: local.originPreview,
+            taskId: id, channel: 'web', anchorMode: true });
+          state.focusedPendingTaskId = id;
+          renderAll();
+          if (mayRemember(local) && state.allowlistRules.some(rule => rule.scope === exactScope(local))) {
+            resolveBlockedBroadcast(id, null, 'approve');
+          }
+          return;
+        }
+        if (task.status !== 'running' || state.paused) return;
+        if (scenario === 'stop') {
+          clearAllTimers();
+          state.paused = true;
+          for (const item of Object.values(state.tasks).filter(item => item.status === 'running')) {
+            item.status = 'failed';
+            item.stopped = true;
+            item.interruptedRunId = currentRun(item).id;
+            item.reviewNeeded = true;
+            item.anchorDone = item.doneHeadline = '全局急停已中断此轮。请核对外部动作。';
+            item.doneBullets = [];
+            currentRun(item).replyText = item.doneHeadline;
+            publishResult(item);
+          }
+          const queued = { id: 'task-queued', title: '等待调度的巡检', originId: 'u-queued', originPreview: '例行巡检', originTime: nowTime(), bucket: 'today', status: 'queued', blockerReason: 'paused',
+            promptText: '队列已暂停，请从本机桌面恢复', anchorRunning: '排队等待 Worker',
+            files: [], sessionTurns: [{ id: 'run-queued', userText: '例行巡检', steps: [], fileIds: [] }] };
+          state.tasks[queued.id] = queued;
+          state.timeline.push({ kind: 'user', id: queued.originId, time: queued.originTime, text: queued.originPreview, taskId: queued.id, anchorMode: true });
+          state.focusedPendingTaskId = queued.id;
+          document.getElementById('resume-queue').hidden = false;
+        } else {
+          task.liveness = scenario === 'missing' ? null : {
+            taskId: task.id, runId: scenario === 'stale' ? 'previous-run' : currentRun(task).id,
+            health: scenario === 'stale' ? 'stalled' : scenario,
+          };
+          task.blockerReason = 'stalled';
+          task.anchorBlocked = task.promptText = task.drawerDetail = '本轮暂无输出，可继续等待或查看详情';
+          state.focusedPendingTaskId = task.id;
+        }
+        renderAll();
+      });
+      document.getElementById('resume-queue').addEventListener('click', event => {
+        state.paused = false;
+        for (const task of Object.values(state.tasks)) {
+          if (task.status !== 'queued') continue;
+          task.status = 'running';
+          task.doneHeadline ??= '巡检已完成。';
+          scheduleComplete(task.id);
+        }
+        event.target.hidden = true;
+        renderAll();
+      });
       document.getElementById('sim-reset').addEventListener('click', () => { initDemo(); renderAll(); });
       document.getElementById('rail-filter-btn').addEventListener('click', () => { state.onlyActiveRail = !state.onlyActiveRail; renderLeftRail(); });
       document.getElementById('close-modal').addEventListener('click', () => { state.modalTab = null; renderModal(); });
@@ -1808,21 +1977,32 @@
       // Main Chat Bottom Composer -> Adjacent Short Task
       const form = document.getElementById('composer-form');
       const input = document.getElementById('composer-input');
-      function submitNewShortTask() {
-        const text = input.value.trim();
+      function submitNewShortTask(text = input.value.trim(), parent = null) {
         if (!text) return;
-        input.value = '';
-        const newId = 'task-short-' + Date.now();
+        if (!parent) input.value = '';
+        if (isAcceptance(text) && !parent) {
+          const last = state.timeline.findLast(event => event.taskId && event.kind === 'user');
+          if (last) submitTaskMessage(state.tasks[last.taskId], text);
+          return;
+        }
+        const target = !parent && Object.values(state.tasks).find(task => text.startsWith('#' + task.title + ' '));
+        if (target) {
+          submitTaskMessage(target, text.slice(target.title.length + 2).trim());
+          return;
+        }
+        const newId = 'task-short-' + crypto.randomUUID();
         const t = nowTime();
-        const isPlan = state.planMode;
+        const isPlan = state.planMode && !parent && !state.paused;
         state.tasks[newId] = {
           id: newId,
           title: (isPlan ? '[方案] ' : '') + text.slice(0, 16) + (text.length > 16 ? '…' : ''),
-          project: 'pegas',
+          parentTaskId: parent?.id,
+          project: parent?.project || 'pegas',
           worktree: 'worktrees/short-' + String(Date.now()).slice(-4),
           cacheHit: '86%',
           tokens: '3.2k tok',
-          uiState: isPlan ? 'done' : 'running',
+          status: state.paused ? 'queued' : isPlan ? 'completed' : 'running',
+          blockerReason: 'paused', promptText: '队列已暂停，请从本机桌面恢复',
           planReady: isPlan,
           adjacentShort: true,
           originId: 'u-' + newId,
@@ -1842,10 +2022,10 @@
         state.timeline.push({ kind: 'user', id: 'u-' + newId, time: t, channel: 'web', text, taskId: newId, shortMode: true });
         renderAll();
         scrollChatToBottom();
-        if (!isPlan) scheduleComplete(newId);
+        if (!isPlan && !state.paused) scheduleComplete(newId);
       }
       form.addEventListener('submit', (e) => { e.preventDefault(); submitNewShortTask(); });
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitNewShortTask(); } });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !e.repeat && !e.shiftKey) { e.preventDefault(); submitNewShortTask(); } });
 
       // Session Follow-up Composer
       const sForm = document.getElementById('session-composer-form');
@@ -1855,9 +2035,46 @@
         const text = sInput.value.trim();
         if (!text) return;
         sInput.value = '';
-        const task = state.tasks[state.sessionTaskId];
-        const t = nowTime();
-        task.uiState = 'running';
+        submitTaskMessage(state.tasks[state.sessionTaskId], text);
+      }
+
+      function submitTaskMessage(task, text) {
+        if (!text) return;
+        if (task.mergedAt && !isAcceptance(text)) {
+          submitNewShortTask(text, task);
+          return;
+        }
+        const event = { kind: 'user', id: crypto.randomUUID(), time: nowTime(), channel: 'web', text, taskId: task.id };
+        state.timeline.push(event);
+        if (isAcceptance(text)) {
+          state.timeline.push({ kind: 'assistant_chat', time: nowTime(), text: task.mergedAt ? '该历史事项已验收。' :
+            (task.status === 'completed' ? '本轮已完成。' + task.doneHeadline : '本轮尚无成功交付。') });
+        } else if (state.paused || task.reviewNeeded) {
+          state.timeline.push({ kind: 'assistant_chat', time: nowTime(), text: '请先复核外部动作并确认队列已恢复。' });
+        } else if (task.status === 'waiting_approval') {
+          task.redirect = { event, runId: currentRun(task).id };
+        } else if (task.status === 'running') {
+          appendAuditToLastTurn(task, '本轮已接收插话', text);
+          task.anchorRunning = '已接收本轮插话';
+        } else if (task.status === 'clarifying') {
+          state.timeline.push({ kind: 'assistant_chat', time: nowTime(), text: '请在待处理条回复当前澄清问题。' });
+        } else {
+          continueWithMessage(task, event);
+        }
+        renderAll();
+        scrollChatToBottom();
+      }
+
+      function isAcceptance(text) {
+        return /^(?:验收通过|确认验收|接受(?:本轮|这次|当前)交付)[。！!？?]*$/u.test(text);
+      }
+
+      function continueWithMessage(task, event) {
+        const text = event.text;
+        const t = event.time;
+        bindOrigin(task, event);
+        task.stopped = false;
+        task.status = 'running';
         task.adjacentShort = false;
         task.anchorRunning = '正在按追问「' + text.slice(0, 12) + '」处理…';
         task.sessionTurns.push({
@@ -1871,13 +2088,10 @@
           replyText: null,
           fileIds: task.files ? task.files.map((f) => f.id) : [],
         });
-        state.timeline.push({ kind: 'user', id: 'u-fu-' + Date.now(), time: t, channel: 'web', text, taskId: task.id, isFollowUp: true });
-        renderAll();
-        scrollChatToBottom();
         scheduleComplete(task.id, '已按追问「' + text + '」完成更新。', ['Session 追问改动已验证通过']);
       }
       sForm.addEventListener('submit', (e) => { e.preventDefault(); submitSessionFollowUp(); });
-      sInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitSessionFollowUp(); } });
+      sInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !e.repeat && !e.shiftKey) { e.preventDefault(); submitSessionFollowUp(); } });
 
       initDemo();
       renderAll();
