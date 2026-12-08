@@ -77,7 +77,7 @@ async function withComposer(
             body: `retry: 60000\n\ndata: ${JSON.stringify({ type: 'timeline_updated', eventId: 'delivery-editor', taskId: task.id })}\n\n` });
         }
         return reply({ projects: [], tasks: [opened], events: [], approvals: [], items: [],
-          briefing: { yesterdaySpendUsd: 0 }, snapshots: [] });
+          briefing: { yesterdaySpendUsd: 0, waitingCount: 0, runningCount: 0, byProject: [] }, snapshots: [] });
       });
       const base = vite.resolvedUrls!.local[0]!;
       await page.goto(focused ? base + '?task=' + task.id : base, { waitUntil: 'domcontentloaded' });
@@ -109,6 +109,50 @@ it.skipIf(!executablePath)('opens chat from a retired Desk entry without fetchin
     await commands.waitFor();
     expect(await commands.getByText('书桌', { exact: true }).count()).toBe(0);
     expect(apiPaths.some(path => path.startsWith('/v1/desks'))).toBe(false);
+  });
+}, 30_000);
+
+it.skipIf(!executablePath)('clears the conversation, receives new content and restores history with upward gestures', async () => {
+  await withComposer('running-conversation', async ({ page, requests, deliver }) => {
+    const history = page.getByText('主对话历史消息 0', { exact: true });
+    await history.waitFor();
+    await page.getByRole('button', { name: '插话干预' }).click();
+    const input = page.getByRole('textbox', { name: '对话输入' });
+    await input.fill('开始下一段对话');
+    const clear = page.getByRole('button', { name: '清屏', exact: true });
+    await clear.click();
+    await history.waitFor({ state: 'hidden' });
+    expect(await page.getByTestId('composer-target-chip').count()).toBe(0);
+    expect(await input.inputValue()).toBe('开始下一段对话');
+    expect(requests).toEqual([]);
+    await deliver();
+    await page.getByRole('article', { name: '交付回执' }).waitFor();
+    expect(await history.count()).toBe(0);
+    const region = page.getByRole('region', { name: '对话记录' });
+    await region.evaluate(node => { node.scrollTop = 0; });
+    await region.dispatchEvent('wheel', { deltaY: -100 });
+    await history.waitFor();
+    await clear.click();
+    await clear.click();
+    expect(await history.count()).toBe(0);
+    await page.getByRole('button', { name: /查看更早对话/ }).click();
+    await history.waitFor();
+    await clear.click();
+    await region.focus();
+    await region.press('ArrowUp');
+    await history.waitFor();
+    await clear.click();
+    await region.evaluate(node => {
+      for (const [type, clientY] of [['touchstart', 100], ['touchmove', 160]] as const) {
+        node.dispatchEvent(new TouchEvent(type, { bubbles: true,
+          touches: [new Touch({ identifier: 1, target: node, clientY })] }));
+      }
+    });
+    await history.waitFor();
+    await clear.click();
+    await input.press('Enter');
+    await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({ text: '开始下一段对话' })]));
+    expect(requests[0]?.taskId).toBeUndefined();
   });
 }, 30_000);
 

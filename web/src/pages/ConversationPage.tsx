@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Eraser, Sparkles } from 'lucide-react';
+import { useConversationClear } from '../components/studio/use-conversation-clear.js';
 import type { OutboxMessageRecord, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   type ApprovalPolicy,
@@ -72,6 +73,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const [composerFocused, setComposerFocused] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const screen = useConversationClear(scrollRef);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const followsReply = useRef(true);
   const {
@@ -91,6 +93,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3, approvals),
     [filteredTimeline, tasks, routingV3, approvals]);
+  const shownPending = visibleOptimistic.filter((m) => !screen.isHidden(m.id));
+  const shownFeed = feedModel.feed.filter((item) => !screen.isHidden(getFeedItemKey(item)));
   const previewLength = visibleOptimistic.reduce((length, message) => length + (message.preview?.length ?? 0), 0);
 
   useEffect(() => {
@@ -105,9 +109,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const jumpToKey = (targetKey: string) => {
     const container = scrollRef.current;
     if (!container) return;
-    const target = container.querySelector<HTMLElement>(`[data-feed-key="${CSS.escape(targetKey)}"]`);
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const revealTarget = () => container.querySelector<HTMLElement>(`[data-feed-key="${CSS.escape(targetKey)}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (screen.isHidden(targetKey)) {
+      screen.restore();
+      requestAnimationFrame(revealTarget);
+    } else revealTarget();
     setHighlightedKey(targetKey);
     window.setTimeout(() => {
       setHighlightedKey((prev) => (prev === targetKey ? null : prev));
@@ -119,12 +126,32 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   return (
     <div className="flex h-full overflow-hidden relative">
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5" onScroll={(event) => {
+        <div className="shrink-0 flex justify-end px-4 sm:px-6 pt-2">
+          <button type="button" disabled={sendingAny}
+            title={sendingAny ? '发送完成后可清屏' : '收起当前内容，保留历史对话'}
+            className="btn-sec px-3 py-1.5 t-xs flex items-center gap-1.5 disabled:opacity-50"
+            onClick={() => {
+              screen.clear([...feedModel.feed.map(getFeedItemKey), ...visibleOptimistic.map((m) => m.id)]);
+              clearTarget();
+              setHighlightedKey(null);
+              followsReply.current = true;
+            }}>
+            <Eraser size={14} aria-hidden="true" />清屏
+          </button>
+        </div>
+        <div ref={scrollRef} tabIndex={0} role="region" aria-label="对话记录" {...screen.historyGestures}
+          className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5" onScroll={(event) => {
           const element = event.currentTarget;
           followsReply.current = element.scrollHeight - element.scrollTop - element.clientHeight < 64;
         }}>
           <div className="max-w-[740px] mx-auto space-y-5">
-            {hasMoreTimeline && onLoadOlderTimeline && (
+            {screen.cleared && (
+              <div className="flex justify-center">
+                <button type="button" className="px-3.5 py-1.5 rounded-full btn-sec t-xs"
+                  onClick={screen.restore}>查看更早对话（也可向上滚动）</button>
+              </div>
+            )}
+            {!screen.cleared && hasMoreTimeline && onLoadOlderTimeline && (
               <div className="flex justify-center">
                 <button
                   type="button"
@@ -137,8 +164,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            <DailyBriefingCard onOpenTask={onOpenTask} />
-            <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />
+            {!screen.cleared && <DailyBriefingCard onOpenTask={onOpenTask} />}
+            {!screen.cleared && <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />}
 
             {!llmConfigured && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
@@ -154,7 +181,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
+            {shownFeed.length === 0 && shownPending.length === 0 && (
               <div className="py-16 flex flex-col items-center gap-3 text-center">
                 <PegasAvatar size={52} />
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
@@ -163,6 +190,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
             {feedModel.feed.map((item, idx) => {
               const itemKey = getFeedItemKey(item);
+              if (screen.isHidden(itemKey)) return null;
               const day = formatDayLabel(item.at);
               const showDayDivider = Boolean(day && day !== prevDay);
               if (day) prevDay = day;
@@ -202,7 +230,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               );
             })}
 
-            {visibleOptimistic.map((m) => (
+            {shownPending.map((m) => (
               <PendingConversationMessage key={m.id} text={m.text} preview={m.preview} status={m.status} error={m.error}
                 retryLabel={m.retryAsNew ? '重新发送' : routingV3 || m.attachments.length > 0 ? '直接重试' : '回填重试'}
                 onRetry={() => retryMessage(m)}
@@ -213,7 +241,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
-        {!routingV3 && <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
+        {!routingV3 && !screen.cleared && <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
           <LiveActionTray
             approvals={approvals}
             tasks={tasks}
