@@ -1,17 +1,19 @@
 import React, { Suspense, lazy, useState } from 'react';
-import { BookOpen, Plug, Sparkles, X } from 'lucide-react';
+import { BookOpen, CalendarClock, Plug, Sparkles, X } from 'lucide-react';
 import type { Project } from '@pegas/contracts';
 import { CapabilitiesMcpTab } from './CapabilitiesMcpTab.js';
 import { CapabilitiesSkillsTab } from './CapabilitiesSkillsTab.js';
+import { ScheduleManagement } from './ScheduleManagement.js';
 import { StudioDialog } from './StudioDialog.js';
 
 const KnowledgePage = lazy(() => import('../../pages/KnowledgePage.js').then((m) => ({ default: m.KnowledgePage })));
 
-export type CapabilitiesTab = 'memory' | 'skills' | 'mcp';
+export type CapabilitiesTab = 'memory' | 'skills' | 'mcp' | 'schedules';
 
 export interface CapabilitiesModalProps {
   open: boolean;
   projects: Project[];
+  schedulesVersion?: number;
   initialTab?: CapabilitiesTab;
   onClose: () => void;
   onRefresh: () => void;
@@ -19,6 +21,7 @@ export interface CapabilitiesModalProps {
 }
 
 const TABS: Array<{ id: CapabilitiesTab; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }> = [
+  { id: 'schedules', label: '定时任务', icon: CalendarClock },
   { id: 'memory', label: '记忆与项目', icon: BookOpen },
   { id: 'skills', label: 'Skills', icon: Sparkles },
   { id: 'mcp', label: 'MCP 与工具', icon: Plug },
@@ -28,6 +31,7 @@ export const CapabilitiesModal: React.FC<CapabilitiesModalProps> = ({
   open,
   projects,
   initialTab = 'memory',
+  schedulesVersion,
   onClose,
   onRefresh,
   onOpenTask,
@@ -86,6 +90,7 @@ export const CapabilitiesModal: React.FC<CapabilitiesModalProps> = ({
               />
             </Suspense>
           )}
+          {open && tab === 'schedules' && <ScheduleManagement version={schedulesVersion} />}
           {tab === 'skills' && <CapabilitiesSkillsTab />}
           {tab === 'mcp' && <CapabilitiesMcpTab />}
         </div>

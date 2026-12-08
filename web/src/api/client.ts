@@ -1,6 +1,6 @@
 import { readEventFrames, type ChatReplyStreamEvent, type CuaSetupStatus } from '@pegas/contracts';
 import type {
-  BudgetDecision,
+  BudgetDecision, ProjectCheckRuleScope, ProjectCheckRule,
   DecisionContext,
   InboxStateAction,
   MemoryItem,
@@ -97,6 +97,7 @@ export interface ExecutorHealthItem {
 }
 
 export interface PendingApprovalItem {
+  ruleScope?: ProjectCheckRuleScope;
   id: string;
   taskId: string;
   runId?: string | null;
@@ -107,7 +108,7 @@ export interface PendingApprovalItem {
   payloadDigest?: string;
   approvalLockMissing?: true;
   taintSource?: { serverId: string; tool: string };
-  operationTool?: 'edit_file' | 'propose_skill' | null;
+  operationTool?: 'run_command' | 'edit_file' | 'propose_skill' | null;
   createdAt?: string;
 }
 
@@ -191,7 +192,14 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+const deliveryPath = (task: string, run: string) => `/v1/tasks/${encodeURIComponent(task)}/deliveries/${encodeURIComponent(run)}`;
+const runPath = (task: string, run: string) => `/v1/tasks/${encodeURIComponent(task)}/runs/${encodeURIComponent(run)}`;
 export const pegasApi = {
+  implementPlan: (task: string, run: string, digest: string) => apiFetch<{ runId: string }>(runPath(task, run) + '/implement', { method: 'POST', body: JSON.stringify({ digest }) }),
+  compactContext: (task: string, run: string) => apiFetch<{ at: string }>(runPath(task, run) + '/compact', { method: 'POST' }),
+  runTrace: (task: string, run: string) => apiFetch<unknown>(runPath(task, run) + '/trace'),
+  deliveryScope: (task: string, run: string, signal?: AbortSignal) => apiFetch<{ digest: string; paths: string[]; target: string | null; writable: boolean; undone: boolean; canPublish: boolean }>(deliveryPath(task, run) + '/preview', { signal }),
+  actOnDelivery: (task: string, run: string, action: 'undo' | 'pr' | 'editor', digest: string) => apiFetch<{ url?: string }>(deliveryPath(task, run) + '/' + action, { method: 'POST', body: JSON.stringify({ digest }) }),
   getEmergencyStatus: (signal: AbortSignal) => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { signal }),
   emergencyStop: () => apiFetch<EmergencyStatus>('/v1/ops/emergency-stop', { method: 'POST', signal: AbortSignal.timeout(4000) }),
   healthz: () => apiFetch<{ ok: boolean; schemaVersion: number; executorHealthy: boolean; draining: boolean }>('/healthz'),
@@ -264,6 +272,10 @@ export const pegasApi = {
   listTasks: () => apiFetch<{ tasks: Task[] }>('/v1/tasks'),
   readDeliveryFile: async (eventId: string, path: string, signal?: AbortSignal) =>
     (await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal })).text(),
+  readDeliveryFileBlob: async (eventId: string, path: string, signal?: AbortSignal) => {
+    const response = await apiRequest(`/v1/deliveries/${encodeURIComponent(eventId)}/file?${new URLSearchParams({ path })}`, { signal });
+    return { blob: await response.blob(), contentType: response.headers.get('content-type') ?? '' };
+  },
   getTaskDelivery: (taskId: string, eventId: string, signal?: AbortSignal) =>
     apiFetch<TaskDeliveryPayload>(
       `/v1/tasks/${encodeURIComponent(taskId)}/deliveries/${encodeURIComponent(eventId)}`, { signal }),
@@ -320,13 +332,15 @@ export const pegasApi = {
         ? body.message : '验收失败，请刷新后重试。';
       throw new Error(message, { cause: error });
     }),
+  listProjectCheckRules: (signal?: AbortSignal) => apiFetch<{ rules: ProjectCheckRule[] }>('/v1/project-check-rules', { signal }),
+  revokeProjectCheckRule: (id: string) => apiFetch<{ ok: true }>(`/v1/project-check-rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listApprovals: () => apiFetch<{ approvals: PendingApprovalItem[] }>('/v1/approvals'),
   resolveBudget: (id: string, decision: BudgetDecision) =>
     apiFetch<{ resumedRunId: string | null }>(`/v1/approvals/${encodeURIComponent(id)}/budget`, { method: 'POST', body: JSON.stringify(decision) }),
-  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string) =>
+  resolveApproval: (id: string, decision: 'approved' | 'rejected', note?: string, expectedPayloadDigest?: string, rememberCheckScope?: string) =>
     apiFetch<{ ok?: boolean }>(`/v1/approvals/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
-      body: JSON.stringify({ decision, note, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
+      body: JSON.stringify({ decision, note, rememberCheckScope, ...(expectedPayloadDigest ? { expectedPayloadDigest } : {}) }),
     }),
   listMemories: (opts?: string | { projectId?: string; status?: string }) => {
     const params = new URLSearchParams();

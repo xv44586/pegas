@@ -4,7 +4,6 @@ import { ComposerRuntimeMenu, policyLabel } from './studio/ComposerRuntimeMenu.j
 import { ComposerTargetChip } from './studio/ComposerTargetChip.js';
 import { ComposerProjectPill } from './studio/ComposerProjectPill.js';
 import { ComposerDirectoryPill } from './studio/ComposerDirectoryPill.js';
-import { ComposerEmergencyStatus } from './studio/ComposerEmergencyStatus.js';
 import { consumeComposerEnter } from './studio/composer-keyboard.js';
 import type { ComposerRecovery } from './studio/conversation-send.js';
 import type { Project, Task } from '@pegas/contracts';
@@ -29,7 +28,7 @@ export interface ComposerBarProps {
   approvalPolicy: ApprovalPolicy;
   sending: boolean;
   deliveryNotice?: string;
-  onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null) => void;
+  onSubmit: (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null, planMode?: true) => void;
   onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
 }
 
@@ -59,6 +58,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState(false);
   const [lockedProjectId, setLockedProjectId] = useState<string | null>(null);
   const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
+  const [planMode, setPlanMode] = useState(false);
   const [notice, setNotice] = useState('');
   const savingPolicy = useRef(false);
   const [policySave, setPolicySave] = useState<'saving' | 'failed' | null>(null);
@@ -190,7 +190,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         setAttachments([]);
         return true;
       },
-    }, sentDir);
+    }, sentDir, !targetTask && planMode ? true : undefined);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -367,9 +367,9 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 <SlidersHorizontal size={13} strokeWidth={1.6} />
                 <span>{policyLabel(approvalPolicy)}</span>
               </button>
+              {routingV3 && !targetTask && <button type="button" className="btn-sec px-2 t-sm" aria-pressed={planMode} onClick={() => setPlanMode(v => !v)}>{planMode ? '✓ 仅出方案' : '仅出方案'}</button>}
               {!targetTask && <ComposerProjectPill projects={projects} lockedProjectId={lockedProjectId} onChange={(id) => { setLockedProjectId(id); if (id) setWorkspaceDir(null); }} />}
               {!targetTask && <ComposerDirectoryPill workspaceDir={workspaceDir} onChange={(dir) => { setWorkspaceDir(dir); if (dir) setLockedProjectId(null); }} />}
-              {routingV3 && <ComposerEmergencyStatus />}
               {notice && <span className="t-sm truncate" style={{ color: 'var(--ok)' }}>{notice}</span>}
             </div>
 

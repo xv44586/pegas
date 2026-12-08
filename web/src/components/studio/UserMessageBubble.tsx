@@ -7,6 +7,7 @@ import { RouterTracePanel, RouterTraceTrigger, type RouterTraceData } from './Ro
 
 export interface UserMessageBubbleProps {
   versions: TimelineEvent[];
+  clean?: boolean;
   linkedTask?: Task;
   showSteerReceipt?: boolean;
   onOpenTask?: (task: Task) => void;
@@ -14,7 +15,7 @@ export interface UserMessageBubbleProps {
 }
 
 export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
-  versions,
+  versions, clean = false,
   linkedTask,
   showSteerReceipt = false,
   onOpenTask,
@@ -103,7 +104,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             <span>Telegram</span>
           </span>
         )}
-        {linkedTask && onOpenTask && (
+        {!clean && linkedTask && onOpenTask && (
           <button
             type="button"
             onClick={() => onOpenTask(linkedTask)}
@@ -126,6 +127,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
         const status = meta.followUpStatus;
         const isRunning = linkedTask.status === 'running';
         const isPending = (status === 'queued' || status === 'steered') && !ev.steerConsumedByRunId;
+        if (clean && meta.v3SteerStatus && meta.v3SteerStatus !== 'unknown' && meta.followUpMode !== 'append') return null;
         if (status === 'cancelled') {
           return (
             <div className="px-2.5 py-0.5 rounded-full t-xs" style={{ background: 'var(--bg-soft)', color: 'var(--ink-3)' }}>
@@ -188,6 +190,7 @@ export const UserMessageBubble: React.FC<UserMessageBubbleProps> = ({
             </div>
           );
         }
+        if (clean) return null;
         return (
           <button
             type="button"

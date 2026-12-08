@@ -1,18 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import type { OutboxMessageRecord, Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
+import type { Project, Task, TaskLivenessSnapshot, TimelineEvent } from '@pegas/contracts';
 import {
   type ApprovalPolicy,
   type PendingApprovalItem,
 } from '../api/client.js';
+import { indexConversationAnchors } from '../components/studio/conversation-anchors.js';
+import { PendingTaskBar } from '../components/studio/PendingTaskBar.js';
+import { LiveConversationAnchor } from '../components/studio/LiveConversationAnchor.js';
 import { ComposerBar } from '../components/ComposerBar.js';
 import { PegasAvatar } from '../components/PegasAvatar.js';
-import { DailyBriefingCard } from '../components/studio/DailyBriefingCard.js';
-import { OutboxRemindersCard } from '../components/studio/OutboxRemindersCard.js';
 import { ConversationFeedItem, PendingConversationMessage } from '../components/studio/ConversationFeedItem.js';
-import { LiveActionTray } from '../components/studio/LiveActionTray.js';
 import { buildConversationFeed, getFeedItemKey } from '../components/studio/conversation-feed.js';
-import { describeWatchdogNotice } from '../components/studio/watchdog-notice.js';
 import { useConversationSend } from '../components/studio/use-conversation-send.js';
 
 export interface ConversationPageProps {
@@ -23,13 +22,12 @@ export interface ConversationPageProps {
   tasks: Task[];
   projects: Project[];
   approvals: PendingApprovalItem[];
-  outboxItems?: OutboxMessageRecord[];
-  onRefreshInbox?: () => void;
   livenessByTask: Record<string, TaskLivenessSnapshot>;
   llmConfigured: boolean;
   routingV3?: boolean;
   approvalPolicy: ApprovalPolicy;
   onOpenTask: (task: Task) => void;
+  onOpenSession?: (taskId: string) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onOpenPreferences: () => void;
   onQuickSetting: (patch: { approvalPolicy: ApprovalPolicy }) => Promise<void>;
@@ -57,19 +55,16 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   tasks,
   projects,
   approvals,
-  outboxItems = [],
-  onRefreshInbox,
   livenessByTask,
   llmConfigured,
   routingV3 = false,
   approvalPolicy,
   onOpenTask,
-  onOpenDelivery,
+  onOpenDelivery, onOpenSession,
   onOpenPreferences,
   onQuickSetting,
   onRefresh,
 }) => {
-  const [composerFocused, setComposerFocused] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -79,18 +74,19 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     visibleOptimistic, sendingAny, submitDraft, retryMessage, convertToTask, updateMode, clearTarget,
   } = useConversationSend(tasks, timeline, routingV3, onRefresh, () => { followsReply.current = true; });
   const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? undefined;
-  const filteredTimeline = useMemo(() => {
-    const taskById = new Map(tasks.map((t) => [t.id, t]));
-    return timeline.filter((ev) => {
-      if (ev.kind !== 'task_card') return true;
-      const linked = ev.taskId ? taskById.get(ev.taskId) : undefined;
-      const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
-      return describeWatchdogNotice(ev, linked, snap).isStalledNotice;
-    });
-  }, [timeline, tasks, livenessByTask]);
+  const filteredTimeline = useMemo(
+    () => timeline.filter((ev) => ev.kind !== 'task_card' && ev.kind !== 'clarification_question'),
+    [timeline],
+  );
 
   const feedModel = useMemo(() => buildConversationFeed(filteredTimeline, tasks, routingV3, approvals),
     [filteredTimeline, tasks, routingV3, approvals]);
+  const anchorIndex = useMemo(() => routingV3 ? indexConversationAnchors(feedModel.feed, tasks) : null, [routingV3, feedModel, tasks]);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const focusPending = (id: string) => {
+    setPendingId(id);
+    document.getElementById('pending-task-bar')?.focus();
+  };
   const previewLength = visibleOptimistic.reduce((length, message) => length + (message.preview?.length ?? 0), 0);
 
   useEffect(() => {
@@ -137,9 +133,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            <DailyBriefingCard onOpenTask={onOpenTask} />
-            <OutboxRemindersCard items={outboxItems} tasks={tasks} onOpenTask={onOpenTask} onRefreshInbox={onRefreshInbox ?? onRefresh} />
-
             {!llmConfigured && (
               <div className="studio-card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -154,7 +147,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && approvals.length === 0 && (
+            {feedModel.feed.length === 0 && visibleOptimistic.length === 0 && (
               <div className="py-16 flex flex-col items-center gap-3 text-center">
                 <PegasAvatar size={52} />
                 <div className="t-heading" style={{ color: 'var(--ink)' }}>随时开口，剩下的交给我</div>
@@ -163,6 +156,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
             {feedModel.feed.map((item, idx) => {
               const itemKey = getFeedItemKey(item);
+              if (anchorIndex?.hidden.has(itemKey)) return null;
+              const anchor = anchorIndex?.anchors.get(itemKey);
+              const live = anchor?.task;
               const day = formatDayLabel(item.at);
               const showDayDivider = Boolean(day && day !== prevDay);
               if (day) prevDay = day;
@@ -184,6 +180,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     deliveriesByTask={feedModel.deliveriesByTask}
                     progressByTask={feedModel.progressByTask}
                     userVersionsByGroup={feedModel.userVersionsByGroup}
+                    source={anchorIndex?.sources.get(itemKey)}
                     replyTo={feedModel.replyToByKey.get(itemKey)}
                     latestKeyByTask={feedModel.latestKeyByTask}
                     roundInfoByEventId={feedModel.roundInfoByEventId}
@@ -193,11 +190,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     projectName={projectName}
                     onJumpToKey={jumpToKey}
                     onOpenTask={onOpenTask}
+                    onFocusPending={focusPending}
+                    onOpenSession={onOpenSession}
                     onOpenDelivery={onOpenDelivery}
                     onSteerTask={selectTargetTask}
                     onConvertToTask={convertToTask}
                     onRefresh={onRefresh}
                   />
+                  {live && <LiveConversationAnchor task={live} liveness={livenessByTask[live.id]}
+                    onOpenTask={onOpenTask} onSteerTask={selectTargetTask} onFocusPending={focusPending} />}
+                  {anchor?.result && <button type="button" className="flex items-center gap-2 t-xs" onClick={() => jumpToKey('ev:' + anchor.result!.id)}>
+                    <PegasAvatar size={20} />{anchor.result.metadata.runOutcome === 'stopped' ? '已中止' : '已完成'} · 看结果 ↓
+                  </button>}
                 </React.Fragment>
               );
             })}
@@ -213,16 +217,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
-        {!routingV3 && <div className="px-4 sm:px-6 pt-1.5 shrink-0" style={{ background: 'var(--bg)' }}>
-          <LiveActionTray
-            approvals={approvals}
-            tasks={tasks}
-            composerFocused={composerFocused}
-            onFocusTask={onOpenTask}
-            onRefresh={onRefresh}
-          />
-        </div>}
-
+        {routingV3 && <PendingTaskBar tasks={tasks} livenessByTask={livenessByTask} approvals={approvals}
+          selectedId={pendingId} onSelect={setPendingId} onOpenTask={onOpenTask} onRefresh={onRefresh} />}
         <ComposerBar
           routingV3={routingV3}
           draft={draft}
@@ -233,7 +229,6 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           steerMode={steerMode}
           onSteerModeChange={updateMode}
           onClearTarget={clearTarget}
-          onFocusChange={setComposerFocused}
           approvalPolicy={approvalPolicy}
           sending={sendingAny}
           deliveryNotice={composerNotice}

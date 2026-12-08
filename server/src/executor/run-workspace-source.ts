@@ -86,3 +86,25 @@ export function protectedProjectRoot(raw: string, root: string, homeDir: string)
     || protectedWorkspacePath(raw.split(sep)) || protectedWorkspacePath(root.split(sep))
     || system.some((path) => [raw, root].some((candidate) => contains(path, candidate) || contains(candidate, path)));
 }
+
+export interface DiskBinding {
+  workDir: string;
+  branchName: string | null;
+  identity: string;
+  source: WorkspaceSource;
+}
+
+export function bindingMatchesDisk(binding: DiskBinding, root: string): boolean {
+  const { workDir, branchName, source } = binding;
+  try {
+    if (realpathSync(workDir) !== workDir || directoryIdentity(workDir) !== binding.identity) return false;
+    if (!branchName) return workDir === source.path && !source.gitCommonDir;
+    if (!source.gitCommonDir || dirname(workDir) !== realpathSync(root)) return false;
+    const top = readLocalGit(workDir, ['rev-parse', '--show-toplevel']).trim();
+    const common = readLocalGit(workDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
+    const branch = readLocalGit(workDir, ['symbolic-ref', '--short', 'HEAD']).trim();
+    return Boolean(top && common && realpathSync(top) === workDir && realpathSync(common) === source.gitCommonDir && branch === branchName);
+  } catch {
+    return false;
+  }
+}

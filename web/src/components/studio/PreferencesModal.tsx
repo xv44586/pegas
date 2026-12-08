@@ -1,3 +1,4 @@
+import { ProjectCheckRuleSettings } from './ProjectCheckRules.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Sun, Moon, Monitor, Cpu, Shield, BarChart3 } from 'lucide-react';
 import {
@@ -171,6 +172,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
             {section === 'channels' && (
               <div className="space-y-4">
                 {open && setupDoctor && <SetupDoctorCard doctor={setupDoctor} />}
+                <ProjectCheckRuleSettings />
                 <TelegramSettingsCard />
                 <div className="studio-well p-4 space-y-2.5">
                   <div className="t-sm font-semibold" style={{ color: 'var(--ink)' }}>本地控制面 API Token</div>

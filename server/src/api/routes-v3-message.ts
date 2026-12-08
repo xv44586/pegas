@@ -107,7 +107,7 @@ export async function selectV3MessageRoute(params: {
 
 const taskStatus: Record<Task['status'], string> = {
   clarifying: '等待澄清', queued: '已排队', running: '执行中', waiting_approval: '等待审批',
-  waiting_continue: '等待继续', completed: '已交付', failed: '执行失败', cancelled: '已取消',
+  waiting_continue: '等待继续', completed: '已完成', failed: '执行失败', cancelled: '已中止',
 };
 
 export function readTaskResult(
@@ -116,9 +116,15 @@ export function readTaskResult(
   const run = task.activeRunId ? deps.tasks.getRun(task.activeRunId) : null;
   const currentRun = run?.taskId === task.id ? run : null;
   const latestProgress = deps.tasks.listAuditByTask(task.id, 20).find((row) => row.runId === task.activeRunId && row.entryType === 'progress_note');
-  const label = task.mergedAt ? '已验收' : taskStatus[task.status];
+  const label = task.status === 'failed' && task.activeRunId && task.interruptedRunId === task.activeRunId
+    ? '已中止' : task.mergedAt ? '已验收' : taskStatus[task.status];
   const headline = `「${task.title}」${label}。`;
-  if (scope === 'acceptance') return task.mergedAt ? headline : `${headline}请在事项详情核对当前交付后点击「验收」。`;
+  if (scope === 'acceptance') {
+    if (task.status === 'completed' && currentRun?.status === 'succeeded') {
+      return `「${task.title}」${task.mergedAt ? '已验收' : '已完成'}。${currentRun.summary ? '\n\n' + currentRun.summary.slice(0, 600) : ''}`;
+    }
+    return `${headline}本轮尚无成功交付。`;
+  }
   if (scope !== 'current') {
     const succeeded = deps.tasks.listRunsByTask(task.id).filter((item) => item.status === 'succeeded' && item.summary);
     const delivery = scope === 'previous_delivery'

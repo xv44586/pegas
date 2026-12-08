@@ -47,6 +47,15 @@ async function getProfile(homeDir: string, projectId: string): Promise<ProjectPr
   }
 }
 
+function orderedChecks({ additionalChecks, ...standard }: ProjectProfile): ProjectCommandProfile[] {
+  return [standard, ...additionalChecks];
+}
+
+export async function configuredChecks(homeDir: string, projectId: string) {
+  const profile = await getProfile(homeDir, projectId);
+  return profile && orderedChecks(profile);
+}
+
 function findCheck({ additionalChecks, ...standard }: ProjectProfile, id?: string): Profile | AdditionalProfile | undefined {
   return id === undefined ? standard : additionalChecks.find((check) => check.id === id);
 }
@@ -113,6 +122,7 @@ interface CheckContext {
   publishProgress: (text: string) => void;
   skipForBudget: (summary: string) => boolean;
   readOnlyWorkspaceUnchanged?: () => boolean | undefined;
+  rememberedRule?: (root: string, checks: ProjectCommandProfile[]) => string | undefined;
   mayAutoRunAdditional?: () => boolean;
   commandApproval?: ReturnType<typeof projectCommandControl>;
 }
@@ -137,7 +147,7 @@ function publishCheckProgress(context: CheckContext, text: string): void {
 }
 
 async function performCheck(
-  context: CheckContext, profile: ProjectCommandProfile, signal: AbortSignal, expectedSource?: string, approved = false,
+  context: CheckContext, profile: ProjectCommandProfile, signal: AbortSignal, expectedSource?: string, approved = false, ruleId?: string,
 ): Promise<CheckReport> {
   const { config, ops, taskId, runId, projectId } = context;
   const began = Date.now();
@@ -163,7 +173,10 @@ async function performCheck(
       if (!current || JSON.stringify(findCheck(current, additional?.id)) !== JSON.stringify(profile)) {
         throw new Error('项目检查配置已变化，请重新运行。');
       }
-      if (additional && !approved && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
+      if (ruleId && context.rememberedRule?.(root, orderedChecks(current)) !== ruleId) {
+        throw new Error('项目审批规则或当前权限已变化，请重新运行。');
+      }
+      if (additional && !approved && !ruleId && !context.mayAutoRunAdditional?.()) throw new Error('额外项目检查的工作区自动授权已变化。');
       verifyRoot();
       signal.throwIfAborted();
     };
@@ -266,13 +279,15 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
           const automatic = context.mayAutoRunAdditional?.() === true;
           const additional = approval?.skipped() ? [] : additionalChecks;
           const plan = approval?.resuming ? approval.claim() : undefined;
-          const checks: ProjectCommandProfile[] = plan?.checks ?? [standard, ...additional.filter(({ preauthorize }) => automatic && preauthorize)];
+          const needsApproval = additional.some(({ preauthorize }) => !automatic || !preauthorize);
+          const ruleId = !plan && needsApproval ? context.rememberedRule?.(context.authorize(), orderedChecks(project)) : undefined;
+          const checks: ProjectCommandProfile[] = plan?.checks ?? [standard, ...additional.filter(check => ruleId || (automatic && check.preauthorize))];
           if (plan) {
             if (context.authorize() !== plan.root || checks.some((check) =>
               JSON.stringify(findCheck(project, check.id)) !== JSON.stringify(check))) {
               throw new Error('获批的项目检查或工作区已变化，请重新运行事项。');
             }
-          } else if (approval && additional.some(({ preauthorize }) => !automatic || !preauthorize)) {
+          } else if (approval && needsApproval && !ruleId) {
             const root = context.authorize();
             const sourceDigest = await snapshotProjectSource(root, undefined, controller.signal);
             if (controller.signal.aborted) return;
@@ -288,7 +303,7 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             yield { type: 'text_delta', text: `正在运行项目检查「${profile.name}」。`, committed: true };
             if (controller.signal.aborted) return;
             checkFinished = false;
-            checking = performCheck(context, profile, controller.signal, sourceDigest, Boolean(plan)).finally(() => { checkFinished = true; });
+            checking = performCheck(context, profile, controller.signal, sourceDigest, Boolean(plan), ruleId).finally(() => { checkFinished = true; });
             let report: CheckReport;
             try {
               report = await checking;
@@ -300,7 +315,7 @@ export async function enableProjectCheck(context: CheckContext): Promise<((worke
             const conclusion = report.status === 'passed' ? '通过' : report.status === 'failed' ? `失败（退出码 ${report.exitCode}）`
               : report.status === 'timed_out' ? '超时' : '不可用';
             const heading = `项目检查「${report.name}」${conclusion}。`;
-            context.ops.appendAudit({ taskId: context.taskId, runId: context.runId, entryType: 'project_check', summary: heading, detail: report });
+            context.ops.appendAudit({ taskId: context.taskId, runId: context.runId, entryType: 'project_check', summary: heading, detail: ruleId ? { ...report, ruleId } : report });
             if (report.status !== 'passed') {
               yield { type: 'failed', error: report.status === 'unavailable' && report.outputPreview ? `${heading}${report.outputPreview}` : heading };
               break;

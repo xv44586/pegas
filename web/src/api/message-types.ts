@@ -9,6 +9,7 @@ export interface UploadedAttachment {
 }
 
 export interface MessageRoutingOptions {
+  planMode?: true;
   taskId?: string;
   replyToTaskId?: string;
   expectedRunId?: string | null;

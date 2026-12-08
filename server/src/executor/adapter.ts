@@ -101,6 +101,7 @@ export type ExecutorEvent =
 export interface ExecutorHandle {
   readonly pgid: number | null;
   readonly requiresStopConfirmation?: true;
+  compact?(checkpoint: string): Promise<void>;
   events(): AsyncIterable<ExecutorEvent>;
   steer(instruction: string, eventId?: string): Promise<void>;
   resolveApproval(approvalId: string, decision: 'approved' | 'rejected', note?: string): Promise<void>;

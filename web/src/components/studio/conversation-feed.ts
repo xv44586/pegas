@@ -67,7 +67,7 @@ function makePreview(raw: string, maxLen = 44): string {
 }
 
 export function deliveryReceiptText(event: TimelineEvent, task?: Task) {
-  const title = task?.title ?? (typeof event.metadata?.title === 'string' ? event.metadata.title : '');
+  const title = typeof event.metadata?.title === 'string' ? event.metadata.title : task?.title ?? '';
   const prose = event.content.slice(0, 1600)
     .replace(/^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
@@ -254,15 +254,6 @@ export function buildConversationFeed(
       items.push({ kind: 'event', at: ev.createdAt, ev, alertKey });
     } else {
       items.push({ kind: 'event', at: ev.createdAt, ev });
-    }
-  }
-
-  if (routingV3) {
-    for (const approval of approvals) {
-      const task = taskById.get(approval.taskId);
-      const expectedStatus = approval.actionKind === 'budget_override' ? 'waiting_continue' : 'waiting_approval';
-      if (task && (task.status !== expectedStatus || task.activeRunId !== approval.runId)) continue;
-      items.push({ kind: 'approval', at: approval.createdAt ?? task?.updatedAt ?? '', approval });
     }
   }
 

@@ -29,6 +29,7 @@ export interface ThreadTurn {
   followUpMessages: TurnFollowUpMessage[];
   durationMs: number | null;
   summary: string | null;
+  deliveryEventId?: string | null;
   errorMessage: string | null;
   checkOutput?: string;
 }
@@ -355,6 +356,9 @@ export function buildTaskTurns(
     const startTs = firstRun.startedAt ? Date.parse(firstRun.startedAt) : Date.parse(firstRun.createdAt);
     const endTs = primaryRun.finishedAt ? Date.parse(primaryRun.finishedAt) : Date.now();
     const durationMs = Number.isFinite(startTs) && Number.isFinite(endTs) ? Math.max(0, endTs - startTs) : null;
+    const deliveryEventId = detail?.events.findLast((e) => e.kind === 'delivery_card' && e.runId === primaryRun.id)?.id
+      ?? (detail?.currentDelivery?.runId === primaryRun.id ? detail.currentDelivery.id : null)
+      ?? (detail?.previousDelivery?.runId === primaryRun.id ? detail.previousDelivery.id : null);
 
     return {
       id: `turn:${firstRun.id}`,
@@ -371,6 +375,7 @@ export function buildTaskTurns(
       followUpMessages: followUpsByTurn[idx] ?? [],
       durationMs,
       summary: primaryRun.summary ?? null,
+      deliveryEventId,
       errorMessage: primaryRun.errorMessage ?? null,
       checkOutput: failedProjectCheckOutput(detail?.audit, primaryRun),
     };

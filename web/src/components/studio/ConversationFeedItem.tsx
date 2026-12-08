@@ -1,10 +1,12 @@
+import { PlanReceipt } from './PlanReceipt.js';
 import React from 'react';
+import { LiveConversationAnchor } from './LiveConversationAnchor.js';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { WorkerHandbackReceiptSchema, type Task, type TaskLivenessSnapshot, type TimelineEvent } from '@pegas/contracts';
 import { MarkdownView } from '../MarkdownView.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { taskHref } from '../../hooks/useTaskLocation.js';
-import { LiveRunCard, RunHistoryCard, WatchdogNoticeCard } from './ConversationRunCards.js';
+import { LiveRunCard, RunHistoryCard } from './ConversationRunCards.js';
 import {
   DeliveryVersionCard,
   PriorDeliveryCollapse,
@@ -17,11 +19,8 @@ import {
   type FeedItem,
   type FeedReplyRef,
 } from './conversation-feed.js';
-import { describeWatchdogNotice } from './watchdog-notice.js';
 import { RoutingClarificationCard, type RoutingClarificationState } from './RoutingClarificationCard.js';
-import { WorkerClarificationCard, workerClarificationState } from './WorkerClarificationCard.js';
 import { ApprovalRedirectCard, approvalRedirectState } from './ApprovalRedirectCard.js';
-import { InlineConversationApproval } from './ConversationApprovals.js';
 
 const AGENT_SLOT_CLASS = 'w-full max-w-[88%]';
 
@@ -66,6 +65,7 @@ export interface ConversationFeedItemProps {
   progressByTask: Map<string, TimelineEvent[]>;
   userVersionsByGroup: Map<string, TimelineEvent[]>;
   replyTo?: FeedReplyRef;
+  source?: { key: string; message: TimelineEvent };
   latestKeyByTask: Map<string, string>;
   roundInfoByEventId: Map<string, { index: number; total: number }>;
   visibleDeliveryTaskIds: Set<string>;
@@ -74,6 +74,8 @@ export interface ConversationFeedItemProps {
   projectName: (id: string | null) => string | undefined;
   onJumpToKey: (key: string) => void;
   onOpenTask: (task: Task) => void;
+  onFocusPending?: (id: string) => void;
+  onOpenSession?: (taskId: string) => void;
   onOpenDelivery: (taskId: string, eventId: string) => void;
   onSteerTask: (task: Task) => void;
   onConvertToTask: (text: string) => void;
@@ -90,7 +92,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   deliveriesByTask,
   progressByTask,
   userVersionsByGroup,
-  replyTo,
+  replyTo, source,
   latestKeyByTask,
   roundInfoByEventId,
   visibleDeliveryTaskIds,
@@ -99,14 +101,17 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   projectName,
   onJumpToKey,
   onOpenTask,
-  onOpenDelivery,
+  onOpenDelivery, onOpenSession, onFocusPending,
   onSteerTask,
   onConvertToTask,
   onRefresh,
 }) => {
   const wrapClass = highlighted ? 'rounded-[16px] ring-2 ring-[var(--brand)] p-1 -m-1 tr-fast' : '';
 
-  const renderLive = (task: Task, started: boolean) => (
+  const compactTask = (task: Task) => <div data-feed-key={itemKey}>
+    <LiveConversationAnchor task={task} liveness={livenessByTask[task.id]} onOpenTask={onOpenTask} onSteerTask={onSteerTask} onFocusPending={onFocusPending} />
+  </div>;
+  const renderLive = (task: Task, started: boolean) => routingV3 ? compactTask(task) : (
     <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
       <LiveRunCard
         task={task}
@@ -127,19 +132,10 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   );
 
   if (item.kind === 'task') return renderLive(item.task, false);
-  if (item.kind === 'approval') {
-    const task = tasks.find((candidate) => candidate.id === item.approval.taskId);
-    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-      <InlineConversationApproval approval={item.approval} task={task} onOpenTask={onOpenTask} onRefresh={onRefresh} />
-    </div>;
-  }
+  if (item.kind === 'approval') return null;
 
   const ev = item.ev;
-  if (workerClarificationState(ev)) {
-    return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-      <WorkerClarificationCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
-    </div>;
-  }
+  if (ev.kind === 'clarification_question') return null;
   if (approvalRedirectState(ev)) {
     return <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
       <ApprovalRedirectCard event={ev} task={tasks.find((task) => task.id === ev.taskId)} onRefresh={onRefresh} />
@@ -173,8 +169,18 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
     );
   }
 
+  if ((ev.kind === 'assistant_reply' && ev.metadata.runOutcome === 'stopped')) {
+    const task = tasks.find(t => t.id === ev.taskId);
+    return <article data-feed-key={itemKey} aria-label="中止回执" className={AGENT_SLOT_CLASS}>
+      {source && <button onClick={() => onJumpToKey(source.key)} className="t-xs">↳ 回复「{source.message.content.slice(0, 42)}」</button>}
+      <div className="flex items-center gap-2"><PegasAvatar size={20} />{String(ev.metadata.title ?? '事项')} · 已中止</div>
+      <p className="t-xs">{ev.content} {task && <button onClick={() => onOpenTask(task)}>查看事项</button>}</p>
+    </article>;
+  }
+
   if (ev.kind === 'run_started' || ev.kind === 'run_failed') {
     const task = tasks.find((candidate) => candidate.id === ev.taskId);
+    if (routingV3 && task && task.activeRunId === ev.runId) return compactTask(task);
     if (ev.kind === 'run_started' && task?.status === 'running' && task.activeRunId === ev.runId) {
       return renderLive(task, true);
     }
@@ -186,15 +192,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   }
 
   if (ev.kind === 'task_card') {
-    const linked = ev.taskId ? tasks.find((t) => t.id === ev.taskId) : undefined;
-    const snap = ev.taskId ? livenessByTask[ev.taskId] : undefined;
-    const notice = describeWatchdogNotice(ev, linked, snap);
-    if (!notice.isStalledNotice) return null;
-    return (
-      <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-        <WatchdogNoticeCard event={ev} task={linked} liveness={snap} onOpenTask={onOpenTask} />
-      </div>
-    );
+    return null;
   }
 
   if (ev.kind === 'user_message') {
@@ -204,6 +202,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
       <div data-feed-key={itemKey} className={wrapClass}>
         <UserMessageBubble
           versions={userVersionsByGroup.get(groupId) ?? [ev]}
+          clean={routingV3}
           linkedTask={linked}
           showSteerReceipt={Boolean(linked && shouldShowSteerReceipt(feed, idx, ev, routingV3))}
           onOpenTask={onOpenTask}
@@ -225,30 +224,18 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         event.preventDefault();
         onOpenDelivery(taskId, ev.id);
       };
-      if (isSuperseded) {
-        return (
-          <article data-feed-key={itemKey} aria-label="交付回执" className={`${AGENT_SLOT_CLASS} ${wrapClass}`}>
-            <a
-              href={href}
-              onClick={handleOpen}
-              className="group flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-[10px] t-xs hover-soft tr-fast"
-              style={{ color: 'var(--ink-3)' }}
-            >
-              <span className="min-w-0 truncate">
-                <span className="font-medium" style={{ color: 'var(--ink-2)' }}>{title}</span>
-                {partial && <span className="ml-1.5" style={{ color: 'var(--warn)' }}>部分结果</span>}
-                <span className="ml-1.5 opacity-80">· {summary}</span>
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-0.5 group-hover:underline" style={{ color: 'var(--ink-3)' }}>
-                查看结果 <ArrowRight size={11} strokeWidth={1.6} aria-hidden />
-              </span>
-            </a>
-          </article>
-        );
-      }
+      const frozen = ev.metadata.replySource as { id?: unknown; at?: unknown; text?: unknown } | undefined;
+      const unloadedSource = !source && typeof frozen?.id === 'string' && typeof frozen.text === 'string' && typeof frozen.at === 'string'
+        && !feed.some(row => row.kind === 'event' && row.ev.id === frozen.id) ? { text: frozen.text, at: frozen.at } : null;
       return (
         <article data-feed-key={itemKey} aria-label="交付回执" className={`${AGENT_SLOT_CLASS} space-y-1.5 ${wrapClass}`}>
           <div className="flex items-center gap-2">
+            {unloadedSource && onOpenSession && <button type="button" className="truncate text-left t-xs" onClick={() => onOpenSession(taskId)}>
+              ↳ 回复 {new Date(unloadedSource.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}「{unloadedSource.text}」
+            </button>}
+            {source && <button type="button" className="truncate text-left t-xs" onClick={() => onJumpToKey(source.key)}>
+              ↳ 回复 {new Date(source.message.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}「{source.message.content.slice(0, 42)}」
+            </button>}
             <PegasAvatar size={20} />
             <span className="t-xs font-semibold" style={{ color: 'var(--ink)' }}>Pegas</span>
             {Number.isFinite(Date.parse(ev.createdAt)) && (
@@ -266,11 +253,8 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="t-sm font-semibold truncate text-[var(--ink)]">{title}</span>
-                {partial && (
-                  <span className="px-1.5 py-0.5 rounded-full t-xs font-medium shrink-0" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
-                    部分结果
-                  </span>
-                )}
+                <span className="shrink-0 t-xs text-[var(--ok)]">{partial ? '部分结果' : '已完成'}</span>
+
               </div>
               <span className="inline-flex shrink-0 items-center gap-1 t-xs font-medium text-[var(--brand)] group-hover:underline">
                 查看结果 <ArrowRight size={12} strokeWidth={1.7} aria-hidden />
@@ -278,6 +262,8 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
             </div>
             <p className="t-xs line-clamp-2 break-words text-[var(--ink-2)] m-0">{summary}</p>
           </a>
+          {ev.runId && typeof ev.metadata.planDigest === 'string' && <PlanReceipt task={taskId} run={ev.runId} digest={ev.metadata.planDigest}
+            markdown={ev.content} current={linked?.activeRunId === ev.runId && linked.status === 'completed' && !linked.mergedAt} onRefresh={onRefresh} />}
         </article>
       );
     }
@@ -306,7 +292,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
   const sourceTask = handback && tasks.find((task) => task.id === handback.taskId);
   const location = typeof window === 'undefined' ? undefined : window.location;
   return (
-    <div data-feed-key={itemKey} className={`${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
+    <div data-feed-key={itemKey} className={`group ${AGENT_SLOT_CLASS} space-y-2 ${wrapClass}`}>
       {handback && <p className="t-sm break-words">
         <a
           href={taskHref(handback.taskId, undefined, location?.search, location?.hash)}
@@ -342,7 +328,7 @@ export const ConversationFeedItem: React.FC<ConversationFeedItemProps> = ({
         <button
           type="button"
           onClick={() => onConvertToTask(meta.sourceUserText!)}
-          className="inline-flex items-center gap-1 t-sm hover:underline"
+          className="inline-flex items-center gap-1 t-sm hover:underline opacity-0 group-hover:opacity-100 focus-visible:opacity-100 tr-fast"
           style={{ color: 'var(--ink-3)' }}
         >
           <span>误判？转为后台任务执行</span>

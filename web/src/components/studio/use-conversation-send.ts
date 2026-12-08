@@ -76,7 +76,7 @@ export function useConversationSend(
     text: string,
     attachments: UploadedAttachment[],
     overrideMode: 'auto' | 'task' = 'auto',
-    opts?: { ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null; workspaceDir?: string | null;
+    opts?: { planMode?: true; ignoreTarget?: boolean; explicitTargetId?: string | null; explicitSteerMode?: 'append' | 'steer' | 'supersede'; requestId?: string; expectedRunId?: string | null; workspaceDir?: string | null;
       refill?: (message: PendingMessage) => boolean },
   ) => {
     const resolvedTargetId = opts?.ignoreTarget ? null : (opts?.explicitTargetId !== undefined ? opts.explicitTargetId : targetTaskId);
@@ -87,7 +87,7 @@ export function useConversationSend(
     const tempId = opts?.requestId ?? `opt-${crypto.randomUUID()}`;
     const display = text || `已上传 ${attachments.length} 个附件`;
     const message: PendingMessage = { id: tempId, rawText: text, text: display, attachments, targetTaskId: resolvedTargetId,
-      expectedRunId, steerMode: modeToUse, overrideMode, status: 'sending' };
+      expectedRunId, steerMode: modeToUse, overrideMode, planMode: opts?.planMode, workspaceDir: opts?.workspaceDir, status: 'sending' };
     onSend();
     setOptimistic((prev) => [
       ...prev.filter((message) => message.id !== tempId),
@@ -97,7 +97,7 @@ export function useConversationSend(
       if (routingV3) {
         rememberPendingMessage(message);
         const receipt = await pegasApi.sendMessage(text, overrideMode, attachments.map(({ id }) => ({ id })), {
-          taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
+          planMode: opts?.planMode, taskId: resolvedTargetId ?? undefined, clientMessageId: tempId, deliveryIntent: modeToUse, expectedRunId,
           ...(opts?.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
         }, !resolvedTargetId && overrideMode === 'auto' ? (delta) => {
           setOptimistic((prev) => prev.map((message) => message.id === tempId
@@ -134,7 +134,7 @@ export function useConversationSend(
     }
   };
 
-  const submitDraft = (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null) => {
+  const submitDraft = (text: string, attachments: UploadedAttachment[], mode?: 'append', recovery?: ComposerRecovery, workspaceDir?: string | null, planMode?: true) => {
     if (isRetiredTeamCommand(text)) {
       setDraft(recovery?.restore() ?? text);
       setComposerNotice(retiredTeamCommandMessage);
@@ -143,10 +143,11 @@ export function useConversationSend(
     const epoch = ++composerTurn.current;
     const intent = mode ?? (routingV3 && !targetTaskId ? 'steer' : steerMode);
     const previous = refilled?.message;
-    const replay = previous && matchesRefilledMessage(previous, text, attachments, targetTaskId, intent) ? previous : undefined;
+    const replay = previous && previous.planMode === planMode && previous.workspaceDir === workspaceDir && matchesRefilledMessage(previous, text, attachments, targetTaskId, intent) ? previous : undefined;
     if (previous && !replay) setOptimistic((messages) => [...messages, { ...previous, status: 'error', error: unknownDelivery }]);
     setRefilled(undefined);
-    void sendOptimistic(text, attachments, 'auto', {
+    void sendOptimistic(text, attachments, planMode ? 'task' : 'auto', {
+      planMode,
       explicitSteerMode: intent, requestId: replay?.id, expectedRunId: replay?.expectedRunId, workspaceDir,
       refill: (message) => {
         if (composerTurn.current !== epoch || !recovery) return false;
@@ -168,7 +169,7 @@ export function useConversationSend(
     setOptimistic((prev) => prev.filter((item) => item.id !== message.id));
     if (routingV3 || message.attachments.length > 0) {
       void sendOptimistic(message.rawText, message.attachments, message.overrideMode, {
-        explicitTargetId: message.targetTaskId, explicitSteerMode: message.steerMode,
+        planMode: message.planMode, workspaceDir: message.workspaceDir, explicitTargetId: message.targetTaskId, explicitSteerMode: message.steerMode,
         requestId: message.retryAsNew ? undefined : message.id, expectedRunId: message.expectedRunId,
       });
     } else {

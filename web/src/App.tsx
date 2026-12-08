@@ -4,14 +4,17 @@ import type { Task } from '@pegas/contracts';
 import { getDesktopBridge } from './api/client.js';
 import { useAllLiveness, useSseConnected } from './api/live-task-store.js';
 import { PegasAvatar } from './components/PegasAvatar.js';
-import { CapabilitiesModal } from './components/studio/CapabilitiesModal.js';
-import { DynamicCapsule } from './components/studio/DynamicCapsule.js';
+import { EmergencyContext, useEmergencyStatus } from './hooks/useEmergencyStatus.js';
+import { CapabilitiesModal, type CapabilitiesTab } from './components/studio/CapabilitiesModal.js';
+import { EmergencyStopButton } from './components/studio/EmergencyStopButton.js';
 import { LiveLogTicker } from './components/studio/LiveLogTicker.js';
+import { NotificationsBell } from './components/studio/NotificationsModal.js';
 import type { PrefSection } from './components/studio/PreferencesModal.js';
 import { StudioLeftRail } from './components/studio/StudioLeftRail.js';
 import { cleanTaskTitle } from './components/studio/conversation-feed.js';
 import { useArchivedTasks } from './hooks/useArchivedTasks.js';
 import { readTaskLocation, useTaskLocation } from './hooks/useTaskLocation.js';
+import { useRailCollapse } from './hooks/useRailCollapse.js';
 import { useTheme } from './hooks/useTheme.js';
 import { useUnlistedTask } from './hooks/useUnlistedTask.js';
 import { useWorkspaceData } from './hooks/useWorkspaceData.js';
@@ -36,12 +39,12 @@ export const App: React.FC = () => {
   const mainRef = useRef<HTMLElement>(null);
   const previousFocus = useRef(focusedTaskId);
   const lastFocusedTaskIdRef = useRef<string | null>(focusedTaskId);
-  const [railCollapsed, setRailCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
-  );
+  const [railCollapsed, setRailCollapsed] = useRailCollapse();
   const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [liveLogVisible, setLiveLogVisible] = useState(false);
-  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
+  const [capability, setCapability] = useState<CapabilitiesTab | null>(null);
+  const capabilitiesOpen = capability !== null;
+  const emergency = useEmergencyStatus();
   const [archiveModalTask, setArchiveModalTask] = useState<Task | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -50,7 +53,7 @@ export const App: React.FC = () => {
   const theme = useTheme();
   const {
     projects, tasks, focusedTaskVersion, schedulesVersion, timeline, hasMoreTimeline, loadingOlderTimeline, loadOlderTimeline,
-    approvals, outboxItems, yesterdaySpendUsd, llmConfigured, routingV3, settingsUnavailable, approvalPolicy,
+    approvals, outboxItems, llmConfigured, routingV3, settingsUnavailable, approvalPolicy,
     refresh, refreshInbox, patchTask, handleQuickSetting,
   } = useWorkspaceData(focusedTaskId);
 
@@ -82,15 +85,6 @@ export const App: React.FC = () => {
     document.title = `${cleanTaskTitle(focusedTask.title)} · Pegas`;
     return () => { document.title = prevTitle; };
   }, [focusedTask?.title]);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const onMq = (ev: MediaQueryListEvent) => {
-      if (ev.matches) setRailCollapsed(true);
-    };
-    mq.addEventListener('change', onMq);
-    return () => mq.removeEventListener('change', onMq);
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -172,6 +166,7 @@ export const App: React.FC = () => {
   }
 
   return (
+    <EmergencyContext.Provider value={emergency.status}>
     <div className="h-dvh w-full flex overflow-hidden" style={{ background: 'var(--bg)', color: 'var(--ink)' }}>
       {!railCollapsed && (
         <div
@@ -184,14 +179,15 @@ export const App: React.FC = () => {
         tasks={tasks}
         livenessByTask={livenessByTask}
         focusedTaskId={focusedTaskId}
-        schedulesVersion={schedulesVersion}
+        emergency={emergency.status}
+        onOpenSchedules={() => setCapability('schedules')}
         railCollapsed={railCollapsed}
         sseConnected={sseConnected}
         liveLogVisible={liveLogVisible}
         onCollapseRail={() => setRailCollapsed(true)}
         onSelectHome={goHome}
         onOpenTask={openTaskFocus}
-        onOpenCapabilities={() => setCapabilitiesOpen(true)}
+        onOpenCapabilities={() => setCapability('memory')}
         onOpenPreferences={openPreferences}
         onToggleLiveLog={() => setLiveLogVisible((v) => !v)}
       />
@@ -214,28 +210,25 @@ export const App: React.FC = () => {
             <span className="t-body font-semibold truncate" style={{ color: 'var(--ink)' }}>
               主对话
             </span>
+            {!sseConnected && (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full t-xs shrink-0"
+                style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}
+              >
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--warn)' }} />
+                连接恢复中
+              </span>
+            )}
           </div>
 
-          <DynamicCapsule
-            tasks={tasks}
-            approvals={approvals}
-            livenessByTask={livenessByTask}
-            yesterdaySpendUsd={yesterdaySpendUsd}
-            connected={sseConnected}
-            onOpenTask={openTaskFocus}
-            onOpenBudget={(approvalId) => {
-              const target = approvals.find((a) => a.id === approvalId);
-              if (target) navigate(target.taskId, 'chat');
-              else goHome();
-            }}
-            onRefresh={refresh}
-          />
-
           <div className="flex items-center gap-1.5 shrink-0">
+            <EmergencyStopButton emergency={emergency.status} onStatus={emergency.update} tasks={tasks} onRefresh={refresh} />
             <button type="button" onClick={() => setCmdOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full btn-sec t-sm shrink-0" aria-label="全局检索 (⌘K)">
               <Search size={14} strokeWidth={1.6} style={{ color: 'var(--ink-3)' }} />
               <span className="hidden sm:inline" style={{ color: 'var(--ink-3)' }}>⌘K</span>
             </button>
+            <NotificationsBell items={outboxItems} approvals={approvals} tasks={tasks} onOpenTask={openTaskFocus} onRefreshInbox={refreshInbox} />
             <button
               type="button"
               onClick={toggleRightDrawer}
@@ -272,13 +265,12 @@ export const App: React.FC = () => {
               tasks={tasks}
               projects={projects}
               approvals={approvals}
-              outboxItems={outboxItems}
-              onRefreshInbox={refreshInbox}
               livenessByTask={livenessByTask}
               llmConfigured={llmConfigured}
               routingV3={routingV3}
               approvalPolicy={approvalPolicy}
               onOpenTask={openTaskFocus}
+              onOpenSession={openOtherTaskFocus}
               onOpenDelivery={openDelivery}
               onOpenPreferences={() => openPreferences('models')}
               onQuickSetting={handleQuickSetting}
@@ -352,9 +344,12 @@ export const App: React.FC = () => {
       </div>
 
       <CapabilitiesModal
+        key={capability}
+        initialTab={capability ?? undefined}
+        schedulesVersion={schedulesVersion}
         open={capabilitiesOpen}
         projects={projects}
-        onClose={() => setCapabilitiesOpen(false)}
+        onClose={() => setCapability(null)}
         onRefresh={refresh}
         onOpenTask={(taskId) => navigate(taskId, 'chat')}
       />
@@ -375,7 +370,7 @@ export const App: React.FC = () => {
             tasks={tasks}
             onClose={() => setCmdOpen(false)}
             onOpenTask={openTaskFocus}
-            onOpenCapabilities={() => setCapabilitiesOpen(true)}
+            onOpenCapabilities={() => setCapability('memory')}
           />
         )}
         {prefsOpen && (
@@ -393,5 +388,6 @@ export const App: React.FC = () => {
         )}
       </Suspense>
     </div>
+    </EmergencyContext.Provider>
   );
 };

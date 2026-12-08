@@ -6,6 +6,7 @@ export interface StudioDialogProps {
   ariaLabel: string;
   maxWidthClass?: string;
   children: React.ReactNode;
+  sidePanel?: boolean;
 }
 
 /**
@@ -19,7 +20,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
   onClose,
   ariaLabel,
   maxWidthClass = 'w-[min(920px,calc(100vw-24px))]',
-  children,
+  children, sidePanel,
 }) => {
   const ref = useRef<HTMLDialogElement | null>(null);
 
@@ -72,7 +73,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({
   if (!open) return null;
 
   return (
-    <dialog ref={ref} aria-label={ariaLabel} className="studio-dialog">
+    <dialog ref={ref} aria-label={ariaLabel} className={sidePanel ? 'studio-dialog preview-panel' : 'studio-dialog'}>
       <div
         className={`${maxWidthClass} max-h-[calc(100dvh-28px)] flex flex-col overflow-hidden rounded-[22px]`}
         style={{ background: 'var(--bg-surface)', boxShadow: 'var(--shadow-sheet)' }}

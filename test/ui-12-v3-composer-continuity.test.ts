@@ -51,7 +51,7 @@ async function withComposer(
         createdAt: new Date(Date.parse(at) - (30 - index) * 1000).toISOString(),
       }));
       const opened: Task = scenario === 'successor' ? { ...task, mergedAt: at }
-        : scenario === 'running-conversation' ? { ...task, status: 'running' } : task;
+        : scenario === 'running-conversation' ? { ...task, status: 'running' } : { ...task };
       const requests: Array<{ text: string; taskId?: string }> = [];
       const apiPaths: string[] = [];
       await page.route('**/v1/**', async route => {
@@ -66,7 +66,10 @@ async function withComposer(
         if (path === '/v1/tasks/' + successor.id) return reply({ task: successor, events: [], runs: [], artifacts: [], audit: [] });
         if (request.method() === 'POST') requests.push(request.postDataJSON());
         if (path === '/v1/messages' && request.method() === 'POST') {
-          if (focused) await hold.promise;
+          if (focused) {
+            await hold.promise;
+            if (scenario === true) opened.status = 'queued';
+          }
           return reply(focused ? { route: 'task', task: scenario === 'successor' ? successor : task, queued: true }
             : { route: 'chat', reply: '已收到。' });
         }
@@ -102,8 +105,8 @@ async function withComposer(
 it.skipIf(!executablePath)('opens chat from a retired Desk entry without fetching Desk data', async () => {
   await withComposer('retired-desk', async ({ page, apiPaths }) => {
     await page.getByRole('textbox', { name: '对话输入' }).waitFor();
-    const nav = page.getByRole('navigation', { name: '主导航' });
-    expect(await nav.getByRole('button').allTextContents()).toEqual(['对话', '收件箱', '任务']);
+    await page.getByRole('navigation', { name: '任务列表' }).waitFor();
+    await page.getByRole('button', { name: '定时任务', exact: true }).waitFor();
     await page.getByRole('button', { name: /全局检索/ }).click();
     const commands = page.getByRole('dialog', { name: '全局检索与快捷跳转' });
     await commands.waitFor();
@@ -114,7 +117,7 @@ it.skipIf(!executablePath)('opens chat from a retired Desk entry without fetchin
 
 it.skipIf(!executablePath)('targets a running task without loading its earlier start event', async () => {
   await withComposer('running-conversation', async ({ page, requests }) => {
-    await page.getByTestId('live-run-card').getByText('执行中', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /编辑事项 · 进行中.*看 Session/ }).waitFor();
     const focusTask = page.getByRole('button', { name: '插话干预' });
     await focusTask.waitFor();
     const target = page.getByTestId('composer-target-chip');

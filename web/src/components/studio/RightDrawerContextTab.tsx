@@ -16,9 +16,9 @@ export const RightDrawerContextTab: React.FC<RightDrawerContextTabProps> = ({
   detail,
 }) => {
   const snapshot = detail?.contextSnapshot;
-  const audit = detail?.audit ?? [];
+  const audit = detail?.audit.filter(row => row.runId === task.activeRunId) ?? [];
   const taskAndHistory = snapshot?.sections?.taskAndHistory || snapshot?.taskBrief || '';
-  const hasAgentsMd = /AGENTS(?:\.override)?\.md|CLAUDE\.md/i.test(taskAndHistory);
+  const hasAgentsMd = Boolean(snapshot?.sections?.projectInstructions) || /AGENTS(?:\.override)?\.md|CLAUDE\.md/i.test(taskAndHistory);
   const isTainted = Boolean(
     detail?.runs?.some((r) => (r as { tainted?: boolean }).tainted)
     || audit.some((a) => /tainted/i.test(a.summary)),
@@ -43,9 +43,6 @@ export const RightDrawerContextTab: React.FC<RightDrawerContextTabProps> = ({
             非 Git · 写前审批与快照
           </span>
         )}
-        <span className="px-2 py-0.5 rounded-full studio-well t-mono" style={{ color: 'var(--ink-3)' }}>
-          状态：{task.status}
-        </span>
         {hasAgentsMd && (
           <span className="px-2 py-0.5 rounded-full" style={{ background: 'var(--ok-soft)', color: 'var(--ok)' }}>
             已级联注入 AGENTS.md
@@ -63,19 +60,3 @@ export const RightDrawerContextTab: React.FC<RightDrawerContextTabProps> = ({
     </div>
   );
 };
-
-export type DrawerTab = 'live' | 'diff' | 'context';
-
-export const RightDrawerTabBar: React.FC<{ active: DrawerTab; diffCount: number; onChange: (t: DrawerTab) => void }> = ({
-  active, diffCount, onChange,
-}) => (
-  <div className="px-3 sm:px-4 pb-2 pt-0.5 border-b flex items-center gap-1 shrink-0" style={{ borderColor: 'var(--border)', background: 'var(--bg)' }} role="tablist" aria-label="任务抽屉标签">
-    {([['live', '实时现场'], ['diff', `产出与 Diff${diffCount > 0 ? ` (${diffCount})` : ''}`], ['context', 'Context 与详情']] as const).map(([id, label]) => (
-      <button key={id} type="button" role="tab" aria-selected={active === id} onClick={() => onChange(id)}
-        className="px-2.5 py-1 rounded-[8px] t-xs font-medium tr-fast"
-        style={active === id ? { background: 'var(--bg-soft)', color: 'var(--ink)' } : { color: 'var(--ink-3)' }}>
-        {label}
-      </button>
-    ))}
-  </div>
-);

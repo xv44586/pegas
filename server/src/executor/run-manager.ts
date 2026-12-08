@@ -1,3 +1,5 @@
+import { readCompaction } from '../domain/session-harness.js';
+import { finishManifest, startManifest } from './delivery-manifest.js';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunPriority, Task, WorkerSlotStatus } from '@pegas/contracts';
@@ -15,7 +17,7 @@ import { recordRunArtifact, prepareRunProjects } from './run-artifacts.js';
 import { recordWorkerApproval } from './run-approval.js';
 import { projectCommandWorker } from './project-command-approval.js';
 import { drainQueuedFollowUps, forwardLiveApproval, forwardLiveInstruction, supersedeAndRerunTask } from './run-followups.js';
-import { assembleRunContext, imageBindingCurrent, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
+import { assembleRunContext, recordScheduledOutcome, imageBindingCurrent, maybeConvertBlockedToIntervention, recordRunFailure, recordRunProgressNote, resolveExecutorLlmBinding, resolveExecutorStateDir, selectRunExecutor, type RunOptions } from './run-manager-helpers.js';
 import { WorkerSlotScheduler } from './slot-scheduler.js';
 import { flushAbortedToolCalls, toRunToolSseMessage } from './tool-result-parser.js';
 import { captureGitBaseline, persistRunGitDiffArtifacts, type GitRunBaseline } from './git-diff-collector.js';
@@ -157,6 +159,7 @@ export class RunManager {
       }
       const { workDir, branchName, project } = workspace;
       const gitBaseline = captureGitBaseline(workDir, Boolean(this.runtime.config.piRpcBinary), workspace.baseHead);
+      if (gitBaseline?.ownedScope && branchName) startManifest(this.stores.ops, runId, workDir, gitBaseline.ownedScope, runOpts?.resumeFromRunId);
       const projectRoots = projectArtifactRoots(workDir, runOpts?.grantedDirs);
       allocated = this.workspace.ports ? this.workspace.ports.allocatePair() : { api: 4320, web: 4321, release: () => undefined };
       const budget = new WorkerStepBudget(runOpts?.maxToolSteps ?? this.runtime.config.maxRunToolSteps);
@@ -208,7 +211,8 @@ export class RunManager {
         grantedDirs: runOpts?.grantedDirs,
         allocatedPorts: { api: allocated.api, web: allocated.web },
         capabilityFilePath, context: assembled!.context,
-        resumeSessionRef: runOpts?.resumeSessionRef ?? null,
+        resumeSessionRef: runOpts?.resumeFromRunId && readCompaction(this.stores.ops, task.id)?.runId === runOpts.resumeFromRunId
+          ? null : runOpts?.resumeSessionRef ?? null,
         allowedConnectionIds: project?.allowedConnectionIds ?? [],
         managedToolsPath: this.runtime.config.toolsDir,
         budgetLimits: { maxUsd: this.runtime.config.maxRunUsd, maxToolSteps: budget.limit },
@@ -254,27 +258,18 @@ export class RunManager {
       }
     }
   }
-  #recordScheduledOutcome(runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
-    if (!this.stores.ops) return;
-    try {
-      type Origin = { scheduleId: string; occurrenceKey: string };
-      const origin = this.stores.ops.getKv<Origin | null>(`schedule.task_origin.${taskId}`) ?? this.stores.ops.getKv<Origin | null>(`schedule.run_origin.${runId}`);
-      if (!origin?.scheduleId) return;
-      this.stores.ops.setKv(`schedule.task_origin.${taskId}`, null);
-      this.stores.ops.setKv(`schedule.run_origin.${runId}`, null);
-      if (!ok && (this.#cancelledRuns.has(runId) || this.stores.tasks.getTask(taskId)?.status === 'cancelled')) return;
-      if (ok) { this.stores.ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey); return; }
-      const res = this.stores.ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
-      if (res.tripped) this.control.sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
-    } catch { /* best-effort */ }
-  }
-
   #recordFailure(task: Task, runId: string, executorId: string, error: string): void {
-    this.#recordScheduledOutcome(runId, task.id, false, error);
+    recordScheduledOutcome(this.stores.ops, this.stores.tasks, this.control.sse, this.#cancelledRuns, runId, task.id, false, error);
     if (!this.#cancelledRuns.has(runId)) recordRunFailure(this.stores.tasks, this.stores.ops, this.control.sse, task, runId, executorId,
       cuaNeedsReview(this.stores.ops, task.id, runId) ? cuaReviewMessage : error);
   }
 
+  async compact(taskId: string, runId: string, checkpoint: string) {
+    const handle = this.#activeHandles.get(taskId);
+    if (this.#activeRunIds.get(taskId) !== runId || !handle?.compact) return false;
+    await handle.compact(checkpoint);
+    return true;
+  }
   async steer(taskId: string, instruction: string, expectedRunId?: string | null, eventId?: string): Promise<boolean> {
     if (expectedRunId !== undefined && (this.stores.tasks.getTask(taskId)?.activeRunId !== expectedRunId
       || this.#activeRunIds.get(taskId) !== expectedRunId)) return false;
@@ -456,8 +451,9 @@ export class RunManager {
             { taskId: task.id, runId, markdown, turnChecks, usageReceipt, projectArtifacts },
           );
           if (!nowIso) continue;
+          if (gitBaseline?.ownedScope) finishManifest(this.stores.ops, runId, workDir, gitBaseline.ownedScope);
           completedNormally = true;
-          this.#recordScheduledOutcome(runId, task.id, true);
+          recordScheduledOutcome(this.stores.ops, this.stores.tasks, this.control.sse, this.#cancelledRuns, runId, task.id, true);
           writeProgressCheckpoint(this.runtime.config.artifactsDir, {
             taskId: task.id, runId, executorId: task.executorId, status: 'completed',
             completedSteps, remainingSteps: [], keyDecisions: [],

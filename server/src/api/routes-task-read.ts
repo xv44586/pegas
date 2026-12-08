@@ -59,7 +59,7 @@ function readTaskDetail(res: ServerResponse, deps: ServerDeps, task: Task, compa
   const cuaAction = deps.config.piRpcBinary && deps.ops ? readCuaAction(deps.ops, task.id) : null;
   const writeReceipt = (runId: string) => deps.config.piRpcBinary ? readExternalWriteReceipt(deps.ops, runId) : undefined;
   let contextSnapshot: unknown = null;
-  const latestSnapPath = !compact && runs.find((run) => run.contextSnapshotPath)?.contextSnapshotPath;
+  const latestSnapPath = !compact && runs.find((run) => run.id === task.activeRunId)?.contextSnapshotPath;
   if (latestSnapPath && existsSync(latestSnapPath)) {
     try {
       contextSnapshot = JSON.parse(readFileSync(latestSnapPath, 'utf-8'));

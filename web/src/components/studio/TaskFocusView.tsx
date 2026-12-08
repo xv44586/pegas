@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import type { Project, Task, TimelineEvent } from '@pegas/contracts';
+import { deriveTaskUiState, type Project, type Task, type TimelineEvent } from '@pegas/contracts';
 import { pegasApi, type PendingApprovalItem, type TaskDetailPayload } from '../../api/client.js';
 import { mergeTimelineEvents } from '../../hooks/useWorkspaceData.js';
 import { useTaskLiveSlice } from '../../api/live-task-store.js';
@@ -10,7 +10,8 @@ import { CurrentRunResult } from './CurrentRunResult.js';
 import { TaskFocusHeader } from './TaskFocusHeader.js';
 import { readFocusRunSummary, selectFocusApproval, TaskFocusStatusBanner } from './TaskFocusStatusBanner.js';
 import { CumulativeFilesDrawer } from './CumulativeFilesDrawer.js';
-import { RightDrawerContextTab, RightDrawerTabBar, type DrawerTab } from './RightDrawerContextTab.js';
+import { EmergencyContext } from '../../hooks/useEmergencyStatus.js';
+import { TaskSessionContext } from './TaskSessionContext.js';
 import { TaskDeliverySelection, useTaskDelivery } from './TaskDeliverySelection.js';
 import { buildTaskTurns, collectCumulativeFiles } from './turn-aggregator.js';
 import { WorkerClarificationCard } from './WorkerClarificationCard.js';
@@ -106,8 +107,8 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const [olderPageError, setOlderPageError] = useState<string | null>(null);
   const [earliestExpandedTurnId, setEarliestExpandedTurnId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<DrawerTab>(() => (task.status === 'completed' ? 'diff' : 'live'));
-  const [snapshotRunKey, setSnapshotRunKey] = useState<string | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
+  const emergency = useContext(EmergencyContext);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevActiveRunIdRef = useRef<string | null | undefined>(task.activeRunId);
@@ -118,6 +119,7 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   const otherApprovals = approvals.filter((a) => a.taskId !== task.id);
   const activeDetail = detail?.task.id === task.id ? detail : null;
   const displayedTask = activeDetail && activeDetail.task.updatedAt >= task.updatedAt ? activeDetail.task : task;
+  const projection = deriveTaskUiState(displayedTask, { liveness: liveSlice.liveness, emergency });
   const taskApproval = selectFocusApproval(displayedTask, approvals, routingV3);
   const selection = useTaskDelivery(task.id, selectedDelivery?.id);
   const refreshDetail = useCallback((isCancelled?: () => boolean) =>
@@ -146,18 +148,6 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
     void refreshDetail(() => cancelled).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [task.id, task.updatedAt, task.status, liveSlice.eventSeq, refreshDetail]);
-
-  const currentRunKey = `${displayedTask.activeRunId ?? 'none'}:${displayedTask.updatedAt}`;
-  useEffect(() => {
-    if (activeTab !== 'context' || (activeDetail?.contextSnapshot && snapshotRunKey === currentRunKey)) return;
-    const ctrl = new AbortController();
-    pegasApi.getTaskDetail(task.id, ctrl.signal).then((full) => {
-      if (full.task.id !== task.id) return;
-      setSnapshotRunKey(currentRunKey);
-      setDetail((prev) => mergeTaskDetail(prev, full, task.id));
-    }).catch(() => undefined);
-    return () => ctrl.abort();
-  }, [activeTab, activeDetail?.contextSnapshot, snapshotRunKey, currentRunKey, task.id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -205,10 +195,10 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   useEffect(() => {
     const grew = turns.length > prevTurnCountRef.current;
     prevTurnCountRef.current = turns.length;
-    if (activeTab !== 'live' || selectedDelivery || !grew) return;
+    if (contextOpen || selectedDelivery || !grew) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [turns.length, activeTab, selectedDelivery]);
+  }, [turns.length, contextOpen, selectedDelivery]);
   const approvalHistory = activeDetail?.approvalHistory;
   const notifiedApproval = selectedApprovalId ? approvalHistory?.find((decision) => decision.id === selectedApprovalId) : undefined;
   const notifiedTurn = notifiedApproval && turns.find((turn) => turn.runs.some((run) => run.id === notifiedApproval.runId));
@@ -235,7 +225,9 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
   return (
     <div className="h-full flex flex-col min-h-0" style={{ background: 'var(--bg)' }}>
       <TaskFocusHeader
-        task={task}
+        task={displayedTask}
+        projection={projection}
+        hasChanges={Boolean(activeDetail?.artifacts.some(a => a.kind === 'diff') || cumulativeFiles.length)}
         project={project}
         archived={archived}
         routingV3={routingV3}
@@ -243,6 +235,11 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         drawerOpen={drawerOpen}
         cumulativeFileCount={cumulativeFiles.length}
         otherApprovals={otherApprovals}
+        onJumpToPending={projection.state === 'blocked' ? () => {
+          const pending = scrollRef.current?.querySelector<HTMLElement>('[data-focus-pending]');
+          pending?.focus({ preventScroll: true });
+          pending?.scrollIntoView({ block: 'start' });
+        } : undefined}
         backLabel={backLabel}
         onBack={onBack}
         onToggleExpand={onToggleExpand}
@@ -251,42 +248,10 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
         onOpenArchive={onOpenArchive}
         onToggleArchive={onToggleArchive}
       />
-            <RightDrawerTabBar active={activeTab} diffCount={cumulativeFiles.length} onChange={setActiveTab} />
       {drawerOpen && <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined}
         revision={changesRevision} onClose={() => setDrawerOpen(false)} />}
       <div ref={scrollRef} className="flex-1 overflow-y-auto clean-scroll px-4 sm:px-6 py-5">
-        {activeTab === 'context' ? (
-          <div className="max-w-[740px] mx-auto"><RightDrawerContextTab task={displayedTask} project={project} detail={activeDetail} /></div>
-        ) : activeTab === 'diff' ? (
-          <div className="max-w-[740px] mx-auto space-y-4">
-            <TaskFocusStatusBanner task={displayedTask} acceptanceRunId={activeDetail?.acceptanceRunId} turnCount={turns.length} currentTurnIndex={currentTurnIndex}
-              headline={headline} archived={archived} isRunning={isRunning} recovery={activeDetail ?? undefined}
-              onRevise={routingV3 ? () => { setActiveTab('live'); textareaRef.current?.focus(); } : undefined}
-              onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined} taskApproval={taskApproval} onRefresh={() => { void refreshDetail(); onRefresh(); }} />
-            {selectedDelivery && <TaskDeliverySelection key={selectedDelivery.id} selection={selection} detail={activeDetail} activeRunId={displayedTask.activeRunId} turns={turns} onClose={selectedDelivery.onClose} />}
-            <CumulativeFilesDrawer files={cumulativeFiles} taskId={routingV3 ? task.id : undefined} revision={changesRevision} onClose={() => setActiveTab('live')} />
-          </div>
-        ) : (
         <div className="max-w-[740px] mx-auto space-y-6">
-          <TaskFocusStatusBanner
-            task={displayedTask}
-            acceptanceRunId={activeDetail?.acceptanceRunId}
-            turnCount={turns.length} currentTurnIndex={currentTurnIndex}
-            headline={headline}
-            archived={archived}
-            isRunning={isRunning}
-            recovery={activeDetail ?? undefined}
-            onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
-            onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined}
-            taskApproval={taskApproval}
-            approvalRedirect={webRedirect && <ApprovalRedirectCard key={webRedirect.id} event={webRedirect}
-              task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
-            onRefresh={() => { void refreshDetail(); onRefresh(); }}
-          />
-          {[...redirects.values()].filter((event) => event.sourceChannel !== 'web').map((event) =>
-            <ApprovalRedirectCard key={event.id} event={event} task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
-          {pendingQuestion && <WorkerClarificationCard key={pendingQuestion.id} event={pendingQuestion} task={displayedTask}
-            onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
           {routingV3 && <CurrentRunResult key={displayedTask.activeRunId} detail={activeDetail} runId={displayedTask.activeRunId} headline={headline} deliveryLabel={deliveryLabel}
             onOpenDelivery={deliveryId && selectedDelivery?.id !== deliveryId
               ? () => onOpenDelivery(task.id, deliveryId) : undefined} />}
@@ -356,10 +321,31 @@ export const TaskFocusView: React.FC<TaskFocusViewProps> = ({
               ))}
             </div>
           )}
+          <div data-focus-pending tabIndex={-1}>
+          <TaskFocusStatusBanner
+            task={displayedTask}
+            projection={projection}
+            turnCount={turns.length} currentTurnIndex={currentTurnIndex}
+            headline={headline}
+            archived={archived}
+            isRunning={isRunning}
+            recovery={activeDetail ?? undefined}
+            onRevise={routingV3 ? () => textareaRef.current?.focus() : undefined}
+            onOpenCuaSetup={onOpenCuaSetup ? checkCuaSetup : undefined}
+            taskApproval={taskApproval}
+            approvalRedirect={webRedirect && <ApprovalRedirectCard key={webRedirect.id} event={webRedirect}
+              task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
+            onRefresh={() => { void refreshDetail(); onRefresh(); }}
+          />
+          </div>
+          {[...redirects.values()].filter((event) => event.sourceChannel !== 'web').map((event) =>
+            <ApprovalRedirectCard key={event.id} event={event} task={displayedTask} onRefresh={() => { void refreshDetail(); onRefresh(); }} />)}
+          {pendingQuestion && <WorkerClarificationCard key={pendingQuestion.id} event={pendingQuestion} task={displayedTask}
+            onRefresh={() => { void refreshDetail(); onRefresh(); }} />}
         </div>
-        )}
       </div>
 
+      <TaskSessionContext key={displayedTask.activeRunId} task={displayedTask} project={project} open={contextOpen} onToggle={setContextOpen} />
       <TaskInstructionComposer
         task={displayedTask}
         events={activeDetail?.events}

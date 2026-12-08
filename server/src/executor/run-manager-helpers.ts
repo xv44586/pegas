@@ -1,3 +1,4 @@
+import { planInstructions, planRunKey, readCompaction } from '../domain/session-harness.js';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -181,8 +182,10 @@ export function assembleRunContext(params: {
   const goal = input?.redirectedGoal ?? task.clarifiedGoal ?? (input ? task.intent : null);
   const mergedGoal = instruction && goal ? `${goal}\n\n[继续指令] ${instruction}` : instruction ?? goal ?? task.intent;
   const answers = input?.clarifications?.map(({ question, answer }) => `问题：${question}\n用户答复：${answer}`).join('\n\n');
+  const compacted = readCompaction(ops, task.id);
+  const planning = ops.getKv(planRunKey(runId));
   const effectiveTask: Task = { ...task, clarifiedGoal: [mergedGoal,
-    answers ? `## 用户已确认的澄清\n${answers}` : null, PROJECT_ARTIFACT_INSTRUCTION, budgetInstruction].filter(Boolean).join('\n\n') };
+    planning ? planInstructions : null, answers ? `## 用户已确认的澄清\n${answers}` : null, PROJECT_ARTIFACT_INSTRUCTION, budgetInstruction].filter(Boolean).join('\n\n') };
   const followUp = ops.getKv<ApprovedFollowUp>(approvedFollowUpTaskKey(task.id));
   if (followUp) {
     const taintKey = taskExternalTaintKey(task.id);
@@ -193,15 +196,17 @@ export function assembleRunContext(params: {
   const exposedAttachments = config.piRpcBinary ? undefined : attachments;
   if (!contextAssembler) {
     const assembled = buildFallbackAssembledContext(effectiveTask, project, exposedAttachments, upstreamDeliveries);
+    if (compacted) assembled.context.taskBrief += '\n\nprogress.md\n' + compacted.checkpoint;
     assembled.context.attachmentCatalog = params.attachmentCatalog;
     return assembled;
   }
   return contextAssembler.assembleAndFreeze({ task: effectiveTask, runId, project, attachments: exposedAttachments,
     attachmentCatalog: params.attachmentCatalog, upstreamDeliveries,
     toolsAndMcpText: params.piToolScope && describePiRunTools(piRunTools(params.piToolScope)),
-    progressMarkdown: parkedRunProgress(tasks, task.id, resumeFromRunId) ?? readProgressCheckpoint(config.artifactsDir, task.id),
+    progressMarkdown: [...new Set([compacted?.checkpoint.trim(), parkedRunProgress(tasks, task.id, resumeFromRunId)
+      ?? readProgressCheckpoint(config.artifactsDir, task.id)].filter(Boolean))].join('\n\n'),
     profile: profiles?.load(effectiveTask.workerProfile),
-    pastMessages: alwaysOn?.listPastMessageDigests(15, task.id),
+    pastMessages: alwaysOn?.listPastMessageDigests(15, task.id).filter(m => !compacted || m.sentAt > compacted.at),
   });
 }
 
@@ -281,4 +286,18 @@ export function recordRunCancellation(params: {
     if (runId) params.decisions?.suppressRunDecisionNotifications(runId);
     return true;
   });
+}
+
+export function recordScheduledOutcome(ops: OpsRepository, tasks: TaskRepository, sse: SseHub, cancelled: Set<string>, runId: string, taskId: string, ok: boolean, errorMessage?: string): void {
+  try {
+    type Origin = { scheduleId: string; occurrenceKey: string };
+    const origin = ops.getKv<Origin | null>(`schedule.task_origin.${taskId}`) ?? ops.getKv<Origin | null>(`schedule.run_origin.${runId}`);
+    if (!origin?.scheduleId) return;
+    ops.setKv(`schedule.task_origin.${taskId}`, null);
+    ops.setKv(`schedule.run_origin.${runId}`, null);
+    if (!ok && (cancelled.has(runId) || tasks.getTask(taskId)?.status === 'cancelled')) return;
+    if (ok) { ops.resetScheduleFailures(origin.scheduleId, origin.occurrenceKey); return; }
+    const res = ops.recordScheduleFailure(origin.scheduleId, errorMessage || 'Worker failed', 3, origin.occurrenceKey);
+    if (res.tripped) sse.recordLog('warn', 'scheduler', `定时任务 ${origin.scheduleId} 连续失败 3 次已自动熔断`, taskId);
+  } catch { /* best-effort */ }
 }

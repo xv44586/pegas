@@ -3,6 +3,7 @@ import { AlertCircle, ChevronRight, Cpu, Loader2, Send } from 'lucide-react';
 import type { ResolvedApproval } from '@pegas/contracts';
 import { hasDiffPreview } from '../../api/task-types.js';
 import { MarkdownView } from '../MarkdownView.js';
+import { InboxDeliveryContent } from './InboxDeliveryContent.js';
 import { PegasAvatar } from '../PegasAvatar.js';
 import { formatDurationChinese } from './run-activity-grouping.js';
 import { LiveActivityStream } from './RunActivityStream.js';
@@ -122,6 +123,10 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
   const artifacts = turn.artifacts.filter((artifact) => !(displayedResultRunId && artifact.runId === displayedResultRunId)
     && !(activeRunId && artifact.runId === activeRunId && hasDiffPreview(artifact)));
   const rejectionFlow = buildRejectionSegments(turn, decisions, artifacts);
+  const previewEventId = turn.deliveryEventId && turn.primaryRun?.status === 'succeeded'
+    && (activeRunId === undefined || turn.primaryRun.id === activeRunId)
+    ? turn.deliveryEventId
+    : undefined;
   const triggerLabel = durationLabel
     ? `${durationLabel}${stepCount > 0 ? ` · ${stepCount} 步过程` : ''}`
     : stepCount > 0
@@ -223,7 +228,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
                   )}
                   {seg.isFinal && turn.summary && !shownResult && (
                     <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
-                      <MarkdownView text={turn.summary} />
+                      <InboxDeliveryContent text={turn.summary} eventId={previewEventId} />
                     </div>
                   )}
                   <TurnArtifactDisclosure taskId={taskId} artifacts={seg.artifacts} />
@@ -312,7 +317,7 @@ export const FocusTurnCard: React.FC<FocusTurnCardProps> = React.memo(({
             {/* Delivery Summary */}
             {turn.summary && !shownResult && (
               <div className="t-body leading-relaxed" style={{ color: 'var(--ink)' }}>
-                <MarkdownView text={turn.summary} />
+                <InboxDeliveryContent text={turn.summary} eventId={previewEventId} />
               </div>
             )}
 

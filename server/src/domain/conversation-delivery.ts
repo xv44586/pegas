@@ -1,3 +1,4 @@
+import { completePlan, planDigest, planRunKey } from './session-harness.js';
 import type { SseHub } from '../api/sse-hub.js';
 import { reminderTicketKey, type ReminderTicket } from '../executor/reminder-approval.js';
 import type { AlwaysOnRepository } from '../storage/repositories/always-on-repo.js';
@@ -32,6 +33,8 @@ export function publishWorkerDelivery(
     projectArtifacts?: ArtifactRow[];
   },
 ): string | null {
+  const planning = ops.getKv(planRunKey(runId));
+  if (planning && !completePlan(markdown)) throw new Error('方案缺少目标、实施步骤或验收条件，请重新生成。');
   const eventId = `delivery:${runId}`;
   const createdAt = new Date().toISOString();
   const reminder = ops.getKv<ReminderTicket>(reminderTicketKey(runId));
@@ -42,10 +45,11 @@ export function publishWorkerDelivery(
     const origin = tasks.findTaskOriginMessage(taskId);
     const metrics = tasks.getRunDeliveryMetrics(runId, createdAt);
     const appended = tasks.insertTimelineEvent({
-      id: eventId, taskId, runId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
+      id: eventId, taskId, runId, turnId: task.activeTurnId, sourceChannel: origin?.sourceChannel ?? 'web', externalMessageId: null,
       kind: 'delivery_card', content: markdown, steerConsumedByRunId: null,
       metadata: {
-        title: task.title,
+        ...(planning ? { planDigest: planDigest(new PrivacyMasker().mask(markdown)) } : {}),
+        title: task.title, replySource: tasks.getRunReplySource(taskId, runId),
         originEventId: origin?.id ?? null,
         durationMs: metrics.durationMs,
         toolCount: metrics.toolCount,

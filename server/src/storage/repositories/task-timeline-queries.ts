@@ -4,6 +4,21 @@ import type { TransactionManager } from '../db.js';
 
 const cmpCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+export function queryRunReplySource(tx: TransactionManager, masker: PrivacyMasker, taskId: string, runId: string) {
+  const row = tx.db.prepare(`
+    SELECT e.id, e.created_at AS at, e.content FROM timeline_events e
+    JOIN runs r ON r.task_id = e.task_id AND r.id = ?
+    WHERE e.task_id = ? AND e.kind = 'user_message'
+      AND (e.run_id = r.id OR (r.turn_id IS NOT NULL AND e.turn_id = r.turn_id)
+        OR json_extract(e.metadata_json, '$.approvalRedirectRunId') = r.id)
+      AND (json_extract(e.metadata_json, '$.approvalRedirectForRunId') IS NULL
+        OR json_extract(e.metadata_json, '$.approvalRedirectRunId') = r.id)
+      AND json_extract(e.metadata_json, '$.followUpMode') IS NULL
+    ORDER BY e.created_at, e.id LIMIT 1
+  `).get(runId, taskId) as { id: string; at: string; content: string } | undefined;
+  return row ? { id: row.id, at: row.at, text: masker.mask(row.content).slice(0, 96) } : undefined;
+}
+
 export function queryTaskDelivery(
   tx: TransactionManager, task: Pick<Task, 'id' | 'activeRunId' | 'status'>, round: 'current' | 'previous',
 ): { id: string; runId: string } | null {
@@ -126,8 +141,11 @@ export function queryConversationTimeline(
       SELECT ('run-started:' || id) AS event_id, id AS run_id, task_id, turn_id, executor_id, 'run_started' AS kind, started_at AS at, '' AS reason
       FROM runs WHERE task_id IS NOT NULL AND started_at IS NOT NULL
       UNION ALL
-      SELECT ('run-failed:' || id) AS event_id, id, task_id, turn_id, executor_id, 'run_failed', COALESCE(finished_at, created_at), error_message
-      FROM runs WHERE task_id IS NOT NULL AND status = 'failed'
+      SELECT (CASE status WHEN 'cancelled' THEN 'run-stopped:' ELSE 'run-failed:' END || id), id, task_id, turn_id, executor_id,
+        CASE WHEN status = 'cancelled' OR EXISTS (SELECT 1 FROM run_audit_entries a
+          WHERE a.run_id = runs.id AND a.task_id = runs.task_id AND a.entry_type = 'emergency_interrupted')
+          THEN 'run_stopped' ELSE 'run_failed' END, COALESCE(finished_at, created_at), error_message
+      FROM runs WHERE task_id IS NOT NULL AND status IN ('cancelled', 'failed')
     )
     SELECT activity.*, tasks.title FROM activity JOIN tasks ON tasks.id = activity.task_id
     ${whereClause}
@@ -139,19 +157,21 @@ export function queryConversationTimeline(
       ? tx.db.prepare(baseSql).all(before, capped)
       : tx.db.prepare(baseSql).all(capped)) as Array<{
     event_id: string; run_id: string; task_id: string; turn_id: string | null; executor_id: string; title: string;
-    kind: 'run_started' | 'run_failed'; at: string; reason: string | null;
+    kind: 'run_started' | 'run_failed' | 'run_stopped'; at: string; reason: string | null;
   }>;
   const runEvents = rows.reverse().map((row): TimelineEvent => ({
     id: row.event_id,
     taskId: row.task_id,
     runId: row.run_id,
     turnId: row.turn_id ?? null,
-    kind: row.kind,
-    content: row.kind === 'run_started' ? 'Worker 已启动' : masker.mask(row.reason || 'Worker 执行失败。'),
+    kind: row.kind === 'run_stopped' ? 'assistant_reply' : row.kind,
+    content: row.kind === 'run_started' ? 'Worker 已启动' : row.kind === 'run_stopped'
+      ? (row.event_id.startsWith('run-stopped:') ? '已手动中止本轮。' : masker.mask(row.reason || '全局急停已中断本轮。'))
+      : masker.mask(row.reason || 'Worker 执行失败。'),
     sourceChannel: 'web',
     externalMessageId: null,
     steerConsumedByRunId: null,
-    metadata: { title: row.title, executorId: row.executor_id },
+    metadata: { title: row.title, executorId: row.executor_id, ...(row.kind === 'run_stopped' ? { runOutcome: 'stopped' } : {}) },
     createdAt: row.at,
   }));
   return [...queryTimelineEvents(tx, capped, undefined, before, beforeId), ...runEvents].sort(
@@ -189,6 +209,8 @@ export function mapTask(row: Record<string, unknown>): Task {
     uiArchivedAt: row.ui_archived_at ? String(row.ui_archived_at) : null,
     reopenedCount: Number(row.reopened_count ?? 0),
     upstreamTaskIds: JSON.parse(String(row.upstream_task_ids_json ?? '[]')),
+    ...(row.active_turn_id ? { activeTurnId: String(row.active_turn_id) } : {}),
+    ...(row.interrupted_run_id ? { interruptedRunId: String(row.interrupted_run_id) } : {}),
     activeRunId: row.active_run_id ? String(row.active_run_id) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),

@@ -112,6 +112,7 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
         await page.goto(`${focus}&delivery=${encodeURIComponent(oldReport.id)}`, { waitUntil: 'domcontentloaded' });
         const active = page.getByRole('button', { name: '继续执行', exact: true });
         await active.waitFor();
+        await page.getByRole('button', { name: '查看当前卡点' }).press('Enter');
         const approvalBounds = await active.boundingBox();
         expect(approvalBounds && approvalBounds.y + approvalBounds.height).toBeLessThan(640);
         const report = page.getByRole('region', { name: '第 2 轮交付' });
@@ -138,6 +139,12 @@ it.skipIf(!executablePath)('reopens a long task, discloses history by keyboard a
         const initialCurrentDiffReads = currentDiffReads();
         expect(initialCurrentDiffReads).toBeGreaterThan(0);
 
+        await currentResult.getByRole('button', { name: '宽幅预览' }).click();
+        const wide = page.getByRole('dialog', { name: 'Diff 预览 · current.txt' });
+        await wide.waitFor();
+        expect(await wide.locator('pre').innerText()).toContain('+本轮补丁');
+        await page.keyboard.press('Escape');
+        await wide.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: '累计改动', exact: true }).click();
         const changes = page.getByRole('region', { name: '累计改动' });
         await changes.getByText('second-round.txt', { exact: true }).waitFor();

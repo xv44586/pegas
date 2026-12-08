@@ -66,7 +66,7 @@ describe('V6 task-filter & left-rail status alignment', () => {
     });
   });
 
-  it('groups all 8 Task.status values + mergedAt into V6 left-rail buckets', () => {
+  it('groups all 8 Task.status values + mergedAt into V7 left-rail buckets', () => {
     const now = new Date('2026-12-06T12:00:00');
     const todayIso = new Date('2026-12-06T09:00:00').toISOString();
     const yesterdayIso = new Date('2026-12-05T15:00:00').toISOString();
@@ -87,10 +87,10 @@ describe('V6 task-filter & left-rail status alignment', () => {
     ];
 
     const grouped = groupTasksForRail(tasks, {}, now);
-    expect(grouped.decide.map((t) => t.id)).toEqual(['wait-approval', 'clarify', 'budget', 'unmerged']);
+    expect(grouped.decide.map((t) => t.id)).toEqual(['wait-approval', 'clarify', 'budget', 'failed-yesterday']);
     expect(grouped.running.map((t) => t.id)).toEqual(['running', 'queued']);
-    expect(grouped.today.map((t) => t.id)).toEqual(['done-today']);
-    expect(grouped.yesterday.map((t) => t.id)).toEqual(['failed-yesterday']);
+    expect(grouped.today.map((t) => t.id)).toEqual(['unmerged', 'done-today']);
+    expect(grouped.yesterday.map((t) => t.id)).toEqual([]);
     expect(grouped.last7Days.map((t) => t.id)).toEqual(['cancelled-4d']);
   });
 });

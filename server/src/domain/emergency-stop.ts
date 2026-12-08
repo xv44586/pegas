@@ -204,7 +204,10 @@ export class EmergencyStop {
         const review = externalWriteNeedsReview(this.deps.ops, taskId, runId) ? externalWriteReviewMessage
           : cuaNeedsReview(this.deps.ops, taskId, runId) ? cuaReviewMessage : null;
         const reason = review ? `全局急停已中断此轮。${review}` : interrupted;
-        if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, reason)) interruptedTasks.push(taskId);
+        if (this.deps.tasks.getRun(runId)?.status === 'running' && this.deps.tasks.markRunFailed(runId, reason)) {
+          this.deps.ops.appendAudit({ taskId, runId, entryType: 'emergency_interrupted', summary: reason, detail: { stopId: state.id } });
+          interruptedTasks.push(taskId);
+        }
       }
       this.#persist({ ...state, phase: 'stopped' });
     });

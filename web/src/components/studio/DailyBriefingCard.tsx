@@ -6,11 +6,19 @@ import { PegasAvatar } from '../PegasAvatar.js';
 
 export interface DailyBriefingCardProps {
   onOpenTask: (task: Task) => void;
+  dismissible?: boolean;
+  defaultExpanded?: boolean;
+  showEmptyState?: boolean;
 }
 
-export const DailyBriefingCard: React.FC<DailyBriefingCardProps> = ({ onOpenTask }) => {
+export const DailyBriefingCard: React.FC<DailyBriefingCardProps> = ({
+  onOpenTask,
+  dismissible = true,
+  defaultExpanded = false,
+  showEmptyState = false,
+}) => {
   const [data, setData] = useState<DailyBriefingPayload | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
@@ -21,9 +29,16 @@ export const DailyBriefingCard: React.FC<DailyBriefingCardProps> = ({ onOpenTask
     return () => { active = false; };
   }, []);
 
-  if (dismissed || !data) return null;
+  if ((dismissible && dismissed) || !data) return null;
   const hasActivity = data.waitingCount > 0 || data.runningCount > 0 || data.byProject.length > 0 || data.yesterdaySpendUsd > 0;
-  if (!hasActivity) return null;
+  if (!hasActivity) {
+    if (!showEmptyState) return null;
+    return (
+      <section className="studio-well px-4 py-3.5 text-center t-xs" style={{ color: 'var(--ink-3)' }} data-testid="daily-briefing-card">
+        暂无今日早报动态
+      </section>
+    );
+  }
 
   return (
     <section
@@ -52,14 +67,16 @@ export const DailyBriefingCard: React.FC<DailyBriefingCardProps> = ({ onOpenTask
               {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setDismissed(true)}
-            className="px-2 py-1 rounded-lg hover-soft t-xs"
-            style={{ color: 'var(--ink-3)' }}
-          >
-            知道了
-          </button>
+          {dismissible && (
+            <button
+              type="button"
+              onClick={() => setDismissed(true)}
+              className="px-2 py-1 rounded-lg hover-soft t-xs"
+              style={{ color: 'var(--ink-3)' }}
+            >
+              知道了
+            </button>
+          )}
         </div>
       </div>
 

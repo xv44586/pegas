@@ -1,5 +1,6 @@
+import { planKey, planRunKey } from '../domain/session-harness.js';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Project, Run, Task, WorkerQuestion } from '@pegas/contracts';
 import type { SseHub } from '../api/sse-hub.js';
@@ -26,9 +27,10 @@ import type { OpsRepository } from '../storage/repositories/ops-repo.js';
 import type { ProjectRepository } from '../storage/repositories/project-repo.js';
 import type { TaskRepository } from '../storage/repositories/task-repo.js';
 import { isUnchangedProjectTree, readLocalGit } from './controlled-git.js';
-import { directoryIdentity, getCandidateSource, matchesSource, protectedProjectRoot, selectedPath, type WorkspaceSource } from './run-workspace-source.js';
+import { bindingMatchesDisk, directoryIdentity, getCandidateSource, matchesSource, protectedProjectRoot, selectedPath, type WorkspaceSource } from './run-workspace-source.js';
 import { expandHome, recordRunProgressNote, type RunOptions } from './run-manager-helpers.js';
 import { parseWorkerBudgetProgress, reserveToolStep, type WorkerStepBudget } from './worker-step-budget.js';
+import { listProjectCheckRules, projectCheckRuleScope } from './project-check-rules.js';
 import { enableProjectCheck } from './project-checks.js';
 import { projectCommandControl } from './project-command-approval.js';
 import { parkWorkerClarification } from './worker-clarification.js';
@@ -60,21 +62,6 @@ interface WorkspaceBinding extends Workspace {
   identity: string;
   stopped?: boolean;
   externalDirectories?: ExternalDirectory[];
-}
-
-function bindingMatchesDisk(binding: WorkspaceBinding, root: string): boolean {
-  const { workDir, branchName, source } = binding;
-  try {
-    if (realpathSync(workDir) !== workDir || directoryIdentity(workDir) !== binding.identity) return false;
-    if (!branchName) return workDir === source.path && !source.gitCommonDir;
-    if (!source.gitCommonDir || dirname(workDir) !== realpathSync(root)) return false;
-    const top = readLocalGit(workDir, ['rev-parse', '--show-toplevel']).trim();
-    const common = readLocalGit(workDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
-    const branch = readLocalGit(workDir, ['symbolic-ref', '--short', 'HEAD']).trim();
-    return Boolean(top && common && realpathSync(top) === workDir && realpathSync(common) === source.gitCommonDir && branch === branchName);
-  } catch {
-    return false;
-  }
 }
 
 async function candidateWorkspace(params: {
@@ -350,7 +337,9 @@ export async function prepareWorkspaceControls(params: {
   const { config, ops, bridge, workspace, task, runId, budget, readPolicy, checkRunning, approvals: { ledger } } = params;
   const run = config.piRpcBinary ? ledger.tasks.getRun(runId) : null;
   const parentPolicy = run?.triggerKind === 'resume_child' ? runWorkspacePolicy(ops, run.parentRunId) : null;
-  const policy = readPolicy();
+  const planning = Boolean(ops.getKv(planKey(task.id)));
+  if (planning) ops.setKv(planRunKey(runId), true);
+  const policy = planning ? 'read_only' : readPolicy();
   const followUpPolicy = ops.getKv<ApprovedFollowUp>(approvedFollowUpTaskKey(task.id))?.policy;
   const approvalPolicy = config.piRpcBinary ? bindRunWorkspacePolicy(ops, runId, policy, parentPolicy, followUpPolicy) : policy;
   const limits = { maxRunUsd: config.maxRunUsd, maxRunToolSteps: budget.limit, maxDailyUsd: config.maxDailyUsd };
@@ -384,7 +373,7 @@ export async function prepareWorkspaceControls(params: {
   const requireSkillWrite = () => {
     if (!canDraftSkill()) throw new HttpError(403, 'skill_write_unavailable', '当前权限或运行状态不允许保存 Skill。');
   };
-  const externalMcp = config.piRpcBinary ? bridge?.createExternalMcpRun({
+  const externalMcp = config.piRpcBinary && !planning ? bridge?.createExternalMcpRun({
     runId, taskId: task.id, profile: task.workerProfile,
     mayControlCua: canWrite, write: externalWriteControl(params.approvals.ledger, task, runId, config.homeDir, canWrite, params.approvals.stop),
     assertRunning: () => {
@@ -444,6 +433,12 @@ export async function prepareWorkspaceControls(params: {
       return project.root;
     },
     commandApproval: projectCommandControl(params.approvals.ledger, task, runId, () => noteWorkspaceStopped(ops, runId)),
+    rememberedRule: (root, checks) => {
+      if (!checkRunning() || bridge?.toolsPaused) return;
+      const current = ledger.tasks.getTask(task.id);
+      const candidate = current && projectCheckRuleScope(ops, current, runId, root, checks, readPolicy());
+      return candidate ? listProjectCheckRules(ops).find(rule => rule.digest === candidate.digest)?.id : undefined;
+    },
     mayAutoRunAdditional: () => approvalPolicy === 'workspace_auto' && readPolicy() === 'workspace_auto' && !ops.getKv(taintKey),
     revokeTools: () => bridge?.revokeCapability(runId),
     publishProgress: params.publishProgress,
