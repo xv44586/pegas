@@ -1,0 +1,1887 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pegas 完整定稿原型（V11 · 三态左栏 + 纯净主对话 + Codex Session + Harness 闭环）</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    @keyframes matrixPulse {
+      0%, 100% { opacity: 0.28; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.05); }
+    }
+    .dot-matrix span {
+      animation: matrixPulse 1.2s ease-in-out infinite;
+    }
+    .dot-matrix span:nth-child(2) { animation-delay: 0.2s; }
+    .dot-matrix span:nth-child(4) { animation-delay: 0.4s; }
+    .dot-matrix span:nth-child(3) { animation-delay: 0.6s; }
+    .jump-flash {
+      box-shadow: 0 0 0 2px var(--primary);
+      transition: box-shadow 220ms ease;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 h-dvh flex flex-col overflow-hidden">
+
+  <!-- Top Prototype Control Strip -->
+  <header class="shrink-0 border-b border-[var(--card-border)] bg-[var(--card)] px-3 sm:px-4 py-2.5 z-20">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <span class="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--foreground)]">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-[var(--primary)] shrink-0" aria-hidden="true">
+            <path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z"/>
+          </svg>
+          <span>Pegas 完整定稿原型（V11 · 极简三态 + 纯净主对话 + Codex Session + Harness 闭环）</span>
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" id="sim-ota-done" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">🎉 模拟长程任务完成 (OTA 单测)</button>
+        <button type="button" id="sim-ota-fail" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">⚠ 模拟长程任务卡住 (OTA 失败)</button>
+        <button type="button" id="sim-reset" class="px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--card-border)] hover:text-[var(--foreground)] cursor-pointer">↺ 重置演示</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Adaptive 3-Pane Workspace (Yields Main Chat when Preview Panel is active so max 3 columns show cleanly) -->
+  <div class="flex-1 min-h-0 flex overflow-hidden relative">
+
+    <div id="mobile-rail-backdrop" class="hidden fixed inset-0 z-30 bg-[var(--background)] opacity-75 lg:hidden"></div>
+
+    <!-- 1. Left Rail: 3-state single-line radar -->
+    <aside id="left-rail" class="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)] min-h-0 z-40">
+      <div class="shrink-0 h-12 px-3.5 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="inline-flex shrink-0 items-center justify-center w-5 h-5 rounded-[6px] bg-[var(--accent)] border border-[var(--card-border)] text-[var(--primary)]" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z"/>
+            </svg>
+          </span>
+          <span class="text-sm font-semibold text-[var(--foreground)] truncate">Pegas</span>
+        </div>
+        <div class="flex items-center gap-1">
+          <button type="button" id="rail-filter-btn" title="切换仅看活跃 / 全部记录" class="p-1.5 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer" aria-label="筛选任务列表">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+              <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+              <line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>
+            </svg>
+          </button>
+          <button type="button" id="close-mobile-rail" class="lg:hidden px-2 py-1 rounded-md text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] cursor-pointer" aria-label="关闭侧栏">✕</button>
+        </div>
+      </div>
+
+      <div id="rail-list" class="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4"></div>
+
+      <div class="shrink-0 border-t border-[var(--card-border)] p-2.5 space-y-0.5">
+        <button type="button" data-open-modal="schedules" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] transition-colors cursor-pointer">
+          <span class="inline-flex items-center gap-2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+            </svg>
+            <span>定时任务</span>
+          </span>
+          <span class="px-1.5 py-0.5 rounded-full text-xs tabular-nums bg-[var(--secondary)] border border-[var(--card-border)]">2</span>
+        </button>
+        <button type="button" data-open-modal="memory" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] transition-colors cursor-pointer">
+          <span class="inline-flex items-center gap-2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            </svg>
+            <span>能力与记忆</span>
+          </span>
+        </button>
+        <button type="button" data-open-modal="settings" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] transition-colors cursor-pointer">
+          <span class="inline-flex items-center gap-2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+            </svg>
+            <span>设置</span>
+          </span>
+          <span class="text-xs opacity-75">Ask</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 2. Main Chat (Automatically yields on desktop when File/Diff Preview Panel opens) -->
+    <main id="main-chat" class="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--background)]">
+      <div class="shrink-0 h-12 px-4 border-b border-[var(--card-border)] flex items-center justify-between gap-2 bg-[var(--background)]">
+        <div class="flex items-center gap-2 min-w-0">
+          <button type="button" id="open-mobile-rail" class="lg:hidden px-2 py-1 rounded-md text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] cursor-pointer">☰ 列表</button>
+          <span class="text-sm font-semibold text-[var(--foreground)]">主对话</span>
+          <span id="chat-summary-pill" class="hidden sm:inline text-xs text-[var(--muted-foreground)] truncate"></span>
+        </div>
+        <span id="drawer-status-badge" class="px-2.5 py-0.5 rounded-full text-xs border border-[var(--card-border)] bg-[var(--secondary)] text-[var(--muted-foreground)] shrink-0">
+          Session：已收起
+        </span>
+      </div>
+
+      <div id="chat-scroll" class="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
+        <div id="chat-feed" class="max-w-[740px] mx-auto space-y-5"></div>
+      </div>
+
+      <footer class="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t border-[var(--card-border)] bg-[var(--background)]">
+        <div class="max-w-[740px] mx-auto space-y-2.5">
+          <!-- Scheme A: Floating 1-bar Pending Dock (ZERO yellow boxes inside Main Chat history!) -->
+          <div id="pending-dock" class="hidden"></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+            <span>卡点全部收口在上方极简待处理条，处理完即消；主对话流只保留对话与最终「已完成」结果</span>
+            <span class="font-mono">Enter 发送</span>
+          </div>
+          <form id="composer-form" class="flex items-end gap-2 rounded-2xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5">
+            <button type="button" id="plan-mode-toggle" class="shrink-0 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer" title="开启后先只读调研并输出方案，确认后再动手改代码">仅出方案</button>
+            <textarea
+              id="composer-input"
+              rows="1"
+              placeholder="发一条新指令（例如：帮我给登录接口加一个限流保护）…"
+              class="flex-1 min-w-0 bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none resize-none leading-6"
+            ></textarea>
+            <button type="submit" class="shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">
+              发送
+            </button>
+          </form>
+        </div>
+      </footer>
+    </main>
+
+    <!-- 3. Right Task Session Drawer: Codex-style pure chronological progressive disclosure (NO tabs, NO duplicate banners) -->
+    <section id="right-session" aria-label="任务 Session 详情" class="hidden fixed inset-0 z-40 lg:static lg:z-auto lg:w-[410px] xl:w-[450px] shrink-0 h-full flex-col border-l border-[var(--border)] bg-[var(--card)] min-h-0 relative">
+      <!-- Minimal Session Header -->
+      <div class="shrink-0 h-12 px-3.5 border-b border-[var(--card-border)] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <button type="button" id="session-back-chat" class="hidden shrink-0 px-2 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">← 主对话</button>
+          <span id="session-dot" class="shrink-0"></span>
+          <h2 id="session-title" class="text-sm font-semibold text-[var(--foreground)] truncate m-0">Session</h2>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <!-- Diff badge: ONLY rendered when task has real code diffs -->
+          <button type="button" id="session-diff-btn" class="hidden px-2 py-1 rounded-lg text-xs font-mono bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer" title="查看本次变更 Diff"></button>
+          <button type="button" id="close-session" class="px-2 py-1 rounded-lg text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer" aria-label="收起 Session">✕</button>
+        </div>
+      </div>
+
+      <!-- Pure Chronological Progressive-Disclosure Session Stream -->
+      <div id="session-scroll" class="flex-1 overflow-y-auto px-4 py-4 space-y-4"></div>
+
+      <!-- Compact Context Strip (with upward popover) + Session Follow-up Composer -->
+      <footer class="relative shrink-0 px-3.5 py-2.5 border-t border-[var(--card-border)] bg-[var(--card)] space-y-2">
+        <!-- Upward Context Popover (closes on outside click, close icon, or Esc) -->
+        <div id="session-context-popover" class="hidden absolute bottom-full left-3.5 right-3.5 mb-2 z-30 rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-xl overflow-hidden max-h-[62vh] flex-col">
+          <div class="shrink-0 px-3.5 py-2.5 border-b border-[var(--card-border)] flex items-center justify-between gap-2 bg-[var(--secondary)]">
+            <span class="text-xs font-semibold text-[var(--foreground)]">Context 与 Token 拆解</span>
+            <button type="button" id="close-session-context-popover" class="px-1.5 py-0.5 rounded-md text-xs text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] cursor-pointer" aria-label="关闭 Context 详情">✕</button>
+          </div>
+          <div id="session-context-popover-body" class="flex-1 overflow-y-auto p-3.5 space-y-3"></div>
+        </div>
+
+        <div id="session-context-bar" class="flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] min-w-0"></div>
+        <form id="session-composer-form" class="flex items-end gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2">
+          <textarea
+            id="session-composer-input"
+            rows="1"
+            placeholder="在这个 Session 里继续追问或插话…"
+            class="flex-1 min-w-0 bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none resize-none leading-5"
+          ></textarea>
+          <button type="submit" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">发送</button>
+        </form>
+      </footer>
+    </section>
+
+    <!-- 4. On-Demand Wide File / Diff / Artifact Preview Panel -->
+    <section id="preview-panel" aria-label="文件与 Diff 预览面板" class="hidden fixed inset-0 z-50 lg:static lg:z-auto lg:flex-1 min-w-0 h-full flex-col border-l border-[var(--border)] bg-[var(--background)] min-h-0">
+      <div class="shrink-0 h-12 px-4 border-b border-[var(--card-border)] bg-[var(--card)] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="preview-kind-badge" class="shrink-0 px-2 py-0.5 rounded-md text-xs font-medium bg-[var(--accent)] text-[var(--primary)] border border-[var(--card-border)]"></span>
+          <span id="preview-filename" class="text-sm font-mono font-semibold text-[var(--foreground)] truncate"></span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <div id="preview-diff-actions" class="hidden items-center gap-1.5">
+            <button type="button" data-diff-action="ide" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">编辑器打开</button>
+            <button type="button" data-diff-action="revert" id="diff-revert-btn" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--error)] hover:opacity-85 cursor-pointer">撤销改动</button>
+            <button type="button" data-diff-action="pr" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">创建 PR</button>
+          </div>
+          <button type="button" id="close-preview" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)] hover:opacity-85 cursor-pointer">✕ 关闭</button>
+        </div>
+      </div>
+
+      <!-- Deterministic Diff Action Feedback Strip -->
+      <div id="preview-action-banner" class="hidden shrink-0 px-4 py-1.5 border-b border-[var(--card-border)] bg-[var(--accent)] text-xs text-[var(--primary)]"></div>
+
+      <!-- Task File Switcher Strip -->
+      <div id="preview-file-tabs" class="shrink-0 px-4 py-2 border-b border-[var(--card-border)] bg-[var(--sidebar)] flex items-center gap-1.5 overflow-x-auto"></div>
+
+      <!-- Rich File Content Viewer -->
+      <div id="preview-body" class="flex-1 overflow-y-auto p-4 sm:p-6"></div>
+    </section>
+  </div>
+
+  <!-- Low-Frequency Management Modal -->
+  <div id="mgmt-modal" class="hidden fixed inset-0 z-50 items-center justify-center p-4 bg-[var(--background)]/80">
+    <div class="w-full max-w-2xl rounded-2xl border border-[var(--border)] bg-[var(--card)] overflow-hidden flex flex-col max-h-[82vh]">
+      <div class="px-4 py-3 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-semibold text-[var(--foreground)]">能力与管理</span>
+          <div class="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[var(--secondary)] border border-[var(--card-border)]">
+            <button type="button" data-modal-tab="schedules" class="modal-tab px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer">定时任务</button>
+            <button type="button" data-modal-tab="memory" class="modal-tab px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer">记忆与项目</button>
+            <button type="button" data-modal-tab="skills" class="modal-tab px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer">Skills / MCP</button>
+            <button type="button" data-modal-tab="settings" class="modal-tab px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer">设置</button>
+          </div>
+        </div>
+        <button type="button" id="close-modal" class="px-2 py-1 rounded-lg text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">关闭 ✕</button>
+      </div>
+      <div id="modal-body" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const PEGAS_AVATAR =
+        '<span class="inline-flex shrink-0 items-center justify-center w-5 h-5 rounded-[6px] bg-[var(--accent)] border border-[var(--card-border)] text-[var(--primary)]" aria-hidden="true">' +
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+            '<path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z"/>' +
+          '</svg>' +
+        '</span>';
+
+      const DOT_MATRIX =
+        '<span class="dot-matrix inline-grid grid-cols-2 gap-[2.5px] shrink-0" aria-hidden="true">' +
+          '<span class="w-[3.5px] h-[3.5px] rounded-full bg-[var(--foreground)]"></span>' +
+          '<span class="w-[3.5px] h-[3.5px] rounded-full bg-[var(--foreground)]"></span>' +
+          '<span class="w-[3.5px] h-[3.5px] rounded-full bg-[var(--foreground)]"></span>' +
+          '<span class="w-[3.5px] h-[3.5px] rounded-full bg-[var(--foreground)]"></span>' +
+        '</span>';
+
+      const TELEGRAM_ICON =
+        '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0" aria-hidden="true">' +
+          '<path d="M22 2L11 13"/><path d="M22 2L15 22L11 13L2 9L22 2Z"/>' +
+        '</svg>';
+
+      const UI_STATE_META = {
+        running: { label: '进行中', color: 'var(--primary)', border: 'var(--border)' },
+        blocked: { label: '卡住了', color: 'var(--warning)', border: 'var(--warning)' },
+        done: { label: '已完成', color: 'var(--success)', border: 'var(--border)' },
+      };
+
+      const taskTimers = new Map();
+
+      const state = {
+        sessionTaskId: null,
+        previewFileId: null,
+        contextOpen: false,
+        onlyActiveRail: false,
+        modalTab: null,
+        focusedPendingTaskId: 'task-pay',
+        rejectOpenInDock: false,
+        dockFlash: false,
+        planMode: false,
+        diffActionNotice: '',
+        revertConfirmArmed: false,
+        contextNotice: '',
+        allowlistRules: [
+          { id: 'rule-1', project: 'pegas', pattern: 'pnpm test*' },
+        ],
+        rejectOpenForBroadcast: null,
+        flashTargetId: null,
+        tasks: {},
+        timeline: [],
+        schedules: [
+          { id: 'sch-1', name: '每日依赖安全巡检', cron: '每天 09:00' },
+          { id: 'sch-2', name: '工作周报草稿整理', cron: '每周五 18:00' },
+        ],
+      };
+
+      function clearAllTimers() {
+        for (const timer of taskTimers.values()) clearTimeout(timer);
+        taskTimers.clear();
+      }
+
+      function nowTime() {
+        const d = new Date();
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function initDemo() {
+        clearAllTimers();
+        state.sessionTaskId = null;
+        state.previewFileId = null;
+        state.focusedPendingTaskId = 'task-pay';
+        state.rejectOpenInDock = false;
+        state.dockFlash = false;
+        state.planMode = false;
+        state.diffActionNotice = '';
+        state.revertConfirmArmed = false;
+        state.contextNotice = '';
+        state.allowlistRules = [{ id: 'rule-1', project: 'pegas', pattern: 'pnpm test*' }];
+        state.contextOpen = false;
+        state.onlyActiveRail = false;
+        state.modalTab = null;
+        state.rejectOpenForBroadcast = null;
+        state.rejectOpenInDock = false;
+        state.flashTargetId = null;
+
+        state.tasks = {
+          'task-pay': {
+            id: 'task-pay',
+            title: '支付模块重构',
+            project: 'toy-srv',
+            worktree: 'worktrees/pay-refactor',
+            cacheHit: '87%',
+            tokens: '18.4k tok · $0.06',
+            uiState: 'blocked',
+            blockerReason: 'approval',
+            originId: 'u-pay',
+            originTime: '10:00',
+            originPreview: '帮我重构支付模块并跑完端到端测试',
+            anchorRunning: '正在运行支付状态机回归测试 (6 步)',
+            anchorBlocked: '需要批准执行 git push',
+            anchorDone: '18 项测试全绿，已创建 PR #43',
+            promptText: '需要批准执行命令：git push origin feat/pay-refactor',
+            drawerDetail: 'git push origin feat/pay-refactor --set-upstream',
+            doneHeadline: '支付模块重构已完成，所有检查通过。',
+            doneBullets: ['支付状态机与幂等锁重构完成', '18/18 项端到端测试全绿', '已创建 PR #43 等待合并'],
+            bucket: 'today',
+            age: '刚刚',
+            diffBadge: '± 2 files (+196 -31)',
+            files: [
+              {
+                id: 'f-pay-sm',
+                name: 'server/src/payment/state-machine.ts',
+                shortName: '± state-machine.ts (+84 -31)',
+                kind: 'diff',
+                diffLines: [
+                  '@@ -41,9 +41,16 @@ export class PaymentStateMachine {',
+                  '   async transition(orderId: string, next: PayStatus) {',
+                  '-    const order = await this.repo.findById(orderId);',
+                  '-    if (order.status === next) return order;',
+                  '+    return this.tx.runImmediate(async () => {',
+                  '+      const order = await this.repo.findLocked(orderId);',
+                  '+      if (order.status === next) return { order, idempotent: true };',
+                  '+      assertValidTransition(order.status, next);',
+                  '+      const updated = await this.repo.saveStatus(orderId, next);',
+                  '+      await this.outbox.enqueuePaymentChanged(updated);',
+                  '+      return { order: updated, idempotent: false };',
+                  '+    });',
+                  '   }',
+                  ' }',
+                ],
+              },
+              {
+                id: 'f-pay-test',
+                name: 'test/payment-e2e.test.ts',
+                shortName: '± payment-e2e.test.ts (+112)',
+                kind: 'diff',
+                diffLines: [
+                  '@@ -0,0 +1,11 @@',
+                  '+describe("PaymentStateMachine concurrency", () => {',
+                  '+  it("deduplicates concurrent webhook callbacks atomically", async () => {',
+                  '+    const [a, b] = await Promise.all([',
+                  '+      machine.transition("ord-1", "paid"),',
+                  '+      machine.transition("ord-1", "paid"),',
+                  '+    ]);',
+                  '+    expect(a.idempotent !== b.idempotent).toBe(true);',
+                  '+  });',
+                  '+});',
+                ],
+              },
+              {
+                id: 'f-pay-doc',
+                name: 'docs/payment-refactor-summary.md',
+                shortName: '📄 payment-refactor-summary.md',
+                kind: 'markdown',
+                headings: '支付模块幂等与状态机重构说明',
+                paragraphs: [
+                  '本次重构将原先分散在 Webhook Controller 与订单 Service 中的状态检查统一收敛进 `PaymentStateMachine.transition()` 事务块。',
+                ],
+                bullets: [
+                  '引入 `runImmediate` + 行级锁防止并发回调重复出账',
+                  'Outbox 事件在同一 SQLite 事务内落库，避免状态已改但通知丢失',
+                  '新增 18 项端到端并发回归用例，耗时 1.4s 全部通过',
+                ],
+              },
+            ],
+            sessionTurns: [
+              {
+                id: 'turn-pay-1',
+                time: '10:00',
+                userText: '帮我重构支付模块并跑完端到端测试',
+                expanded: false,
+                openSteps: {},
+                processSummary: '已执行 5 步 · 1m 42s',
+                steps: [
+                  { id: 's1', label: 'Read server/src/payment/state-machine.ts · 8ms', output: '读取 184 行，识别到非事务性 check-then-act 状态写入窗口。' },
+                  { id: 's2', label: 'Edit server/src/payment/state-machine.ts (+84 -31)', output: '封装进 tx.runImmediate 事务并补全状态转移白名单校验。', fileId: 'f-pay-sm' },
+                  { id: 's3', label: 'Edit test/payment-e2e.test.ts (+112)', output: '新增并发 webhook 回调与幂等锁 E2E 测试。', fileId: 'f-pay-test' },
+                  { id: 's4', label: 'Bash pnpm test test/payment-e2e.test.ts · 1.4s ✓', output: 'Test Files  1 passed (1)\n     Tests  18 passed (18)' },
+                  { id: 's5', label: 'Write docs/payment-refactor-summary.md', output: '生成交付说明与改动摘要。', fileId: 'f-pay-doc' },
+                ],
+                replyText: '已完成支付状态机幂等锁改造并跑通全部 18 项端到端测试。接下来需要推送分支 feat/pay-refactor 并创建 PR，等待你批准 `git push`。',
+                fileIds: ['f-pay-sm', 'f-pay-test', 'f-pay-doc'],
+              },
+            ],
+          },
+
+          'task-art': {
+            id: 'task-art',
+            title: '抓取并翻译技术文章',
+            project: '独立事项',
+            worktree: 'chat-workspace',
+            cacheHit: '91%',
+            tokens: '9.2k tok · $0.02',
+            uiState: 'blocked',
+            blockerReason: 'clarify',
+            originId: 'u-art',
+            originTime: '10:08',
+            originPreview: '帮我把技术文章和 3 篇附录翻译整理到 research 目录',
+            anchorRunning: '正在翻译正文与 3 篇关联附录 (3 步)',
+            anchorBlocked: '等待确认附录处理方式',
+            anchorDone: '正文与 3 篇附录已合并写入 research',
+            promptText: '原文包含 3 篇关联附录，是否一起翻译合并写入 research 目录？',
+            drawerDetail: '检测到 appendix-1..3.md，是否合并整理到 research/agent-runtime-notes.md？',
+            doneHeadline: '技术文章翻译整理完成。',
+            doneBullets: ['已翻译正文及 3 篇关联附录', '保存至 research/agent-runtime-notes.md 与配图 SVG'],
+            bucket: 'today',
+            age: '刚刚',
+            diffBadge: null, // Non-code task -> NO empty Diff button!
+            files: [
+              {
+                id: 'f-art-md',
+                name: 'research/agent-runtime-notes.md',
+                shortName: '📄 agent-runtime-notes.md',
+                kind: 'markdown',
+                headings: 'Always-On Agent 运行时架构笔记（中译版）',
+                paragraphs: [
+                  '原文系统拆解了常驻个人助理在「消息收件箱 → 隔离执行沙箱 → 权限审批闸门 → 出站投递」四个阶段的设计原则。',
+                ],
+                bullets: [
+                  '事件循环与 Worker 隔离：不让长任务阻塞对话线程响应',
+                  '渐进式审批闸门：读与本地测试免打扰，写外部与不可逆命令才挂起',
+                  '附录 1–3：SQLite WAL 单进程调度、上下文冻结快照与失败恢复模式',
+                ],
+              },
+              {
+                id: 'f-art-svg',
+                name: 'research/architecture-diagram.svg',
+                shortName: '🖼️ architecture-diagram.svg',
+                kind: 'svg',
+              },
+            ],
+            sessionTurns: [
+              {
+                id: 'turn-art-1',
+                time: '10:08',
+                userText: '帮我把技术文章和 3 篇附录翻译整理到 research 目录',
+                expanded: false,
+                openSteps: {},
+                processSummary: '已执行 3 步 · 41s',
+                steps: [
+                  { id: 'a1', label: 'Fetch 原文与目录结构 · 1.2s', output: '抓取正文 4,200 词，发现 3 篇外部附录链接。' },
+                  { id: 'a2', label: 'Write research/agent-runtime-notes.md (初稿)', output: '已完成正文翻译，等待用户确认附录合并方式。', fileId: 'f-art-md' },
+                  { id: 'a3', label: 'Write research/architecture-diagram.svg', output: '已生成架构示意 SVG（XSS 防护预览可用）。', fileId: 'f-art-svg' },
+                ],
+                replyText: '正文与架构图已整理好。扫描原文末尾时发现还有 3 篇深入实现附录，是否需要一并翻译并合并进 `research/agent-runtime-notes.md`？',
+                fileIds: ['f-art-md', 'f-art-svg'],
+              },
+            ],
+          },
+
+          'task-ota': {
+            id: 'task-ota',
+            title: '智能玩具 OTA 签名校验单测',
+            project: 'toy-srv',
+            worktree: 'worktrees/ota-tests',
+            cacheHit: '82%',
+            tokens: '11.8k tok · $0.04',
+            uiState: 'running',
+            blockerReason: 'failed',
+            originId: 'u-ota',
+            originTime: '10:11',
+            originPreview: '再帮我盯一下 toy-srv 的 OTA 签名校验单测',
+            anchorRunning: '已通过 14/18 项单测 (8 步)',
+            anchorBlocked: 'OTA 固件验签测试失败，需重试',
+            anchorDone: '18/18 项单测全部通过',
+            promptText: '执行 vitest run test/ota-signature.test.ts 失败：超时边界用例返回 504。',
+            drawerDetail: 'FAIL test/ota-signature.test.ts > verifies expired firmware signature',
+            doneHeadline: 'OTA 签名校验单测全部通过。',
+            doneBullets: ['18/18 项校验与篡改边界测试通过', '覆盖签名过期与密钥轮换场景'],
+            bucket: 'today',
+            age: '刚刚',
+            diffBadge: '± 1 file (+64 -8)',
+            files: [
+              {
+                id: 'f-ota-test',
+                name: 'test/ota-signature.test.ts',
+                shortName: '± ota-signature.test.ts (+64 -8)',
+                kind: 'diff',
+                diffLines: [
+                  '@@ -24,6 +24,12 @@ describe("OTA signature verify", () => {',
+                  '+  it("rejects tampered payload checksum", async () => {',
+                  '+    const pkg = buildSignedPackage({ tamperByte: 12 });',
+                  '+    await expect(verifyFirmware(pkg)).rejects.toThrow("INVALID_SIG");',
+                  '+  });',
+                  ' });',
+                ],
+              },
+              {
+                id: 'f-ota-log',
+                name: 'artifacts/vitest-report.txt',
+                shortName: '📄 vitest-report.txt',
+                kind: 'text',
+                textContent: 'RUN  v2.1.8 /worktrees/ota-tests\n\n ✓ test/ota-signature.test.ts (14/18 running...)\n   ✓ accepts valid signed manifest\n   ✓ rejects tampered payload checksum\n   ⋯ verifying clock-skew expiration edge case',
+              },
+            ],
+            sessionTurns: [
+              {
+                id: 'turn-ota-1',
+                time: '10:11',
+                userText: '再帮我盯一下 toy-srv 的 OTA 签名校验单测',
+                expanded: false,
+                openSteps: {},
+                processSummary: '正在执行第 8 步 · 1m 12s',
+                steps: [
+                  { id: 'o1', label: 'Edit test/ota-signature.test.ts (+64 -8)', output: '补全篡改校验与密钥轮换测试。', fileId: 'f-ota-test' },
+                  { id: 'o2', label: 'Bash vitest run test/ota-signature.test.ts (运行中)', output: '已完成 14/18 项断言，正在跑超时边界用例。', fileId: 'f-ota-log' },
+                ],
+                replyText: null,
+                fileIds: ['f-ota-test', 'f-ota-log'],
+              },
+            ],
+          },
+
+          'task-bubble': { id: 'task-bubble', title: '配置气泡未消失问题', project: 'pegas', worktree: 'worktrees/bubble-fix', cacheHit: '90%', tokens: '6.1k tok', uiState: 'done', bucket: 'today', age: '1h', doneHeadline: '已修复 SSE 匹配逻辑，配置后气泡正常收起。', doneBullets: ['修正 savedRequestIds 比对'], diffBadge: '± 1 file (+14 -5)', files: [], sessionTurns: [{ id: 'tb1', time: '11:02', userText: '修一下配置气泡发送完不消失的问题', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 38s', steps: [{ id: 'sb1', label: 'Bash pnpm test · 420ms ✓', output: 'All tests passed.' }], replyText: '已定位为 SSE 回补窗口里 `savedRequestIds` 未覆盖 `clientMessageId`，现已修复并回归验证通过。', fileIds: [] }] },
+          'task-sec': { id: 'task-sec', title: '每日依赖安全巡检', project: 'pegas', worktree: 'chat-workspace', cacheHit: '94%', tokens: '4.8k tok', uiState: 'done', bucket: 'today', age: '3h', doneHeadline: '未发现高危漏洞，3 个次版本更新建议已整理。', doneBullets: ['高危 CVE：0'], diffBadge: null, files: [], sessionTurns: [{ id: 'ts1', time: '09:00', userText: '每日定时安全巡检', expanded: false, openSteps: {}, processSummary: '已执行 2 步 · 15s', steps: [{ id: 'ss1', label: 'Bash pnpm audit · 2.1s ✓', output: '0 critical/high vulnerabilities found.' }], replyText: '今天依赖巡检未发现高危或严重漏洞，3 个次版本安全补丁建议已记录。', fileIds: [] }] },
+          'task-v6-mob': { id: 'task-v6-mob', title: 'UI V6 真机显示崩坏', project: 'pegas', worktree: 'worktrees/v6-mobile', cacheHit: '85%', tokens: '10.2k tok', uiState: 'done', bucket: 'yesterday', age: '13h', doneHeadline: '修复窄屏下右侧抽屉遮罩层冲突。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tvm', time: '昨天', userText: '排查 iPhone 真机窄屏下右侧面板被遮罩的问题', expanded: false, openSteps: {}, processSummary: '已执行 5 步 · 1m 08s', steps: [], replyText: '已修复移动端 z-index 层级冲突，窄屏下抽屉全屏覆盖和返回正常。', fileIds: [] }] },
+          'task-style': { id: 'task-style', title: '对话界面样式优化', project: 'pegas', worktree: 'worktrees/style-tune', cacheHit: '88%', tokens: '5.5k tok', uiState: 'done', bucket: 'yesterday', age: '16h', doneHeadline: '收敛顶部胶囊与表格滚动样式。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tst', time: '昨天', userText: '优化对话页 Markdown 表格横向溢出和顶部高度', expanded: false, openSteps: {}, processSummary: '已执行 3 步 · 44s', steps: [], replyText: '已为表格包裹横向滚动容器并收紧顶部间距。', fileIds: [] }] },
+          'task-memo': { id: 'task-memo', title: '记忆过期自动归档验证', project: 'pegas', worktree: 'worktrees/mem-05', cacheHit: '92%', tokens: '7.1k tok', uiState: 'done', bucket: 'week', age: '3d', doneHeadline: 'MEM-05 自动归档验证通过。', doneBullets: [], diffBadge: null, files: [], sessionTurns: [{ id: 'tmm', time: '3 天前', userText: '验证 MEM-05 记忆过期自动归档', expanded: false, openSteps: {}, processSummary: '已执行 4 步 · 52s', steps: [], replyText: '过期时间到达后自动转入 archived 并清理 FTS5 索引，已通过全部单测。', fileIds: [] }] },
+        };
+
+        state.timeline = [
+          { kind: 'day', label: '今天' },
+          { kind: 'user', id: 'u-pay', time: '10:00', channel: 'web', text: '帮我重构支付模块并跑完端到端测试', taskId: 'task-pay', anchorMode: true },
+          { kind: 'user', id: 'u-chat', time: '10:04', channel: 'web', text: '顺便帮我查一下今天东京天气', taskId: null },
+          { kind: 'assistant_chat', id: 'a-chat', time: '10:04', text: '东京今天晴，12–18°C，傍晚微风，无需带伞。' },
+          { kind: 'user', id: 'u-art', time: '10:08', channel: 'telegram', text: '帮我把技术文章和 3 篇附录翻译整理到 research 目录', taskId: 'task-art', anchorMode: true },
+          { kind: 'user', id: 'u-ota', time: '10:11', channel: 'web', text: '再帮我盯一下 toy-srv 的 OTA 签名校验单测', taskId: 'task-ota', anchorMode: true },
+        ];
+      }
+
+      function findLatestBroadcastId(taskId) {
+        for (let i = state.timeline.length - 1; i >= 0; i--) {
+          const item = state.timeline[i];
+          if (item.kind === 'broadcast' && item.taskId === taskId) return item.id;
+        }
+        return null;
+      }
+
+      function jumpAndHighlight(domId) {
+        if (state.previewFileId) {
+          state.previewFileId = null;
+          renderLayoutVisibility();
+        }
+        const el = document.getElementById(domId);
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        state.flashTargetId = domId;
+        renderChatFeed();
+        setTimeout(() => {
+          if (state.flashTargetId === domId) {
+            state.flashTargetId = null;
+            renderChatFeed();
+          }
+        }, 1400);
+      }
+
+      function appendAuditToLastTurn(task, label, output) {
+        const lastTurn = task.sessionTurns[task.sessionTurns.length - 1];
+        if (!lastTurn) return;
+        lastTurn.steps.push({ id: 'aud-' + Date.now(), label, output: output || '记录在 Session 过程流中' });
+      }
+
+      function scheduleComplete(taskId, customDoneHeadline, customBullets) {
+        if (taskTimers.has(taskId)) clearTimeout(taskTimers.get(taskId));
+        taskTimers.set(taskId, setTimeout(() => {
+          taskTimers.delete(taskId);
+          const task = state.tasks[taskId];
+          if (!task || task.uiState !== 'running') return;
+          task.uiState = 'done';
+          task.bucket = 'today';
+          task.age = '刚刚';
+          if (customDoneHeadline) task.doneHeadline = customDoneHeadline;
+          if (customBullets) task.doneBullets = customBullets;
+
+          const lastTurn = task.sessionTurns[task.sessionTurns.length - 1];
+          if (lastTurn) {
+            lastTurn.processSummary = '已执行 ' + Math.max(1, lastTurn.steps.length) + ' 步 · 刚完成';
+            lastTurn.replyText = task.doneHeadline + (task.doneBullets && task.doneBullets.length ? '（' + task.doneBullets.join('；') + '）' : '');
+            if (task.files && task.files.length && (!lastTurn.fileIds || !lastTurn.fileIds.length)) {
+              lastTurn.fileIds = task.files.map((f) => f.id);
+            }
+          }
+
+          if (!task.adjacentShort) {
+            state.timeline.push({
+              kind: 'broadcast',
+              id: 'bc-done-' + Date.now() + '-' + taskId,
+              time: nowTime(),
+              taskId: task.id,
+              broadcastType: 'done',
+              settledNote: null,
+            });
+          }
+          renderAll();
+          scrollChatToBottom();
+        }, 1400));
+      }
+
+      function resolveBlockedBroadcast(taskId, broadcastId, action, typedText) {
+        const task = state.tasks[taskId];
+        if (!task) return;
+        const bc = broadcastId
+          ? state.timeline.find((x) => x.id === broadcastId)
+          : [...state.timeline].reverse().find((x) => x.kind === 'broadcast' && x.taskId === taskId && !x.settledNote);
+
+        state.rejectOpenForBroadcast = null;
+        state.rejectOpenInDock = false;
+
+        if (action === 'approve') {
+          if (bc) bc.settledNote = '✓ 已批准执行 git push，正在后台继续…';
+          task.uiState = 'running';
+          appendAuditToLastTurn(task, '✓ 已批准 · git push origin feat/pay-refactor', '用户已确认放行，继续执行 PR 创建。');
+          renderAll();
+          scheduleComplete(taskId);
+          return;
+        }
+
+        if (action === 'retry') {
+          if (bc) bc.settledNote = '✓ 已触发重试，正在后台重新运行…';
+          task.uiState = 'running';
+          appendAuditToLastTurn(task, '↻ 已触发重试本轮执行', '重新执行测试套件…');
+          renderAll();
+          scheduleComplete(taskId);
+          return;
+        }
+
+        if (action === 'clarify') {
+          const text = (typedText || '').trim() || '3 篇附录一起翻译，合并写进同一份笔记';
+          if (bc) bc.settledNote = '✓ 已回复澄清并继续执行…';
+          task.uiState = 'running';
+          task.anchorDone = '已按澄清「' + text.slice(0, 14) + '…」完成';
+          task.sessionTurns.push({
+            id: 'turn-' + Date.now(),
+            time: nowTime(),
+            userText: text,
+            expanded: false,
+            openSteps: {},
+            processSummary: '正在执行第 1 步 · 合并翻译附录…',
+            steps: [{ id: 'sc-' + Date.now(), label: 'Edit research/agent-runtime-notes.md', output: '按用户确认合并翻译 3 篇关联附录。', fileId: 'f-art-md' }],
+            replyText: null,
+            fileIds: ['f-art-md', 'f-art-svg'],
+          });
+          state.timeline.push({ kind: 'user', id: 'u-clar-' + Date.now(), time: nowTime(), channel: 'web', text, taskId, isFollowUp: true });
+          renderAll();
+          scrollChatToBottom();
+          scheduleComplete(taskId);
+          return;
+        }
+
+        if (action === 'reject') {
+          const reason = (typedText || '').trim();
+          if (reason) {
+            if (bc) bc.settledNote = '✕ 已拒绝原操作并附带新指示继续';
+            task.uiState = 'running';
+            task.anchorRunning = '正按新指示调整执行 (1 步)';
+            task.doneHeadline = '已按拒绝后的新要求完成调整。';
+            task.doneBullets = ['已跳过原 push 操作，按指示「' + reason + '」完成修改并重新验证'];
+            task.anchorDone = '已按拒绝备注完成调整';
+            task.sessionTurns.push({
+              id: 'turn-rej-' + Date.now(),
+              time: nowTime(),
+              userText: reason,
+              expanded: false,
+              openSteps: {},
+              processSummary: '正在按新指示继续…',
+              steps: [{ id: 'sr-' + Date.now(), label: '✕ 已拒绝 git push · 按新指示调整', output: reason }],
+              replyText: null,
+              fileIds: task.files ? task.files.map((f) => f.id) : [],
+            });
+            state.timeline.push({ kind: 'user', id: 'u-rej-' + Date.now(), time: nowTime(), channel: 'web', text: reason, taskId, isFollowUp: true });
+            renderAll();
+            scrollChatToBottom();
+            scheduleComplete(taskId);
+          } else {
+            if (taskTimers.has(taskId)) { clearTimeout(taskTimers.get(taskId)); taskTimers.delete(taskId); }
+            if (bc) bc.settledNote = '✕ 已拒绝并中止本轮';
+            task.uiState = 'done';
+            task.bucket = 'today';
+            task.age = '刚刚';
+            task.doneHeadline = '已按你的要求拒绝操作并中止本轮，工作区改动已保留。';
+            task.doneBullets = ['未执行远端推送，当前本地分支改动完整保留'];
+            task.anchorDone = '已拒绝并中止（工作区改动保留）';
+            appendAuditToLastTurn(task, '✕ 已直接拒绝并中止', '用户中止了当前操作。');
+            const lastTurn = task.sessionTurns[task.sessionTurns.length - 1];
+            if (lastTurn) lastTurn.replyText = task.doneHeadline;
+            state.timeline.push({
+              kind: 'broadcast',
+              id: 'bc-rej-done-' + Date.now(),
+              time: nowTime(),
+              taskId,
+              broadcastType: 'done',
+              settledNote: null,
+            });
+            renderAll();
+            scrollChatToBottom();
+          }
+        }
+      }
+
+      function renderLayoutVisibility() {
+        const mainChat = document.getElementById('main-chat');
+        const rightSession = document.getElementById('right-session');
+        const previewPanel = document.getElementById('preview-panel');
+        const backBtn = document.getElementById('session-back-chat');
+        const badge = document.getElementById('drawer-status-badge');
+
+        const sessionOpen = Boolean(state.sessionTaskId && state.tasks[state.sessionTaskId]);
+        const previewOpen = Boolean(sessionOpen && state.previewFileId);
+
+        if (!sessionOpen) {
+          rightSession.classList.add('hidden');
+          rightSession.classList.remove('flex');
+          previewPanel.classList.add('hidden');
+          previewPanel.classList.remove('flex');
+          mainChat.classList.remove('hidden');
+          mainChat.classList.add('flex');
+          badge.textContent = 'Session：已收起';
+          badge.style.color = 'var(--muted-foreground)';
+          return;
+        }
+
+        rightSession.classList.remove('hidden');
+        rightSession.classList.add('flex');
+        badge.textContent = previewOpen ? 'Session + 宽幅文件预览' : 'Session：已打开（Codex 纯正序流）';
+        badge.style.color = 'var(--primary)';
+
+        if (previewOpen) {
+          // Smart Yield: hide Main Chat on desktop so Rail + Session + Preview Panel stay spacious (3 panes max!)
+          mainChat.classList.add('hidden');
+          mainChat.classList.remove('flex');
+          previewPanel.classList.remove('hidden');
+          previewPanel.classList.add('flex');
+          backBtn.classList.remove('hidden');
+        } else {
+          mainChat.classList.remove('hidden');
+          mainChat.classList.add('flex');
+          previewPanel.classList.add('hidden');
+          previewPanel.classList.remove('flex');
+          backBtn.classList.add('hidden');
+        }
+      }
+
+      function renderLeftRail() {
+        const all = Object.values(state.tasks);
+        const blocked = all.filter((t) => t.uiState === 'blocked');
+        const running = all.filter((t) => t.uiState === 'running');
+        const done = all.filter((t) => t.uiState === 'done');
+        const todayDone = done.filter((t) => t.bucket === 'today');
+        const yesterdayDone = done.filter((t) => t.bucket === 'yesterday');
+        const weekDone = done.filter((t) => t.bucket === 'week');
+
+        const filterBtn = document.getElementById('rail-filter-btn');
+        filterBtn.style.color = state.onlyActiveRail ? 'var(--primary)' : 'var(--muted-foreground)';
+        filterBtn.style.background = state.onlyActiveRail ? 'var(--accent)' : 'transparent';
+
+        document.getElementById('chat-summary-pill').textContent =
+          '· ' + blocked.length + ' 卡住了 · ' + running.length + ' 进行中';
+
+        function renderRows(items, rightRenderer) {
+          return items.map((t) => {
+            const selected = state.sessionTaskId === t.id;
+            return (
+              '<button type="button" data-open-task="' + t.id + '" class="w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2.5 transition-colors cursor-pointer ' +
+                (selected
+                  ? 'border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]'
+                  : 'border border-transparent text-[var(--foreground)] hover:bg-[var(--secondary)]') +
+              '">' +
+                '<span class="text-sm font-normal truncate min-w-0">' + escapeHtml(t.title) + '</span>' +
+                rightRenderer(t) +
+              '</button>'
+            );
+          }).join('');
+        }
+
+        function renderSection(label, count, items, rightRenderer) {
+          if (!items.length) return '';
+          return (
+            '<div class="space-y-1">' +
+              '<div class="px-2 pt-1 flex items-center justify-between text-xs font-medium text-[var(--muted-foreground)]">' +
+                '<span>' + label + '</span>' +
+                (typeof count === 'number' ? '<span class="tabular-nums opacity-75">' + count + '</span>' : '') +
+              '</div>' +
+              renderRows(items, rightRenderer) +
+            '</div>'
+          );
+        }
+
+        let html = '';
+        html += renderSection('卡住了', blocked.length, blocked, () => '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warning);" title="卡住了"></span>');
+        html += renderSection('进行中', running.length, running, () => DOT_MATRIX);
+        if (!state.onlyActiveRail) {
+          html += renderSection('今天', null, todayDone, (t) => '<span class="text-xs tabular-nums text-[var(--muted-foreground)] shrink-0">' + escapeHtml(t.age) + '</span>');
+          html += renderSection('昨天', null, yesterdayDone, (t) => '<span class="text-xs tabular-nums text-[var(--muted-foreground)] shrink-0">' + escapeHtml(t.age) + '</span>');
+          html += renderSection('最近 7 天', null, weekDone, (t) => '<span class="text-xs tabular-nums text-[var(--muted-foreground)] shrink-0">' + escapeHtml(t.age) + '</span>');
+        }
+        document.getElementById('rail-list').innerHTML = html || '<div class="px-3 py-6 text-xs text-[var(--muted-foreground)] text-center">暂无活跃事项</div>';
+      }
+
+      function renderThreadAnchor(task) {
+        const latestBcId = findLatestBroadcastId(task.id);
+        let dotHtml = DOT_MATRIX;
+        let stateLabel = '进行中';
+        let detail = task.anchorRunning;
+        let actionHtml = '<span class="shrink-0 text-[var(--link)]">看 Session →</span>';
+        let clickAttrs = 'data-open-task="' + task.id + '"';
+
+        if (task.uiState === 'blocked') {
+          dotHtml = '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warning);"></span>';
+          stateLabel = '卡住了';
+          detail = task.anchorBlocked;
+          actionHtml = '<span class="shrink-0 text-[var(--link)]">下方处理 ↓</span>';
+          clickAttrs = 'data-focus-dock="' + task.id + '"';
+        } else if (task.uiState === 'done') {
+          dotHtml = '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--success);"></span>';
+          stateLabel = '已完成';
+          detail = task.anchorDone;
+          if (latestBcId) {
+            actionHtml = '<span class="shrink-0 text-[var(--link)]">看结果 ↓</span>';
+            clickAttrs = 'data-jump-to="bc-' + latestBcId + '"';
+          } else {
+            actionHtml = '<span class="shrink-0 text-[var(--link)]">看 Session →</span>';
+          }
+        }
+
+        return (
+          '<button type="button" ' + clickAttrs + ' class="max-w-full inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs bg-[var(--secondary)] border border-[var(--card-border)] hover:opacity-85 transition-opacity cursor-pointer">' +
+            dotHtml +
+            '<span class="font-medium text-[var(--foreground)] shrink-0">' + escapeHtml(task.title) + '</span>' +
+            '<span class="text-[var(--muted-foreground)] shrink-0">· ' + stateLabel + '</span>' +
+            '<span class="text-[var(--muted-foreground)] truncate min-w-0">· ' + escapeHtml(detail) + '</span>' +
+            actionHtml +
+          '</button>'
+        );
+      }
+
+      function renderAdjacentShortCard(task) {
+        const meta = UI_STATE_META[task.uiState];
+        const indicator = task.uiState === 'running'
+          ? DOT_MATRIX
+          : '<span class="w-2 h-2 rounded-full shrink-0" style="background:' + meta.color + ';"></span>';
+        return (
+          '<article class="w-full max-w-[90%] space-y-1.5">' +
+            '<div class="flex items-center gap-2">' +
+              PEGAS_AVATAR +
+              '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
+              '<span class="text-xs tabular-nums text-[var(--muted-foreground)]">' + escapeHtml(task.originTime) + '</span>' +
+            '</div>' +
+            '<button type="button" data-open-task="' + task.id + '" class="group w-full text-left block rounded-2xl border bg-[var(--card)] px-3.5 py-2.5 space-y-1.5 hover:bg-[var(--secondary)] transition-colors cursor-pointer" style="border-color:' + meta.border + ';">' +
+              '<div class="flex items-center justify-between gap-2 min-w-0">' +
+                '<div class="flex items-center gap-2 min-w-0">' +
+                  indicator +
+                  '<span class="text-sm font-semibold truncate text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
+                  '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color:' + (task.uiState === 'running' ? 'var(--muted-foreground)' : meta.color) + ';">' + meta.label + '</span>' +
+                '</div>' +
+                '<span class="shrink-0 text-xs font-medium text-[var(--link)] group-hover:underline">详情 →</span>' +
+              '</div>' +
+              '<p class="text-xs text-[var(--muted-foreground)] m-0">' + escapeHtml(task.uiState === 'done' ? task.doneHeadline : task.anchorRunning) + '</p>' +
+              (task.planReady
+                ? '<div class="pt-1.5"><span role="button" tabindex="0" data-exec-plan="' + task.id + '" class="inline-block px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">按此方案执行</span></div>'
+                : '') +
+            '</button>' +
+          '</article>'
+        );
+      }
+
+      function renderBroadcastCard(ev) {
+        const task = state.tasks[ev.taskId];
+        if (!task) return '';
+        const domId = 'bc-' + ev.id;
+        const flashCls = state.flashTargetId === domId ? ' jump-flash' : '';
+
+        if (ev.settledNote) {
+          return (
+            '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1 rounded-xl' + flashCls + '">' +
+              '<div class="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--secondary)] border border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">' +
+                '<span class="font-medium text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
+                '<span>· ' + escapeHtml(ev.settledNote) + '</span>' +
+                '<button type="button" data-open-task="' + task.id + '" class="ml-auto text-[var(--link)] hover:underline cursor-pointer">打开 Session →</button>' +
+              '</div>' +
+            '</article>'
+          );
+        }
+
+        const breadcrumb =
+          '<button type="button" data-jump-to="msg-' + task.originId + '" class="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--link)] hover:underline truncate max-w-[340px] cursor-pointer">' +
+            '<span>↳ 回复 ' + escapeHtml(task.originTime) + '「' + escapeHtml(task.originPreview) + '」</span>' +
+          '</button>';
+
+        if (ev.broadcastType === 'done') {
+          return (
+            '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1.5 rounded-2xl' + flashCls + '">' +
+              '<div class="flex flex-wrap items-center gap-2 min-w-0">' +
+                PEGAS_AVATAR +
+                '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
+                '<span class="text-xs tabular-nums text-[var(--muted-foreground)]">' + escapeHtml(ev.time) + '</span>' +
+                breadcrumb +
+              '</div>' +
+              '<div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] px-4 py-3 space-y-2">' +
+                '<div class="flex items-center justify-between gap-2 min-w-0">' +
+                  '<div class="flex items-center gap-2 min-w-0">' +
+                    '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--success);"></span>' +
+                    '<span class="text-sm font-semibold truncate text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
+                    '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color: var(--success);">已完成</span>' +
+                  '</div>' +
+                  '<button type="button" data-open-task="' + task.id + '" class="shrink-0 text-xs font-medium text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
+                '</div>' +
+                '<p class="text-xs font-medium text-[var(--foreground)] m-0">' + escapeHtml(task.doneHeadline) + '</p>' +
+                (task.doneBullets && task.doneBullets.length
+                  ? '<ul class="m-0 pl-4 space-y-0.5 text-xs text-[var(--muted-foreground)] list-disc">' +
+                      task.doneBullets.map((b) => '<li>' + escapeHtml(b) + '</li>').join('') +
+                    '</ul>'
+                  : '') +
+              '</div>' +
+            '</article>'
+          );
+        }
+
+        const reason = ev.blockerReason || 'approval';
+        const rejectExpanded = state.rejectOpenForBroadcast === ev.id;
+        let quickActionHtml = '';
+        if (reason === 'approval') {
+          quickActionHtml =
+            '<div class="pt-1 space-y-2">' +
+              '<div class="flex flex-wrap items-center gap-2">' +
+                '<button type="button" data-bc-action="approve" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">批准</button>' +
+                '<button type="button" data-bc-action="toggle-reject" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">拒绝并说明…</button>' +
+              '</div>' +
+              (rejectExpanded
+                ? '<div class="flex flex-wrap items-center gap-2 pt-1">' +
+                    '<input id="bc-reject-input-' + ev.id + '" type="text" placeholder="输入拒绝原因或改跑指令（留空确认即直接中止）" class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] border border-[var(--card-border)]" />' +
+                    '<button type="button" data-bc-action="reject-confirm" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--error)] text-[var(--primary-foreground)] cursor-pointer">确认拒绝</button>' +
+                    '<button type="button" data-bc-action="toggle-reject" data-bc-id="' + ev.id + '" class="px-2 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:underline cursor-pointer">取消</button>' +
+                  '</div>'
+                : '') +
+            '</div>';
+        } else if (reason === 'clarify') {
+          quickActionHtml =
+            '<div class="pt-1 flex flex-wrap items-center gap-2">' +
+              '<input id="bc-clarify-input-' + ev.id + '" type="text" value="3 篇附录一起翻译，合并写进同一份笔记" class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--card-border)]" />' +
+              '<button type="button" data-bc-action="clarify" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">回复并继续</button>' +
+            '</div>';
+        } else {
+          quickActionHtml =
+            '<div class="pt-1 flex flex-wrap items-center gap-2">' +
+              '<button type="button" data-bc-action="retry" data-task-id="' + task.id + '" data-bc-id="' + ev.id + '" class="px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">重试</button>' +
+            '</div>';
+        }
+
+        return (
+          '<article id="' + domId + '" class="w-full max-w-[90%] space-y-1.5 rounded-2xl' + flashCls + '">' +
+            '<div class="flex flex-wrap items-center gap-2 min-w-0">' +
+              PEGAS_AVATAR +
+              '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
+              '<span class="text-xs tabular-nums text-[var(--muted-foreground)]">' + escapeHtml(ev.time) + '</span>' +
+              breadcrumb +
+            '</div>' +
+            '<div class="rounded-2xl border bg-[var(--card)] px-4 py-3 space-y-1.5" style="border-color: var(--warning);">' +
+              '<div class="flex items-center justify-between gap-2 min-w-0">' +
+                '<div class="flex items-center gap-2 min-w-0">' +
+                  '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warning);"></span>' +
+                  '<span class="text-sm font-semibold truncate text-[var(--foreground)]">' + escapeHtml(task.title) + '</span>' +
+                  '<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] border border-[var(--card-border)]" style="color: var(--warning);">卡住了</span>' +
+                '</div>' +
+                '<button type="button" data-open-task="' + task.id + '" class="shrink-0 text-xs font-medium text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
+              '</div>' +
+              '<p class="text-xs text-[var(--foreground)] m-0">' + escapeHtml(ev.promptText) + '</p>' +
+              quickActionHtml +
+            '</div>' +
+          '</article>'
+        );
+      }
+
+      function renderChatFeed() {
+        let html = '';
+        state.timeline.forEach((ev, idx) => {
+          if (ev.kind === 'day') {
+            html += '<div class="flex justify-center py-1"><span class="px-2.5 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">' + escapeHtml(ev.label) + '</span></div>';
+            return;
+          }
+
+          if (ev.kind === 'user') {
+            const linkedTask = ev.taskId ? state.tasks[ev.taskId] : null;
+            const msgDomId = 'msg-' + ev.id;
+            const flashCls = state.flashTargetId === msgDomId ? ' jump-flash' : '';
+            html +=
+              '<div id="' + msgDomId + '" class="flex flex-col items-end gap-1.5 w-full min-w-0 rounded-2xl' + flashCls + '">' +
+                '<div class="max-w-[82%] rounded-[18px] rounded-br-[6px] px-3.5 py-2 text-sm bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] whitespace-pre-wrap">' +
+                  escapeHtml(ev.text) +
+                '</div>' +
+                (ev.channel === 'telegram'
+                  ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">' + TELEGRAM_ICON + '<span>Telegram</span></span>'
+                  : '') +
+              '</div>';
+
+            // 1-line live status anchor belongs to Pegas (left-aligned with Pegas avatar, NOT right-aligned user side)
+            if (linkedTask && ev.anchorMode) {
+              html +=
+                '<div class="w-full max-w-[90%] flex items-center gap-2 min-w-0">' +
+                  PEGAS_AVATAR +
+                  renderThreadAnchor(linkedTask) +
+                '</div>';
+            }
+
+            if (linkedTask && ev.shortMode) html += renderAdjacentShortCard(linkedTask);
+            if (linkedTask && ev.isFollowUp && linkedTask.uiState === 'running' && idx === state.timeline.length - 1) {
+              html +=
+                '<div class="w-full max-w-[90%] flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--secondary)] border border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">' +
+                  DOT_MATRIX +
+                  '<span class="font-medium text-[var(--foreground)]">' + escapeHtml(linkedTask.title) + '</span>' +
+                  '<span>· 已接续并正在执行…</span>' +
+                '</div>';
+            }
+            return;
+          }
+
+          if (ev.kind === 'assistant_chat') {
+            html +=
+              '<div class="group w-full max-w-[90%] space-y-1.5">' +
+                '<div class="flex items-center gap-2">' +
+                  PEGAS_AVATAR +
+                  '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
+                  '<span class="text-xs tabular-nums text-[var(--muted-foreground)]">' + escapeHtml(ev.time) + '</span>' +
+                '</div>' +
+                '<div class="text-sm text-[var(--foreground)] leading-relaxed">' + escapeHtml(ev.text) + '</div>' +
+              '</div>';
+            return;
+          }
+
+          if (ev.kind === 'broadcast') html += renderBroadcastCard(ev);
+        });
+        document.getElementById('chat-feed').innerHTML = html;
+      }
+
+      function renderRightSession() {
+        renderLayoutVisibility();
+        if (!state.sessionTaskId || !state.tasks[state.sessionTaskId]) return;
+
+        const task = state.tasks[state.sessionTaskId];
+        const meta = UI_STATE_META[task.uiState];
+
+        document.getElementById('session-title').textContent = task.title;
+        document.getElementById('session-dot').innerHTML = task.uiState === 'running'
+          ? DOT_MATRIX
+          : '<span class="w-2 h-2 rounded-full inline-block" style="background:' + meta.color + ';"></span>';
+
+        const diffBtn = document.getElementById('session-diff-btn');
+        const diffFiles = (task.files || []).filter((f) => f.kind === 'diff');
+        if (task.diffBadge && diffFiles.length > 0) {
+          diffBtn.textContent = task.diffBadge;
+          diffBtn.classList.remove('hidden');
+        } else {
+          diffBtn.classList.add('hidden');
+        }
+
+        const ctxBar = document.getElementById('session-context-bar');
+        const tokText = task.tokens || '6.4k tok';
+        const cacheText = task.cacheHit || '86%';
+        ctxBar.innerHTML =
+          '<span class="truncate font-mono">' +
+            'Context ' + escapeHtml(tokText) + ' / 200k · 缓存 ' + escapeHtml(cacheText) +
+          '</span>' +
+          '<button type="button" id="toggle-session-context-btn" class="shrink-0 font-medium transition-colors cursor-pointer ' +
+            (state.contextOpen ? 'text-[var(--primary)] underline' : 'text-[var(--link)] hover:underline') +
+          '">' + (state.contextOpen ? '收起详情 ↓' : '查看详情 ↑') + '</button>';
+
+        const ctxPop = document.getElementById('session-context-popover');
+        if (state.contextOpen) {
+          ctxPop.classList.remove('hidden');
+          ctxPop.classList.add('flex');
+          const segments = [
+            { name: 'System Prompt', tokens: '1,420', pct: 8, color: 'var(--primary)' },
+            { name: 'manual.md & pinned.md', tokens: '2,180', pct: 12, color: 'var(--success)' },
+            { name: 'Tools & MCP', tokens: '3,640', pct: 20, color: 'var(--link)' },
+            { name: 'Task & History（含 AGENTS.md）', tokens: '6,820', pct: 37, color: 'var(--warning)' },
+            { name: 'Tool Results', tokens: '4,340', pct: 23, color: 'var(--muted-foreground)' },
+          ];
+          document.getElementById('session-context-popover-body').innerHTML =
+            '<div class="flex flex-wrap items-center gap-1.5 text-xs">' +
+              '<span class="px-2 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)] text-[var(--foreground)]">' + escapeHtml(task.project) + '</span>' +
+              '<span class="px-2 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)] font-mono text-[var(--muted-foreground)]">' + escapeHtml(task.worktree || 'chat-workspace') + '</span>' +
+              '<span class="px-2 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)]" style="color: var(--success);">✓ AGENTS.md</span>' +
+            '</div>' +
+            '<div class="space-y-2">' +
+              '<div class="h-2 w-full rounded-full overflow-hidden flex bg-[var(--secondary)]">' +
+                segments.map((s) => '<div style="width:' + s.pct + '%; background:' + s.color + ';"></div>').join('') +
+              '</div>' +
+              '<div class="space-y-1">' +
+                segments.map((s) => (
+                  '<div class="flex items-center justify-between text-xs gap-2">' +
+                    '<span class="inline-flex items-center gap-1.5 min-w-0 text-[var(--foreground)]">' +
+                      '<span class="w-2 h-2 rounded-full shrink-0" style="background:' + s.color + ';"></span>' +
+                      '<span class="truncate">' + escapeHtml(s.name) + '</span>' +
+                    '</span>' +
+                    '<span class="shrink-0 font-mono tabular-nums text-[var(--muted-foreground)]">' + s.tokens + ' (' + s.pct + '%)</span>' +
+                  '</div>'
+                )).join('') +
+              '</div>' +
+            '</div>' +
+            '<div class="flex flex-wrap items-center gap-1.5 pt-1">' +
+              '<button type="button" data-ctx-action="compact" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">压缩上下文</button>' +
+              '<button type="button" data-ctx-action="trace" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">复制诊断 Trace</button>' +
+            '</div>' +
+            (state.contextNotice ? '<div class="text-xs text-[var(--success)]">' + escapeHtml(state.contextNotice) + '</div>' : '') +
+            '<details class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden">' +
+              '<summary class="px-3 py-2 text-xs font-medium text-[var(--foreground)] cursor-pointer hover:bg-[var(--secondary)]">展开冻结快照原文</summary>' +
+              '<pre class="m-0 px-3 py-2 border-t border-[var(--card-border)] font-mono text-xs text-[var(--muted-foreground)] whitespace-pre-wrap"># AGENTS.md\n- 独立 worktree 隔离开发\n- 交付前通过 pnpm check\n\n# Task Brief\n' + escapeHtml(task.originPreview || task.title) + '</pre>' +
+            '</details>';
+        } else {
+          ctxPop.classList.add('hidden');
+          ctxPop.classList.remove('flex');
+        }
+
+        const stream = document.getElementById('session-scroll');
+        const fileMap = new Map((task.files || []).map((f) => [f.id, f]));
+
+        let html = '';
+        (task.sessionTurns || []).forEach((turn) => {
+          // 1. Chronological User Prompt
+          html +=
+            '<div class="flex justify-end">' +
+              '<div class="max-w-[88%] rounded-[16px] rounded-br-[4px] px-3 py-2 text-xs bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] whitespace-pre-wrap">' +
+                escapeHtml(turn.userText) +
+              '</div>' +
+            '</div>';
+
+          // 2. Collapsible Progressive-Disclosure Process Accordion (Level 1 -> Level 2 -> Level 3)
+          if (turn.steps && turn.steps.length > 0) {
+            const isExpanded = Boolean(turn.expanded);
+            html +=
+              '<div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] overflow-hidden">' +
+                '<button type="button" data-toggle-turn-process="' + turn.id + '" class="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] transition-colors cursor-pointer">' +
+                  '<span class="inline-flex items-center gap-2 min-w-0">' +
+                    '<span>' + (isExpanded ? '▾' : '▸') + '</span>' +
+                    (task.uiState === 'running' && !turn.replyText ? DOT_MATRIX : '') +
+                    '<span class="truncate font-medium text-[var(--foreground)]">' + escapeHtml(turn.processSummary) + '</span>' +
+                  '</span>' +
+                  '<span class="shrink-0 opacity-75">' + (isExpanded ? '收起' : '展开步骤') + '</span>' +
+                '</button>' +
+                (isExpanded
+                  ? '<div class="border-t border-[var(--card-border)] divide-y divide-[var(--card-border)]">' +
+                      turn.steps.map((st) => {
+                        const stepOpen = Boolean(turn.openSteps && turn.openSteps[st.id]);
+                        return (
+                          '<div class="text-xs">' +
+                            '<div class="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--secondary)]">' +
+                              '<button type="button" data-toggle-step-id="' + st.id + '" data-turn-id="' + turn.id + '" class="flex-1 min-w-0 text-left font-mono truncate text-[var(--foreground)] cursor-pointer">' +
+                                (stepOpen ? '▾ ' : '▸ ') + escapeHtml(st.label) +
+                              '</button>' +
+                              (st.fileId
+                                ? '<button type="button" data-open-preview="' + st.fileId + '" class="shrink-0 text-[var(--link)] hover:underline cursor-pointer">预览 →</button>'
+                                : '') +
+                            '</div>' +
+                            (stepOpen && st.output
+                              ? '<pre class="m-0 px-3 py-2 bg-[var(--secondary)] font-mono text-xs text-[var(--muted-foreground)] whitespace-pre-wrap break-words">' + escapeHtml(st.output) + '</pre>'
+                              : '') +
+                          '</div>'
+                        );
+                      }).join('') +
+                    '</div>'
+                  : '') +
+              '</div>';
+          }
+
+          // 3. Worker Verbatim Reply + Inline Embedded File/Artifact Chips (NO Router rewrite!)
+          if (turn.replyText) {
+            const chips = (turn.fileIds || []).map((fid) => fileMap.get(fid)).filter(Boolean);
+            html +=
+              '<div class="space-y-2">' +
+                '<div class="flex items-center gap-2">' +
+                  PEGAS_AVATAR +
+                  '<span class="text-xs font-semibold text-[var(--foreground)]">Pegas</span>' +
+                  '<span class="text-xs text-[var(--muted-foreground)]">Worker 原样输出</span>' +
+                '</div>' +
+                '<p class="text-xs text-[var(--foreground)] leading-relaxed m-0 whitespace-pre-wrap">' + escapeHtml(turn.replyText) + '</p>' +
+                (chips.length > 0
+                  ? '<div class="flex flex-wrap gap-1.5 pt-1">' +
+                      chips.map((f) => {
+                        const active = state.previewFileId === f.id;
+                        return '<button type="button" data-open-preview="' + f.id + '" class="px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer ' +
+                          (active
+                            ? 'border-[var(--primary)] bg-[var(--accent)] text-[var(--primary)]'
+                            : 'border-[var(--card-border)] bg-[var(--secondary)] text-[var(--foreground)] hover:opacity-85') +
+                          '">' + escapeHtml(f.shortName) + '</button>';
+                      }).join('') +
+                    '</div>'
+                  : '') +
+              '</div>';
+          }
+        });
+
+        // 4. Current Blocker at Chronological Bottom (synced 1:1 with Main Chat!)
+        if (task.uiState === 'blocked') {
+          const bc = [...state.timeline].reverse().find((x) => x.kind === 'broadcast' && x.taskId === task.id && !x.settledNote);
+          const bcId = bc ? bc.id : '';
+          const reason = task.blockerReason || 'approval';
+          html +=
+            '<div class="rounded-xl border p-3 space-y-2 bg-[var(--secondary)]" style="border-color: var(--warning);">' +
+              '<div class="text-xs font-semibold" style="color: var(--warning);">卡住了 · 等待处理</div>' +
+              '<div class="p-2 rounded-lg bg-[var(--background)] font-mono text-xs text-[var(--foreground)] break-all">' + escapeHtml(task.drawerDetail || task.promptText) + '</div>' +
+              (reason === 'approval'
+                ? '<div class="flex flex-wrap gap-2"><button type="button" data-bc-action="approve" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">批准</button><button type="button" data-bc-action="reject-confirm" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs bg-[var(--card)] border border-[var(--card-border)] text-[var(--foreground)] cursor-pointer">直接拒绝中止</button></div>'
+                : reason === 'clarify'
+                  ? '<button type="button" data-bc-action="clarify" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">按默认答复并继续</button>'
+                  : '<button type="button" data-bc-action="retry" data-task-id="' + task.id + '" data-bc-id="' + bcId + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">重试</button>') +
+            '</div>';
+        }
+
+        stream.innerHTML = html;
+      }
+
+      function renderPreviewPanel() {
+        if (!state.sessionTaskId || !state.previewFileId) return;
+        const task = state.tasks[state.sessionTaskId];
+        if (!task) return;
+        const files = task.files || [];
+        const file = files.find((f) => f.id === state.previewFileId) || files[0];
+        if (!file) return;
+
+        document.getElementById('preview-file-tabs').innerHTML = files.map((f) => {
+          const active = f.id === file.id;
+          return '<button type="button" data-open-preview="' + f.id + '" class="px-2.5 py-1 rounded-lg text-xs font-mono whitespace-nowrap cursor-pointer ' +
+            (active
+              ? 'bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] font-semibold'
+              : 'text-[var(--muted-foreground)] hover:bg-[var(--secondary)]') +
+            '">' + escapeHtml(f.shortName) + '</button>';
+        }).join('');
+
+        const body = document.getElementById('preview-body');
+        const kindLabels = { diff: 'Git Diff', markdown: 'Markdown', svg: 'SVG 沙箱预览', text: '日志文本' };
+        document.getElementById('preview-kind-badge').textContent = kindLabels[file.kind] || '文件';
+        document.getElementById('preview-filename').textContent = file.name;
+
+        const diffActionsEl = document.getElementById('preview-diff-actions');
+        const revertBtn = document.getElementById('diff-revert-btn');
+        if (file.kind === 'diff') {
+          diffActionsEl.classList.remove('hidden');
+          diffActionsEl.classList.add('flex');
+          revertBtn.textContent = state.revertConfirmArmed ? '确认撤销？' : '撤销改动';
+        } else {
+          diffActionsEl.classList.add('hidden');
+          diffActionsEl.classList.remove('flex');
+        }
+        const noticeBanner = document.getElementById('preview-action-banner');
+        if (state.diffActionNotice) {
+          noticeBanner.textContent = state.diffActionNotice;
+          noticeBanner.classList.remove('hidden');
+        } else {
+          noticeBanner.classList.add('hidden');
+        }
+        if (file.kind === 'diff') {
+          body.innerHTML =
+            '<div class="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">' +
+              '<div class="px-3.5 py-2 border-b border-[var(--card-border)] bg-[var(--secondary)] text-xs font-mono text-[var(--muted-foreground)]">' + escapeHtml(file.name) + '</div>' +
+              '<div class="p-3 font-mono text-xs space-y-0.5 overflow-x-auto">' +
+                (file.diffLines || []).map((line) => {
+                  const isAdd = line.startsWith('+') && !line.startsWith('+++');
+                  const isDel = line.startsWith('-') && !line.startsWith('---');
+                  const isHunk = line.startsWith('@@');
+                  const style = isAdd
+                    ? 'color: var(--success); background: var(--secondary);'
+                    : isDel
+                      ? 'color: var(--error); background: var(--secondary);'
+                      : isHunk
+                        ? 'color: var(--primary);'
+                        : 'color: var(--muted-foreground);';
+                  return '<div class="px-2 py-0.5 rounded whitespace-pre" style="' + style + '">' + escapeHtml(line) + '</div>';
+                }).join('') +
+              '</div>' +
+            '</div>';
+          return;
+        }
+
+        if (file.kind === 'markdown') {
+          body.innerHTML =
+            '<article class="max-w-2xl mx-auto rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">' +
+              '<h3 class="text-base font-semibold text-[var(--foreground)] m-0">' + escapeHtml(file.headings) + '</h3>' +
+              (file.paragraphs || []).map((p) => '<p class="text-sm text-[var(--foreground)] leading-relaxed m-0">' + escapeHtml(p) + '</p>').join('') +
+              (file.bullets && file.bullets.length
+                ? '<ul class="m-0 pl-5 space-y-1.5 text-sm text-[var(--muted-foreground)] list-disc">' + file.bullets.map((b) => '<li>' + escapeHtml(b) + '</li>').join('') + '</ul>'
+                : '') +
+            '</article>';
+          return;
+        }
+
+        if (file.kind === 'svg') {
+          body.innerHTML =
+            '<div class="max-w-2xl mx-auto rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">' +
+              '<div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]"><span>XSS 隔离渲染（svg+xml base64 · sandbox CSP）</span><span class="font-mono">720 × 260</span></div>' +
+              '<div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-4 overflow-x-auto">' +
+                '<svg viewBox="0 0 640 200" class="w-full h-auto" role="img" aria-label="Pegas 运行时架构图">' +
+                  '<rect x="16" y="64" width="128" height="68" rx="12" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.5"/>' +
+                  '<text x="80" y="94" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="600">Inbox 入口</text>' +
+                  '<text x="80" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">Web / Telegram</text>' +
+                  '<path d="M144 98 H184" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)"/>' +
+                  '<rect x="188" y="64" width="136" height="68" rx="12" fill="var(--secondary)" stroke="var(--primary)" stroke-width="1.5"/>' +
+                  '<text x="256" y="94" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="600">Pi RPC 沙箱</text>' +
+                  '<text x="256" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">Worktree 隔离</text>' +
+                  '<path d="M324 98 H364" stroke="var(--warning)" stroke-width="2"/>' +
+                  '<rect x="368" y="64" width="118" height="68" rx="12" fill="var(--secondary)" stroke="var(--warning)" stroke-width="1.5"/>' +
+                  '<text x="427" y="94" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="600">审批闸门</text>' +
+                  '<text x="427" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">可逆性校验</text>' +
+                  '<path d="M486 98 H522" stroke="var(--success)" stroke-width="2"/>' +
+                  '<rect x="526" y="64" width="98" height="68" rx="12" fill="var(--secondary)" stroke="var(--success)" stroke-width="1.5"/>' +
+                  '<text x="575" y="94" text-anchor="middle" fill="var(--foreground)" font-size="13" font-weight="600">产物交付</text>' +
+                  '<text x="575" y="114" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">Diff / 文件</text>' +
+                '</svg>' +
+              '</div>' +
+            '</div>';
+          return;
+        }
+
+        body.innerHTML =
+          '<pre class="max-w-2xl mx-auto rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 font-mono text-xs text-[var(--foreground)] whitespace-pre-wrap">' +
+            escapeHtml(file.textContent || '') +
+          '</pre>';
+      }
+
+      function renderModal() {
+        const modal = document.getElementById('mgmt-modal');
+        if (!state.modalTab) {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+          return;
+        }
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        document.querySelectorAll('.modal-tab').forEach((btn) => {
+          const active = btn.getAttribute('data-modal-tab') === state.modalTab;
+          btn.style.background = active ? 'var(--card)' : 'transparent';
+          btn.style.color = active ? 'var(--foreground)' : 'var(--muted-foreground)';
+        });
+        const body = document.getElementById('modal-body');
+        if (state.modalTab === 'schedules') {
+          body.innerHTML =
+            '<p class="text-xs text-[var(--muted-foreground)] m-0">定时任务从左侧栏移出，统一收口在低频管理弹窗；到期执行结果直接回推进主对话。</p>' +
+            state.schedules.map((s) => (
+              '<div class="p-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] flex items-center justify-between gap-2">' +
+                '<div><div class="text-sm font-medium text-[var(--foreground)]">' + escapeHtml(s.name) + '</div><div class="text-xs text-[var(--muted-foreground)]">' + escapeHtml(s.cron) + '</div></div>' +
+                '<span class="px-2 py-0.5 rounded-full text-xs bg-[var(--secondary)] text-[var(--success)] border border-[var(--card-border)]">已启用</span>' +
+              '</div>'
+            )).join('');
+        } else if (state.modalTab === 'memory') {
+          body.innerHTML = '<div class="p-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">已注册项目：pegas · toy-srv（含 manual.md / pinned.md / AGENTS.md）</div>';
+        } else if (state.modalTab === 'skills') {
+          body.innerHTML = '<div class="p-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">Skills 与外部 MCP 服务管理入口。</div>';
+        } else {
+          body.innerHTML =
+            '<div class="p-3 rounded-xl border border-[var(--card-border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">大模型渠道、Telegram 与权限预设（Ask）。</div>' +
+            '<div class="space-y-2">' +
+              '<div class="text-xs font-semibold text-[var(--foreground)]">项目审批白名单（始终允许规则，可随时撤销）</div>' +
+              (state.allowlistRules.length
+                ? state.allowlistRules.map((r) => (
+                    '<div class="p-2.5 rounded-xl border border-[var(--card-border)] bg-[var(--background)] flex items-center justify-between gap-2 text-xs">' +
+                      '<span class="font-mono text-[var(--foreground)]">' + escapeHtml(r.project) + ' · ' + escapeHtml(r.pattern) + '</span>' +
+                      '<button type="button" data-revoke-rule="' + r.id + '" class="text-[var(--error)] hover:underline cursor-pointer">撤销</button>' +
+                    '</div>'
+                  )).join('')
+                : '<div class="text-xs text-[var(--muted-foreground)]">暂无白名单规则</div>') +
+            '</div>';
+        }
+      }
+
+      function renderPendingDock() {
+        const dock = document.getElementById('pending-dock');
+        const blocked = Object.values(state.tasks).filter((t) => t.uiState === 'blocked');
+        if (!blocked.length) {
+          dock.classList.add('hidden');
+          dock.innerHTML = '';
+          return;
+        }
+        dock.classList.remove('hidden');
+
+        let idx = blocked.findIndex((t) => t.id === state.focusedPendingTaskId);
+        if (idx < 0) {
+          idx = 0;
+          state.focusedPendingTaskId = blocked[0].id;
+        }
+        const task = blocked[idx];
+        const reason = task.blockerReason || 'approval';
+        const flashCls = state.dockFlash ? ' jump-flash' : '';
+
+        const pagerHtml = blocked.length > 1
+          ? '<div class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--card-border)] text-xs tabular-nums text-[var(--muted-foreground)] shrink-0">' +
+              '<button type="button" data-dock-page="prev" class="px-1 hover:text-[var(--foreground)] cursor-pointer" aria-label="上一条卡住任务">‹</button>' +
+              '<span>' + (idx + 1) + ' / ' + blocked.length + '</span>' +
+              '<button type="button" data-dock-page="next" class="px-1 hover:text-[var(--foreground)] cursor-pointer" aria-label="下一条卡住任务">›</button>' +
+            '</div>'
+          : '';
+
+        let controlsHtml = '';
+        let extraRowHtml = '';
+
+        if (reason === 'approval') {
+          controlsHtml =
+            '<div class="flex flex-wrap items-center gap-1.5 shrink-0">' +
+              '<button type="button" data-dock-action="approve" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">批准</button>' +
+              '<button type="button" data-dock-action="approve-always" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer" title="将此命令模式加入本项目白名单，后续自动放行">本项目始终允许</button>' +
+              '<button type="button" data-dock-action="toggle-reject" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] hover:opacity-85 cursor-pointer">拒绝…</button>' +
+              '<button type="button" data-open-task="' + task.id + '" class="px-2 py-1 rounded-lg text-xs text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
+            '</div>';
+          if (state.rejectOpenInDock) {
+            extraRowHtml =
+              '<div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--card-border)]">' +
+                '<input id="dock-reject-input" type="text" placeholder="填写拒绝原因或改跑方向（留空确认即直接中止）" class="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] border border-[var(--card-border)]" />' +
+                '<button type="button" data-dock-action="reject-confirm" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--error)] text-[var(--primary-foreground)] cursor-pointer">确认拒绝</button>' +
+                '<button type="button" data-dock-action="toggle-reject" class="px-2 py-1 text-xs text-[var(--muted-foreground)] hover:underline cursor-pointer">取消</button>' +
+              '</div>';
+          }
+        } else if (reason === 'clarify') {
+          controlsHtml =
+            '<button type="button" data-open-task="' + task.id + '" class="shrink-0 px-2 py-1 rounded-lg text-xs text-[var(--link)] hover:underline cursor-pointer">详情 →</button>';
+          extraRowHtml =
+            '<div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--card-border)]">' +
+              '<input id="dock-clarify-input" type="text" value="3 篇附录一起翻译，合并写进同一份笔记" class="flex-1 min-w-[180px] px-2.5 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--card-border)]" />' +
+              '<button type="button" data-dock-action="clarify" data-task-id="' + task.id + '" class="px-3 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">回复并继续</button>' +
+            '</div>';
+        } else {
+          controlsHtml =
+            '<div class="flex items-center gap-1.5 shrink-0">' +
+              '<button type="button" data-dock-action="retry" data-task-id="' + task.id + '" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">重试</button>' +
+              '<button type="button" data-open-task="' + task.id + '" class="px-2 py-1 rounded-lg text-xs text-[var(--link)] hover:underline cursor-pointer">详情 →</button>' +
+            '</div>';
+        }
+
+        dock.innerHTML =
+          '<div class="rounded-2xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 space-y-2' + flashCls + '">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2 min-w-0">' +
+              '<div class="flex items-center gap-2 min-w-0 flex-1">' +
+                pagerHtml +
+                '<span class="w-2 h-2 rounded-full shrink-0" style="background: var(--warning);"></span>' +
+                '<span class="text-xs font-semibold text-[var(--foreground)] shrink-0">' + escapeHtml(task.title) + '</span>' +
+                '<span class="text-xs text-[var(--muted-foreground)] truncate min-w-0">· ' + escapeHtml(task.promptText) + '</span>' +
+              '</div>' +
+              controlsHtml +
+            '</div>' +
+            extraRowHtml +
+          '</div>';
+      }
+
+      function renderAll() {
+        renderLeftRail();
+        renderChatFeed();
+        renderPendingDock();
+        renderRightSession();
+        renderPreviewPanel();
+        renderModal();
+      }
+
+      function scrollChatToBottom() {
+        const scroller = document.getElementById('chat-scroll');
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+
+      document.addEventListener('click', (e) => {
+        if (e.target.closest('#toggle-session-context-btn')) {
+          state.contextOpen = !state.contextOpen;
+          renderRightSession();
+          return;
+        }
+        if (e.target.closest('#close-session-context-popover')) {
+          state.contextOpen = false;
+          renderRightSession();
+          return;
+        }
+        if (state.contextOpen && !e.target.closest('#session-context-popover') && !e.target.closest('#session-context-bar')) {
+          state.contextOpen = false;
+          renderRightSession();
+        }
+
+        const focusDockBtn = e.target.closest('[data-focus-dock]');
+        if (focusDockBtn) {
+          state.focusedPendingTaskId = focusDockBtn.getAttribute('data-focus-dock');
+          state.rejectOpenInDock = false;
+          state.dockFlash = true;
+          renderPendingDock();
+          setTimeout(() => { state.dockFlash = false; renderPendingDock(); }, 1200);
+          return;
+        }
+
+        const dockPageBtn = e.target.closest('[data-dock-page]');
+        if (dockPageBtn) {
+          const blocked = Object.values(state.tasks).filter((t) => t.uiState === 'blocked');
+          if (blocked.length > 1) {
+            const cur = Math.max(0, blocked.findIndex((t) => t.id === state.focusedPendingTaskId));
+            const dir = dockPageBtn.getAttribute('data-dock-page') === 'next' ? 1 : -1;
+            const nextIdx = (cur + dir + blocked.length) % blocked.length;
+            state.focusedPendingTaskId = blocked[nextIdx].id;
+            state.rejectOpenInDock = false;
+            renderPendingDock();
+          }
+          return;
+        }
+
+        const dockActBtn = e.target.closest('[data-dock-action]');
+        if (dockActBtn) {
+          const act = dockActBtn.getAttribute('data-dock-action');
+          const taskId = dockActBtn.getAttribute('data-task-id');
+          if (act === 'toggle-reject') {
+            state.rejectOpenInDock = !state.rejectOpenInDock;
+            renderPendingDock();
+            return;
+          }
+          if (act === 'approve') resolveBlockedBroadcast(taskId, null, 'approve');
+          else if (act === 'approve-always') {
+            const t = state.tasks[taskId];
+            if (t) {
+              state.allowlistRules.push({ id: 'rule-' + Date.now(), project: t.project, pattern: 'git push origin feat/*' });
+              appendAuditToLastTurn(t, '✓ 已加入项目白名单：' + t.project + ' · git push origin feat/*', '可在左下角「设置」中随时撤销此规则。');
+            }
+            resolveBlockedBroadcast(taskId, null, 'approve');
+          }
+          else if (act === 'retry') resolveBlockedBroadcast(taskId, null, 'retry');
+          else if (act === 'clarify') {
+            const el = document.getElementById('dock-clarify-input');
+            resolveBlockedBroadcast(taskId, null, 'clarify', el ? el.value : '');
+          } else if (act === 'reject-confirm') {
+            const el = document.getElementById('dock-reject-input');
+            resolveBlockedBroadcast(taskId, null, 'reject', el ? el.value : '');
+          }
+          return;
+        }
+
+        const jumpBtn = e.target.closest('[data-jump-to]');
+        if (jumpBtn) {
+          jumpAndHighlight(jumpBtn.getAttribute('data-jump-to'));
+          return;
+        }
+
+        const openTaskBtn = e.target.closest('[data-open-task]');
+        if (openTaskBtn) {
+          const taskId = openTaskBtn.getAttribute('data-open-task');
+          if (taskId && state.tasks[taskId]) {
+            if (state.sessionTaskId !== taskId) state.previewFileId = null;
+            state.sessionTaskId = taskId;
+            state.contextOpen = false;
+            document.getElementById('left-rail').classList.add('hidden');
+            document.getElementById('left-rail').classList.remove('flex', 'fixed', 'inset-y-0', 'left-0');
+            document.getElementById('mobile-rail-backdrop').classList.add('hidden');
+            renderAll();
+          }
+          return;
+        }
+
+        const previewBtn = e.target.closest('[data-open-preview]');
+        if (previewBtn) {
+          state.previewFileId = previewBtn.getAttribute('data-open-preview');
+          renderAll();
+          return;
+        }
+
+        const procBtn = e.target.closest('[data-toggle-turn-process]');
+        if (procBtn && state.sessionTaskId) {
+          const tid = procBtn.getAttribute('data-toggle-turn-process');
+          const turn = state.tasks[state.sessionTaskId].sessionTurns.find((x) => x.id === tid);
+          if (turn) {
+            turn.expanded = !turn.expanded;
+            renderRightSession();
+          }
+          return;
+        }
+
+        const stepBtn = e.target.closest('[data-toggle-step-id]');
+        if (stepBtn && state.sessionTaskId) {
+          const sid = stepBtn.getAttribute('data-toggle-step-id');
+          const tid = stepBtn.getAttribute('data-turn-id');
+          const turn = state.tasks[state.sessionTaskId].sessionTurns.find((x) => x.id === tid);
+          if (turn) {
+            turn.openSteps = turn.openSteps || {};
+            turn.openSteps[sid] = !turn.openSteps[sid];
+            renderRightSession();
+          }
+          return;
+        }
+
+        const bcBtn = e.target.closest('[data-bc-action]');
+        if (bcBtn) {
+          const act = bcBtn.getAttribute('data-bc-action');
+          const taskId = bcBtn.getAttribute('data-task-id');
+          const bcId = bcBtn.getAttribute('data-bc-id');
+          if (act === 'toggle-reject') {
+            state.rejectOpenForBroadcast = state.rejectOpenForBroadcast === bcId ? null : bcId;
+            renderChatFeed();
+            return;
+          }
+          if (act === 'approve') resolveBlockedBroadcast(taskId, bcId, 'approve');
+          else if (act === 'retry') resolveBlockedBroadcast(taskId, bcId, 'retry');
+          else if (act === 'clarify') {
+            const inputEl = document.getElementById('bc-clarify-input-' + bcId);
+            resolveBlockedBroadcast(taskId, bcId, 'clarify', inputEl ? inputEl.value : '');
+          } else if (act === 'reject-confirm') {
+            const inputEl = document.getElementById('bc-reject-input-' + bcId);
+            resolveBlockedBroadcast(taskId, bcId, 'reject', inputEl ? inputEl.value : '');
+          }
+          return;
+        }
+
+        const ctxActBtn = e.target.closest('[data-ctx-action]');
+        if (ctxActBtn && state.sessionTaskId) {
+          const act = ctxActBtn.getAttribute('data-ctx-action');
+          const task = state.tasks[state.sessionTaskId];
+          if (act === 'compact') {
+            task.tokens = '4.2k tok · $0.01';
+            task.cacheHit = '95%';
+            state.contextNotice = '✓ 已压缩为 progress.md 并开启干净上下文窗口（Session 历史完整保留）';
+            appendAuditToLastTurn(task, '🗜️ 已压缩上下文（18.4k → 4.2k tok）', '生成结构化断点摘要，保留全部历史消息可读。');
+            renderRightSession();
+          } else if (act === 'trace') {
+            state.contextNotice = '✓ 已复制脱敏诊断 Trace（Prompt + 工具轨迹 + 报错摘要）';
+            renderRightSession();
+          }
+          return;
+        }
+
+        const diffActBtn = e.target.closest('[data-diff-action]');
+        if (diffActBtn && state.sessionTaskId) {
+          const act = diffActBtn.getAttribute('data-diff-action');
+          const task = state.tasks[state.sessionTaskId];
+          if (act === 'ide') {
+            state.revertConfirmArmed = false;
+            state.diffActionNotice = '✓ 已在本地编辑器打开工作区：' + (task.worktree || 'chat-workspace');
+          } else if (act === 'revert') {
+            if (!state.revertConfirmArmed) {
+              state.revertConfirmArmed = true;
+              state.diffActionNotice = '再次点击「确认撤销？」将把本轮工作区改动回滚到快照基线（不可恢复）。';
+            } else {
+              state.revertConfirmArmed = false;
+              state.diffActionNotice = '✓ 已撤销本轮改动并恢复基线快照，记录已写入 Session 审计。';
+              appendAuditToLastTurn(task, '↺ 已一键撤销本轮工作区改动', '已从基线快照恢复。');
+              renderRightSession();
+            }
+          } else if (act === 'pr') {
+            state.revertConfirmArmed = false;
+            state.diffActionNotice = '✓ 确定性 Git 动作已完成：PR #43 已创建并推送（未消耗额外模型轮次）。';
+            appendAuditToLastTurn(task, '✓ 确定性创建 PR #43', '直接通过 Git/GH 工具创建，零模型幻觉风险。');
+            renderRightSession();
+          }
+          renderPreviewPanel();
+          return;
+        }
+
+        const revokeBtn = e.target.closest('[data-revoke-rule]');
+        if (revokeBtn) {
+          const rid = revokeBtn.getAttribute('data-revoke-rule');
+          state.allowlistRules = state.allowlistRules.filter((r) => r.id !== rid);
+          renderModal();
+          return;
+        }
+
+        const execPlanBtn = e.target.closest('[data-exec-plan]');
+        if (execPlanBtn) {
+          const tid = execPlanBtn.getAttribute('data-exec-plan');
+          const task = state.tasks[tid];
+          if (task) {
+            task.planReady = false;
+            task.uiState = 'running';
+            task.anchorRunning = '已确认方案，正在按 3 步计划实施代码改动…';
+            task.doneHeadline = '已按确认方案完成实施并跑通全部检查。';
+            renderAll();
+            scheduleComplete(tid);
+          }
+          return;
+        }
+
+        const openModalBtn = e.target.closest('[data-open-modal]');
+        if (openModalBtn) { state.modalTab = openModalBtn.getAttribute('data-open-modal'); renderModal(); return; }
+
+        const modalTabBtn = e.target.closest('[data-modal-tab]');
+        if (modalTabBtn) { state.modalTab = modalTabBtn.getAttribute('data-modal-tab'); renderModal(); }
+      });
+
+      document.getElementById('session-diff-btn').addEventListener('click', () => {
+        if (!state.sessionTaskId) return;
+        const task = state.tasks[state.sessionTaskId];
+        const firstDiff = (task.files || []).find((f) => f.kind === 'diff');
+        if (firstDiff) {
+          state.previewFileId = firstDiff.id;
+          renderAll();
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && state.contextOpen) {
+          state.contextOpen = false;
+          renderRightSession();
+        }
+      });
+
+      document.getElementById('plan-mode-toggle').addEventListener('click', () => {
+        state.planMode = !state.planMode;
+        const btn = document.getElementById('plan-mode-toggle');
+        btn.style.background = state.planMode ? 'var(--accent)' : 'var(--secondary)';
+        btn.style.color = state.planMode ? 'var(--primary)' : 'var(--muted-foreground)';
+        btn.style.borderColor = state.planMode ? 'var(--primary)' : 'var(--card-border)';
+      });
+
+      document.getElementById('close-preview').addEventListener('click', () => {
+        state.previewFileId = null;
+        state.diffActionNotice = '';
+        state.revertConfirmArmed = false;
+        renderAll();
+      });
+      document.getElementById('session-back-chat').addEventListener('click', () => {
+        state.previewFileId = null;
+        renderAll();
+      });
+      document.getElementById('close-session').addEventListener('click', () => {
+        state.previewFileId = null;
+        state.sessionTaskId = null;
+        state.contextOpen = false;
+        renderAll();
+      });
+
+      document.getElementById('sim-ota-done').addEventListener('click', () => {
+        const t = state.tasks['task-ota'];
+        if (taskTimers.has('task-ota')) { clearTimeout(taskTimers.get('task-ota')); taskTimers.delete('task-ota'); }
+        t.uiState = 'done';
+        t.bucket = 'today';
+        t.age = '刚刚';
+        const lastTurn = t.sessionTurns[t.sessionTurns.length - 1];
+        if (lastTurn) {
+          lastTurn.processSummary = '已执行 8 步 · 1m 24s';
+          lastTurn.replyText = '18/18 项 OTA 签名校验单测全部通过，覆盖篡改 payload 与时钟偏移过期场景。';
+        }
+        state.timeline.push({ kind: 'broadcast', id: 'bc-ota-done-' + Date.now(), time: nowTime(), taskId: 'task-ota', broadcastType: 'done', settledNote: null });
+        renderAll();
+        scrollChatToBottom();
+      });
+
+      document.getElementById('sim-ota-fail').addEventListener('click', () => {
+        const t = state.tasks['task-ota'];
+        if (taskTimers.has('task-ota')) { clearTimeout(taskTimers.get('task-ota')); taskTimers.delete('task-ota'); }
+        t.uiState = 'blocked';
+        t.blockerReason = 'failed';
+        state.focusedPendingTaskId = 'task-ota';
+        state.rejectOpenInDock = false;
+        state.dockFlash = true;
+        appendAuditToLastTurn(t, '✕ 测试失败：verifies expired firmware signature (504)');
+        renderAll();
+        setTimeout(() => { state.dockFlash = false; renderPendingDock(); }, 1200);
+      });
+
+      document.getElementById('sim-reset').addEventListener('click', () => { initDemo(); renderAll(); });
+      document.getElementById('rail-filter-btn').addEventListener('click', () => { state.onlyActiveRail = !state.onlyActiveRail; renderLeftRail(); });
+      document.getElementById('close-modal').addEventListener('click', () => { state.modalTab = null; renderModal(); });
+
+      document.getElementById('open-mobile-rail').addEventListener('click', () => {
+        document.getElementById('left-rail').classList.remove('hidden');
+        document.getElementById('left-rail').classList.add('flex', 'fixed', 'inset-y-0', 'left-0');
+        document.getElementById('mobile-rail-backdrop').classList.remove('hidden');
+      });
+
+      function closeMobileRail() {
+        document.getElementById('left-rail').classList.add('hidden');
+        document.getElementById('left-rail').classList.remove('flex', 'fixed', 'inset-y-0', 'left-0');
+        document.getElementById('mobile-rail-backdrop').classList.add('hidden');
+      }
+      document.getElementById('close-mobile-rail').addEventListener('click', closeMobileRail);
+      document.getElementById('mobile-rail-backdrop').addEventListener('click', closeMobileRail);
+
+      // Main Chat Bottom Composer -> Adjacent Short Task
+      const form = document.getElementById('composer-form');
+      const input = document.getElementById('composer-input');
+      function submitNewShortTask() {
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = '';
+        const newId = 'task-short-' + Date.now();
+        const t = nowTime();
+        const isPlan = state.planMode;
+        state.tasks[newId] = {
+          id: newId,
+          title: (isPlan ? '[方案] ' : '') + text.slice(0, 16) + (text.length > 16 ? '…' : ''),
+          project: 'pegas',
+          worktree: 'worktrees/short-' + String(Date.now()).slice(-4),
+          cacheHit: '86%',
+          tokens: '3.2k tok',
+          uiState: isPlan ? 'done' : 'running',
+          planReady: isPlan,
+          adjacentShort: true,
+          originId: 'u-' + newId,
+          originTime: t,
+          originPreview: text,
+          anchorRunning: '正在分析目标代码并生成改动…',
+          anchorBlocked: '',
+          anchorDone: isPlan ? '已输出 3 步只读方案，等待确认执行' : '已完成处理并跑通单测',
+          doneHeadline: isPlan ? '只读调研完成，建议按以下 3 步实施：1) 抽离中间件 2) 补齐边界单测 3) 验证回归。' : '「' + text + '」已处理完成。',
+          doneBullets: isPlan ? ['步骤 1：隔离改动边界', '步骤 2：补充回归测试', '步骤 3：跑完 pnpm check'] : ['已完成修改并跑通本地检查'],
+          bucket: 'today',
+          age: '刚刚',
+          diffBadge: isPlan ? null : '± 1 file (+24 -4)',
+          files: isPlan ? [] : [{ id: 'f-s-' + newId, name: 'server/src/api/rate-limit.ts', shortName: '± rate-limit.ts (+24 -4)', kind: 'diff', diffLines: ['@@ -1,2 +1,4 @@', '+export const loginRateLimit = createLimiter({ max: 10, windowMs: 60_000 });'] }],
+          sessionTurns: [{ id: 'turn-' + newId, time: t, userText: text, expanded: false, openSteps: {}, processSummary: isPlan ? '只读调研 2 步 · 8s' : '正在执行第 1 步…', steps: [{ id: 'st-' + newId, label: isPlan ? 'Read 相关源码与路由定义（只读）' : 'Edit server/src/api/rate-limit.ts (+24 -4)', output: isPlan ? '未修改任何文件，已生成实施计划。' : '添加限流中间件。', fileId: isPlan ? undefined : 'f-s-' + newId }], replyText: isPlan ? '已只读梳理完毕，建议分 3 步实施。确认后点「按此方案执行」开始改代码。' : null, fileIds: isPlan ? [] : ['f-s-' + newId] }],
+        };
+        state.timeline.push({ kind: 'user', id: 'u-' + newId, time: t, channel: 'web', text, taskId: newId, shortMode: true });
+        renderAll();
+        scrollChatToBottom();
+        if (!isPlan) scheduleComplete(newId);
+      }
+      form.addEventListener('submit', (e) => { e.preventDefault(); submitNewShortTask(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitNewShortTask(); } });
+
+      // Session Follow-up Composer
+      const sForm = document.getElementById('session-composer-form');
+      const sInput = document.getElementById('session-composer-input');
+      function submitSessionFollowUp() {
+        if (!state.sessionTaskId) return;
+        const text = sInput.value.trim();
+        if (!text) return;
+        sInput.value = '';
+        const task = state.tasks[state.sessionTaskId];
+        const t = nowTime();
+        task.uiState = 'running';
+        task.adjacentShort = false;
+        task.anchorRunning = '正在按追问「' + text.slice(0, 12) + '」处理…';
+        task.sessionTurns.push({
+          id: 'turn-fu-' + Date.now(),
+          time: t,
+          userText: text,
+          expanded: false,
+          openSteps: {},
+          processSummary: '正在执行第 1 步…',
+          steps: [{ id: 'sfu-' + Date.now(), label: 'Bash 执行追问修改与校验', output: '按 Session 追问补充验证通过。' }],
+          replyText: null,
+          fileIds: task.files ? task.files.map((f) => f.id) : [],
+        });
+        state.timeline.push({ kind: 'user', id: 'u-fu-' + Date.now(), time: t, channel: 'web', text, taskId: task.id, isFollowUp: true });
+        renderAll();
+        scrollChatToBottom();
+        scheduleComplete(task.id, '已按追问「' + text + '」完成更新。', ['Session 追问改动已验证通过']);
+      }
+      sForm.addEventListener('submit', (e) => { e.preventDefault(); submitSessionFollowUp(); });
+      sInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitSessionFollowUp(); } });
+
+      initDemo();
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
